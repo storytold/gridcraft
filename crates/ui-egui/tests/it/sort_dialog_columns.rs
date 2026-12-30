@@ -352,3 +352,68 @@ fn sort_selection_is_restored_when_control_cancels_or_replaces_the_dialog() {
     assert_eq!(replaced.state().dialog.as_ref().unwrap().name, "zoom");
     assert_eq!(replaced.state().session.active().unwrap().selection.a1(), "B2");
 }
+
+fn tap(h: &mut Harness, key: Key, modifiers: Modifiers) {
+    h.input_mut().events.extend([
+        egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers },
+        egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers },
+    ]);
+    h.run_steps(3);
+}
+
+/// Picking a column in Sort with the keyboard only: arrows move inside the open column list,
+/// Enter picks the highlighted column without sorting by the old one, Escape closes only the list,
+/// and confirming afterwards sorts by the newly chosen column.
+#[test]
+fn picking_a_column_and_sorting_with_the_keyboard_only() {
+    use egui::accesskit::Role;
+    let mut h = harness(sales());
+    h.state_mut().open_dialog("sort", json!({}));
+    h.run_steps(4);
+    assert_eq!(col(&h), "B", "Sort seeds Revenue (column B)");
+
+    // Tab until the Column picker ("Revenue") has keyboard focus.
+    let column_focused =
+        |h: &Harness, expected: &str| h.get_all_by_role(Role::ComboBox).any(|n| n.is_focused() && n.value().as_deref() == Some(expected));
+    for _ in 0..20 {
+        if column_focused(&h, "Revenue") {
+            break;
+        }
+        tap(&mut h, Key::Tab, Modifiers::NONE);
+    }
+    assert!(column_focused(&h, "Revenue"), "Tab reaches the Sort Column picker");
+
+    // Open the picker with Enter, move to Month with ArrowUp, and press Enter to pick it.
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_some(), "opening the picker leaves Sort open");
+    assert!(!h.state().session.journal.iter().any(|(id, _)| id == "data.sort"), "nothing sorted yet");
+
+    tap(&mut h, Key::ArrowUp, Modifiers::NONE);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_some(), "Enter on a picker row picks it without confirming Sort");
+    assert_eq!(col(&h), "A", "keyboard Enter switched the sort column to Month (A)");
+    assert!(!h.state().session.journal.iter().any(|(id, _)| id == "data.sort"), "still not sorted yet");
+    assert!(column_focused(&h, "Month"), "closing the picker returns focus to the picker button");
+
+    // Opening the list again and pressing Escape closes only the list, not Sort.
+    tap(&mut h, Key::Space, Modifiers::NONE);
+    assert!(h.query_by_role(Role::ListBox).is_some(), "Space opens the picker popup");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_some(), "Escape closes the picker without closing Sort");
+    assert!(h.query_by_role(Role::ListBox).is_none(), "picker popup closed");
+    assert!(column_focused(&h, "Month"), "Escape restores focus to the picker button");
+
+    // Move focus off the picker (Shift+Tab onto "My list has headers") and press Enter to confirm.
+    tap(&mut h, Key::Tab, Modifiers::SHIFT);
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none(), "Enter confirms Sort");
+    let doc = h.state().session.active().unwrap();
+    let sheet = doc.wb.active().unwrap();
+    let months: Vec<String> = (1..4)
+        .filter_map(|r| match sheet.value(gridcraft_engine::core::CellRef::new(r, 0)) {
+            gridcraft_engine::core::Value::Text(s) => Some(s.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(months, vec!["Feb", "Jan", "Mar"], "rows were sorted alphabetically by Month, not Revenue");
+}

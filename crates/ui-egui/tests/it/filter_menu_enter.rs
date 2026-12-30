@@ -85,3 +85,18 @@ fn enter_with_nothing_checked_keeps_the_menu_open() {
     assert!(h.state().grid.filter_menu.is_some(), "the menu stays open");
     assert_eq!(active(&h), "A1");
 }
+
+#[test]
+fn enter_while_select_all_checkbox_has_focus_applies_without_toggling() {
+    use egui::accesskit::Role;
+    let mut h = filter_menu_open();
+    // Uncheck Apple, then focus the Craft "(Select All)" checkbox and press Enter.
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "(Select All)").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "(Select All)").is_focused());
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().grid.filter_menu.is_none(), "Enter applies and closes the filter menu");
+    assert_eq!(hidden(&h), [true, false, false], "Enter did not toggle Select All back on");
+}

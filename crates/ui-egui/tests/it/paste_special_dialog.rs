@@ -101,3 +101,50 @@ fn every_option_has_its_excel_access_key() {
     assert!(h.state().dialog.is_none());
     assert!(cell(&mut h, "C1")["formula"].as_str().is_some_and(|f| f.contains("A1")));
 }
+
+#[test]
+fn tab_to_radio_or_checkbox_and_enter_confirms_paste_special() {
+    use egui::accesskit::Role;
+
+    // 1. Tab to the Paste radio group, choose Values via arrows/Space, then confirm with Enter.
+    let mut h = harness();
+    for _ in 0..10 {
+        if h.get_all_by_role(Role::RadioButton).any(|n| n.is_focused()) {
+            break;
+        }
+        press(&mut h, egui::Key::Tab);
+    }
+    assert!(h.get_all_by_role(Role::RadioButton).any(|n| n.is_focused()), "Tab reaches the Paste radio group");
+    // Move to Values (two rows below All in the left column) and select with Space without closing.
+    for _ in 0..20 {
+        if h.get_by_role_and_label(Role::RadioButton, "Values (V)").is_focused() {
+            break;
+        }
+        press(&mut h, egui::Key::ArrowDown);
+    }
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Values (V)").is_focused());
+    press(&mut h, egui::Key::Space);
+    assert!(h.state().dialog.is_some(), "Space selects the radio option without closing Paste Special");
+    assert_eq!(value(&h, "what"), json!("values"));
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter confirms Paste Special while a radio button has focus");
+    assert_eq!(cell(&mut h, "C1")["value"], json!(2.0));
+
+    // 2. Tab to the Skip blanks checkbox: Space toggles it, and Enter confirms without toggling it.
+    let mut h = harness();
+    for _ in 0..20 {
+        if h.get_by_role_and_label(Role::CheckBox, "Skip blanks").is_focused() {
+            break;
+        }
+        press(&mut h, egui::Key::Tab);
+    }
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Skip blanks").is_focused(), "Tab reaches Skip blanks");
+    assert_ne!(value(&h, "skipBlanks"), json!(true));
+    press(&mut h, egui::Key::Space);
+    assert!(h.state().dialog.is_some(), "Space toggles Skip blanks without closing the dialog");
+    assert_eq!(value(&h, "skipBlanks"), json!(true));
+    press(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter confirms Paste Special while a checkbox has focus");
+    let last_paste = h.state().session.journal.iter().rev().find(|(id, _)| id == "edit.pasteSpecial").expect("pasteSpecial ran");
+    assert_eq!(last_paste.1["skipBlanks"], json!(true), "Enter did not toggle Skip blanks back off");
+}

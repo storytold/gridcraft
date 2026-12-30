@@ -69,3 +69,11 @@ fn header_menu_items_highlight_under_the_pointer() {
     assert!(h.state().grid.header_menu.is_some());
     check_item(&mut h, "Copy");
 }
+
+#[test]
+fn ribbon_menu_items_highlight_under_the_pointer() {
+    let mut h = harness();
+    h.get_by_label("Paste options").click();
+    h.run_steps(3);
+    check_item(&mut h, "Paste Values");
+}

@@ -1044,3 +1044,37 @@ fn quitting_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_orde
     assert_eq!(h.state().macros.editor.as_ref().map(|e| e.draft.steps.len()), Some(1), "the draft is kept");
     assert!(both_open(&h));
 }
+
+#[test]
+fn quick_click_on_checkbox_after_editing_text_param_keeps_both_changes() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    // "alpha" (Bool) sorts before "beta" (String) in the JSON object, so the checkbox renders
+    // above the text field. Clicking the checkbox in one pass while the text field loses focus
+    // must keep both the checkbox toggle and the edited text.
+    let steps = vec![json!({"command": "edit.find", "params": {"alpha": false, "beta": "old"}})];
+    h.state_mut().run("macro.save", json!({"macro": {"name": "ParamTest", "output": {"onConflict": "overwrite"}, "steps": steps}})).unwrap();
+    h.state_mut().open_dialog("macroEditor", json!({"macro": "ParamTest"}));
+    h.run_steps(4);
+
+    // Focus the "beta" text field and type a character into it.
+    let field = h.get_all_by_role(Role::TextInput).find(|n| n.value().as_deref() == Some("old")).expect("beta text field");
+    field.click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(2);
+
+    // Now click the "alpha" checkbox above it with press and release in the same pass.
+    let check_pos = h.get_by_role_and_label(Role::CheckBox, "alpha").rect().center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(check_pos),
+        Event::PointerButton { pos: check_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: check_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(3);
+
+    let ed = h.state().macros.editor.as_ref().unwrap();
+    let StepKind::Command { params, .. } = &ed.draft.steps[0].kind else { panic!("expected command step") };
+    assert_eq!(params["alpha"], json!(true), "quick click on the checkbox above the text field was not lost");
+    assert_eq!(params["beta"], json!("old!"), "the edited text parameter was also kept");
+}

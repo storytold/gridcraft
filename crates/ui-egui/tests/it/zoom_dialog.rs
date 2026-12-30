@@ -183,3 +183,52 @@ fn fit_selection_checks_rendered_range(print_scale: Option<u16>, selection: &str
     assert!(geo.cells.expand(0.01).contains_rect(range), "a selection that fit previously is clipped at {}%, print_scale={print_scale:?}", sh.zoom);
     assert!(range.width() > geo.cells.width() * 0.7, "fit must still use most of the viewport");
 }
+
+fn tap(h: &mut egui_kittest::Harness<'static, SheetApp>, key: egui::Key) {
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn tab_to_magnification_option_and_enter_confirms_zoom() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().open_dialog("zoom", json!({}));
+    h.run_steps(6);
+
+    for _ in 0..10 {
+        if h.get_all_by_role(Role::RadioButton).any(|n| n.is_focused()) {
+            break;
+        }
+        tap(&mut h, egui::Key::Tab);
+    }
+    assert!(h.get_by_role_and_label(Role::RadioButton, "100%").is_focused(), "Tab lands on the selected 100% option");
+
+    // Arrow down to 75% and activate with Space (stays open), then Enter confirms Zoom.
+    tap(&mut h, egui::Key::ArrowDown);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "75%").is_focused(), "ArrowDown moves to 75%");
+    tap(&mut h, egui::Key::Space);
+    assert!(h.state().dialog.is_some(), "Space picks 75% without closing Zoom");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["preset"], json!("75"));
+
+    tap(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter confirms Zoom while the radio button has focus");
+    assert_eq!(zoom(&h), 75);
+
+    // Moving focus to another radio button without pressing Space and pressing Enter confirms
+    // the already-selected zoom without switching it to the merely focused option.
+    h.state_mut().open_dialog("zoom", json!({}));
+    h.run_steps(6);
+    for _ in 0..10 {
+        if h.get_all_by_role(Role::RadioButton).any(|n| n.is_focused()) {
+            break;
+        }
+        tap(&mut h, egui::Key::Tab);
+    }
+    assert!(h.get_by_role_and_label(Role::RadioButton, "75%").is_focused());
+    tap(&mut h, egui::Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter confirms Zoom directly from a Tab-focused radio");
+    assert_eq!(zoom(&h), 75);
+}

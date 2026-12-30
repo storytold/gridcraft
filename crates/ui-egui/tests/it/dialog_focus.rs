@@ -456,3 +456,103 @@ fn held_enter_key_repeat_does_not_dismiss_error_message() {
     assert!(h.state().message.is_none());
     assert!(h.state().dialog.is_some());
 }
+
+#[test]
+fn command_search_arrows_keep_working_after_tab() {
+    let mut h = harness();
+    h.state_mut().open_dialog("commandSearch", json!({}));
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("a".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(0));
+
+    // Pressing Tab must keep keyboard focus in the search field so Down/Up still move the highlight.
+    for _ in 0..3 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.ctx.text_edit_focused(), "Tab keeps focus in the command search input");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(2), "ArrowDown still moves the highlight after Tab");
+    h.key_press(Key::ArrowUp);
+    h.run_steps(2);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(1), "ArrowUp still moves the highlight after Tab");
+}
+
+#[test]
+fn format_cells_font_size_slider_snaps_to_half_point_step_and_number_tab_controls_work() {
+    use egui::{PointerButton, accesskit::Role};
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(4);
+
+    // Number tab uses the shared adapter controls: clicking a category and a preset updates the format.
+    h.get_by_label("Currency").click();
+    h.run_steps(3);
+    h.get_by_label("0.00%").click();
+    h.run_steps(3);
+    let fmt = h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"].as_str().unwrap_or("").to_string();
+    assert_eq!(fmt, "0.00%", "Number tab preset compact action sets the format code");
+
+    // Font tab: dragging the Size slider to an arbitrary track fraction snaps to a 0.5pt step.
+    h.get_by_label("Font").click();
+    h.run_steps(4);
+    let slider = h.get_by_role_and_label(Role::Slider, "Size").rect();
+    let target = egui::pos2(slider.left() + slider.width() * 0.37, slider.center().y);
+    h.input_mut().events.extend([
+        Event::PointerMoved(target),
+        Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+    ]);
+    h.run_steps(4);
+    let size = h.state().dialog.as_ref().unwrap().values["style"]["font"]["size"].as_f64().expect("font size stored");
+    assert!(size > 11.0 && size < 72.0, "drag moved font size away from default: {size}");
+    assert!(((size * 2.0) - (size * 2.0).round()).abs() < 1e-4, "font size snaps to 0.5pt steps, got {size}");
+}
+
+#[test]
+fn about_dialog_fits_inside_minimum_window_width() {
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = crate::common::builder().with_size(vec2(640.0, 480.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.state_mut().open_dialog("about", json!({}));
+    h.run_steps(6);
+    let about_tab = h.get_by_label("About").rect();
+    let models_tab = h.get_by_label("Models").rect();
+    assert!(about_tab.left() >= 0.0 && models_tab.right() <= 640.0, "About dialog stays inside 640pt window: {about_tab:?} {models_tab:?}");
+    let window_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("about"))).expect("About window rect");
+    assert!(window_rect.width() <= 640.0, "About dialog width {} fits within 640pt", window_rect.width());
+}
+
+#[test]
+fn journal_dialog_truncates_large_entries_and_copies_full_command() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    let payload = "A".repeat(4000);
+    h.state_mut().session.journal.push(("file.open".into(), json!({"base64": payload})));
+    h.state_mut().open_dialog("journal", json!({}));
+    h.run_steps(6);
+
+    let preview =
+        h.get_all_by_role(Role::Label).filter_map(|n| n.value()).find(|v| v.starts_with("file.open ")).expect("journal preview label shown");
+    assert!(preview.ends_with('…'), "long journal entry is truncated to a single preview line: {preview:?}");
+    assert!(preview.chars().count() < 300, "preview stays bounded, got {} chars", preview.chars().count());
+
+    h.get_all_by_role_and_label(Role::Button, "Copy").next().expect("row Copy button").click();
+    h.run_steps(1);
+    let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("clicking Copy places the full journal entry on the clipboard");
+    assert!(copied.starts_with("file.open ") && copied.contains(&payload), "copied entry contains the full untruncated payload");
+}
