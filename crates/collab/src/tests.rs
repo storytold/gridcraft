@@ -794,8 +794,14 @@ fn a_large_sync_diff_is_split_into_bounded_updates() {
 fn a_move_of_an_implicit_column_is_not_an_identity_line_change() {
     let mut peers = room(2, 81);
     // Sheet1 has 64 materialised column ids (block 0): column 70 is an implicit line.
+    // Moving column 70 before column 81 leaves 70 at 80 (the engine's insert-at-81, delete-at-70).
     let u = peers[0]
-        .edit(|_wb| vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Cols, at: 70, count: 1, insert: false, move_to: Some(80) }])
+        .edit(|wb| {
+            let sh = Arc::make_mut(&mut wb.sheets[0]);
+            sh.cells.shift_cols(81, 1);
+            sh.cells.shift_cols(71, -1);
+            vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Cols, at: 70, count: 1, insert: false, move_to: Some(80) }]
+        })
         .expect("an update");
     peers[1].rep.apply_update(&u).expect("apply");
     let current = peers[1].wb.clone();
