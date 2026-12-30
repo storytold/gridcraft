@@ -2139,3 +2139,26 @@ fn formula_editing_and_point_mode_remain_unaffected_from_first_frame() {
     key_step(&mut h, Key::ArrowDown, Modifiers::NONE);
     assert_eq!(active_a1(&h), "C3");
 }
+
+#[test]
+fn tab_and_shift_tab_in_one_frame_leave_no_key_for_the_formula_bar_text() {
+    let mut s = blank();
+    s.execute("cell.set", json!({"cell": "C3", "input": "abcd"})).unwrap();
+    s.execute("selection.set", json!({"cell": "C3"})).unwrap();
+    let mut h = harness(s);
+    key(&mut h, Key::F2, Modifiers::NONE);
+    let ed = h.state_mut().editor.as_mut().unwrap();
+    ed.from_formula_bar = true;
+    ed.request_focus = true;
+    ed.sync_caret = true;
+    ed.caret = 2;
+    h.run_steps(3);
+
+    for m in [Modifiers::NONE, Modifiers::SHIFT] {
+        h.input_mut().events.push(Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: m });
+    }
+    h.run_steps(3);
+    assert!(h.state().editor.is_none());
+    assert_eq!(value(&h, "C3"), Value::from("abcd"), "no Tab is typed into the cell");
+    assert_ne!(active_a1(&h), "C3", "one Tab moves the selection and none undoes it");
+}

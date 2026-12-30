@@ -857,10 +857,11 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
         let alt_enter = i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
         let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
         let cmd_enter = i.consume_key(egui::Modifiers::COMMAND, Key::Enter);
+        // Both variants are always taken: one left in the pass would go to the text field or the grid.
         let shift_enter = i.consume_key(egui::Modifiers::SHIFT, Key::Enter);
-        let enter = shift_enter || i.consume_key(egui::Modifiers::NONE, Key::Enter);
+        let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter) || shift_enter;
         let shift_tab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
-        let tab = shift_tab || i.consume_key(egui::Modifiers::NONE, Key::Tab);
+        let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab) || shift_tab;
         let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         dismiss_completion(i, &mut ed.completion);
         (enter, shift_enter, tab, shift_tab, esc, alt_enter, cmd_enter, ctrl_shift_enter)
