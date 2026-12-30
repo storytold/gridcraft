@@ -76,6 +76,12 @@ fn question_binding(app: &SheetApp, id: &str, params: &Json) -> Option<String> {
             .map(gridcraft_engine::macros::fingerprint),
         _ => None,
     };
+    // A Delete confirmation names a definition, not a snapshot: replacing that macro or script
+    // while the question is open makes the answer stale instead of deleting the replacement.
+    let delete_revision = match id {
+        "macro.delete" | "automate.deleteScript" => Some(d.revision),
+        _ => None,
+    };
     Some(
         json!({
             "doc": d.uid,
@@ -83,6 +89,7 @@ fn question_binding(app: &SheetApp, id: &str, params: &Json) -> Option<String> {
             "command": id,
             "params": params,
             "macro": macro_definition,
+            "targetRevision": delete_revision,
             "selection": d.selection,
             "model": {"loaded": app.session.dax_model.is_some(), "revision": app.session.dax_revision},
         })

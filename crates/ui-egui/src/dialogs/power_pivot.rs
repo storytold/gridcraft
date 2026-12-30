@@ -3269,8 +3269,8 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
         }
     });
     ui.horizontal(|ui| {
-        ui.label(tr(ui, "Within"));
-        egui::ComboBox::from_id_salt("pp_find_table")
+        let scope_label = ui.label(tr(ui, "Find table scope"));
+        let scope = egui::ComboBox::from_id_salt("pp_find_table")
             .selected_text(if table_scope.is_empty() { tr(ui, "All tables").to_string() } else { table_scope.clone() })
             .show_ui(ui, |ui| {
                 if ui.selectable_label(table_scope.is_empty(), tr(ui, "All tables")).clicked() {
@@ -3284,7 +3284,9 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                     }
                 }
             });
-        egui::ComboBox::from_id_salt("pp_find_column")
+        scope.response.labelled_by(scope_label.id);
+        let column_label = ui.label(tr(ui, "Find column scope"));
+        let column = egui::ComboBox::from_id_salt("pp_find_column")
             .selected_text(if column_scope.is_empty() { tr(ui, "All columns").to_string() } else { column_scope.clone() })
             .show_ui(ui, |ui| {
                 if ui.selectable_label(column_scope.is_empty(), tr(ui, "All columns")).clicked() {
@@ -3296,6 +3298,7 @@ fn power_pivot_find_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dialog
                     }
                 }
             });
+        column.response.labelled_by(column_label.id);
     });
     ui.checkbox(&mut case, tr(ui, "Match case"));
     ui.add_space(3.0);
@@ -3477,17 +3480,18 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
     ui.label(egui::RichText::new(format!("Sort {table}, then choose the related column whose order to follow.")).color(t.text));
     ui.add_space(3.0);
     egui::Grid::new("pp_sort_by_grid").spacing(vec2(8.0, 4.0)).show(ui, |ui| {
-        ui.label(tr(ui, "Sort column"));
-        egui::ComboBox::from_id_salt("pp_sort_key").selected_text(key.clone()).show_ui(ui, |ui| {
+        let sort_label = ui.label(tr(ui, "Sort column"));
+        let sort_response = egui::ComboBox::from_id_salt("pp_sort_key").selected_text(key.clone()).show_ui(ui, |ui| {
             for column in &key_columns {
                 if ui.selectable_label(key == *column, column).clicked() {
                     key = column.clone();
                 }
             }
         });
+        sort_response.response.labelled_by(sort_label.id);
         ui.end_row();
-        ui.label(tr(ui, "By table"));
-        egui::ComboBox::from_id_salt("pp_sort_by_table").selected_text(by_table.clone()).show_ui(ui, |ui| {
+        let table_label = ui.label(tr(ui, "By table"));
+        let table_response = egui::ComboBox::from_id_salt("pp_sort_by_table").selected_text(by_table.clone()).show_ui(ui, |ui| {
             for name in &connected {
                 if ui.selectable_label(by_table == *name, name).clicked() {
                     by_table = name.clone();
@@ -3496,15 +3500,17 @@ fn power_pivot_sort_by_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                 }
             }
         });
+        table_response.response.labelled_by(table_label.id);
         ui.end_row();
-        ui.label(tr(ui, "By column"));
-        egui::ComboBox::from_id_salt("pp_sort_by_column").selected_text(by_column.clone()).show_ui(ui, |ui| {
+        let column_label = ui.label(tr(ui, "By column"));
+        let column_response = egui::ComboBox::from_id_salt("pp_sort_by_column").selected_text(by_column.clone()).show_ui(ui, |ui| {
             for column in &by_columns {
                 if ui.selectable_label(by_column == *column, column).clicked() {
                     by_column = column.clone();
                 }
             }
         });
+        column_response.response.labelled_by(column_label.id);
         ui.end_row();
     });
     ui.checkbox(&mut descending, tr(ui, "Descending"));
@@ -3558,7 +3564,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
         d.values.insert("newMeasureName".into(), json!(name));
     }
     ui.add_space(2.0);
-    ui.label(egui::RichText::new(tr(ui, "Table")).small().color(t.text_dim));
+    let table_label = ui.label(egui::RichText::new(tr(ui, "Table")).small().color(t.text_dim));
     if update {
         // The engine cannot move a measure between tables; show the home table read-only.
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).corner_radius(3.0).inner_margin(4).show(ui, |ui| {
@@ -3566,7 +3572,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             ui.label(egui::RichText::new(if table.is_empty() { tr(ui, "None").to_string() } else { table.clone() }).color(t.text));
         });
     } else {
-        egui::ComboBox::from_id_salt("pp_new_measure_table")
+        let table_response = egui::ComboBox::from_id_salt("pp_new_measure_table")
             .width(220.0)
             .selected_text(if table.is_empty() { tr(ui, "Select…").to_string() } else { table.clone() })
             .show_ui(ui, |ui| {
@@ -3574,6 +3580,7 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
                     ui.selectable_value(&mut table, candidate.clone(), candidate);
                 }
             });
+        table_response.response.labelled_by(table_label.id);
     }
     ui.add_space(2.0);
     let formula_label = ui.label(egui::RichText::new(tr(ui, "Formula")).small().color(t.text_dim));

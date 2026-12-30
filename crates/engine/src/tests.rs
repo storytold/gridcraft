@@ -1311,6 +1311,150 @@ fn an_insert_cut_cells_replays_with_the_clipboard_intact() {
     assert_eq!(v(&s, "C1"), Value::Number(5.0), "the moved row keeps its value");
 }
 
+/// After Insert Copied Cells the live command clears the copy clipboard but keeps the format
+/// painter; replay clears it the same way, so a later external text paste takes the same path
+/// instead of matching the retained clipboard text.
+#[test]
+fn an_insert_copied_cells_replays_without_leaving_the_copy_clipboard() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("edit.formatPainter", json!({"sticky": true})).unwrap();
+    s.execute("edit.copy", json!({"range": "1:1"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A3"})).unwrap();
+    assert!(s.clipboard.is_none(), "the live command ends copy mode");
+    assert!(s.format_painter.is_some(), "the live command keeps the format painter");
+    s.execute("edit.paste", json!({"at": "B1", "text": "1"})).unwrap();
+    let replay = replay_journal(&s);
+    assert!(replay.clipboard.is_none(), "the replay ends copy mode too");
+    assert!(replay.format_painter.is_some(), "the replay keeps the format painter");
+    for cell in ["A1", "A2", "A3", "B1"] {
+        assert_eq!(v(&replay, cell), v(&s, cell), "{cell} differs in the replay");
+    }
+    assert_eq!(v(&s, "B1"), Value::Number(1.0), "the live text paste lands at B1");
+}
+
+/// A kept cut is refused when an insertion would split its block, for rows and columns alike;
+/// an insertion before the block moves it whole, so the paste still takes the cut's cells.
+#[test]
+fn a_kept_cut_refuses_an_insertion_that_splits_it() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2:A3"})).unwrap();
+    assert!(s.execute("home.insertRows", json!({"rows": "3:3", "keepClipboard": true})).is_err(), "an insertion inside the cut is refused");
+    assert_eq!([v(&s, "A2"), v(&s, "A3")], [Value::Number(2.0), Value::Number(3.0)], "the refused insertion changed nothing");
+    s.execute("home.insertRows", json!({"rows": "2:2", "keepClipboard": true})).unwrap();
+    assert_eq!([v(&s, "A2"), v(&s, "A3"), v(&s, "A4")], [Value::Empty, Value::Number(2.0), Value::Number(3.0)], "the cut follows the inserted row");
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(
+        [v(&s, "B1"), v(&s, "B2"), v(&s, "A3"), v(&s, "A4")],
+        [Value::Number(2.0), Value::Number(3.0), Value::Empty, Value::Empty],
+        "the paste moves the cut block from its new place"
+    );
+    {
+        let mut s2 = self::s();
+        s2.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3]]})).unwrap();
+        s2.execute("edit.cut", json!({"range": "B1:C1"})).unwrap();
+        assert!(
+            s2.execute("home.insertColumns", json!({"cols": "C:C", "keepClipboard": true})).is_err(),
+            "a column insertion inside the cut is refused"
+        );
+        assert_eq!([v(&s2, "B1"), v(&s2, "C1")], [Value::Number(2.0), Value::Number(3.0)], "the refused column insertion changed nothing");
+    }
+}
+
+/// Inserting cells with keepClipboard moves a pending cut with the shifted cells, so the paste
+/// takes the cut's block rather than whatever moved into its old place.
+#[test]
+fn inserting_cells_moves_a_kept_cut_with_the_shift() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "one"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "two"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    s.execute("home.insertCells", json!({"range": "A1", "shift": "down", "keepClipboard": true})).unwrap();
+    assert_eq!(
+        [v(&s, "A1"), v(&s, "A2"), v(&s, "A3")],
+        [Value::Empty, Value::from("one"), Value::from("two")],
+        "the inserted cell shifts both values down"
+    );
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(
+        [v(&s, "B1"), v(&s, "A2"), v(&s, "A3")],
+        [Value::from("two"), Value::from("one"), Value::Empty],
+        "the paste moves the cut value, not what shifted into its place"
+    );
+    {
+        let mut s2 = self::s();
+        s2.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+        s2.execute("cell.set", json!({"cell": "B1", "input": "y"})).unwrap();
+        s2.execute("edit.cut", json!({"range": "B1"})).unwrap();
+        s2.execute("home.insertCells", json!({"range": "A1", "shift": "right", "keepClipboard": true})).unwrap();
+        assert_eq!(
+            [v(&s2, "A1"), v(&s2, "B1"), v(&s2, "C1")],
+            [Value::Empty, Value::from("x"), Value::from("y")],
+            "the inserted cell shifts both values right"
+        );
+        s2.execute("edit.paste", json!({"at": "A2"})).unwrap();
+        assert_eq!(
+            [v(&s2, "A2"), v(&s2, "B1"), v(&s2, "C1")],
+            [Value::from("y"), Value::from("x"), Value::Empty],
+            "the right-shifted cut paste takes the cut value"
+        );
+    }
+    {
+        let mut s3 = self::s();
+        s3.execute("cell.set", json!({"cell": "A1", "input": "a"})).unwrap();
+        s3.execute("cell.set", json!({"cell": "A2", "input": "b"})).unwrap();
+        s3.execute("edit.cut", json!({"range": "A2:B2"})).unwrap();
+        assert!(
+            s3.execute("home.insertCells", json!({"range": "A1", "shift": "down", "keepClipboard": true})).is_err(),
+            "an insertion shifting only part of the cut is refused"
+        );
+        assert_eq!([v(&s3, "A2"), v(&s3, "B2")], [Value::from("b"), Value::Empty], "the refused cell insertion changed nothing");
+    }
+}
+
+/// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no
+/// target writes the cell the live command selected on replay too.
+#[test]
+fn an_insert_cut_cells_replays_its_final_selection() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3], [4], [5]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A5"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active, gridcraft_core::CellRef::new(3, 0), "the live command selects the moved row's new place");
+    s.execute("cell.set", json!({"input": 7})).unwrap();
+    let replay = replay_journal(&s);
+    assert_eq!(v(&s, "A4"), Value::Number(7.0), "the live default-target edit writes A4");
+    for cell in ["A1", "A2", "A3", "A4", "A5", "A6"] {
+        assert_eq!(v(&replay, cell), v(&s, cell), "{cell} differs in the replay");
+    }
+    assert_eq!(replay.doc().unwrap().selection.active, gridcraft_core::CellRef::new(3, 0), "the replay selects the moved row's new place");
+}
+
+/// Undoing a Redo of a discarded paste again leaves the history clean: replay skips both the
+/// audit-only Redo and the audit-only Undo, so a later export stays replayable.
+#[test]
+fn undoing_a_redone_discarded_paste_keeps_the_history_replayable() {
+    let dir = std::env::temp_dir().join(format!("gc-export-redo-discarded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1]]})).unwrap();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(source).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(true), "the undo of the redone discarded paste restores a replayable history: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Undoing an Insert Copied Cells keeps the history unsafe: replay applies its nested insertion
 /// and paste, skips the wrapper and skips the audit-only Undo, so a later export stays audit-only.
 #[test]

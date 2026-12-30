@@ -106,7 +106,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "Paste Special…",
                 ["Home", "Clipboard"],
                 Some("Ctrl+Alt+V"),
-                "{what: all|formulas|values|formats|comments|validation|allExceptBorders|columnWidths|formulasAndNumberFormats|valuesAndNumberFormats, operation?: none|add|subtract|multiply|divide, skipBlanks?, transpose?, link?}",
+                "{what: all|formulas|values|formats|comments|validation|allExceptBorders|columnWidths|formulasAndNumberFormats|valuesAndNumberFormats, operation?: none|add|subtract|multiply|divide, skipBlanks?, transpose?, link?, endCopyMode?: bool (clear this workbook's copy clipboard after pasting, keeping the format painter)}",
                 has_clipboard,
                 paste_special
             )
@@ -259,6 +259,13 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let redo_skipped = deps_current.history_unsafe;
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
+    let mut pushed: Vec<(
+        String,
+        std::sync::Arc<gridcraft_model::Workbook>,
+        std::sync::Arc<gridcraft_model::Workbook>,
+        crate::Selection,
+        crate::HistoryDeps,
+    )> = Vec::new();
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
@@ -272,14 +279,21 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             d.selection = e.selection;
             super::extra::keep_view_modes(d, &cur_wb);
             super::view::keep_zoom(d, &cur_wb);
-            // Replay applies the redo change only when the redo record itself is replayable.
-            crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, deps_for_pushed, !redo_skipped);
+            pushed.push((label.clone(), cur_wb, d.wb.clone(), cur_selection, deps_for_pushed));
             deps_for_pushed = e.deps;
             restored = Some(deps_for_pushed.clone());
         }
         super::extra::keep_watch_list(&now, &mut d.wb);
         d.calc.rebuild(&d.wb);
         d.revision += 1;
+    }
+    // Replay applies the redone changes only when the Redo record itself is replayable, which
+    // also depends on the dependencies the Redo restored (the journal's own requirements).
+    let replay_applied = !redo_skipped && restored.as_ref().is_some_and(|deps| !deps.history_unsafe);
+    if let Some(d) = s.docs.iter_mut().find(|d| Some(d.uid) == doc_uid) {
+        for (label, before, after, selection, deps) in pushed {
+            crate::push_history(&mut d.undo, label, before, &after, selection, deps, replay_applied);
+        }
     }
     if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {
         if redo_skipped {

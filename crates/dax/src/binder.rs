@@ -93,10 +93,23 @@ impl BoundExpr {
     /// or a `VAR ... RETURN` whose body is one), so it cannot be used where a scalar is required
     /// (a measure formula, an arithmetic operand).
     pub fn is_table_result(&self) -> bool {
+        self.is_table_result_in(&[])
+    }
+
+    /// [`BoundExpr::is_table_result`] with the result kinds of the enclosing `VAR` declarations,
+    /// indexed as [`BoundExpr::Variable`] indexes them.
+    fn is_table_result_in(&self, vars: &[bool]) -> bool {
         match self {
             BoundExpr::Table(_) | BoundExpr::TableConstructor(_) => true,
             BoundExpr::Call { spec, .. } => spec.return_type == ReturnType::Table,
-            BoundExpr::VarReturn { body, .. } => body.is_table_result(),
+            BoundExpr::Variable { index, .. } => vars.get(*index).copied().unwrap_or(false),
+            BoundExpr::VarReturn { vars: declarations, body } => {
+                let mut scope: Vec<bool> = vars.to_vec();
+                for declaration in declarations {
+                    scope.push(declaration.expr.is_table_result_in(&scope));
+                }
+                body.is_table_result_in(&scope)
+            }
             _ => false,
         }
     }

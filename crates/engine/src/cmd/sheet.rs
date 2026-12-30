@@ -284,26 +284,75 @@ fn keeps_clipboard(p: &Json) -> bool {
     bool_param(p, "keepClipboard").unwrap_or(false)
 }
 
-/// The clipboard a compound paste pastes from, after the insertion made room for it: a cut of
-/// this sheet follows the inserted lines (its block moved with them) and reads the live cells,
-/// a copy keeps the snapshot it was taken from.
-fn keep_clipboard_after_insert(s: &mut Session, sheet: usize, axis: Axis, at: u32, count: u32) {
+/// The pending cut's source after an insertion on its sheet: the whole block moves with the
+/// inserted lines or cells, or stays put. An insertion that would split the block is refused,
+/// since a cut holds one block.
+fn cut_after_insert(s: &Session, sheet: usize, e: &Edit) -> Result<Option<(RangeRef, RangeRef)>> {
+    let uid = s.doc().map(|d| d.uid).ok();
+    let Some(clip) = s.clipboard.as_ref() else { return Ok(None) };
+    if !clip.cut || Some(clip.doc_uid) != uid || clip.sheet != sheet {
+        return Ok(None);
+    }
+    let split = || EngineError::Other("The pending cut can't be split by an insertion; cancel the cut first.".into());
+    let moved = |r: RangeRef| -> Result<RangeRef> {
+        let shift = |dr: i64, dc: i64| RangeRef::new(r.start.offset_clamped(dr, dc), r.end.offset_clamped(dr, dc));
+        match e {
+            Edit::Insert { axis, at, count } => {
+                let (lo, hi) = match axis {
+                    Axis::Rows => (r.start.row, r.end.row),
+                    Axis::Cols => (r.start.col, r.end.col),
+                };
+                if *at > lo && *at <= hi {
+                    return Err(split());
+                }
+                Ok(if lo >= *at {
+                    match axis {
+                        Axis::Rows => shift(i64::from(*count), 0),
+                        Axis::Cols => shift(0, i64::from(*count)),
+                    }
+                } else {
+                    r
+                })
+            }
+            Edit::InsertCells { axis, range } => match axis {
+                Axis::Rows => {
+                    let cols_hit = range.start.col <= r.end.col && r.start.col <= range.end.col;
+                    if !cols_hit || r.end.row < range.start.row {
+                        Ok(r)
+                    } else if range.start.col <= r.start.col && r.end.col <= range.end.col && r.start.row >= range.start.row {
+                        Ok(shift(i64::from(range.height()), 0))
+                    } else {
+                        Err(split())
+                    }
+                }
+                Axis::Cols => {
+                    let rows_hit = range.start.row <= r.end.row && r.start.row <= range.end.row;
+                    if !rows_hit || r.end.col < range.start.col {
+                        Ok(r)
+                    } else if range.start.row <= r.start.row && r.end.row <= range.end.row && r.start.col >= range.start.col {
+                        Ok(shift(0, i64::from(range.width())))
+                    } else {
+                        Err(split())
+                    }
+                }
+            },
+            _ => Ok(r),
+        }
+    };
+    Ok(Some((moved(clip.range)?, moved(clip.selected)?)))
+}
+
+/// The clipboard after an insertion that kept it: a cut of this workbook moved to the source
+/// coordinates the insertion gave its block (or the insertion was refused) and reads the live
+/// cells, whose formulas the insertion rewrote; a copy keeps the snapshot it was taken from.
+fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRef)>) {
     let uid = s.doc().map(|d| d.uid).ok();
     let Some(mut clip) = s.clipboard.clone() else { return };
-    if clip.cut && Some(clip.doc_uid) == uid && clip.sheet == sheet {
-        let pushed = match axis {
-            Axis::Rows => clip.selected.start.row >= at,
-            Axis::Cols => clip.selected.start.col >= at,
-        };
-        if pushed {
-            let (dr, dc) = match axis {
-                Axis::Rows => (i64::from(count), 0),
-                Axis::Cols => (0, i64::from(count)),
-            };
-            clip.range = RangeRef::new(clip.range.start.offset_clamped(dr, dc), clip.range.end.offset_clamped(dr, dc));
-            clip.selected = RangeRef::new(clip.selected.start.offset_clamped(dr, dc), clip.selected.end.offset_clamped(dr, dc));
-        }
-        // A cut moves the live cells, whose formulas the insertion rewrote.
+    if let Some((range, selected)) = moved {
+        clip.range = range;
+        clip.selected = selected;
+    }
+    if clip.cut && Some(clip.doc_uid) == uid {
         if let Ok(d) = s.doc() {
             clip.wb = d.wb.clone();
         }
@@ -344,6 +393,8 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
     check_lines_protection(s, p, axis, at, count, true)?;
     let sheet = target_sheet(s, p)?;
     check_push_off_sheet(s, sheet, axis, at, count, limit)?;
+    let insertion = Edit::Insert { axis, at, count };
+    let cut = if keeps_clipboard(p) { cut_after_insert(s, sheet, &insertion)? } else { None };
     let out = edit(s, |cx| {
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
@@ -357,12 +408,12 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
             // New lines take the format of the line before (Excel's "Format Same As Above").
             inherit_line_format(sh, axis, at, count);
         }
-        rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
+        rewrite(cx, &name, &insertion)?;
         cx.structural = true;
         Ok(Json::Null)
     })?;
     if keeps_clipboard(p) {
-        keep_clipboard_after_insert(s, sheet, axis, at, count);
+        keep_clipboard_after_insert(s, cut);
     } else {
         cancel_copy_mode(s);
     }
@@ -580,6 +631,7 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let right = shift == "right";
+    let cut = if keeps_clipboard(p) { cut_after_insert(s, sheet, &e)? } else { None };
     let out = edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if right {
@@ -593,9 +645,11 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(Json::Null)
     })?;
-    if !keeps_clipboard(p) {
+    if keeps_clipboard(p) {
         // The compound paste pastes from the clipboard right after this insertion: it keeps the
         // copied block, whose snapshot the insertion does not touch.
+        keep_clipboard_after_insert(s, cut);
+    } else {
         cancel_copy_mode(s);
     }
     Ok(out)
@@ -690,10 +744,9 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     match result {
         Ok((final_range, out)) => {
             s.group_end(group)?;
-            let d = s.doc_mut()?;
-            d.selection = crate::Selection { active: final_range.start, anchor: final_range.start, ranges: vec![final_range] };
-            // Like inserting cells, this ends copy mode (the copied block may have moved).
-            cancel_copy_mode(s);
+            // Replay skips the wrapper, so the final selection is a replayable step of its own. A
+            // protected sheet that refuses the selection does not fail the insertion.
+            let _ = s.execute("selection.set", json!({"range": final_range.a1()}));
             Ok(out)
         }
         Err(e) => {
@@ -740,7 +793,9 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     // block moved with them.
     let clip = s.clipboard.clone().ok_or_else(|| EngineError::Other("Nothing to paste.".into()))?;
     let source_lines = clip.selected;
-    let out = s.execute("edit.pasteSpecial", json!({"what": "all", "at": paste_at.a1(), "sheet": sheet}))?;
+    // The paste ends copy mode the way Insert Copied Cells does (keeping the format painter), so
+    // the recorded paste does it on replay too.
+    let out = s.execute("edit.pasteSpecial", json!({"what": "all", "at": paste_at.a1(), "sheet": sheet, "endCopyMode": true}))?;
     if !cut {
         return Ok((inserted, out));
     }

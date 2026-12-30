@@ -376,11 +376,14 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 ///
 /// Compare canonical spellings exactly. Manual Unicode case folding can conflate distinct
 /// directories on case-sensitive Windows volumes; a mismatch must fail closed.
-/// Windows UNC spellings: `\\server\share`, `//server/share`, `\\?\UNC\server\share` and
-/// `\\.\UNC\server\share` (any case).
+/// Windows UNC spellings: `\\server\share`, `//server/share`, `\\?\UNC\server\share`,
+/// `\\.\UNC\server\share` and the device-namespace route to MUP (`\\?\GLOBALROOT\Device\Mup\…`,
+/// `\\.\GLOBALROOT\Device\Mup\…`, any case).
 fn is_unc_path(path: &str) -> bool {
     let text = path.trim_start().replace('/', "\\").to_ascii_lowercase();
-    text.starts_with(r"\\?\unc\")
+    let device_mup = ["\\\\?\\globalroot\\device\\mup", "\\\\.\\globalroot\\device\\mup"];
+    device_mup.iter().any(|prefix| text.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\')))
+        || text.starts_with(r"\\?\unc\")
         || text.starts_with(r"\\.\unc\")
         || (text.starts_with(r"\\") && !text.starts_with(r"\\?\") && !text.starts_with(r"\\.\"))
 }
@@ -640,6 +643,11 @@ mod tests {
         assert!(is_unc_path(r"\\?\unc\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\.\UNC\server\share\book.xlsx"));
         assert!(is_unc_path(r"\\.\unc\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\?\GLOBALROOT\Device\Mup\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\GLOBALROOT\Device\Mup\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\?\globalroot\device\mup\server\share\book.xlsx"));
+        assert!(is_unc_path(r"\\.\globalroot\device\mup"));
+        assert!(!is_unc_path(r"\\?\GLOBALROOT\Device\HarddiskVolume1\book.xlsx"));
         assert!(!is_unc_path(r"\\?\C:\book.xlsx"));
         assert!(!is_unc_path(r"\\.\C:\book.xlsx"));
         assert!(!is_unc_path(r"C:\book.xlsx"));
@@ -656,6 +664,7 @@ mod tests {
         assert!(under_unc_root(r"\\.\UNC\server\share\allowed\book.xlsx", &root));
         assert!(!under_unc_root(r"\\server\share\allowed2\book.xlsx", &root));
         assert!(!under_unc_root(r"\\server\share\other\book.xlsx", &root));
+        assert!(!under_unc_root(r"\\?\GLOBALROOT\Device\Mup\server\share\allowed\book.xlsx", &root));
     }
 
     #[test]

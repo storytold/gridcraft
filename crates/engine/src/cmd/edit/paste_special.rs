@@ -24,6 +24,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     let skip_blanks = bool_param(p, "skipBlanks").unwrap_or(false);
     let transpose = bool_param(p, "transpose").unwrap_or(false);
     let link = bool_param(p, "link").unwrap_or(false);
+    let end_copy_mode = bool_param(p, "endCopyMode").unwrap_or(false);
     if link && !clip.areas.is_empty() {
         return Err(EngineError::Other("This action won't work on multiple selections.".into()));
     }
@@ -456,7 +457,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         let d = s.doc_mut()?;
         d.trust = d.trust.receive(clip.trust);
     }
-    if cut_move {
+    if cut_move || (end_copy_mode && same_doc) {
+        // Insert Copied Cells ends copy mode after its paste; only the clipboard goes, not the
+        // format painter.
         s.clipboard = None;
     }
     Ok(json!({"pasted": s.doc()?.selection.a1()}))

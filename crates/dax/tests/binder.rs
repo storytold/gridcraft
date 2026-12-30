@@ -47,6 +47,23 @@ fn bind(model: &DataModel, formula: &str) -> BoundExpr {
     Binder::new(model).bind_expression(&expr).expect("formula binds")
 }
 
+/// A `VAR ... RETURN` that hands back a table-valued variable is a table result, while a
+/// scalar variable stays scalar.
+#[test]
+fn variable_result_kinds_resolve_in_var_return_bodies() {
+    let model = sample_model();
+    let bind = |formula: &str| {
+        let expr = parse_expression(formula).expect("parse");
+        Binder::new(&model).bind_expression(&expr).expect("bind")
+    };
+    assert!(bind("VAR T = Sales RETURN T").is_table_result(), "a table variable is a table result");
+    assert!(!bind("VAR T = 1 RETURN T").is_table_result(), "a scalar variable is a scalar result");
+    assert!(bind("VAR A = Sales VAR B = A RETURN B").is_table_result(), "a table variable reaches later declarations");
+    assert!(!bind("VAR A = 1 VAR T = Sales RETURN A").is_table_result(), "a scalar declaration stays scalar beside a table one");
+    assert!(bind("VAR T = 1 VAR T = Sales RETURN T").is_table_result(), "a later declaration shadows a scalar one");
+    assert!(bind("VAR F = FILTER(Sales, Sales[Amount] > 0) RETURN F").is_table_result(), "a table-returning call variable is a table result");
+}
+
 #[test]
 fn binds_qualified_columns_tables_and_measures() {
     let model = sample_model();
