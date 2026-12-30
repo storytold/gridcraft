@@ -36,7 +36,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     let menu_was_open = egui::Popup::is_any_open(ui.ctx());
     let picker = ui.horizontal(|ui| {
         let label = ui.caption(language.tr("Or select a category:"));
-        egui::ComboBox::from_id_salt("insertFunctionCategory")
+        crate::controls::Picker::new("insertFunctionCategory")
             .width(220.0)
             .selected_text(language.tr(&category))
             .show_ui(ui, |ui| {
@@ -50,7 +50,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     // Enter on the category list or in its menu opens it or picks a category, as Space does
     // (egui clicks a focused control on either key); it does not also confirm the dialog.
     let picker = picker.inner;
-    if menu_was_open || picker.has_focus() || egui::ComboBox::is_open(ui.ctx(), picker.id) {
+    if menu_was_open || picker.has_focus() || egui::Popup::is_id_open(ui.ctx(), picker.id.with("popup")) {
         ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     }
     if category != saved {

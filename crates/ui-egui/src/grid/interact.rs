@@ -390,8 +390,13 @@ fn ref_edit_pick_interact(app: &mut SheetApp, input: &InteractionInput<'_>) {
         app.grid.picker_drag = false;
     }
 
-    crate::framework::host_canvas(&input.context, resp.id);
+    crate::framework::host_canvas(&input.context, resp.id, grid_owns_tab(app));
     keyboard(app, &input.context, resp, geo, sh);
+}
+
+/// Whether Tab belongs to the grid (cell movement) rather than an open dialog, alert or menu.
+fn grid_owns_tab(app: &SheetApp) -> bool {
+    app.dialog.is_none() && app.message.is_none() && app.grid.filter_menu.is_none() && app.grid.fill_menu.is_none() && app.macros.question.is_none()
 }
 
 /// Replaces the last range of the active selection during a RefEdit header drag,
@@ -874,7 +879,7 @@ fn handle_context_menu_and_keyboard(app: &mut SheetApp, input: &InteractionInput
     if primary_clicked || resp.drag_started() {
         resp.request_focus();
     }
-    crate::framework::host_canvas(&ctx, resp.id);
+    crate::framework::host_canvas(&ctx, resp.id, grid_owns_tab(app));
     keyboard(app, &ctx, resp, geo, sh);
 }
 

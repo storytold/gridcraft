@@ -18,6 +18,96 @@ use crate::controls::EditorUi as _;
 use gridcraft_engine::model::PageOrder;
 
 const GO_TO_SPECIAL_VALUE_TYPES: [(&str, &str); 4] = [("numbers", "Numbers"), ("text", "Text"), ("logicals", "Logical"), ("errors", "Errors")];
+/// Maximum number of recent journal commands listed in the Command Journal dialog.
+const JOURNAL_VISIBLE_LIMIT: usize = 500;
+/// Maximum characters formatted into one cached journal preview line.
+const JOURNAL_PREVIEW_CHARS: usize = 200;
+/// Minimum horizontal breathing room kept around modal dialog windows.
+const DIALOG_VIEWPORT_MARGIN: f32 = 32.0;
+
+/// Identity of the journal snapshot cached by [`JournalCache`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JournalKey {
+    len: usize,
+    first: Option<(usize, usize)>,
+    last: Option<(usize, usize)>,
+}
+
+impl JournalKey {
+    fn of(journal: &[(String, Json)]) -> Self {
+        Self {
+            len: journal.len(),
+            first: journal.first().map(|(id, _)| (id.as_ptr() as usize, id.len())),
+            last: journal.last().map(|(id, _)| (id.as_ptr() as usize, id.len())),
+        }
+    }
+}
+
+/// One cached single-line journal preview paired with its index in `Session::journal`.
+#[derive(Clone, Debug)]
+struct JournalRow {
+    index: usize,
+    preview: String,
+}
+
+/// Formatted single-line previews kept on the Command Journal dialog until `Session::journal`
+/// changes, so opening or scrolling the dialog does not re-serialize large payloads every pass.
+#[derive(Clone, Debug)]
+pub(crate) struct JournalCache {
+    key: JournalKey,
+    rows: Vec<JournalRow>,
+}
+
+/// `fmt::Write` sink that folds line breaks into spaces and stops once `limit` chars are written.
+struct BoundedLine {
+    text: String,
+    chars: usize,
+    limit: usize,
+    truncated: bool,
+}
+
+impl std::fmt::Write for BoundedLine {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for ch in s.chars() {
+            if self.chars >= self.limit {
+                self.truncated = true;
+                return Err(std::fmt::Error);
+            }
+            if matches!(ch, '\n' | '\r' | '\t') {
+                self.text.push(' ');
+            } else {
+                self.text.push(ch);
+            }
+            self.chars += 1;
+        }
+        Ok(())
+    }
+}
+
+fn format_journal_preview(id: &str, params: &Json) -> String {
+    use std::fmt::Write as _;
+    let mut line = BoundedLine { text: String::with_capacity(JOURNAL_PREVIEW_CHARS), chars: 0, limit: JOURNAL_PREVIEW_CHARS, truncated: false };
+    let _ = write!(&mut line, "{id} {params}");
+    if line.truncated {
+        line.text.push('…');
+    }
+    line.text
+}
+
+fn journal_rows<'a>(cache: &'a mut Option<JournalCache>, journal: &[(String, Json)]) -> &'a [JournalRow] {
+    let key = JournalKey::of(journal);
+    if cache.as_ref().is_none_or(|cached| cached.key != key) {
+        let rows = journal
+            .iter()
+            .enumerate()
+            .rev()
+            .take(JOURNAL_VISIBLE_LIMIT)
+            .map(|(index, (id, params))| JournalRow { index, preview: format_journal_preview(id, params) })
+            .collect();
+        *cache = Some(JournalCache { key, rows });
+    }
+    cache.as_ref().map_or(&[], |cached| cached.rows.as_slice())
+}
 
 fn go_to_special_includes(d: &Dialog, value_type: &str) -> bool {
     d.values.get(value_type).and_then(Json::as_bool).unwrap_or(true)
@@ -175,8 +265,68 @@ fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
     }
 }
 
+fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
+    let rows = journal_rows(&mut d.journal_cache, &app.session.journal);
+    let row_height = ui.spacing().interact_size.y;
+    let copy_label = app.ui.language.tr("Copy");
+    let mut copy_index = None;
+    egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row_height, rows.len(), |ui, range| {
+        for row in rows.get(range).unwrap_or_default() {
+            ui.push_id(row.index, |ui| {
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.compact_action(copy_label).on_hover_text("Copy full entry").clicked() {
+                        copy_index = Some(row.index);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        crate::controls::selectable_mono_line(ui, &row.preview);
+                    });
+                });
+            });
+        }
+    });
+    if let Some((id, p)) = copy_index.and_then(|idx| app.session.journal.get(idx)) {
+        ui.ctx().copy_text(format!("{id} {p}"));
+    }
+}
+
+fn focus_dialog_on_tab(ctx: &egui::Context, stops: craft_ui::runtime::focus::RegionStops, active: bool) {
+    if !active || stops.focused || egui::Popup::is_any_open(ctx) {
+        return;
+    }
+    let tab_pressed = craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, ev)| {
+        matches!(
+            ev,
+            egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd
+        )
+    });
+    if tab_pressed && let Some(first) = stops.first {
+        craft_ui::runtime::focus::request(ctx, first);
+    }
+}
+
+fn dialog_width(name: &str, ctx: &egui::Context) -> f32 {
+    let base: f32 = match name {
+        "formatCells" => 560.0,
+        "about" => 820.0,
+        "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
+        | "equation" => 520.0,
+        "macros" => 480.0,
+        "recommendedCharts" => 600.0,
+        "analysisToolPak" => 420.0,
+        "solver" => 460.0,
+        "assignAction" => 440.0,
+        "zoom" => 220.0,
+        "pasteSpecial" => 480.0,
+        _ => 380.0,
+    };
+    let viewport_width = ctx.content_rect().width();
+    if viewport_width.is_finite() && viewport_width > 0.0 { base.min((viewport_width - DIALOG_VIEWPORT_MARGIN).max(200.0)) } else { base }
+}
+
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
+    crate::controls::forward_claimed_enter(ctx);
     let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
     if d.name == "createFromSelection" {
@@ -204,20 +354,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let mut open = true;
     let mut win_open = true;
     let mut confirm = false;
-    let width = match d.name.as_str() {
-        "formatCells" => 560.0,
-        "about" => 820.0,
-        "insertFunction" | "functionArguments" | "commandSearch" | "nameManager" | "manageRules" | "newFormattingRule" | "journal" | "agents"
-        | "equation" => 520.0,
-        "macros" => 480.0,
-        "recommendedCharts" => 600.0,
-        "analysisToolPak" => 420.0,
-        "solver" => 460.0,
-        "assignAction" => 440.0,
-        "zoom" => 220.0,
-        "pasteSpecial" => 480.0,
-        _ => 380.0,
-    };
+    let width = dialog_width(&d.name, ctx);
     let window_id = egui::Id::unique("dialog").with(&d.name);
     let window = egui::Window::new(app.ui.language.tr(&d.title))
         .id(window_id)
@@ -235,7 +372,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     };
     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
-    let shown = window.show(ctx, |ui| {
+    let (shown, stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+        window.show(ctx, |ui| {
             if let Some(key) = &collapsed {
                 let title = d.title.clone();
                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
@@ -272,18 +410,15 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "agents" => {
                     ui.caption("GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:");
                     ui.add_space(4.0);
-                    ui.caption(egui::RichText::new("gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server").monospace());
+                    crate::controls::selectable_mono(
+                        ui,
+                        "gridcraft --control 7979        # JSON-lines control channel\ngridcraft-cli mcp --connect 7979   # MCP bridged to this window\ngridcraft-cli mcp                   # headless MCP server",
+                    );
                     ui.add_space(4.0);
                     ui.caption(format!("{} engine commands are available. See docs/mcp.md and docs/control-protocol.md.", gridcraft_engine::command_specs().len()));
                 }
                 "about" => about(ui, &mut d),
-                "journal" => {
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (id, p) in app.session.journal.iter().rev().take(500) {
-                            ui.caption(egui::RichText::new(format!("{id} {p}")).monospace());
-                        }
-                    });
-                }
+                "journal" => journal_dialog(app, ui, &mut d),
                 "macros" => crate::macro_ui::macros_dialog(app, ui, &mut d, &mut open),
                 "recordMacro" => crate::macro_ui::record_dialog(app, ui, &mut d, &mut open),
                 "statistics" | "accessibility" | "errorChecking" | "evaluateFormula" | "comments" => {
@@ -292,8 +427,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     } else {
                         d.result.clone()
                     };
+                    let pretty = serde_json::to_string_pretty(&r.unwrap_or(Json::Null)).unwrap_or_default();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        ui.caption(egui::RichText::new(serde_json::to_string_pretty(&r.unwrap_or(Json::Null)).unwrap_or_default()).monospace());
+                        crate::controls::selectable_mono(ui, &pretty);
                     });
                 }
                 "insertPicture" => {
@@ -463,7 +599,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 _ => form(app, ui, &mut d, &mut confirm, &mut open),
             }
-        });
+        })
+    });
+    focus_dialog_on_tab(ctx, stops, collapsed.is_none() && app.message.is_none());
     window_shown(app, ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
     // the native shell has no browser integration of its own.

@@ -97,6 +97,8 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Cached one-line previews for the Command Journal dialog.
+    journal_cache: Option<show::JournalCache>,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -296,6 +298,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 
@@ -325,6 +328,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 

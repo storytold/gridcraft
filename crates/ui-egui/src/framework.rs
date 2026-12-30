@@ -255,11 +255,13 @@ impl SheetApp {
     }
 }
 
-/// Declares the grid `id`, drawn in this pass, as the window's document canvas. Tab, the edit chords and the
-/// clipboard events stay in egui's input for GridCraft's shortcuts, as do the arrows, Enter and the page keys.
-pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id) {
-    const KEYS: KeyUse = KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL);
-    craft_ui::runtime::focus::host_canvas(ctx, id, KEYS);
+/// Declares the grid `id`, drawn in this pass, as the window's document canvas. Edit chords and
+/// clipboard events stay in egui's input for GridCraft's shortcuts, as do arrows, Enter and page
+/// keys. `keep_tab` keeps Tab in egui for grid cell navigation when no dialog or popup is open;
+/// when false, Craft Tab navigation moves focus out of the grid into the open dialog.
+pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id, keep_tab: bool) {
+    let keys = if keep_tab { KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL) } else { KeyUse::CANVAS.with_edits(EditSet::ALL) };
+    craft_ui::runtime::focus::host_canvas(ctx, id, keys);
 }
 
 /// Whether Escape was pressed in this pass: from egui while one of GridCraft's own widgets or popups has the

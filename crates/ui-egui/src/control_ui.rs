@@ -361,15 +361,15 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         let mut input = val(d, "input");
         ui.caption("Run it on:");
         use craft_ui::{
-            choice::{Radio, RadioGroup},
-            contract::{Bind, Props, Show, ShowContainer},
+            choice::RadioGroup,
+            contract::{Bind, ShowContainer},
         };
         let mut fixed = input == "fixed";
         RadioGroup::new("Run it on", Bind::bound(&mut fixed)).show(ui, |ui, _| {
-            Radio::new(false).label("The selection when the button is pressed").show(ui);
+            crate::controls::radio(ui, false, "The selection when the button is pressed");
             ui.horizontal(|ui| {
                 let label = app.ui.language.tr("Always this range:");
-                let choice = Radio::new(true).label(label).show(ui);
+                let choice = crate::controls::radio(ui, true, label);
                 if input == "fixed" || choice.clicked() {
                     text_field(ui, d, "range", label, 160.0);
                 }

@@ -2,8 +2,8 @@ use super::show::ok_cancel;
 use super::{Dialog, Json, json};
 use crate::controls::EditorUi as _;
 use craft_ui::{
-    choice::{Radio, RadioGroup},
-    contract::{Bind, Props, Show, ShowContainer},
+    choice::RadioGroup,
+    contract::{Bind, ShowContainer},
 };
 
 /// Zoom's Magnification presets, as `preset` values and labels, in Excel's order.
@@ -26,11 +26,11 @@ pub(super) fn zoom(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: 
     let original = percent;
     RadioGroup::new(lang.tr("Magnification"), Bind::bound(&mut selected)).show(ui, |ui, _| {
         for (val, text) in ZOOM_PRESETS {
-            Radio::new(val.to_owned()).label(text).show(ui);
+            crate::controls::radio(ui, val.to_owned(), text);
         }
-        Radio::new("fit".to_owned()).label(lang.tr("Fit selection")).show(ui);
+        crate::controls::radio(ui, "fit".to_owned(), lang.tr("Fit selection"));
         ui.horizontal(|ui| {
-            Radio::new("custom".to_owned()).label(format!("{}:", lang.tr("Custom"))).show(ui);
+            crate::controls::radio(ui, "custom".to_owned(), format!("{}:", lang.tr("Custom")));
             ui.add(crate::controls::number::Number::new(&mut percent).range(10..=400)).accessible_name(lang.tr("Custom"));
             ui.caption("%");
         });

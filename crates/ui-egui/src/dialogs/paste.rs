@@ -1,8 +1,8 @@
 use super::{Dialog, Field, Json, Key, SheetApp, Stroke, json, theme, vec2};
 use crate::controls::EditorUi as _;
 use craft_ui::{
-    choice::{Radio, RadioGroup},
-    contract::{Bind, Props, Show, ShowContainer},
+    choice::RadioGroup,
+    contract::{Bind, ShowContainer},
 };
 
 /// Paste Special as Excel lays it out: Paste and Operation each in two columns of options, Skip
@@ -36,7 +36,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
                     for r in 0..rows {
                         for c in 0..2 {
                             if let Some((value, text)) = options.get(c * rows + r) {
-                                Radio::new((*value).to_owned()).label(lang.tr(text)).show(ui);
+                                crate::controls::radio(ui, (*value).to_owned(), lang.tr(text));
                             } else {
                                 ui.caption("");
                             }
@@ -75,7 +75,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let ok = ui.add(crate::controls::Action::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
-            if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+            if ok.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
                 *confirm = true;
             }
             if ui.action(format!(" {} ", lang.tr("Cancel"))).clicked() {

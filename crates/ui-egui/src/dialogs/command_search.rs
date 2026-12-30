@@ -13,7 +13,9 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         )
     });
     let width = ui.available_width();
-    let r = ui.add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text("Type a command, e.g. freeze, chart, bold…"));
+    // Keep keyboard focus in the search field so Tab never moves onto a result row and stops arrows.
+    let r = ui
+        .add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text("Type a command, e.g. freeze, chart, bold…").lock_focus(true));
 
     if !d.focus_initialized {
         r.request_focus();
@@ -69,7 +71,13 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
                 Some(keys) => format!("{label}  ({keys})    {menu}"),
                 None => format!("{label}    {menu}"),
             };
-            let r = ui.add(crate::controls::Action::choice(i == d.list_index, text.clone()).truncate().min_size(vec2(scroll_area_width, 20.0)));
+            // Result rows stay out of the Tab order so arrows always move the highlight from the search field.
+            let r = ui.add(
+                egui::Button::selectable(i == d.list_index, text.clone())
+                    .truncate()
+                    .min_size(vec2(scroll_area_width, 20.0))
+                    .sense(egui::Sense::CLICK),
+            );
 
             if (down || up || home || end || pgup || pgdn) && i == d.list_index && !ui.clip_rect().contains_rect(r.rect) {
                 r.scroll_to_me(Some(if down || end || pgdn { egui::Align::Max } else { egui::Align::Min }));

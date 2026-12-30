@@ -82,9 +82,9 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                             ui.caption(egui::RichText::new("Resolved").small().color(t.accent));
                         }
                     });
-                    ui.caption(text);
+                    crate::controls::selectable_caption(ui, text);
                     for (a, txt) in replies {
-                        ui.caption(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text));
+                        crate::controls::selectable_caption(ui, &format!("↳ {a}: {txt}"));
                     }
                 };
                 for thread in &c.other_threads {

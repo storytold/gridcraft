@@ -636,7 +636,7 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", theme::ui_bold(20.0), t.on_warning);
             ui.vertical(|ui| {
                 ui.caption(egui::RichText::new(title).strong());
-                ui.add(crate::controls::Caption::new(msg).wrap());
+                crate::controls::selectable_caption(ui, &msg);
             });
         });
         ui.add_space(8.0);
