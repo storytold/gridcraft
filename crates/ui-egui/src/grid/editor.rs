@@ -91,6 +91,20 @@ pub(super) fn popup_dismissed(response: &egui::Response, was_open: bool) -> bool
     response.ctx.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) || (was_open && response.clicked_elsewhere())
 }
 
+/// Hit extent of the fill handle, centred on the selection's bottom-right corner.
+pub(super) const FILL_HANDLE_EXTENT: f32 = 9.0;
+
+/// The fill handle's hit rect for a cell rect, as interaction tests it.
+pub(super) fn fill_handle_hit_rect(cell_rect: Rect) -> Rect {
+    Rect::from_center_size(cell_rect.right_bottom(), vec2(FILL_HANDLE_EXTENT, FILL_HANDLE_EXTENT))
+}
+
+/// The dropdown arrow outside the cell's bottom-right corner.
+fn prior_validation_arrow(r: Rect) -> Rect {
+    let s = r.height().clamp(14.0, 22.0);
+    Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s))
+}
+
 /// The dropdown arrow beside a cell with an in-cell list validation.
 pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(c)))?;
@@ -100,8 +114,7 @@ pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
     let r = geo.cell_rect(sh, c);
     // Merged cells keep the prior rectangle exactly; #4306 owns their geometry.
     if sh.merge_at(c).is_some() {
-        let s = r.height().clamp(14.0, 22.0);
-        return Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)));
+        return Some(prior_validation_arrow(r));
     }
     if r.width() <= 0.0 || r.height() <= 0.0 {
         return None;
@@ -110,10 +123,19 @@ pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
     // Too small for the 3 px icon padding on both sides: keep the prior placement
     // rather than shrinking the icon to nothing or inverting it.
     if s <= 6.0 {
-        let s = r.height().clamp(14.0, 22.0);
-        return Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)));
+        return Some(prior_validation_arrow(r));
     }
-    Some(Rect::from_min_size(pos2(r.right() - s, r.center().y - s / 2.0), vec2(s, s)))
+    let candidate = Rect::from_min_size(pos2(r.right() - s, r.center().y - s / 2.0), vec2(s, s));
+    // The centred arrow must not cover a control already in the cell: a real
+    // filter button, or the in-cell quarter of the fill handle. Either keeps
+    // the prior outside placement, which paint, cursor and hit-testing share.
+    if sh.has_filter_button(c) && candidate.intersects(super::tables::filter_button_rect(geo, sh, c)) {
+        return Some(prior_validation_arrow(r));
+    }
+    if candidate.intersects(fill_handle_hit_rect(r).intersect(r)) {
+        return Some(prior_validation_arrow(r));
+    }
+    Some(candidate)
 }
 
 /// Rows the list-validation dropdown shows before it scrolls (Excel shows 8).

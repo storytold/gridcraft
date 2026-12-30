@@ -1,6 +1,6 @@
 use gridcraft_engine::model::{ObjKind, ObjRef};
 
-use super::editor::validation_arrow;
+use super::editor::{fill_handle_hit_rect, validation_arrow};
 use super::geo::Geo;
 use super::keyboard::keyboard;
 use super::menus::set_fill_tag;
@@ -94,7 +94,7 @@ pub(super) fn interact(
     }
     let sel = app.session.active().map(|d| d.selection.clone()).unwrap_or_default();
     let cur_rect = geo.range_rect(sh, sel.current());
-    let handle = Rect::from_center_size(cur_rect.right_bottom(), vec2(9.0, 9.0));
+    let handle = fill_handle_hit_rect(cur_rect);
     // The fill handle and the move border only react in the panes where they are painted, not
     // over the frozen rows/columns that a scrolled selection lies under.
     let handle_panes = geo.range_panes(RangeRef::cell(sel.current().end));
