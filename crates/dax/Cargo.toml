@@ -19,6 +19,9 @@ thiserror = { workspace = true }
 # `eval/support.rs`, but the date types it needs build for wasm too (`gridcraft-core` does the
 # same with the same workspace dependency).
 chrono = { workspace = true }
+# The model file's embedded XML documents (the backup log, the cube's metadata) are parsed and
+# rewritten as XML, so their elements are matched by name rather than by spelling.
+quick-xml = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The browser clock for NOW/TODAY under wasm, the same dependency `crates/core` uses: the standard

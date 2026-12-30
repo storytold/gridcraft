@@ -1,6 +1,6 @@
 //! The chart data table uses the same primitives as the plot, including in print/PDF output.
 
-use super::frame::{Bx, CatAxis, level_groups};
+use super::frame::{Bx, CatAxis, Labels, level_groups};
 use super::legend::{Swatch, cat_label, draw_swatch};
 use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, TEXT, VAlign};
 
@@ -12,7 +12,7 @@ pub(super) struct Layout {
     columns: usize,
 }
 
-pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: &'a [String], outer: &'a [Vec<String>]) -> CatAxis<'a> {
+pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: Labels<'a>, outer: &'a [&'a [String]]) -> CatAxis<'a> {
     match layout {
         Some(t) => CatAxis::Table(labels, t.stub),
         None => CatAxis::Labels(labels, outer),
@@ -62,7 +62,7 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
     let header_y = top + (layout.headers as f32 - 0.5) * layout.row_height;
     let n = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
     for j in 0..layout.columns {
-        let text = if j < n { cat_label(data, j) } else { String::new() };
+        let text = if j < n { cat_label(data, j) } else { "".into() };
         let text = ctx.fit(&text, LABEL_SIZE, cw - 4.0);
         ctx.text(plot.x + (j as f32 + 0.5) * cw, header_y, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Middle));
     }

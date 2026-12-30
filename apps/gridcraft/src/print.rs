@@ -5,10 +5,13 @@ use gridcraft_ui_egui::printing::{Destination, Discover, Duplex, Printer, Settin
 pub fn discover() -> Discover {
     Box::new(|| {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let _ = std::thread::Builder::new().name("print-discovery".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("print-discovery".into()).spawn(move || {
             let printers = craft_print::printers().into_iter().map(Printer::from).collect();
             let _ = sender.send(printers);
         });
+        if let Err(error) = spawned {
+            log::error!("could not start printer discovery: {error}");
+        }
         receiver
     })
 }

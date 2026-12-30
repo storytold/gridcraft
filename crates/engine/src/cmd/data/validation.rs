@@ -1,4 +1,4 @@
-use gridcraft_formula::{Expr, UnOp};
+use gridcraft_formula::{BinOp, Expr, RefKind, Reference, UnOp};
 
 use super::{
     Cell, CellRef, CfOperator, EngineError, ErrorStyle, Json, RangeRef, Result, Session, Validation, ValidationKind, Value, Workbook, bad,
@@ -178,8 +178,14 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         // An unknown type used to give an "any value" rule, saved as `type="none"`: no validation.
         other => return Err(bad("data.validation", format!("unknown type `{other}` (any, whole, decimal, list, date, time, textLength, custom)"))),
     };
-    if kind == ValidationKind::List && str_param(p, "formula1").is_none_or(|f| f.trim().trim_start_matches('=').is_empty()) {
-        return Err(bad("data.validation", "a list validation needs `formula1`"));
+    if kind == ValidationKind::List {
+        let source = str_param(p, "formula1").unwrap_or("").trim();
+        if source.trim_start_matches('=').is_empty() {
+            return Err(bad("data.validation", "a list validation needs `formula1`"));
+        }
+        if has_incomplete_list_range(source) {
+            return Err(bad("data.validation", "the list source range needs a complete cell reference at both ends"));
+        }
     }
     const OPERATORS: [&str; 12] = [
         "between",
@@ -228,6 +234,24 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         sh.validations.push(dv.clone());
         Ok(Json::Null)
     })
+}
+
+/// A single cell paired with an absolute row or column alone (such as `$A$2:$A`) isn't a range.
+/// The parser can represent that endpoint as a name, but `$` cannot start a defined name.
+fn has_incomplete_list_range(source: &str) -> bool {
+    if !source.contains(':') || !source.contains('$') {
+        return false;
+    }
+    let Ok(Expr::Binary(BinOp::Range, left, right)) = gridcraft_formula::parse(source) else { return false };
+    let cell = |expr: &Expr| matches!(expr, Expr::Ref(Reference { kind: RefKind::Cell(_), .. }));
+    let incomplete = |expr: &Expr| {
+        let Expr::Name(name) = expr else { return false };
+        let (_, endpoint) = name.rsplit_once('!').unwrap_or(("", name));
+        let Some(endpoint) = endpoint.strip_prefix('$') else { return false };
+        let column = endpoint.strip_suffix('$').unwrap_or(endpoint);
+        gridcraft_core::letters_to_col(column).is_some() || endpoint.parse::<u32>().is_ok_and(|row| (1..=gridcraft_core::MAX_ROWS).contains(&row))
+    };
+    (cell(&left) && incomplete(&right)) || (incomplete(&left) && cell(&right))
 }
 
 /// Whether a list rule's source is a literal list (`"a,b"`, or `a,b` typed without quotes) rather

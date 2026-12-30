@@ -46,6 +46,12 @@ pub fn builtin_format(id: u32) -> Option<&'static str> {
     BUILTIN_FORMATS.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
 }
 
+/// Whether `id` is a built-in date or time format that East Asian locales define (ECMA-376 Part 1,
+/// 18.8.30). The file may name it without a code, and [`builtin_format`] has none for it.
+pub fn is_locale_format(id: u32) -> bool {
+    matches!(id, 27..=36 | 50..=58)
+}
+
 /// Id to write for a format code when it is a locale-independent built-in. The currency formats
 /// 5–8 and the accounting formats with a currency, 42 and 44, are written as custom formats because
 /// their meaning depends on the reader's locale.

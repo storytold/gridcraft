@@ -1,6 +1,6 @@
 //! Double-clicking a PivotTable's value cell shows its source records on a new sheet (Excel's
-//! Show Details) unless its Enable show details option is off; a label of the report still opens
-//! the cell for editing.
+//! Show Details) unless its Enable show details option is off; a label of the report opens the
+//! cell for editing when Edit cells on double-click is on, and otherwise follows precedents.
 
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use gridcraft_engine::Session;
@@ -42,21 +42,24 @@ fn double_click(h: &mut egui_kittest::Harness<'_, SheetApp>, pos: Pos2) {
 
 #[test]
 fn double_click_on_a_value_cell_shows_its_records_on_a_new_sheet() {
-    let mut h = harness();
-    let pos = center(&h, "E4");
-    double_click(&mut h, pos);
+    for edit_directly in [true, false] {
+        let mut h = harness();
+        h.state_mut().run("options.editDirectlyInCells", json!({"on": edit_directly})).unwrap();
+        let pos = center(&h, "E4");
+        double_click(&mut h, pos);
 
-    let app = h.state();
-    assert!(app.editor.is_none(), "the value cell must not open for editing");
-    let wb = &app.session.active().unwrap().wb;
-    assert_eq!(wb.sheets.len(), 2);
-    let sheet = wb.active().unwrap();
-    assert_eq!(sheet.name, "Sheet2");
-    let text = |a: &str| sheet.value(CellRef::parse(a).unwrap()).display();
-    assert_eq!(
-        [text("A1"), text("B1"), text("A2"), text("B2"), text("A3"), text("B3"), text("A4")],
-        ["Region", "Sales", "East", "100", "East", "30", ""]
-    );
+        let app = h.state();
+        assert!(app.editor.is_none(), "the value cell must not open for editing");
+        let wb = &app.session.active().unwrap().wb;
+        assert_eq!(wb.sheets.len(), 2);
+        let sheet = wb.active().unwrap();
+        assert_eq!(sheet.name, "Sheet2");
+        let text = |a: &str| sheet.value(CellRef::parse(a).unwrap()).display();
+        assert_eq!(
+            [text("A1"), text("B1"), text("A2"), text("B2"), text("A3"), text("B3"), text("A4")],
+            ["Region", "Sales", "East", "100", "East", "30", ""]
+        );
+    }
 }
 
 #[test]
