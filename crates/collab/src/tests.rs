@@ -819,6 +819,8 @@ fn a_move_of_an_implicit_column_is_not_an_identity_line_change() {
 #[test]
 fn a_row_delete_past_the_materialised_prefix_shifts_a_concurrent_deep_row() {
     let mut peers = room(2, 82);
+    // Old row 64 is implicit past the 64 materialised rows: its block id is `~1.0`.
+    let old64 = peers[0].rep.selection_to_ids(0, &[RangeRef::cell(CellRef::new(64, 0))]).expect("ids");
     // Peer 0 deletes rows 60..70 (rows 60..64 materialised; 64..70 implicit).
     let del = peers[0]
         .edit(|wb| {
@@ -839,6 +841,8 @@ fn a_row_delete_past_the_materialised_prefix_shifts_a_concurrent_deep_row() {
         let sh = &p.wb.sheets[0];
         assert_eq!(sh.value(CellRef::new(90, 0)), Value::Text("deep".into()), "the value shifted up by the ten deleted rows");
         assert_eq!(sh.value(CellRef::new(100, 0)), Value::Empty);
+        let (sheet, ranges) = p.rep.selection_from_ids(&old64).expect("the sheet is known");
+        assert_eq!((sheet, ranges), (0, vec![]), "the deleted row's id no longer resolves on either peer");
     }
     assert_eq!(fingerprint(&peers[0].wb), fingerprint(&peers[1].wb));
 }

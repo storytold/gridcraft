@@ -228,6 +228,7 @@ whose style hasn't arrived yet shows unstyled until it does.
 | `rowBlocks`, `colBlocks` | number | the next unused block number (below) |
 | `cells` | Map | `"<rowId>:<colId>"` → Map `{input: string, style?: string, array?: string}` |
 | `rowProps`, `colProps` | Map | row or column id → JSON text `{size?, hidden?, outline?, collapsed?, custom?, style?}` (`size` in points, `style` a key of `styles`) |
+| `rowTombstones`, `colTombstones` | Map | deleted row or column id → `true`: the id never resolves again, even when a concurrent writer appends the same deterministic block id |
 | `merges` | Map | top-left `"<rowId>:<colId>"` → bottom-right `"<rowId>:<colId>"` |
 | `tables`, `charts`, `cf`, `dv` | string | JSON text of the sheet's tables, charts, conditional formats and data validations (GridCraft's model), last writer wins |
 | `props` | Map | other sheet settings, each JSON text, last writer wins: `defaultColWidth`, `defaultRowHeight`, `freeze`, `tabColor`, `visibility`, `showGridlines`, `showHeadings`, `showZeros`, `rightToLeft`, `autofilter`, `images`, `shapes`, `sparklines`, `slicers`, `pivots`, `protection`, `editRanges`, `print`, `comments`, `hyperlinks`, `cellPictures` (the last three as `[[A1, value], …]`) |
@@ -249,6 +250,11 @@ update, and a concurrent change of the same feature keeps the later write.
 - **Duplicates** (concurrent moves, concurrent growth): readers keep the first occurrence of an
   id in `sheets`, `rows` and `cols`; positions count after that. A sheet id without a
   `sheet:<id>` map (or with an empty one) is skipped.
+- **Deletes**: removing rows or columns records every removed id in `rowTombstones`/`colTombstones`
+  (`id` → `true`) in the same update, and readers drop tombstoned ids before keeping first
+  occurrences. A delete reaching past the materialised prefix materialises a block first; a
+  concurrent write past the same prefix can append the same block ids on another peer, and the
+  tombstone keeps those copies from bringing the deleted rows back.
 
 ### Cells
 

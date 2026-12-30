@@ -37,7 +37,7 @@ const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SHEET_NAME: usize = 31;
 
 /// Keys of a sheet map whose change means "read the whole sheet again".
-const STRUCTURE_KEYS: &[&str] = &["rows", "cols", "cells", "rowProps", "colProps", "merges", "props"];
+const STRUCTURE_KEYS: &[&str] = &["rows", "cols", "cells", "rowProps", "colProps", "merges", "props", "rowTombstones", "colTombstones"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -405,6 +405,12 @@ fn sub_array<R: ReadTxn>(root: &MapRef, txn: &R, key: &str) -> Option<ArrayRef> 
         Some(Out::YArray(a)) => Some(a),
         _ => None,
     }
+}
+
+/// The ids a sheet's tombstone map records as deleted.
+fn tombstone_ids<R: ReadTxn>(root: Option<&MapRef>, txn: &R, key: &str) -> HashSet<Arc<str>> {
+    let Some(m) = root.and_then(|r| sub_map(r, txn, key)) else { return HashSet::new() };
+    m.iter(txn).filter_map(|(k, v)| matches!(v, Out::Any(Any::Bool(true))).then(|| Arc::from(k.to_string().as_str()))).collect()
 }
 
 fn ensure_map(root: &MapRef, txn: &mut TransactionMut, key: &str) -> MapRef {
@@ -1127,6 +1133,8 @@ impl Replica {
         let col_props: MapRef = root.insert(txn, "colProps", MapPrelim::default());
         let merges: MapRef = root.insert(txn, "merges", MapPrelim::default());
         let props: MapRef = root.insert(txn, "props", MapPrelim::default());
+        root.insert(txn, "rowTombstones", MapPrelim::default());
+        root.insert(txn, "colTombstones", MapPrelim::default());
         // Extent: every row and column with something in it, and a margin to type into.
         // Extent: every row and column with something in it, in whole blocks.
         let used = sh.cells.used_range();
@@ -1388,6 +1396,14 @@ impl Replica {
                         let gone: HashSet<Arc<str>> = line.ids.drain(op.at as usize..stop as usize).collect();
                         remove_ids(arr, txn, &gone);
                         line.reindex();
+                        // Deleted block ids stay deleted: a concurrent write past the
+                        // materialised prefix can append the same deterministic ids on another
+                        // peer, and after synchronization their copies must not resolve again.
+                        let key = if op.axis == Axis::Rows { "rowTombstones" } else { "colTombstones" };
+                        let tombstones = ensure_map(root, txn, key);
+                        for id in &gone {
+                            tombstones.insert(txn, id.as_ref(), true);
+                        }
                     }
                 }
             }
@@ -2109,8 +2125,16 @@ impl Replica {
         sh.rows.clear();
         sh.cols.clear();
         sh.merges.clear();
-        let mut rows = Line::from_ids(read_ids(root.as_ref().and_then(|r| sub_array(r, txn, "rows")).as_ref(), txn), MAX_ROWS);
-        let mut cols = Line::from_ids(read_ids(root.as_ref().and_then(|r| sub_array(r, txn, "cols")).as_ref(), txn), MAX_COLS);
+        let row_gone = tombstone_ids(root.as_ref(), txn, "rowTombstones");
+        let col_gone = tombstone_ids(root.as_ref(), txn, "colTombstones");
+        let mut rows = Line::from_ids(
+            read_ids(root.as_ref().and_then(|r| sub_array(r, txn, "rows")).as_ref(), txn).into_iter().filter(|id| !row_gone.contains(id)),
+            MAX_ROWS,
+        );
+        let mut cols = Line::from_ids(
+            read_ids(root.as_ref().and_then(|r| sub_array(r, txn, "cols")).as_ref(), txn).into_iter().filter(|id| !col_gone.contains(id)),
+            MAX_COLS,
+        );
         if let Some(r) = root.as_ref() {
             rows.next = rows.next.max(block_counter(r, txn, "rowBlocks"));
             cols.next = cols.next.max(block_counter(r, txn, "colBlocks"));
