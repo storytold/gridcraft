@@ -538,7 +538,15 @@ fn bulk_formula_history_is_bounded_and_latest_edit_still_undoes() {
             sheet.cells.set(CellRef::new(row, 0), Cell::formula(Formula::new(&format!("=B{}+{}", row + 1, version))));
         }
         current = Arc::new(next);
-        crate::push_history_with_budget(&mut history, format!("edit {version}"), previous, &current, crate::Selection::default(), budget);
+        crate::push_history_with_budget(
+            &mut history,
+            format!("edit {version}"),
+            previous,
+            &current,
+            crate::Selection::default(),
+            crate::HistoryDeps::default(),
+            budget,
+        );
     }
     assert!(history.len() < 5, "bulk edits should evict old steps before reaching the count limit");
     assert_eq!(history.last().unwrap().label, "edit 4");

@@ -71,6 +71,24 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+/// What `finish_journal` needs to know about the command that just ran.
+struct JournalFlags {
+    consumes_clipboard: bool,
+    paste_uses_discarded_clipboard: bool,
+    changed: bool,
+    history_before: bool,
+}
+
+/// The document's dependency bookkeeping before an edit: what an undo restores.
+#[derive(Clone, Debug, Default)]
+pub struct HistoryDeps {
+    /// The document's inherited paste dependencies.
+    pub derived_groups: Vec<u64>,
+    /// Whether the document's history held a non-replayable step.
+    pub history_unsafe: bool,
+}
+
+/// The undo group opened by [`Session::group_begin`].
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
     pub label: String,
@@ -78,6 +96,8 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// Estimate of storage this snapshot retains beyond the next workbook version.
     pub retained_bytes: usize,
+    /// The document's dependency bookkeeping before this edit: undoing it restores them.
+    pub deps: HistoryDeps,
 }
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
@@ -332,8 +352,8 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     bytes
 }
 
-fn push_history(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection) {
-    push_history_with_budget(history, label, wb, next, selection, UNDO_BYTES_LIMIT);
+fn push_history(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps) {
+    push_history_with_budget(history, label, wb, next, selection, deps, UNDO_BYTES_LIMIT);
 }
 
 fn push_history_with_budget(
@@ -342,17 +362,18 @@ fn push_history_with_budget(
     wb: Arc<Workbook>,
     next: &Workbook,
     selection: Selection,
+    deps: HistoryDeps,
     byte_budget: usize,
 ) {
-    push_entry(history, label, wb, next, selection);
+    push_entry(history, label, wb, next, selection, deps);
     trim_to_budget(history, byte_budget);
 }
 
 /// Adds a step without applying the limits: inside a command they wait for the outermost
 /// command to collapse its steps (see [`Session::trim_history`]).
-fn push_entry(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection) {
+fn push_entry(history: &mut Vec<HistoryEntry>, label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps) {
     let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes });
+    history.push(HistoryEntry { label, wb, selection, retained_bytes, deps });
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -929,15 +950,8 @@ impl Session {
     }
 
     /// Journals a successful command and keeps the clipboard provenance in step with it.
-    fn finish_journal(
-        &mut self,
-        id: &str,
-        params: &Json,
-        doc_uid: Option<u64>,
-        consumes_clipboard: bool,
-        paste_uses_discarded_clipboard: bool,
-        changed: bool,
-    ) {
+    fn finish_journal(&mut self, id: &str, params: &Json, doc_uid: Option<u64>, flags: JournalFlags) {
+        let JournalFlags { consumes_clipboard, paste_uses_discarded_clipboard, changed, history_before } = flags;
         let (journal_params, mut requires) = self.journal_entry(id, params);
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
         let mut output_groups: Vec<u64> = if consumes_clipboard {
@@ -963,6 +977,10 @@ impl Session {
             output_groups.extend(self.derived_groups.get(&doc).into_iter().flatten().copied());
             output_groups.sort_unstable();
             output_groups.dedup();
+        }
+        // An Undo that consumes a non-replayable history entry is itself not replayable.
+        if matches!(id, "edit.undo" | "edit.redo") && history_before && !requires.iter().any(|r| r == "history") {
+            requires.push("history".to_string());
         }
         // A document whose history holds a non-replayable step (an audit-only Undo) cannot
         // produce a replayable export either: the replayed file would hold the pre-undo value.
@@ -1154,6 +1172,11 @@ impl Session {
         self.claim_model_group(id)?;
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         let dax_revision_before = self.dax_revision;
+        // The document's dependency bookkeeping before this command: an undo restores it.
+        let deps_before = HistoryDeps {
+            derived_groups: self.active().and_then(|d| self.derived_groups.get(&d.uid).cloned()).unwrap_or_default(),
+            history_unsafe: self.active().is_some_and(|d| self.history_unsafe.contains(&d.uid)),
+        };
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -1220,7 +1243,7 @@ impl Session {
                         && let Some((_, label, wb, selection)) = groups_before.into_iter().min_by_key(|g| g.0)
                         && !Arc::ptr_eq(&wb, &d.wb)
                     {
-                        push_entry(&mut d.undo, label, wb, &d.wb, selection);
+                        push_entry(&mut d.undo, label, wb, &d.wb, selection, deps_before.clone());
                         d.redo.clear();
                     }
                     d.calc.rebuild(&d.wb);
@@ -1271,7 +1294,12 @@ impl Session {
             let changed = before.as_ref().is_some_and(|(uid, wb, _)| self.docs.iter().any(|d| d.uid == *uid && !Arc::ptr_eq(&d.wb, wb)));
             self.record_command(id, &params, &result, place, opened_dialog, changed);
             if self.journal_paused == 0 {
-                self.finish_journal(id, &params, doc_uid, consumes_clipboard, paste_uses_discarded_clipboard, changed);
+                self.finish_journal(
+                    id,
+                    &params,
+                    doc_uid,
+                    JournalFlags { consumes_clipboard, paste_uses_discarded_clipboard, changed, history_before: deps_before.history_unsafe },
+                );
             }
         }
         if result.is_ok() && self.clipboard.is_none() {
@@ -1313,7 +1341,7 @@ impl Session {
                     && (d.undo.len() > step.len || !Arc::ptr_eq(&step.after, &d.wb))
                 {
                     d.undo.truncate(step.len);
-                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone());
+                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), deps_before.clone());
                     d.redo.clear();
                 }
             } else {
@@ -1333,7 +1361,7 @@ impl Session {
                     }
                     d.undo.truncate(len);
                 }
-                push_entry(&mut d.undo, label, wb, &d.wb, sel);
+                push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone());
                 d.redo.clear();
             }
             // Inside a group the redo history waits for the group: `group_end` clears it when the
@@ -1424,7 +1452,14 @@ impl Session {
         d.undo.truncate(g.start);
         let changed = !Arc::ptr_eq(&d.wb, &g.wb);
         if changed && !outer {
-            push_entry(&mut d.undo, g.label, g.wb, &d.wb, g.selection);
+            push_entry(
+                &mut d.undo,
+                g.label,
+                g.wb,
+                &d.wb,
+                g.selection,
+                HistoryDeps { derived_groups: g.derived_groups.clone(), history_unsafe: false },
+            );
             d.redo.clear();
             d.revision += 1;
         }

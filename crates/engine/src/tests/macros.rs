@@ -3027,10 +3027,34 @@ fn an_audit_only_undo_makes_later_outputs_audit_only() {
     s.execute("edit.copy", json!({"range": "A1"})).unwrap();
     s.group_rollback(group).unwrap();
     s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    // A successful edit after the discarded paste, then an Undo of it: the Undo is audit-only, so
+    // the export that follows it is too.
+    s.execute("cell.set", json!({"cell": "C1", "input": "later"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
     let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
     assert_eq!(export["replayable"], json!(false), "the export follows the audit-only history: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Undoing a paste drops the inherited dependency, so a later export stays replayable.
+#[test]
+fn undoing_a_paste_drops_the_inherited_dependency() {
+    let dir = std::env::temp_dir().join(format!("gc-export-undo-derived-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B1", "input": "keep"})).unwrap();
+    let group = s.group_begin("Edit").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(group).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(true), "the undone paste left no dependency behind: {export}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

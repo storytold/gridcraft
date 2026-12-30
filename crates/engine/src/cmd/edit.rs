@@ -193,47 +193,83 @@ fn coalesce(cells: &[CellRef]) -> Vec<RangeRef> {
 
 fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
-    let d = s.doc_mut()?;
+    let doc_uid = s.active().map(|d| d.uid);
+    // The dependency bookkeeping the undo restores: the state before the undone edit.
+    let deps_current = crate::HistoryDeps {
+        derived_groups: doc_uid.and_then(|uid| s.derived_groups.get(&uid).cloned()).unwrap_or_default(),
+        history_unsafe: doc_uid.is_some_and(|uid| s.history_unsafe.contains(&uid)),
+    };
     let mut label = String::new();
-    let now = d.wb.clone();
-    for _ in 0..steps {
-        let Some(e) = d.undo.pop() else { break };
-        let cur_wb = d.wb.clone();
-        // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
-        let cur_selection = e.selection.clone();
-        label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
-        // Step by step: a rename and a new sheet undone together match up only one step apart.
-        super::extra::keep_view_modes(d, &cur_wb);
-        super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
+    let mut restored: Option<crate::HistoryDeps> = None;
+    {
+        let d = s.doc_mut()?;
+        let now = d.wb.clone();
+        for _ in 0..steps {
+            let Some(e) = d.undo.pop() else { break };
+            let cur_wb = d.wb.clone();
+            // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
+            let cur_selection = e.selection.clone();
+            label = e.label.clone();
+            restored = Some(e.deps.clone());
+            d.wb = e.wb;
+            d.selection = e.selection;
+            // Step by step: a rename and a new sheet undone together match up only one step apart.
+            super::extra::keep_view_modes(d, &cur_wb);
+            super::view::keep_zoom(d, &cur_wb);
+            crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, deps_current.clone());
+        }
+        super::extra::keep_watch_list(&now, &mut d.wb);
+        d.calc.rebuild(&d.wb);
+        d.revision += 1;
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
-    d.calc.rebuild(&d.wb);
-    d.revision += 1;
+    // The undone edit's dependencies go with it: a later export must not carry them.
+    if let (Some(uid), Some(deps)) = (doc_uid, restored) {
+        s.derived_groups.insert(uid, deps.derived_groups);
+        if deps.history_unsafe {
+            s.history_unsafe.insert(uid);
+        } else {
+            s.history_unsafe.remove(&uid);
+        }
+    }
     Ok(json!({"undone": label}))
 }
 
 fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let steps = u32_param(p, "steps").unwrap_or(1).max(1);
-    let d = s.doc_mut()?;
+    let doc_uid = s.active().map(|d| d.uid);
+    let deps_current = crate::HistoryDeps {
+        derived_groups: doc_uid.and_then(|uid| s.derived_groups.get(&uid).cloned()).unwrap_or_default(),
+        history_unsafe: doc_uid.is_some_and(|uid| s.history_unsafe.contains(&uid)),
+    };
     let mut label = String::new();
-    let now = d.wb.clone();
-    for _ in 0..steps {
-        let Some(e) = d.redo.pop() else { break };
-        let cur_wb = d.wb.clone();
-        let cur_selection = d.selection.clone();
-        label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
-        super::extra::keep_view_modes(d, &cur_wb);
-        super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
+    let mut restored: Option<crate::HistoryDeps> = None;
+    {
+        let d = s.doc_mut()?;
+        let now = d.wb.clone();
+        for _ in 0..steps {
+            let Some(e) = d.redo.pop() else { break };
+            let cur_wb = d.wb.clone();
+            let cur_selection = d.selection.clone();
+            label = e.label.clone();
+            restored = Some(e.deps.clone());
+            d.wb = e.wb;
+            d.selection = e.selection;
+            super::extra::keep_view_modes(d, &cur_wb);
+            super::view::keep_zoom(d, &cur_wb);
+            crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, deps_current.clone());
+        }
+        super::extra::keep_watch_list(&now, &mut d.wb);
+        d.calc.rebuild(&d.wb);
+        d.revision += 1;
     }
-    super::extra::keep_watch_list(&now, &mut d.wb);
-    d.calc.rebuild(&d.wb);
-    d.revision += 1;
+    if let (Some(uid), Some(deps)) = (doc_uid, restored) {
+        s.derived_groups.insert(uid, deps.derived_groups);
+        if deps.history_unsafe {
+            s.history_unsafe.insert(uid);
+        } else {
+            s.history_unsafe.remove(&uid);
+        }
+    }
     Ok(json!({"redone": label}))
 }
 
