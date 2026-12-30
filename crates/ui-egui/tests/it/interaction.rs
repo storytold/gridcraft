@@ -1873,7 +1873,6 @@ fn enter_formula(h: &mut egui_kittest::Harness<'static, SheetApp>, formula: &str
     h.run_steps(3);
 }
 
-#[allow(clippy::cognitive_complexity)] // One end-to-end Power Pivot walkthrough: load, measure, relationship.
 #[test]
 fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     let (dir, path) = power_pivot_fixture("ui");
@@ -1881,6 +1880,23 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     h.state_mut().open_dialog("powerPivot", json!({}));
     h.run_steps(3);
 
+    h = assert_power_pivot_opens_empty(h);
+    h = load_power_pivot_model(h, &path);
+    h = assert_power_pivot_tables_and_formula(h);
+    h = assert_power_pivot_tabs_and_views(h);
+    h = add_power_pivot_measure(h);
+    h = update_and_delete_power_pivot_measure(h);
+    h = create_power_pivot_relationship(h);
+    h = delete_power_pivot_relationship_in_manage(h);
+    h = assert_power_pivot_table_properties(h);
+    h = assert_power_pivot_reports_engine_errors(h);
+
+    h.state_mut().dialog = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The empty Power Pivot window opens on Home's Data View with an empty canvas.
+fn assert_power_pivot_opens_empty(h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("powerPivot"));
     {
         let d = h.state().dialog.as_ref().unwrap();
@@ -1896,7 +1912,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     assert!(!seen(&h, "Diagram"), "Diagram View is not a tab");
     assert!(!seen(&h, "Pivot Preview"), "the old Pivot Preview surface is gone");
     assert!(!seen(&h, "Pivot Result"));
+    h
+}
 
+/// Loads `path` through Home › Existing Connections and checks the loaded Data View.
+fn load_power_pivot_model(mut h: egui_kittest::Harness<'static, SheetApp>, path: &std::path::Path) -> egui_kittest::Harness<'static, SheetApp> {
     // Load through Home › Existing Connections: the model path now lives in the overlay.
     click_button(&mut h, "Existing Connections");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("existingConnections"));
@@ -1916,10 +1936,16 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     for label in ["Data View", "Sales", "Regions", "Region", "Amount", "Add Measure", "Total Sales"] {
         assert!(seen(&h, label), "{label} is visible in the loaded Data View");
     }
-    let name_box = h.get_all_by_role(Role::ComboBox).last().expect("the Data View formula bar has a name box");
-    assert_eq!(name_box.value().as_deref(), Some("[Region]"), "the formula bar's name box names the selected column");
+    {
+        let name_box = h.get_all_by_role(Role::ComboBox).last().expect("the Data View formula bar has a name box");
+        assert_eq!(name_box.value().as_deref(), Some("[Region]"), "the formula bar's name box names the selected column");
+    }
     assert!(!seen(&h, "Pivot Preview"));
+    h
+}
 
+/// Each table tab evaluates its table behind the grid; the formula bar evaluates scalars.
+fn assert_power_pivot_tables_and_formula(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Each table tab runs a table evaluation (`Table` + `table: true`) behind the Data View grid.
     click_button(&mut h, "Regions");
     {
@@ -1941,7 +1967,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.result.as_ref().and_then(|r| r.get("value")).and_then(|v| v.as_f64()), Some(60.0));
     }
     assert!(seen(&h, "Scalar: 60"), "the formula bar renders the result");
+    h
+}
 
+/// Design and Advanced keep the canvas; File is a backstage; Diagram View is a view, not a tab.
+fn assert_power_pivot_tabs_and_views(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Design and Advanced keep the Data View canvas below their ribbons.
     click_button(&mut h, "Design");
     {
@@ -1994,7 +2024,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert!(!seen(&h, "Model Diagram"));
         assert!(seen(&h, "Add Measure"));
     }
+    h
+}
 
+/// Add Measure writes through dataModel.addMeasure and the Calculation Area lists it.
+fn add_power_pivot_measure(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Add Measure writes through dataModel.addMeasure; the Calculation Area lists the result.
     click_button(&mut h, "Add Measure");
     {
@@ -2030,7 +2064,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.values["resultKind"], json!("Measure"));
         assert_eq!(d.values["resultText"], json!("$120.00"), "the measure's Currency format applies to evaluate output");
     }
+    h
+}
 
+/// Update Measure edits the same engine measure (clearing a blank format); Delete removes it.
+fn update_and_delete_power_pivot_measure(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Update Measure edits the same engine measure and clears a blank format.
     click_button(&mut h, "Update");
     {
@@ -2069,7 +2107,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(d.values["formula"], json!(""));
     }
     assert!(!seen(&h, "Double Sales"), "the Calculation Area dropped the deleted measure");
+    h
+}
 
+/// Create Relationship writes through dataModel.addRelationship.
+fn create_power_pivot_relationship(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Create Relationship writes through dataModel.addRelationship; Manage Relationships lists it.
     click_button(&mut h, "Design");
     click_button(&mut h, "Create Relationship");
@@ -2101,7 +2143,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert_eq!(relationships[0]["to_column"], json!("Region"));
         assert_eq!(relationships[0]["bidirectional"], json!(true));
     }
+    h
+}
 
+/// Manage Relationships lists the created relationship and Delete removes it.
+fn delete_power_pivot_relationship_in_manage(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     click_button(&mut h, "Manage Relationships");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("manageRelationships"));
     for label in ["Relationships", "1 defined", "Sales[Region]", "Regions[Region]", "Both"] {
@@ -2119,7 +2165,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     assert!(seen(&h, "No relationships are exposed by this model."), "the list is empty after Delete");
     click_button(&mut h, "Close");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!(""));
+    h
+}
 
+/// Table Properties lists the table name, row/column counts and each column's model type.
+fn assert_power_pivot_table_properties(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Table Properties: the table name, row/column counts, and each column's model type.
     click_button(&mut h, "Table Properties");
     assert_eq!(h.state().dialog.as_ref().unwrap().values["overlay"], json!("tableProperties"));
@@ -2127,7 +2177,11 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
         assert!(seen(&h, label), "Table Properties shows {label}");
     }
     click_button(&mut h, "Close");
+    h
+}
 
+/// Engine errors replace the result and leave the dialog open.
+fn assert_power_pivot_reports_engine_errors(mut h: egui_kittest::Harness<'static, SheetApp>) -> egui_kittest::Harness<'static, SheetApp> {
     // Engine errors replace the result and leave the dialog open.
     click_button(&mut h, "Home");
     enter_formula(&mut h, "1 + 1");
@@ -2142,9 +2196,7 @@ fn power_pivot_window_loads_a_model_and_edits_measures_and_relationships() {
     assert!(!error.is_empty(), "the engine's error is recorded");
     assert!(seen(&h, &error), "the Data View renders the error");
     assert!(!seen(&h, "Scalar: 2"), "a failed evaluation clears the previous result");
-
-    h.state_mut().dialog = None;
-    let _ = std::fs::remove_dir_all(&dir);
+    h
 }
 
 #[test]

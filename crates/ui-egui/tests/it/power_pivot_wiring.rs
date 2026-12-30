@@ -240,9 +240,8 @@ fn data_type_and_summarize_by_controls_edit_model_metadata() {
     assert_eq!(values(&h)["resultText"], json!("20"));
 }
 
-#[allow(clippy::cognitive_complexity)] // Walks every Data View command the test covers.
 #[test]
-fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
+fn sort_wires_the_data_view_to_engine_commands() {
     let mut h = open();
     assert!(click(&mut h, "Region"), "select the Region column");
     assert!(click(&mut h, "Sort Z to A"), "the ribbon sorts the view");
@@ -253,7 +252,12 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     }
     assert!(click(&mut h, "Clear Sort"));
     assert_eq!(values(&h)["tableData"]["rows"][0][0], json!("East"));
+}
 
+#[test]
+fn filter_wires_the_header_menu_to_engine_commands() {
+    let mut h = open();
+    assert!(click(&mut h, "Region"), "select the Region column");
     // The header menu filters through `dataModel.setFilter`; Clear All Filters clears it.
     assert!(click_first(&mut h, "▾"), "the first header filter menu opens");
     assert!(click(&mut h, "West"), "choose one allowed value");
@@ -265,7 +269,11 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     }
     assert!(click(&mut h, "Clear All Filters"));
     assert_eq!(values(&h)["tableData"]["visible_rows"], json!(3));
+}
 
+#[test]
+fn find_wires_the_model_search_to_the_grid() {
+    let mut h = open();
     // Find searches the model and jumps the grid to the row it found, switching a Diagram view
     // back to Data View.
     set_value(&mut h, "view", json!("Diagram"));
@@ -294,7 +302,11 @@ fn sort_filter_find_and_hide_wire_the_data_view_to_engine_commands() {
     }
     assert!(click(&mut h, "Close"));
     assert_eq!(values(&h)["overlay"], json!(""));
+}
 
+#[test]
+fn column_visibility_wires_the_view_and_model_hidden_flags() {
+    let mut h = open();
     // Show Hidden re-reads the grid with the hidden column visible.
     assert_eq!(values(&h)["tableData"]["columns"], json!(["Region", "Amount"]), "the hidden column is not in the grid");
     assert!(click(&mut h, "Show Hidden"));
