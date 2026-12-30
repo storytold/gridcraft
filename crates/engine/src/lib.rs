@@ -104,6 +104,13 @@ pub struct HistoryEntry {
     pub replay_applied: bool,
 }
 
+impl HistoryEntry {
+    fn new(label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps, replay_applied: bool) -> Self {
+        let retained_bytes = history_retained_bytes(&wb, next);
+        HistoryEntry { label, wb, selection, retained_bytes, deps, replay_applied }
+    }
+}
+
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
 /// (keep the changes as one undo step) or [`Session::group_rollback`] (undo them all).
 #[derive(Debug, PartialEq, Eq)]
@@ -157,6 +164,9 @@ struct OpenGroup {
     /// Whether a replayable journal record changed this document while the group was open: an
     /// Undo that replay skips still leaves those edits in the replayed workbook.
     replay_applied: bool,
+    /// Enclosing groups' replay flags when this group began: rolling this group back discards the
+    /// replayable records it wrote, so their flags return to what they were.
+    enclosing_replay: Vec<(u64, bool)>,
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
@@ -371,20 +381,11 @@ fn push_history(
     deps: HistoryDeps,
     replay_applied: bool,
 ) {
-    push_history_with_budget(history, label, wb, next, selection, deps, replay_applied, UNDO_BYTES_LIMIT);
+    push_history_with_budget(history, HistoryEntry::new(label, wb, next, selection, deps, replay_applied), UNDO_BYTES_LIMIT);
 }
 
-fn push_history_with_budget(
-    history: &mut Vec<HistoryEntry>,
-    label: String,
-    wb: Arc<Workbook>,
-    next: &Workbook,
-    selection: Selection,
-    deps: HistoryDeps,
-    replay_applied: bool,
-    byte_budget: usize,
-) {
-    push_entry(history, label, wb, next, selection, deps, replay_applied);
+fn push_history_with_budget(history: &mut Vec<HistoryEntry>, entry: HistoryEntry, byte_budget: usize) {
+    history.push(entry);
     trim_to_budget(history, byte_budget);
 }
 
@@ -399,8 +400,7 @@ fn push_entry(
     deps: HistoryDeps,
     replay_applied: bool,
 ) {
-    let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes, deps, replay_applied });
+    history.push(HistoryEntry::new(label, wb, next, selection, deps, replay_applied));
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -1479,6 +1479,7 @@ impl Session {
             derived_groups: self.derived_groups.get(&d.uid).cloned().unwrap_or_default(),
             history_unsafe: self.history_unsafe.contains(&d.uid),
             replay_applied: false,
+            enclosing_replay: self.groups.iter().filter(|group| group.doc == d.uid).map(|group| (group.id, group.replay_applied)).collect(),
             workbook_edited: false,
             id: self.next_group,
             doc: d.uid,
@@ -1787,6 +1788,9 @@ impl Session {
         // edits that are still present.
         if let Some(d) = self.docs.iter().find(|d| d.uid == doc_id) {
             for outer in self.groups.iter_mut().filter(|outer| outer.doc == doc_id) {
+                if let Some((_, replay)) = g.enclosing_replay.iter().find(|(id, _)| *id == outer.id) {
+                    outer.replay_applied = *replay;
+                }
                 let workbook_changed = !Arc::ptr_eq(&d.wb, &outer.wb);
                 let model_changed = outer.dax.as_ref().is_some_and(|snapshot| {
                     snapshot.view != self.dax_view || snapshot.metadata != self.dax_metadata || !same_model_snapshot(&snapshot.model, &self.dax_model)

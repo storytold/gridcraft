@@ -3065,6 +3065,34 @@ fn undoing_a_macro_keeps_the_history_unsafe_flag() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An inner rollback clears the replay flag it set on the enclosing group, so undoing a group
+/// whose only surviving record was an audit-only paste leaves the document replayable.
+#[test]
+fn an_inner_rollback_restores_the_enclosing_replay_flags() {
+    let dir = std::env::temp_dir().join(format!("gc-export-inner-rollback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let source = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.group_rollback(source).unwrap();
+
+    let outer = s.group_begin("Outer").unwrap();
+    let inner = s.group_begin("Inner").unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "inner"})).unwrap();
+    s.group_rollback(inner).unwrap();
+    // The only surviving record of the outer group is the audit-only paste.
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    s.group_end(outer).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(true), "the rolled-back inner edit must not keep the outer group unsafe: {export}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A paste consuming a copy recorded while the history was unsafe inherits the copy's replay
 /// requirement, in this workbook and in another one.
 #[test]

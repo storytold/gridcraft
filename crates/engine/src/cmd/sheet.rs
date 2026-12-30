@@ -586,7 +586,7 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
 /// cut, moves) the clipboard there, as one undo step.
 fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
-    let provenance = (s.clipboard_groups.clone(), s.clipboard_discarded);
+    let provenance = (s.clipboard_groups.clone(), s.clipboard_discarded, s.clipboard_requires.clone());
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(d.selection.current().start);
@@ -638,6 +638,7 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
             s.clipboard = Some(clip);
             s.clipboard_groups = provenance.0;
             s.clipboard_discarded = provenance.1;
+            s.clipboard_requires = provenance.2;
             Err(e)
         }
     }
@@ -650,7 +651,7 @@ fn insert_copied_steps(
     at: CellRef,
     shift: &str,
     cut: bool,
-    provenance: &(Vec<u64>, bool),
+    provenance: &(Vec<u64>, bool, Vec<String>),
 ) -> Result<(RangeRef, Json)> {
     let sel = clip.selected;
     let rows = sel.is_full_rows();
@@ -696,6 +697,7 @@ fn insert_copied_steps(
     // saved copy, so restore its source groups and discarded flag.
     s.clipboard_groups = provenance.0.clone();
     s.clipboard_discarded = provenance.1;
+    s.clipboard_requires = provenance.2.clone();
     let out = s.execute("edit.pasteSpecial", json!({"what": "all", "at": paste_at.a1(), "sheet": sheet}))?;
     if !cut {
         return Ok((inserted, out));

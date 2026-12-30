@@ -540,12 +540,7 @@ fn bulk_formula_history_is_bounded_and_latest_edit_still_undoes() {
         current = Arc::new(next);
         crate::push_history_with_budget(
             &mut history,
-            format!("edit {version}"),
-            previous,
-            &current,
-            crate::Selection::default(),
-            crate::HistoryDeps::default(),
-            true,
+            crate::HistoryEntry::new(format!("edit {version}"), previous, &current, crate::Selection::default(), crate::HistoryDeps::default(), true),
             budget,
         );
     }

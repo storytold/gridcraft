@@ -49,29 +49,27 @@ fn ragged_rows_keep_the_row_scan_semantics() {
     assert!(evaluator.storage_stats().row_scan_fallbacks > 0, "{:?}", evaluator.storage_stats());
 }
 
-#[test]
-fn related_rejects_a_large_fractional_currency_in_both_paths() {
-    // Currency(10_000_000_000_005_000) is above 2^53, where the float major unit rounds onto its
-    // neighbour; the relationship key leaves it as a Currency key and `strict_eq` declines the
-    // fold too. The indexed join and the row-scan fallback an unrelated ragged table activates
-    // must agree: neither matches the Decimal row.
+/// Counts the `Fact` rows whose key joins one `Dim` row, evaluated first through the faithful
+/// storage index and then through the row scan an unrelated ragged table forces. `COUNTROWS`
+/// returns BLANK for an empty table, so a key with no match yields BLANK in both paths.
+fn related_row_count(fact_key: Scalar, fact_type: &str, dim_key: Scalar, dim_type: &str) -> (Scalar, Scalar) {
     let mut model = DataModel {
         tables: vec![
             ModelTable {
                 name: "Fact".into(),
                 columns: vec![
-                    ModelColumn { name: "Key".into(), data_type: Some("Currency".into()) },
+                    ModelColumn { name: "Key".into(), data_type: Some(fact_type.into()) },
                     ModelColumn { name: "Amount".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: vec![vec![Scalar::Currency(10_000_000_000_005_000), Scalar::Integer(4)]],
+                rows: vec![vec![fact_key, Scalar::Integer(4)]],
             },
             ModelTable {
                 name: "Dim".into(),
                 columns: vec![
-                    ModelColumn { name: "Key".into(), data_type: Some("Double".into()) },
+                    ModelColumn { name: "Key".into(), data_type: Some(dim_type.into()) },
                     ModelColumn { name: "Score".into(), data_type: Some("Int64".into()) },
                 ],
-                rows: vec![vec![Scalar::Decimal(1_000_000_000_000.5), Scalar::Integer(7)]],
+                rows: vec![vec![dim_key, Scalar::Integer(7)]],
             },
         ],
         relationships: vec![Relationship {
@@ -84,15 +82,15 @@ fn related_rejects_a_large_fractional_currency_in_both_paths() {
         }],
         ..DataModel::default()
     };
-    let formula = "COUNTROWS(FILTER(Fact, RELATED(Dim[Score]) = 7))";
+    let formula = "COUNTROWS(FILTER(Fact, COUNTROWS(RELATEDTABLE(Dim)) > 0))";
     let indexed = Evaluator::new(&model).expect("evaluator");
     assert!(indexed.storage().expect("storage").is_faithful());
     let expr = parse_expression(formula).expect("parse");
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-    assert_eq!(indexed.evaluate(&bound).expect("indexed evaluate"), Scalar::Integer(0));
+    let indexed_count = indexed.evaluate(&bound).expect("indexed evaluate");
     assert_eq!(indexed.storage_stats().row_scan_fallbacks, 0);
 
-    // An unrelated ragged table makes the storage unfaithful, so `RELATED` takes the row scan.
+    // An unrelated ragged table makes the storage unfaithful, so `RELATEDTABLE` takes the row scan.
     model.tables.push(ModelTable {
         name: "Notes".into(),
         columns: vec![
@@ -105,8 +103,30 @@ fn related_rejects_a_large_fractional_currency_in_both_paths() {
     assert!(!scan.storage().expect("storage").is_faithful(), "the ragged table must force the row scan");
     let expr = parse_expression(formula).expect("parse");
     let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
-    assert_eq!(scan.evaluate(&bound).expect("row-scan evaluate"), Scalar::Integer(0));
+    let scan_count = scan.evaluate(&bound).expect("row-scan evaluate");
     assert!(scan.storage_stats().row_scan_fallbacks > 0, "{:?}", scan.storage_stats());
+    (indexed_count, scan_count)
+}
+
+#[test]
+fn related_large_numeric_keys_agree_between_the_index_and_the_row_scan() {
+    // A fractional Currency whose exact value is a float joins its Decimal in both paths:
+    // Currency(10_000_000_000_005_000) is exactly Decimal(1_000_000_000_000.5).
+    let joined = (Scalar::Integer(1), Scalar::Integer(1));
+    // `COUNTROWS` returns BLANK for an empty table, so a rejected join is BLANK in both paths.
+    let unmatched = (Scalar::Blank, Scalar::Blank);
+    assert_eq!(related_row_count(Scalar::Currency(10_000_000_000_005_000), "Currency", Scalar::Decimal(1_000_000_000_000.5), "Double"), joined);
+    // A large Currency that only rounds onto its neighbour (900719925474098.9952 against
+    // 900719925474099.0) stays unmatched against that Decimal and its equal Integer in both paths.
+    assert_eq!(
+        related_row_count(Scalar::Currency(9_007_199_254_740_989_952), "Currency", Scalar::Decimal(900_719_925_474_099.0), "Double"),
+        unmatched
+    );
+    assert_eq!(related_row_count(Scalar::Currency(9_007_199_254_740_989_952), "Currency", Scalar::Integer(900_719_925_474_099), "Int64"), unmatched);
+    // An Integer above 2^53 that a float holds exactly joins its Decimal in both paths...
+    assert_eq!(related_row_count(Scalar::Integer(18_014_398_509_481_984), "Int64", Scalar::Decimal(18_014_398_509_481_984.0), "Double"), joined);
+    // ...while 2^53 + 1, which shares a float with 2^53, stays unmatched in both.
+    assert_eq!(related_row_count(Scalar::Integer(9_007_199_254_740_993), "Int64", Scalar::Decimal(9_007_199_254_740_992.0), "Double"), unmatched);
 }
 
 #[test]

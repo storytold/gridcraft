@@ -1053,9 +1053,10 @@ struct Saved {
     trust: Trust,
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
-    /// The clipboard's journal provenance: which copy filled it and whether a rollback discarded
-    /// the edits it captured. A preview restores the clipboard, so it restores this too.
-    clipboard_provenance: (Vec<u64>, bool),
+    /// The clipboard's journal provenance: which copy filled it, whether a rollback discarded the
+    /// edits it captured, and the replay requirements that copy carried. A preview restores the
+    /// clipboard, so it restores this too.
+    clipboard_provenance: (Vec<u64>, bool, Vec<String>),
     prefs: crate::Prefs,
     mode: crate::Mode,
     /// The journal's length: the dry run journals nothing (`Session::journal_paused`), so nothing
@@ -1094,7 +1095,7 @@ impl Saved {
             trust: d.map_or(Trust::Local, |d| d.trust),
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
-            clipboard_provenance: (s.clipboard_groups.clone(), s.clipboard_discarded),
+            clipboard_provenance: (s.clipboard_groups.clone(), s.clipboard_discarded, s.clipboard_requires.clone()),
             prefs: s.prefs.clone(),
             mode: s.mode,
             journal: s.journal.len(),
@@ -1135,6 +1136,7 @@ impl Saved {
         s.clipboard = self.clipboard;
         s.clipboard_groups = self.clipboard_provenance.0;
         s.clipboard_discarded = self.clipboard_provenance.1;
+        s.clipboard_requires = self.clipboard_provenance.2;
         s.prefs = self.prefs;
         s.mode = self.mode;
         s.truncate_journal(self.journal);
@@ -1742,18 +1744,27 @@ mod clipboard_provenance {
     use super::Saved;
     use serde_json::json;
 
-    /// A preview that clears the clipboard restores its contents and its provenance, so a later
-    /// paste of a discarded copy still knows it is not replayable.
+    /// A preview that clears the clipboard restores its contents and its provenance, including the
+    /// replay requirements the copy carried, so a later paste still knows it is not replayable.
     #[test]
     fn a_preview_restores_the_clipboard_provenance() {
         let mut s = crate::Session::new();
         s.new_workbook();
         s.execute("cell.set", json!({"cell": "A1", "input": "before"})).unwrap();
+        let source = s.group_begin("Source").unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        s.group_rollback(source).unwrap();
+        // A paste of the discarded copy makes the document's history unsafe, so the next copy
+        // carries the `history` requirement.
+        s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+        let doc = s.active().expect("a document").uid;
+        assert!(s.history_unsafe.contains(&doc), "the discarded paste made the history unsafe");
         let group = s.group_begin("Edit").unwrap();
         s.execute("cell.set", json!({"cell": "A1", "input": "temporary"})).unwrap();
         s.execute("edit.copy", json!({"range": "A1"})).unwrap();
         s.group_rollback(group).unwrap();
-        let doc = s.active().expect("a document").uid;
+        assert!(s.clipboard_requires.iter().any(|r| r == "history"), "the copy of an unsafe history needs the history requirement");
         let saved = Saved::take(&mut s, doc);
         s.execute("edit.clearClipboard", json!({})).unwrap();
         assert!(s.clipboard.is_none(), "the preview cleared the clipboard");
@@ -1761,5 +1772,6 @@ mod clipboard_provenance {
         assert!(s.clipboard.is_some(), "the clipboard contents are back");
         assert!(s.clipboard_discarded, "the discarded provenance is back too");
         assert!(!s.clipboard_groups.is_empty(), "the source group dependency is back too");
+        assert!(s.clipboard_requires.iter().any(|r| r == "history"), "the replay requirements are back too");
     }
 }

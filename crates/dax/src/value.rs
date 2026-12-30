@@ -467,9 +467,40 @@ pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
     relationship_key_of(&ScalarKey::from(value))
 }
 
-/// The largest magnitude a relationship key folds through `f64` (in stored cents for `Currency`).
-/// Beyond 2^53 the conversions and divisions can collapse two distinct values onto one float.
-const EXACT_LIMIT: u64 = 1 << 53;
+/// The stored cents a major-unit `f64` round-trips to, computed without rounding through `f64`.
+///
+/// `major * 10_000.0` in `f64` loses the last digit at large magnitudes:
+/// `900719925474099.0 * 10_000.0` is `9007199254740989952`, not the exact product
+/// `9007199254740990000`, so a round trip through that multiplication accepts a major unit that
+/// is not the stored amount. Scaling the float's significand exactly and rounding to the nearest
+/// integer gives the one stored amount the fold may use; small fractional amounts such as
+/// `Currency(199_900)` (19.99) still round back to their own cents.
+fn currency_cents_of_major(major: f64) -> Option<i64> {
+    if !major.is_finite() {
+        return None;
+    }
+    if major == 0.0 {
+        return Some(0);
+    }
+    let bits = major.abs().to_bits();
+    let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+    let fraction = bits & ((1_u64 << 52) - 1);
+    let (significand, exponent) = if exponent_field == 0 { (fraction, -1074) } else { ((1_u64 << 52) | fraction, exponent_field - 1023 - 52) };
+    let scaled = u128::from(significand) * 10_000;
+    let magnitude = match u32::try_from(exponent) {
+        Ok(shift) => scaled.checked_shl(shift).filter(|shifted| shifted >> shift == scaled)?,
+        Err(_) => {
+            let shift = exponent.unsigned_abs();
+            if shift >= 128 {
+                return None;
+            }
+            let half = 1_u128 << (shift - 1);
+            (scaled + half) >> shift
+        }
+    };
+    let cents = i64::try_from(magnitude).ok()?;
+    Some(if major.is_sign_negative() { -cents } else { cents })
+}
 
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
@@ -480,12 +511,14 @@ pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
             let as_float = *number as f64;
             if as_float as i128 == i128::from(*number) { ScalarKey::Decimal(order_bits(as_float)) } else { key.clone() }
         }
-        ScalarKey::Currency(number) if number.unsigned_abs() <= EXACT_LIMIT => {
+        ScalarKey::Currency(number) => {
             let major = *number as f64 / 10_000.0;
-            // The division must land back on the stored amount, and the major unit must be the
-            // same float the division produced, or two distinct currencies would share one key.
-            let cents = (major * 10_000.0).round();
-            if cents as i64 == *number && cents / 10_000.0 == major { ScalarKey::Decimal(order_bits(major)) } else { key.clone() }
+            // The major unit folds onto the Decimal key only when scaling it back by 10,000
+            // recovers the stored amount exactly: `Currency(9007199254740989952)`
+            // (900719925474098.9952) would otherwise join `Decimal(900719925474099.0)` although
+            // the two differ by 0.0048. An exactly representable fraction such as
+            // `Currency(10_000_000_000_005_000)` (1_000_000_000_000.5) still folds.
+            if currency_cents_of_major(major) == Some(*number) { ScalarKey::Decimal(order_bits(major)) } else { key.clone() }
         }
         // A NaN serial has no ordering and never joins, so it keeps its own variant instead of
         // folding onto a `Decimal` NaN with the same bits.
@@ -536,22 +569,23 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
 
 /// The numeric value of a variant that an `f64` holds exactly.
 ///
-/// An `Integer` or `Currency` folds through `f64` only when the conversion round-trips exactly:
-/// beyond 2^53 `9007199254740992` and `9007199254740993` share an `f64`, and a relationship must
-/// not treat two distinct keys as the same one. `Currency` is bounded to 2^53 as well, because a
-/// large amount's float major unit rounds onto its neighbour (9007199254740989952 becomes
-/// 900719925474099). The rule is the same one [`relationship_key_of`] applies, so `strict_eq`
-/// and the join indexes agree.
+/// An `Integer` folds through `f64` only when the conversion round-trips exactly: beyond 2^53
+/// `9007199254740992` and `9007199254740993` share an `f64`, and a relationship must not treat
+/// two distinct keys as the same one; `i64::MAX` converts to 2^63 and must not fold onto it. A
+/// `Currency` folds only when scaling its major unit back by 10,000 recovers the stored cents
+/// exactly, so a rounded neighbour (`Currency(9007199254740989952)` against
+/// `Decimal(900719925474099.0)`) stays distinct while an exactly representable fraction still
+/// joins. The rule is the same one [`relationship_key_of`] applies, so `strict_eq` and the join
+/// indexes agree.
 fn exact_number(value: &Scalar) -> Option<f64> {
     match value {
         Scalar::Integer(number) => {
             let as_float = *number as f64;
             if as_float as i128 == i128::from(*number) { Some(as_float) } else { None }
         }
-        Scalar::Currency(number) if number.unsigned_abs() <= EXACT_LIMIT => {
+        Scalar::Currency(number) => {
             let major = *number as f64 / 10_000.0;
-            let cents = (major * 10_000.0).round();
-            if cents as i64 == *number && cents / 10_000.0 == major { Some(major) } else { None }
+            if currency_cents_of_major(major) == Some(*number) { Some(major) } else { None }
         }
         Scalar::Decimal(number) | Scalar::DateTime(number) => Some(*number),
         _ => None,
@@ -774,22 +808,33 @@ mod tests {
         assert_eq!(relationship_key_of_value(&Scalar::Currency(199_900)), relationship_key_of_value(&Scalar::Decimal(19.99)));
     }
 
-    /// Above 2^53 neither `strict_eq` nor the relationship key folds a Currency amount through
-    /// `f64`: a rounded major unit must not conflate distinct keys, and both paths agree.
+    /// A Currency folds onto a Decimal only when its major unit is exactly the stored amount: a
+    /// value that merely rounds onto its neighbour keeps its own key, while an exactly
+    /// representable fraction above 2^53 still joins.
     #[test]
-    fn a_large_currency_does_not_fold_onto_a_decimal_or_integer() {
-        // 9007199254740989952 cents rounds to the major unit 900719925474099.0 in `f64`.
+    fn a_currency_folds_onto_a_decimal_only_when_the_major_unit_is_exact() {
+        // 9007199254740989952 cents is 900719925474098.9952, whose float major unit rounds to
+        // 900719925474099.0: it must not join that Decimal or the equal Integer.
         let currency = Scalar::Currency(9_007_199_254_740_989_952);
+        let neighbour = Scalar::Decimal(900_719_925_474_099.0);
         let integer = Scalar::Integer(900_719_925_474_099);
         assert_eq!(relationship_key_of_value(&currency), ScalarKey::from(&currency));
+        assert_ne!(relationship_key_of_value(&currency), relationship_key_of_value(&neighbour));
         assert_ne!(relationship_key_of_value(&currency), relationship_key_of_value(&integer));
+        assert!(!currency.strict_eq(&neighbour));
         assert!(!currency.strict_eq(&integer));
-        // The reported fractional pair above 2^53 stays unmatched in both paths.
+        // 10_000_000_000_005_000 cents is exactly 1_000_000_000_000.5, a float Decimal, so the
+        // key and strict_eq still fold it above 2^53.
         let fractional = Scalar::Currency(10_000_000_000_005_000);
         let decimal = Scalar::Decimal(1_000_000_000_000.5);
-        assert_eq!(relationship_key_of_value(&fractional), ScalarKey::from(&fractional));
-        assert_ne!(relationship_key_of_value(&fractional), relationship_key_of_value(&decimal));
-        assert!(!fractional.strict_eq(&decimal));
+        assert_eq!(relationship_key_of_value(&fractional), relationship_key_of_value(&decimal));
+        assert!(fractional.strict_eq(&decimal));
+        assert!(!fractional.strict_eq(&Scalar::Decimal(1_000_000_000_000.25)));
+        // An exact whole major unit above 2^53 joins its Decimal and its Integer.
+        let whole = Scalar::Currency(9_007_199_254_740_990_000);
+        assert_eq!(relationship_key_of_value(&whole), relationship_key_of_value(&neighbour));
+        assert!(whole.strict_eq(&neighbour));
+        assert!(whole.strict_eq(&integer));
         // A smaller fractional amount still folds, and NaN stays unequal.
         assert_eq!(relationship_key_of_value(&Scalar::Currency(5_000)), relationship_key_of_value(&Scalar::Decimal(0.5)));
         assert!(Scalar::Currency(5_000).strict_eq(&Scalar::Decimal(0.5)));
@@ -799,6 +844,13 @@ mod tests {
         assert_eq!(relationship_key_of_value(&max), ScalarKey::from(&max));
         assert_ne!(relationship_key_of_value(&max), relationship_key_of_value(&Scalar::Decimal(9_223_372_036_854_775_808.0)));
         assert!(!max.strict_eq(&Scalar::Decimal(9_223_372_036_854_775_808.0)));
+        // Integers above 2^53 fold when exact and stay distinct when they share a float.
+        let exact_large = Scalar::Integer(18_014_398_509_481_984);
+        assert_eq!(relationship_key_of_value(&exact_large), relationship_key_of_value(&Scalar::Decimal(18_014_398_509_481_984.0)));
+        assert!(exact_large.strict_eq(&Scalar::Decimal(18_014_398_509_481_984.0)));
+        let inexact = Scalar::Integer(9_007_199_254_740_993);
+        assert_ne!(relationship_key_of_value(&inexact), relationship_key_of_value(&Scalar::Decimal(9_007_199_254_740_992.0)));
+        assert!(!inexact.strict_eq(&Scalar::Decimal(9_007_199_254_740_992.0)));
     }
     use super::*;
 
