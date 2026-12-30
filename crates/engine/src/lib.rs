@@ -1031,8 +1031,8 @@ impl Session {
         // Chart lifetimes follow the workbook the command produced, so a pending picture pick
         // tied to a replaced chart or a rebuilt series is rejected whatever made the change: a
         // command, a macro step or undo/redo. A command that left the workbook as it was restores
-        // the lifetimes it started with.
-        self.settle_chart_lifetimes(chart_checkpoint, result.is_ok());
+        // the lifetimes it started with, even when it failed after retaining its edits.
+        self.settle_chart_lifetimes(chart_checkpoint);
         result
     }
 
@@ -1048,13 +1048,17 @@ impl Session {
 
     /// Settles the chart lifetimes after a command: advances them across the change the command
     /// made, or restores the lifetimes it started with when the workbook came back unchanged.
-    fn settle_chart_lifetimes(&mut self, checkpoint: Option<ChartCheckpoint>, succeeded: bool) {
+    /// Restoration follows the workbook identity, not success: a failed command can keep its edits
+    /// (a script's completed steps), and the lifetimes must match the workbook it leaves behind.
+    fn settle_chart_lifetimes(&mut self, checkpoint: Option<ChartCheckpoint>) {
         let Some(ChartCheckpoint { uid, wb, saved }) = checkpoint else { return };
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
-        if succeeded && !Arc::ptr_eq(&d.wb, &wb) {
+        if Arc::ptr_eq(&d.wb, &wb) {
+            if let Some(saved) = saved {
+                d.chart_lifetimes = saved;
+            }
+        } else {
             d.chart_lifetimes.sync(&wb, &d.wb);
-        } else if let Some(saved) = saved {
-            d.chart_lifetimes = saved;
         }
     }
 

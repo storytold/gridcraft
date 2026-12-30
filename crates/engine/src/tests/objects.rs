@@ -645,3 +645,53 @@ fn multi_step_undo_and_redo_give_a_replaced_chart_a_new_lifetime() {
     assert_ne!(redone.generation, restored.generation, "a two-step Redo rejects a pick started on the restored chart");
     assert_ne!(restored.generation, pick_on_first.generation, "the restored chart is not the chart the first pick started on");
 }
+
+#[test]
+fn a_dry_run_inside_a_script_keeps_a_pending_picks_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    s.execute(
+        "macro.save",
+        json!({"name": "Swap", "steps": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+        ]}),
+    )
+    .unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Preview", "commands": [
+            {"command": "macro.check", "params": {"name": "Swap"}},
+            {"command": "chart.set", "params": {"chart": id, "title": "Sales"}},
+        ]}),
+    )
+    .unwrap();
+    let pick = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("automate.runScript", json!({"name": "Preview"})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), pick, "a dry run inside a script does not advance the chart lifetime");
+}
+
+#[test]
+fn a_failed_script_that_keeps_its_steps_advances_the_chart_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let pick = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Replace", "commands": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+            {"command": "chart.selectData", "params": {"chart": id, "range": "NotARange"}},
+        ]}),
+    )
+    .unwrap();
+    assert!(s.execute("automate.runScript", json!({"name": "Replace"})).is_err(), "the last step fails");
+    let after = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(after.generation, pick.generation, "the replacement chart keeps its new lifetime after the failed script");
+}

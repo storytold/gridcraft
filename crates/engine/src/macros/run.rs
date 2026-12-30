@@ -1047,6 +1047,9 @@ struct Saved {
     /// The document's revision: the rollback counts as a change, and front ends key their caches
     /// on it, so a check that changed nothing leaves it as it was.
     revision: Option<u64>,
+    /// The chart lifetimes: the dry run's nested commands sync them, and the rollback puts the
+    /// workbook back without them, so a preview must not advance a pending picture pick.
+    chart_lifetimes: Option<crate::ChartLifetimes>,
     sheet_selections: Vec<Selection>,
     unlocked_ranges: Vec<(String, String)>,
     trust: Trust,
@@ -1077,6 +1080,7 @@ impl Saved {
             docs: s.docs.iter().map(|d| d.uid).collect(),
             saved: d.map(|d| d.saved.clone()),
             revision: d.map(|d| d.revision),
+            chart_lifetimes: d.map(|d| d.chart_lifetimes.clone()),
             sheet_selections: d.map(|d| d.sheet_selections.clone()).unwrap_or_default(),
             unlocked_ranges: d.map(|d| d.unlocked_ranges.clone()).unwrap_or_default(),
             trust: d.map_or(Trust::Local, |d| d.trust),
@@ -1107,6 +1111,9 @@ impl Saved {
             }
             if let Some(revision) = self.revision {
                 d.revision = revision;
+            }
+            if let Some(chart_lifetimes) = self.chart_lifetimes {
+                d.chart_lifetimes = chart_lifetimes;
             }
             d.sheet_selections = self.sheet_selections;
             d.unlocked_ranges = self.unlocked_ranges;
