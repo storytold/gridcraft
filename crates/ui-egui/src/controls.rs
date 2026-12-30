@@ -18,6 +18,8 @@ const RULE_EXTENT: f32 = 6.0;
 const RIBBON_PICKER_SIZE: Vec2 = egui::vec2(150.0, 24.0);
 /// Unmodified Enter chord claimed on checkboxes and radios so dialogs confirm on Enter.
 const ENTER: craft_keymap::Chord = craft_keymap::Chord::plain(craft_keymap::Key::Enter);
+/// Unmodified Escape chord claimed on selectable text and dialog fields so Escape closes the window.
+const ESCAPE: craft_keymap::Chord = craft_keymap::Chord::plain(craft_keymap::Key::Escape);
 
 /// Checkboxes and radio buttons that pass Enter through to the enclosing dialog instead of
 /// toggling themselves. Stored persistently (not rotated per pass) because radio buttons inside
@@ -25,8 +27,107 @@ const ENTER: craft_keymap::Chord = craft_keymap::Chord::plain(craft_keymap::Key:
 #[derive(Clone, Default)]
 struct EnterPassThrough(egui::IdSet);
 
+/// Selectable text and dialog fields that pass plain Escape through to the enclosing window/dialog
+/// instead of swallowing it or only dropping focus.
+#[derive(Clone, Default)]
+struct EscapePassThrough(egui::IdSet);
+
+/// Per-pass state tracking whether a focused radio or checkbox forwarded Enter this pass and
+/// tracking the focusable egui controls inside any open host popup so arrows/Tab can enter it.
+#[derive(Clone, Copy, Default)]
+struct PassKeyState {
+    pass: u64,
+    enter_forwarded: bool,
+    popup_prev: PopupControls,
+    popup_cur: PopupControls,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PopupControls {
+    first: Option<egui::Id>,
+    last: Option<egui::Id>,
+    focused: bool,
+}
+
+/// Scoped flags active while rendering inside a dialog or confirmation popup.
+#[derive(Clone, Copy, Default)]
+struct KeyScope {
+    confirm_enter: bool,
+    close_on_escape: bool,
+    track_stops: bool,
+}
+
+/// Last focusable Craft control recorded within the active `with_dialog_stops` scope.
+#[derive(Clone, Copy, Default)]
+struct TrackedDialogStop(Option<craft_ui::runtime::focus::FocusTarget>);
+
+/// Whether `ui` sits inside an egui popup or menu that owns its own keyboard focus and navigation.
+pub(super) fn in_egui_popup(ui: &Ui) -> bool {
+    egui::containers::menu::is_in_menu(ui)
+}
+
+fn current_key_scope(ctx: &egui::Context) -> KeyScope {
+    ctx.data(|data| data.get_temp::<KeyScope>(egui::Id::NULL)).unwrap_or_default()
+}
+
+/// Runs `f` with dialog key semantics active: checkboxes pass Enter to the dialog's confirmation
+/// handler, and text/number fields pass plain Escape straight to the dialog.
+pub(crate) fn with_dialog_scope<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    let prev = current_key_scope(ctx);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::NULL, KeyScope { confirm_enter: true, close_on_escape: true, ..prev });
+    });
+    let out = f();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, prev));
+    out
+}
+
+/// Runs `f` with Enter-confirmation semantics active for checkboxes (e.g., the column filter menu).
+pub(crate) fn with_confirm_enter_scope<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
+    let prev = current_key_scope(ctx);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::NULL, KeyScope { confirm_enter: true, ..prev });
+    });
+    let out = f();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, prev));
+    out
+}
+
+/// Runs `f` while tracking the last focusable control drawn in the dialog so Shift+Tab can land
+/// on the last stop instead of always jumping to the first.
+pub(crate) fn with_dialog_stops<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> (R, Option<craft_ui::runtime::focus::FocusTarget>) {
+    let prev_scope = current_key_scope(ctx);
+    let prev_stop = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default();
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::NULL, KeyScope { track_stops: true, ..prev_scope });
+        data.insert_temp(egui::Id::NULL, TrackedDialogStop(None));
+    });
+    let out = f();
+    let last = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default().0;
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::NULL, prev_scope);
+        data.insert_temp(egui::Id::NULL, prev_stop);
+    });
+    (out, last)
+}
+
+pub(super) fn record_dialog_stop(ui: &Ui, id: egui::Id) {
+    if !ui.is_enabled() || craft_ui::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    if current_key_scope(ui.ctx()).track_stops {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::NULL, TrackedDialogStop(Some(craft_ui::runtime::focus::FocusTarget::Id(id))));
+        });
+    }
+}
+
+pub(super) fn in_close_on_escape_scope(ctx: &egui::Context) -> bool {
+    current_key_scope(ctx).close_on_escape
+}
+
 /// Claims plain Enter on `id` so the framework neither toggles the control nor emits a submit
-/// intent; [`forward_claimed_enter`] hands the press back to egui's dialog confirmation handlers.
+/// intent; [`forward_claimed_keys`] hands the press back to egui's dialog confirmation handlers.
 fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) {
     if craft_ui::runtime::measure::active(ctx) {
         return;
@@ -37,21 +138,113 @@ fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) {
     });
 }
 
-/// Returns a plain Enter claimed by a focused checkbox or radio button to egui's input so the
-/// active dialog or filter menu can confirm while Space still changes the focused option.
-pub(crate) fn forward_claimed_enter(ctx: &egui::Context) {
-    let focused = craft_ui::runtime::focus::focused_rec(ctx).map(|rec| rec.stop.id).or_else(|| ctx.memory(|m| m.focused()));
-    let Some(focused) = focused else { return };
-    let owned = ctx.data(|data| data.get_temp::<EnterPassThrough>(egui::Id::NULL).is_some_and(|state| state.0.contains(&focused)));
-    if !owned {
+/// Claims plain Escape on `id` so the framework hands it back to the enclosing window or dialog
+/// through [`forward_claimed_keys`].
+pub(super) fn pass_escape_to_window(ctx: &egui::Context, id: egui::Id) {
+    if craft_ui::runtime::measure::active(ctx) {
         return;
     }
-    if let Some((_, place)) = craft_ui::runtime::keys::take_first_claimed_placed(ctx, focused, &[ENTER]) {
+    craft_ui::runtime::keys::claim(ctx, id, ESCAPE);
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<EscapePassThrough>(egui::Id::NULL).0.insert(id);
+    });
+}
+
+/// Records a focusable egui widget drawn inside an open egui popup so arrow keys or Tab can move
+/// focus into the popup even when focus started on nothing or on a Craft control.
+pub(super) fn record_popup_control(ui: &Ui, id: egui::Id, focused: bool) {
+    if !ui.is_enabled() || craft_ui::runtime::measure::active(ui.ctx()) {
+        return;
+    }
+    ui.ctx().data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        if state.popup_cur.first.is_none() {
+            state.popup_cur.first = Some(id);
+        }
+        state.popup_cur.last = Some(id);
+        state.popup_cur.focused |= focused;
+    });
+}
+
+/// Consumes a plain Enter that was forwarded this pass by a focused Craft radio or checkbox.
+pub(crate) fn consume_forwarded_enter(ctx: &egui::Context) -> bool {
+    let forwarded = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        std::mem::replace(&mut state.enter_forwarded, false)
+    });
+    if forwarded {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    forwarded
+}
+
+/// Returns plain Enter or Escape claimed by a focused control to egui's input so the active
+/// dialog, message box, or filter menu handles it cleanly, and lets arrow/Tab keys enter an open
+/// egui popup whose controls do not yet hold egui focus.
+pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let (already_ran, popup_prev) = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        if state.pass == pass {
+            (true, state.popup_prev)
+        } else {
+            state.pass = pass;
+            state.enter_forwarded = false;
+            state.popup_prev = std::mem::take(&mut state.popup_cur);
+            (false, state.popup_prev)
+        }
+    });
+    if !already_ran && egui::Popup::is_any_open(ctx) && !popup_prev.focused {
+        let enter_popup = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
+            egui::Event::Key { key, pressed: true, modifiers, .. }
+                if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
+            {
+                match key {
+                    egui::Key::ArrowDown => popup_prev.first,
+                    egui::Key::Tab if !modifiers.shift => popup_prev.first,
+                    egui::Key::ArrowUp => popup_prev.last.or(popup_prev.first),
+                    egui::Key::Tab if modifiers.shift => popup_prev.last.or(popup_prev.first),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        if let Some(target) = enter_popup {
+            ctx.memory_mut(|m| {
+                m.request_focus(target);
+                m.move_focus(egui::FocusDirection::None);
+            });
+            ctx.request_repaint();
+        }
+    }
+    let focused = craft_ui::runtime::focus::focused_rec(ctx).map(|rec| rec.stop.id).or_else(|| ctx.memory(|m| m.focused()));
+    let Some(focused) = focused else { return };
+    let (owns_enter, owns_escape) = ctx.data(|data| {
+        let enter = data.get_temp::<EnterPassThrough>(egui::Id::NULL).is_some_and(|state| state.0.contains(&focused));
+        let escape = data.get_temp::<EscapePassThrough>(egui::Id::NULL).is_some_and(|state| state.0.contains(&focused));
+        (enter, escape)
+    });
+    if owns_enter && let Some((_, place)) = craft_ui::runtime::keys::take_first_claimed_placed(ctx, focused, &[ENTER]) {
         let repeat = place.is_some_and(|p| craft_ui::runtime::keys::key_repeat_at(ctx, p) == Some(true));
+        ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL).enter_forwarded = !repeat;
+        });
         ctx.input_mut(|i| {
             i.events.push(egui::Event::Key {
                 key: egui::Key::Enter,
                 physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat,
+                modifiers: egui::Modifiers::NONE,
+            });
+        });
+    }
+    if owns_escape && let Some((_, place)) = craft_ui::runtime::keys::take_first_claimed_placed(ctx, focused, &[ESCAPE]) {
+        let repeat = place.is_some_and(|p| craft_ui::runtime::keys::key_repeat_at(ctx, p) == Some(true));
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
                 pressed: true,
                 repeat,
                 modifiers: egui::Modifiers::NONE,
@@ -65,17 +258,22 @@ pub(crate) fn forward_claimed_enter(ctx: &egui::Context) {
 pub fn radio<V: craft_behavior::Value>(ui: &mut Ui, value: V, label: impl Into<String>) -> Response {
     let response = Radio::new(value).label(label.into()).show(ui);
     pass_enter_to_dialog(ui.ctx(), response.id);
+    record_dialog_stop(ui, response.id);
     response
 }
 
 /// Wrapping, selectable, copyable body text (comments, replies and error messages).
 pub fn selectable_caption(ui: &mut Ui, text: &str) -> Response {
-    craft_ui::text::SelectableText::new("", text).multiline().show(ui)
+    let response = craft_ui::text::SelectableText::new("", text).multiline().show(ui);
+    pass_escape_to_window(ui.ctx(), response.id);
+    response
 }
 
 /// Wrapping, selectable, copyable monospace text (command lines and JSON output).
 pub fn selectable_mono(ui: &mut Ui, text: &str) -> Response {
-    craft_ui::text::SelectableText::new("", text).mono().multiline().show(ui)
+    let response = craft_ui::text::SelectableText::new("", text).mono().multiline().show(ui);
+    pass_escape_to_window(ui.ctx(), response.id);
+    response
 }
 
 /// One-line, elided, selectable monospace text for virtualized rows.
@@ -83,7 +281,9 @@ pub fn selectable_mono_line(ui: &mut Ui, text: &str) -> Response {
     let mut widget = craft_ui::text::SelectableText::new("", text).mono().elide(Elide::End);
     let measured = craft_ui::runtime::measure::run(ui.ctx(), || widget.measure_in(ui, craft_behavior::Proposal::Ideal));
     let (id, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(0.0), measured.y));
-    widget.id(id).show_at(ui, rect)
+    let response = widget.id(id).show_at(ui, rect);
+    pass_escape_to_window(ui.ctx(), response.id);
+    response
 }
 
 /// Rows recorded inside an open egui popup menu so [`Picker`] can focus the selected or first row
@@ -106,6 +306,30 @@ fn menu_needs_focus_key(popup: egui::Id) -> egui::Id {
 
 fn menu_closed_by_key_key(layer: egui::Id) -> egui::Id {
     layer.with("gridcraft.menu_closed_by_key")
+}
+
+#[derive(Clone, Copy, Default)]
+struct MenuScrollTarget(Option<egui::Id>);
+
+fn menu_scroll_target_key(layer: egui::Id) -> egui::Id {
+    layer.with("gridcraft.menu_scroll_target")
+}
+
+fn set_menu_scroll_target(ui: &Ui, target: egui::Id) {
+    let key = menu_scroll_target_key(ui.layer_id().id);
+    ui.ctx().data_mut(|data| data.insert_temp(key, MenuScrollTarget(Some(target))));
+}
+
+fn take_menu_scroll_target(ui: &Ui, id: egui::Id) -> bool {
+    let key = menu_scroll_target_key(ui.layer_id().id);
+    ui.ctx().data_mut(|data| {
+        if data.get_temp::<MenuScrollTarget>(key).and_then(|t| t.0) == Some(id) {
+            data.remove_temp::<MenuScrollTarget>(key);
+            true
+        } else {
+            false
+        }
+    })
 }
 
 fn record_menu_row(ui: &Ui, id: egui::Id, selected: bool, focused: bool) {
@@ -140,6 +364,7 @@ pub trait EditorUi {
         self.check_enabled(true, on, text)
     }
     fn check_enabled(&mut self, enabled: bool, on: &mut bool, text: impl Into<WidgetText>) -> Response;
+    fn check_mixed(&mut self, state: &mut craft_behavior::Mixed<bool>, text: impl Into<WidgetText>) -> Response;
     /// Each set is one tab stop. The framework owns movement between its members.
     fn options<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool {
         let before = current.clone();
@@ -157,44 +382,95 @@ pub trait EditorUi {
     fn rule(&mut self) -> Response;
     fn web_link(&mut self, text: impl Into<WidgetText>, url: impl Into<String>) -> Response;
 }
+
+fn show_checkbox(ui: &mut Ui, enabled: bool, check: Checkbox<'_>, label: String) -> Response {
+    let height = ui.spacing().interact_size.y;
+    let side = ui.spacing().icon_width;
+    let response = if label.is_empty() {
+        let (id, rect) = ui.allocate_space(egui::vec2(side, height));
+        check.id(id).show_at(ui, rect).response
+    } else {
+        // Bound the row to the label's ideal width so it doesn't consume a horizontal bar, while
+        // capping at the available width so long field names wrap instead of overflowing.
+        let text = ui.painter().layout_no_wrap(label.clone(), TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
+        let inline_gap = craft_ui::runtime::env::Env::of(ui).tokens.space.gap.inline;
+        let gap = ui.spacing().icon_spacing.max(ui.spacing().item_spacing.x).max(inline_gap);
+        let ideal_width = side + gap + text.size().x.ceil();
+        let max_width = if ui.layout().is_horizontal() && ui.layout().main_wrap { ui.max_rect().width() } else { ui.available_width() };
+        let width = if max_width.is_finite() && max_width > 0.0 { ideal_width.min(max_width).max(side + gap) } else { ideal_width };
+        let outer = ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_height(height);
+            ui.set_max_width(width);
+            check.label(label).show(ui).response
+        });
+        let mut response = outer.inner;
+        response.rect = outer.response.rect;
+        response.interact_rect = response.rect.intersect(ui.clip_rect());
+        use craft_ui::runtime::memory::sub;
+        let caption = sub(sub(response.id, "field"), "label");
+        ui.ctx().accesskit_node_builder(caption, |node| node.clear_label());
+        response
+    };
+    if current_key_scope(ui.ctx()).confirm_enter {
+        pass_enter_to_dialog(ui.ctx(), response.id);
+    }
+    if enabled {
+        record_dialog_stop(ui, response.id);
+    }
+    response
+}
+
 impl EditorUi for Ui {
     fn check_enabled(&mut self, enabled: bool, on: &mut bool, text: impl Into<WidgetText>) -> Response {
+        let text = text.into();
+        if in_egui_popup(self) {
+            let resp = self.add_enabled(enabled, egui::Checkbox::new(on, text));
+            record_popup_control(self, resp.id, resp.has_focus());
+            return resp;
+        }
         let was = *on;
-        let label = text.into().text().to_owned();
-        let height = self.spacing().interact_size.y;
-        let side = self.spacing().icon_width;
+        let label = text.text().to_owned();
         let check = Checkbox::new(Bind::bound(on)).enabled(enabled);
-        let mut response = if label.is_empty() {
-            let (id, rect) = self.allocate_space(egui::vec2(side, height));
-            check.id(id).show_at(self, rect).response
-        } else {
-            // A Craft label has its own layout. Bound it to the text instead of
-            // letting it consume the rest of the inspector or the footer.
-            let text = self.painter().layout_no_wrap(label.clone(), TextStyle::Body.resolve(self.style()), self.visuals().text_color());
-            // The square and the label are separate components. Leave their
-            // inter-item gap even if the host icon gap is smaller. Otherwise the
-            // last letter wraps and the footer grows a scroll bar.
-            let inline_gap = craft_ui::runtime::env::Env::of(self).tokens.space.gap.inline;
-            let width = side + self.spacing().icon_spacing.max(self.spacing().item_spacing.x).max(inline_gap) + text.size().x.ceil();
-            let outer = self.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_height(height);
-                check.label(label).show(ui).response
-            });
-            let mut response = outer.inner;
-            response.rect = outer.response.rect;
-            response.interact_rect = response.rect.intersect(self.clip_rect());
-            use craft_ui::runtime::memory::sub;
-            let caption = sub(sub(response.id, "field"), "label");
-            self.ctx().accesskit_node_builder(caption, |node| node.clear_label());
-            response
-        };
-        pass_enter_to_dialog(self.ctx(), response.id);
+        let mut response = show_checkbox(self, enabled, check, label);
         if was != *on {
             response.mark_changed();
         }
         response
     }
+    fn check_mixed(&mut self, state: &mut craft_behavior::Mixed<bool>, text: impl Into<WidgetText>) -> Response {
+        let text = text.into();
+        if in_egui_popup(self) {
+            let mut checked = *state == craft_behavior::Mixed::Same(true);
+            let mut resp = self.add(egui::Checkbox::new(&mut checked, text).indeterminate(*state == craft_behavior::Mixed::Mixed));
+            record_popup_control(self, resp.id, resp.has_focus());
+            if resp.changed() {
+                *state = craft_behavior::Mixed::Same(checked);
+                resp.mark_changed();
+            }
+            return resp;
+        }
+        let was = *state;
+        let label = text.text().to_owned();
+        let check = Checkbox::new(Bind::bound_mixed(state));
+        let mut response = show_checkbox(self, true, check, label);
+        if was != *state {
+            response.mark_changed();
+        }
+        response
+    }
     fn options_activated<V: craft_behavior::Value, const N: usize>(&mut self, label: &str, current: &mut V, entries: [(V, &str); N]) -> bool {
+        if in_egui_popup(self) {
+            let mut activated = false;
+            for (value, name) in entries {
+                let resp = self.radio(*current == value, name);
+                record_popup_control(self, resp.id, resp.has_focus());
+                if resp.clicked() {
+                    *current = value;
+                    activated = true;
+                }
+            }
+            return activated;
+        }
         // A radio group starts a vertical body by default. Retain the host's
         // row direction and wrapping so a labelled field can sit beside it.
         let layout = *self.layout();
@@ -208,7 +484,15 @@ impl EditorUi for Ui {
         group.output.events.committed().is_some()
     }
     fn link_action(&mut self, text: impl Into<WidgetText>) -> Response {
-        craft_ui::buttons::Link::new(text.into().text().to_owned()).show(self).response
+        let text = text.into();
+        if in_egui_popup(self) {
+            let resp = self.link(text);
+            record_popup_control(self, resp.id, resp.has_focus());
+            return resp;
+        }
+        let response = craft_ui::buttons::Link::new(text.text().to_owned()).show(self).response;
+        record_dialog_stop(self, response.id);
+        response
     }
 
     fn caption(&mut self, text: impl Into<WidgetText>) -> Response {
@@ -237,8 +521,17 @@ impl EditorUi for Ui {
     }
 
     fn web_link(&mut self, text: impl Into<WidgetText>, url: impl Into<String>) -> Response {
+        let text = text.into();
+        let url = url.into();
+        if in_egui_popup(self) {
+            let resp = self.hyperlink_to(text, url);
+            record_popup_control(self, resp.id, resp.has_focus());
+            return resp;
+        }
         // The host dispatches Craft's request at the next input boundary.
-        craft_ui::buttons::Link::new(text.into().text().to_owned()).url(url.into()).show(self).response
+        let response = craft_ui::buttons::Link::new(text.text().to_owned()).url(url).show(self).response;
+        record_dialog_stop(self, response.id);
+        response
     }
     fn rule(&mut self) -> Response {
         let horizontal = self.layout().is_horizontal();
@@ -276,6 +569,17 @@ impl Widget for Caption {
 fn caption(ui: &mut Ui, text: WidgetText, mode: TextWrapMode) -> Response {
     let how = if mode == TextWrapMode::Truncate { Elide::End } else { Elide::Off };
     let response = match text {
+        WidgetText::Text(plain) if mode == TextWrapMode::Extend => {
+            // `Text::show` wraps at `available_width`, which collapses non-final `egui::Grid`
+            // columns to their longest word on the first pass. Size to the unwrapped extent so
+            // `Extend` labels stay on one line.
+            let mut label = Text::new(plain.clone()).sample(plain);
+            let measured = craft_ui::runtime::measure::run(ui.ctx(), || label.measure_in(ui, craft_behavior::Proposal::Ideal));
+            let size = egui::vec2(measured.x.ceil(), measured.y.ceil());
+            let (id, rect) = ui.allocate_space(size);
+            let rect = ui.layout().align_size_within_rect(size, rect);
+            label.id(id).show_at(ui, rect)
+        }
         WidgetText::Text(plain) => Text::new(plain).elide(how).show(ui),
         other => {
             let galley = other.into_galley(ui, Some(mode), ui.available_width(), TextStyle::Body);
@@ -308,23 +612,55 @@ fn caption(ui: &mut Ui, text: WidgetText, mode: TextWrapMode) -> Response {
     response
 }
 
-/// The ribbon’s font and number-format pickers share the existing editable popup.
-pub fn ribbon_picker(ui: &mut Ui, value: &str, align: craft_ui::primitives::HAlign) -> Response {
+/// The ribbon’s font and number-format pickers share the existing editable popup, exposing a fixed
+/// translated accessible name and reporting the current selection as their accessible value.
+pub fn ribbon_picker(ui: &mut Ui, name: &str, value: &str, align: craft_ui::primitives::HAlign) -> Response {
     let (id, rect) = ui.allocate_space(RIBBON_PICKER_SIZE);
-    Button::new(value.to_owned())
+    let response = Button::new(name.to_owned())
+        .painted(value.to_owned())
         .id(id)
         .frame(craft_ui::buttons::ButtonFrame::Dropdown)
         .tight()
         .align(align)
         .popup(craft_ui::contract::PopupKind::Listbox)
         .show_at(ui, rect)
-        .response
+        .response;
+    let expanded = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::ComboBox);
+        node.set_value(value.to_owned());
+        node.set_expanded(expanded);
+    });
+    response
+}
+
+fn status_bar_button_widget(name: String, visible: String) -> Button<'static> {
+    Button::new(name)
+        .painted(visible)
+        .variant(craft_theme::Variant::GHOST)
+        .size(craft_theme::ControlSize::Sm)
+        .tight()
+        .ink(craft_ui::style::TextInk::Muted)
+}
+
+/// Exact width of a compact status-bar button showing `visible`, for fitting budgets.
+pub fn status_bar_button_width(ui: &Ui, visible: &str) -> f32 {
+    let mut button = status_bar_button_widget(visible.to_owned(), visible.to_owned());
+    craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal)).x
+}
+
+/// A focusable, ghost-styled status-bar button whose visible text and accessible name may differ.
+pub fn status_bar_button(ui: &mut Ui, accessible_name: &str, visible: &str) -> Response {
+    let mut button = status_bar_button_widget(accessible_name.to_owned(), visible.to_owned());
+    let measured = craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal));
+    let (id, rect) = ui.allocate_space(measured);
+    button.id(id).show_at(ui, rect).response
 }
 
 pub struct Action {
     label: WidgetText,
     selected: Option<bool>,
-    fill: Option<Color32>,
+    primary: bool,
     truncate: bool,
     minimum: Vec2,
     small: bool,
@@ -334,7 +670,10 @@ pub struct Action {
 
 impl Action {
     pub fn new(label: impl Into<WidgetText>) -> Self {
-        Self { label: label.into(), selected: None, fill: None, truncate: false, minimum: Vec2::ZERO, small: false, frame: true }
+        Self { label: label.into(), selected: None, primary: false, truncate: false, minimum: Vec2::ZERO, small: false, frame: true }
+    }
+    pub fn primary(label: impl Into<WidgetText>) -> Self {
+        Self { primary: true, ..Self::new(label) }
     }
     pub fn choice(selected: bool, label: impl Into<WidgetText>) -> Self {
         Self { selected: Some(selected), ..Self::new(label) }
@@ -355,10 +694,6 @@ impl Action {
         self.small = true;
         self
     }
-    pub fn fill(mut self, ink: Color32) -> Self {
-        self.fill = Some(ink);
-        self
-    }
 }
 
 fn choice_row_button(ctx: &egui::Context, label: String, selected: bool) -> Button<'static> {
@@ -372,12 +707,11 @@ fn choice_row_button(ctx: &egui::Context, label: String, selected: bool) -> Butt
 
 impl Widget for Action {
     fn ui(self, ui: &mut Ui) -> Response {
-        let in_menu = egui::containers::menu::is_in_menu(ui);
-        let menu = in_menu && !ui.layout().is_horizontal();
+        let in_menu = in_egui_popup(ui);
         let truncate = self.truncate || ui.wrap_mode() == TextWrapMode::Truncate;
-        if menu {
-            // Host popup menus own keyboard focus, arrow navigation and dismissal, so rows inside
-            // an egui popup stay egui buttons rather than Craft buttons.
+        if in_menu {
+            // Host popup menus own keyboard focus, arrow navigation and dismissal, so every
+            // control inside an egui popup (including horizontal rows) stays an egui widget.
             let mut button = match self.selected {
                 Some(selected) => egui::Button::selectable(selected, self.label),
                 None => egui::Button::new(self.label).frame_when_inactive(false),
@@ -385,8 +719,8 @@ impl Widget for Action {
             if self.small {
                 button = button.small();
             }
-            if let Some(fill) = self.fill {
-                button = button.fill(fill);
+            if self.primary {
+                button = button.fill(crate::theme::Tokens::get(ui.ctx()).accent);
             }
             if truncate {
                 button = button.truncate();
@@ -395,7 +729,11 @@ impl Widget for Action {
                 button = button.min_size(self.minimum);
             }
             let response = ui.add(button);
+            record_popup_control(ui, response.id, response.has_focus());
             record_menu_row(ui, response.id, self.selected == Some(true), response.has_focus());
+            if response.gained_focus() || take_menu_scroll_target(ui, response.id) {
+                response.scroll_to_me(None);
+            }
             if response.clicked() && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
                 if egui::containers::menu::MenuConfig::find(ui).close_behavior == egui::PopupCloseBehavior::CloseOnClick {
                     ui.close();
@@ -427,31 +765,47 @@ impl Widget for Action {
             }
         };
 
-        if let Some(selected) = self.selected {
+        let response = if let Some(selected) = self.selected {
+            let wrap_cap = if truncate {
+                f32::INFINITY
+            } else if ui.layout().is_horizontal() {
+                if ui.layout().main_wrap { ui.max_rect().width() } else { f32::INFINITY }
+            } else {
+                ui.available_width()
+            };
             // Full-width results share a leading edge, including the highlighted row.
             if self.minimum.x > 0.0 || ui.layout().horizontal_justify() {
-                let mut row = choice_row_button(ui.ctx(), label, selected);
+                let mut row = choice_row_button(ui.ctx(), label.clone(), selected);
                 let measured = craft_ui::runtime::measure::run(ui.ctx(), || row.measure_in(ui, craft_behavior::Proposal::Ideal));
-                let (id, rect) = ui.allocate_space(clamp_size(measured));
-                hover_wash(ui, rect);
-                return row.id(id).show_at(ui, rect).response;
+                if !truncate && wrap_cap.is_finite() && wrap_cap > 0.0 && measured.x > wrap_cap {
+                    wrapped_choice(ui, label, selected, wrap_cap, self.minimum, hover_wash)
+                } else {
+                    let (id, rect) = ui.allocate_space(clamp_size(measured));
+                    hover_wash(ui, rect);
+                    row.id(id).show_at(ui, rect).response
+                }
+            } else {
+                let mut toggle = ToggleButton::new(label.clone(), Bind::given(selected)).active_look(ActiveLook::Pressed);
+                let measured = craft_ui::runtime::measure::run(ui.ctx(), || toggle.measure_in(ui, craft_behavior::Proposal::Ideal));
+                if !truncate && wrap_cap.is_finite() && wrap_cap > 0.0 && measured.x > wrap_cap {
+                    wrapped_choice(ui, label, selected, wrap_cap, self.minimum, hover_wash)
+                } else {
+                    let target = clamp_size(measured);
+                    let (id, rect) = ui.allocate_space(target);
+                    hover_wash(ui, rect);
+                    if rect.width() > target.x + ui.spacing().button_padding.x {
+                        choice_row_button(ui.ctx(), label, selected).id(id).show_at(ui, rect).response
+                    } else {
+                        toggle.id(id).show_at(ui, rect).edit.response
+                    }
+                }
             }
-            let mut toggle = ToggleButton::new(label.clone(), Bind::given(selected)).active_look(ActiveLook::Pressed);
-            let measured = craft_ui::runtime::measure::run(ui.ctx(), || toggle.measure_in(ui, craft_behavior::Proposal::Ideal));
-            let target = clamp_size(measured);
-            let (id, rect) = ui.allocate_space(target);
-            hover_wash(ui, rect);
-            if rect.width() > target.x + ui.spacing().button_padding.x {
-                return choice_row_button(ui.ctx(), label, selected).id(id).show_at(ui, rect).response;
-            }
-            toggle.id(id).show_at(ui, rect).edit.response
         } else {
             let mut button = Button::new(label).tight();
-            if !self.frame {
+            if self.primary {
+                button = button.variant(craft_theme::Variant::PRIMARY);
+            } else if !self.frame {
                 button = button.variant(craft_theme::Variant::GHOST).align(craft_ui::primitives::HAlign::Start);
-            }
-            if let Some(fill) = self.fill {
-                button = button.tint(craft_theme::Rgba(fill.to_srgba_unmultiplied()));
             }
             if self.small {
                 button = button.size(craft_theme::ControlSize::Sm);
@@ -460,8 +814,26 @@ impl Widget for Action {
             let (id, rect) = ui.allocate_space(clamp_size(measured));
             hover_wash(ui, rect);
             button.id(id).show_at(ui, rect).response
-        }
+        };
+        record_dialog_stop(ui, response.id);
+        response
     }
+}
+
+/// Renders a selectable choice whose label exceeds the available width by wrapping its text inside
+/// a Craft button surface so dialogs stay within narrow viewports.
+fn wrapped_choice(ui: &mut Ui, label: String, selected: bool, max_width: f32, minimum: Vec2, hover_wash: impl Fn(&Ui, egui::Rect)) -> Response {
+    let pad = ui.spacing().button_padding;
+    let inner_width = (max_width - 2.0 * pad.x).max(1.0);
+    let ink = if ui.is_enabled() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+    let galley = ui.painter().layout(label.clone(), TextStyle::Body.resolve(ui.style()), ink, inner_width);
+    let target = egui::vec2(max_width, (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y)).max(minimum);
+    let (id, rect) = ui.allocate_space(target);
+    hover_wash(ui, rect);
+    let response = choice_row_button(ui.ctx(), label, selected).painted("").id(id).show_at(ui, rect).response;
+    let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, ink);
+    response
 }
 /// The picker face belongs to Craft. The popup shares the host's menu stack so
 /// Escape closes the list before the underlying dialog.
@@ -470,11 +842,12 @@ pub struct Picker {
     widget_key: egui::IdSalt,
     value: WidgetText,
     width: Option<f32>,
+    max_width: Option<f32>,
 }
 
 impl Picker {
     pub fn new(widget_key: impl egui::AsIdSalt) -> Self {
-        Self { label: None, widget_key: egui::IdSalt::new(widget_key), value: WidgetText::default(), width: None }
+        Self { label: None, widget_key: egui::IdSalt::new(widget_key), value: WidgetText::default(), width: None, max_width: None }
     }
     pub fn labelled(key: impl egui::AsIdSalt, label: impl Into<WidgetText>) -> Self {
         Self { label: Some(label.into()), ..Self::new(key) }
@@ -493,6 +866,13 @@ impl Picker {
     }
     pub fn show_ui<R>(mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         if let Some(label) = self.label.take() {
+            let label_w =
+                ui.painter().layout_no_wrap(label.text().to_owned(), TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()).size().x.ceil();
+            let avail = ui.available_width();
+            if avail.is_finite() && avail > 0.0 {
+                let cap = (avail - label_w - ui.spacing().item_spacing.x).max(ui.spacing().interact_size.x);
+                self.max_width = Some(self.max_width.map_or(cap, |prev| prev.min(cap)));
+            }
             return ui
                 .horizontal(|ui| {
                     let result = self.show_ui(ui, contents);
@@ -514,7 +894,18 @@ impl Picker {
             .popup(craft_ui::contract::PopupKind::Listbox)
             .expanded(was_open);
         let measured = craft_ui::runtime::measure::run(ui.ctx(), || trigger.measure_in(ui, craft_behavior::Proposal::Ideal));
-        let width = self.width.unwrap_or(ui.spacing().combo_width).max(measured.x);
+        let avail = ui.available_width();
+        let cap = match (self.max_width, avail.is_finite() && avail > 0.0) {
+            (Some(max), true) => max.min(avail),
+            (Some(max), false) => max,
+            (None, true) => avail,
+            (None, false) => f32::INFINITY,
+        };
+        let desired = match self.width {
+            Some(explicit) => explicit,
+            None => ui.spacing().combo_width.max(measured.x),
+        };
+        let width = if cap.is_finite() { desired.min(cap).max(ui.spacing().interact_size.x) } else { desired };
         let size = egui::vec2(width, ui.spacing().interact_size.y.max(measured.y));
         if craft_ui::runtime::measure::active(ui.ctx()) || !ui.is_visible() {
             return egui::InnerResponse { inner: None, response: ui.allocate_response(size, egui::Sense::hover()) };
@@ -523,9 +914,10 @@ impl Picker {
         let button = trigger.show_at(ui, rect);
         let activated = button.clicked() || button.response.clicked();
         let response = button.response;
+        record_dialog_stop(ui, response.id);
         let height = ui.spacing().combo_height;
         let needs_focus_key = menu_needs_focus_key(list);
-        let inner = egui::Popup::menu(&response)
+        let shown = egui::Popup::menu(&response)
             .open_memory(activated.then_some(egui::SetOpenCommand::Toggle))
             .id(list)
             .width(rect.width())
@@ -557,6 +949,7 @@ impl Picker {
                                 m.request_focus(target);
                                 m.move_focus(egui::FocusDirection::None);
                             });
+                            set_menu_scroll_target(ui, target);
                             ui.ctx().request_repaint();
                         }
                     }
@@ -575,12 +968,15 @@ impl Picker {
                                 m.request_focus(target);
                                 m.move_focus(egui::FocusDirection::None);
                             });
+                            set_menu_scroll_target(ui, target);
+                            ui.ctx().request_repaint();
                         }
                     }
                 }
                 inner
-            })
-            .map(|outer| outer.inner);
+            });
+        let popup_rect = shown.as_ref().map(|outer| outer.response.rect);
+        let inner = shown.map(|outer| outer.inner);
         let now_open = egui::Popup::is_id_open(ui.ctx(), list);
         if !now_open {
             ui.ctx().data_mut(|data| data.remove_temp::<bool>(needs_focus_key));
@@ -597,7 +993,17 @@ impl Picker {
             }
         }
         if now_open {
-            ui.ctx().accesskit_node_builder(list, |node| node.set_role(egui::accesskit::Role::ListBox));
+            ui.ctx().accesskit_node_builder(list, |node| {
+                node.set_role(egui::accesskit::Role::ListBox);
+                if let Some(bounds) = popup_rect {
+                    node.set_bounds(egui::accesskit::Rect {
+                        x0: bounds.min.x.into(),
+                        y0: bounds.min.y.into(),
+                        x1: bounds.max.x.into(),
+                        y1: bounds.max.y.into(),
+                    });
+                }
+            });
         }
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_role(egui::accesskit::Role::ComboBox);
@@ -609,22 +1015,19 @@ impl Picker {
 }
 
 pub struct Input<'a> {
-    field: craft_ui::text::TextField<'a>,
+    value: &'a mut String,
     before: String,
     width: Option<f32>,
-    multiline: bool,
+    multiline_rows: Option<usize>,
+    char_limit: Option<usize>,
+    code: bool,
+    hint: Option<String>,
     salt: Option<egui::IdSalt>,
 }
 impl<'a> Input<'a> {
     pub fn new(value: &'a mut String) -> Self {
         let before = value.clone();
-        Self {
-            field: craft_ui::text::TextField::new("", Bind::bound(value)).limit(None).keeps_on_escape(),
-            before,
-            width: None,
-            multiline: false,
-            salt: None,
-        }
+        Self { value, before, width: None, multiline_rows: None, char_limit: None, code: false, hint: None, salt: None }
     }
     pub fn desired_width(mut self, width: f32) -> Self {
         self.width = Some(width);
@@ -636,36 +1039,76 @@ impl<'a> Input<'a> {
         self
     }
     pub fn char_limit(mut self, count: usize) -> Self {
-        self.field = self.field.limit(count);
+        self.char_limit = Some(count);
         self
     }
     pub fn multiline(mut self, rows: usize) -> Self {
-        self.multiline = true;
-        self.field = self.field.lines(rows).wraps();
+        self.multiline_rows = Some(rows);
         self
     }
     pub fn code(mut self) -> Self {
-        self.field = self.field.mono().tab_inserts(true);
+        self.code = true;
         self
     }
     pub fn hint_text(mut self, hint: impl Into<WidgetText>) -> Self {
-        let text = hint.into().text().to_owned();
-        self.field = self.field.label(text.clone()).placeholder(text);
+        self.hint = Some(hint.into().text().to_owned());
         self
     }
 }
 impl Widget for Input<'_> {
-    fn ui(mut self, ui: &mut Ui) -> Response {
+    fn ui(self, ui: &mut Ui) -> Response {
+        if in_egui_popup(ui) {
+            let mut edit = if let Some(rows) = self.multiline_rows {
+                egui::TextEdit::multiline(self.value).desired_rows(rows)
+            } else {
+                egui::TextEdit::singleline(self.value)
+            };
+            if let Some(width) = self.width {
+                edit = edit.desired_width(width);
+            }
+            if let Some(salt) = self.salt {
+                edit = edit.id_salt(salt);
+            }
+            if let Some(limit) = self.char_limit {
+                edit = edit.char_limit(limit);
+            }
+            if self.code {
+                edit = edit.code_editor();
+            }
+            if let Some(hint) = self.hint {
+                edit = edit.hint_text(hint);
+            }
+            let resp = ui.add(edit);
+            record_popup_control(ui, resp.id, resp.has_focus());
+            return resp;
+        }
+        let mut field = craft_ui::text::TextField::new("", Bind::bound(self.value)).limit(self.char_limit).keeps_on_escape();
+        if let Some(rows) = self.multiline_rows {
+            field = field.lines(rows).wraps();
+        }
+        if self.code {
+            field = field.mono().tab_inserts(true);
+        }
+        if let Some(hint) = self.hint {
+            field = field.label(hint.clone()).placeholder(hint);
+        }
         let width = self.width.unwrap_or(ui.spacing().text_edit_width).min(ui.available_width()).max(ui.spacing().interact_size.x);
-        let height = if self.multiline {
-            craft_ui::runtime::measure::run(ui.ctx(), || self.field.measure_in(ui, craft_behavior::Proposal::Width(width)).y)
+        let height = if self.multiline_rows.is_some() {
+            craft_ui::runtime::measure::run(ui.ctx(), || field.measure_in(ui, craft_behavior::Proposal::Width(width)).y)
         } else {
             ui.spacing().interact_size.y
         };
         let (auto, rect) = ui.allocate_space(egui::vec2(width, height));
         let id = self.salt.map_or(auto, |salt| ui.make_persistent_id(salt));
-        let edit = self.field.id(id).show_at(ui, rect);
+        let edit = field.id(id).show_at(ui, rect);
         let mut response = edit.response;
+        if self.multiline_rows.is_some() && response.has_focus() {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+        if in_close_on_escape_scope(ui.ctx()) {
+            pass_escape_to_window(ui.ctx(), response.id);
+        }
+        record_dialog_stop(ui, response.id);
         if edit.events.landed().is_some_and(|landed| *landed != self.before) {
             response.mark_changed();
         }

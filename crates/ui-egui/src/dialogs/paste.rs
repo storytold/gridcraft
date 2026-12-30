@@ -74,7 +74,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
             *confirm = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let ok = ui.add(crate::controls::Action::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent));
+            let ok = ui.add(crate::controls::Action::primary(format!("   {}   ", lang.tr("OK"))));
             if ok.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
                 *confirm = true;
             }

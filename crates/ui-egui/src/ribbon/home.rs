@@ -602,7 +602,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
 fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let name = st.font.name.clone();
     // The trailing grow atom left-aligns the existing label inside the button.
-    let resp = crate::controls::ribbon_picker(ui, &name, craft_ui::primitives::HAlign::Start);
+    let resp = crate::controls::ribbon_picker(ui, app.ui.language.tr("Font"), &name, craft_ui::primitives::HAlign::Start);
     control_keytip(app, ui, &resp, "home.fontName");
     let forced = invoke(app, "home.fontName");
     let items: Vec<(&str, String)> = FONTS.iter().map(|f| (*f, f.to_string())).collect();
@@ -708,7 +708,7 @@ fn number_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
     let current = format!("{kind:?}");
     let lang = app.ui.language;
     let sample = app.session.active().and_then(|d| d.wb.active().map(|sh| sh.value(d.selection.active))).unwrap_or_default();
-    let resp = crate::controls::ribbon_picker(ui, lang.tr(&current), craft_ui::primitives::HAlign::Center);
+    let resp = crate::controls::ribbon_picker(ui, lang.tr("Number Format"), lang.tr(&current), craft_ui::primitives::HAlign::Center);
     control_keytip(app, ui, &resp, "home.numberFormat");
     let forced = invoke(app, "home.numberFormat");
     let names = ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];

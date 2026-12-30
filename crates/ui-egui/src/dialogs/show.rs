@@ -289,19 +289,27 @@ fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
 }
 
-fn focus_dialog_on_tab(ctx: &egui::Context, stops: craft_ui::runtime::focus::RegionStops, active: bool) {
+pub(crate) fn focus_dialog_on_tab(
+    ctx: &egui::Context,
+    stops: craft_ui::runtime::focus::RegionStops,
+    last: Option<craft_ui::runtime::focus::FocusTarget>,
+    active: bool,
+) {
     if !active || stops.focused || egui::Popup::is_any_open(ctx) {
         return;
     }
-    let tab_pressed = craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, ev)| {
-        matches!(
-            ev,
-            egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
-                if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd
-        )
+    let tab_dir = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
+        egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+            if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
+        {
+            Some(modifiers.shift)
+        }
+        _ => None,
     });
-    if tab_pressed && let Some(first) = stops.first {
-        craft_ui::runtime::focus::request(ctx, first);
+    if let Some(back) = tab_dir
+        && let Some(target) = if back { last.or(stops.first) } else { stops.first }
+    {
+        craft_ui::runtime::focus::request(ctx, target);
     }
 }
 
@@ -326,7 +334,7 @@ fn dialog_width(name: &str, ctx: &egui::Context) -> f32 {
 
 /// Takes and draws the active dialog, dispatches its body by name, consumes picture-inbox results, runs OK/confirm commands, handles Esc/close and restores the back-dialog stack.
 pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
-    crate::controls::forward_claimed_enter(ctx);
+    crate::controls::forward_claimed_keys(ctx);
     let Some(mut d) = app.dialog.take() else { return };
     let home = app.ui_window();
     if d.name == "createFromSelection" {
@@ -372,8 +380,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     };
     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
-    let (shown, stops) = craft_ui::runtime::focus::stops_in(ctx, || {
-        window.show(ctx, |ui| {
+    let ((shown, last_stop), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+        crate::controls::with_dialog_scope(ctx, || {
+            crate::controls::with_dialog_stops(ctx, || {
+                window.show(ctx, |ui| {
             if let Some(key) = &collapsed {
                 let title = d.title.clone();
                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
@@ -600,8 +610,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 _ => form(app, ui, &mut d, &mut confirm, &mut open),
             }
         })
+            })
+        })
     });
-    focus_dialog_on_tab(ctx, stops, collapsed.is_none() && app.message.is_none());
+    focus_dialog_on_tab(ctx, stops, last_stop, collapsed.is_none() && app.message.is_none());
     window_shown(app, ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
     // the native shell has no browser integration of its own.
@@ -758,11 +770,7 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let lang = crate::i18n::current(ui.ctx());
-            let t = crate::theme::Tokens::get(ui.ctx());
-            let ok = ui.add_enabled(
-                enabled,
-                crate::controls::Action::new(egui::RichText::new(format!("   {}   ", lang.tr("OK"))).color(t.on_accent)).fill(t.accent),
-            );
+            let ok = ui.add_enabled(enabled, crate::controls::Action::primary(format!("   {}   ", lang.tr("OK"))));
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
             let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
             let early_enter = !button_priority && consume_enter(ui);
@@ -799,12 +807,19 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
     let home = app.ui_window();
     let mut open = true;
     let mut confirm = false;
-    egui::Modal::new(egui::Id::unique("gridcraft.create_from_selection")).show(ctx, |ui| {
-        ui.set_width(250.0);
-        ui.caption(egui::RichText::new(app.ui.language.tr(&d.title)).heading());
-        form_fields(app, ui, &mut d);
-        ok_cancel_enabled(ui, &mut confirm, &mut open, d.has_name_selection_edge());
+    let ((_, last_stop), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+        crate::controls::with_dialog_scope(ctx, || {
+            crate::controls::with_dialog_stops(ctx, || {
+                egui::Modal::new(egui::Id::unique("gridcraft.create_from_selection")).show(ctx, |ui| {
+                    ui.set_width(250.0);
+                    ui.caption(egui::RichText::new(app.ui.language.tr(&d.title)).heading());
+                    form_fields(app, ui, &mut d);
+                    ok_cancel_enabled(ui, &mut confirm, &mut open, d.has_name_selection_edge());
+                })
+            })
+        })
     });
+    focus_dialog_on_tab(ctx, stops, last_stop, app.message.is_none());
     if !open || crate::framework::escape_pressed(ctx) {
         return;
     }
@@ -951,24 +966,32 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                                 .response
                                 .labelled_by(field_label.id);
                         } else {
-                            let radios = |ui: &mut egui::Ui, d: &mut Dialog| {
-                                // Form radios are individual Tab stops. Enter confirms the
-                                // dialog while Space changes only the highlighted choice.
-                                for (val, text) in &options {
-                                    if ui.radio(cur == *val, lang.tr(text)).clicked() {
-                                        d.set_value(key, json!(val));
+                            let mut selected = cur.clone();
+                            let radios = |ui: &mut egui::Ui, selected: &mut String| {
+                                use craft_ui::{
+                                    choice::RadioGroup,
+                                    contract::{Bind, ShowContainer},
+                                };
+                                // Radio group: one Tab stop, arrows move between options, Space
+                                // selects the focused choice, and Enter confirms the dialog.
+                                RadioGroup::new(lang.tr(label), Bind::bound(selected)).show(ui, |ui, _| {
+                                    for (val, text) in &options {
+                                        crate::controls::radio(ui, (*val).to_owned(), lang.tr(text));
                                     }
-                                }
+                                });
                             };
                             if key == "pageOrder" {
                                 // Page Setup pictures the order beside its choices.
                                 ui.horizontal(|ui| {
-                                    ui.vertical(|ui| radios(ui, d));
+                                    ui.vertical(|ui| radios(ui, &mut selected));
                                     ui.add_space(24.0);
-                                    page_order_preview(ui, PageOrder::parse(&cur).unwrap_or_default());
+                                    page_order_preview(ui, PageOrder::parse(&selected).unwrap_or_default());
                                 });
                             } else {
-                                radios(ui, d);
+                                radios(ui, &mut selected);
+                            }
+                            if selected != cur {
+                                d.set_value(key, json!(selected));
                             }
                         }
                     });

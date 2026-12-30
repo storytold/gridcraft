@@ -109,15 +109,23 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
         ui.rule();
         ui.caption(format!("{} cell(s) found", list.len()));
         let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+        let row_step = row_height + ui.spacing().item_spacing.y;
         egui::ScrollArea::vertical().id_salt("find-all-results").max_height(180.0).show_rows(ui, row_height, list.len(), |ui, rows| {
             let row_width = ui.available_width();
-            for item in list.get(rows).unwrap_or_default() {
+            for (index, item) in rows.clone().zip(list.get(rows).unwrap_or_default()) {
                 let sheet = item["sheet"].as_str().unwrap_or("");
                 let cell = item["cell"].as_str().unwrap_or("");
                 let raw_value = item["value"].as_str().unwrap_or("");
                 let preview = single_line_value(raw_value);
                 let label = format!("{sheet}  {cell}  {preview}");
-                let response = ui.add(crate::controls::Action::choice(false, label).truncate().min_size(egui::vec2(row_width, row_height)));
+                let response = ui
+                    .push_id(index, |ui| ui.add(crate::controls::Action::choice(false, label).truncate().min_size(egui::vec2(row_width, row_height))))
+                    .inner;
+                if response.gained_focus() {
+                    // Reveal one neighbor above and below so virtualized `show_rows` draws the
+                    // next/previous row before the next Tab or Shift+Tab press.
+                    ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, row_step)), None);
+                }
                 let response = if raw_value.is_empty() {
                     response
                 } else {

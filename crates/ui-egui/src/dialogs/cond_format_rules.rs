@@ -355,6 +355,13 @@ fn colour_scale_editor(ui: &mut egui::Ui, d: &mut Dialog, lang: crate::i18n::Lan
                 }
                 _ => {
                     let mut n = obj.get("value").and_then(Json::as_f64).unwrap_or(0.0);
+                    if ty != "num" {
+                        let clamped = n.clamp(0.0, 100.0);
+                        if clamped != n {
+                            n = clamped;
+                            obj.insert("value".into(), json!(n));
+                        }
+                    }
                     let speed = if ty == "num" { 1.0 } else { 0.1 };
                     if ui
                         .add(crate::controls::number::Number::new(&mut n).speed(speed).range(if ty == "num" {

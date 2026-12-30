@@ -526,9 +526,9 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Zoom percentage and slider.
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
-                    let zl =
-                        ui.caption(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).interact(Sense::click());
-                    if zl.clicked() {
+                    let visible = format!("{zoom}%");
+                    let zoom_name = format!("{}, {visible}", app.ui.language.tr("Zoom"));
+                    if crate::controls::status_bar_button(ui, &zoom_name, &visible).clicked() {
                         app.open_dialog("zoom", json!({}));
                     }
                     ui.add_space(4.0);
@@ -572,22 +572,24 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // Only the rightmost statistics that fit are drawn: on a narrow window the rest
                     // would paint over the mode text such as "Ready" at the left end (#4187).
                     let stats = selection_statistics(app);
-                    let font = theme::ui_font(12.5);
-                    let widths: Vec<f32> = stats.iter().map(|p| ui.painter().layout_no_wrap(p.clone(), font.clone(), t.text_dim).size().x).collect();
-                    // Each label is followed by egui's automatic item spacing as well as the
+                    let copy_word = app.ui.language.tr("Copy");
+                    let widths: Vec<f32> = stats.iter().map(|p| crate::controls::status_bar_button_width(ui, p)).collect();
+                    // Each button is followed by egui's automatic item spacing as well as the
                     // explicit 10 points of `add_space` below.
                     let gap = 10.0 + ui.spacing().item_spacing.x;
                     let keep = fitting_statistics(&widths, ui.available_width(), gap);
                     let span = stats.len();
                     for p in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
-                        let resp = ui.caption(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim)).interact(Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(app.ui.language.tr("Click to copy"));
+                        let name = format!("{copy_word} {p}");
+                        let resp = crate::controls::status_bar_button(ui, &name, &p)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(app.ui.language.tr("Click to copy"));
                         if resp.clicked() {
                             ui.ctx().copy_text(value);
                         }
-                        // The label senses clicks, so it also has to open the statistics menu on right-click.
-                        resp.context_menu(|ui| status_bar_menu(app, ui));
+                        // The button senses clicks, so it also has to open the statistics menu on right-click.
+                        resp.interact(Sense::click()).context_menu(|ui| status_bar_menu(app, ui));
                         ui.add_space(10.0);
                     }
                 });

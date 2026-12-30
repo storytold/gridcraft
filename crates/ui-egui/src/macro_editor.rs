@@ -920,33 +920,38 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
     let fit = (screen.size() - vec2(16.0, 16.0)).max(vec2(240.0, 200.0));
     let mut win_open = true;
     ed.refs.drawn = false;
-    egui::Window::new(format!("Macro: {}{dirty_mark}", ed.draft.name))
-        .id(Id::unique("gridcraft.macro_editor"))
-        .collapsible(false)
-        .resizable(true)
-        // Never larger than the app's window, so a narrow one keeps every control on screen.
-        .default_size(vec2(840.0, 560.0).min(fit))
-        .min_size(vec2(660.0, 380.0).min(fit))
-        // To the right, so the data the overlays mark (usually top left) stays in view.
-        .default_pos(pos2((screen.right() - 860.0).max(screen.left() + 20.0), screen.top() + 190.0))
-        .open(&mut win_open)
-        .show(ctx, |ui| {
-            if !home {
-                let t = Tokens::get(ui.ctx());
-                ui.caption(
-                    egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."))
-                        .color(t.danger),
-                );
-            }
-            ui.add_enabled_ui(home, |ui| {
-                if let Some(key) = ed.refs.collapsed.clone() {
-                    ref_edit(app, ui, d, &mut ed.refs, &key, 340.0);
-                    apply_ref_value(&mut ed, d, &key);
-                    return;
-                }
-                body(app, ui, d, &mut ed);
-            });
-        });
+    let ((_, last_stop), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+        crate::controls::with_dialog_stops(ctx, || {
+            egui::Window::new(format!("Macro: {}{dirty_mark}", ed.draft.name))
+                .id(Id::unique("gridcraft.macro_editor"))
+                .collapsible(false)
+                .resizable(true)
+                // Never larger than the app's window, so a narrow one keeps every control on screen.
+                .default_size(vec2(840.0, 560.0).min(fit))
+                .min_size(vec2(660.0, 380.0).min(fit))
+                // To the right, so the data the overlays mark (usually top left) stays in view.
+                .default_pos(pos2((screen.right() - 860.0).max(screen.left() + 20.0), screen.top() + 190.0))
+                .open(&mut win_open)
+                .show(ctx, |ui| {
+                    if !home {
+                        let t = Tokens::get(ui.ctx());
+                        ui.caption(
+                            egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."))
+                                .color(t.danger),
+                        );
+                    }
+                    ui.add_enabled_ui(home, |ui| {
+                        if let Some(key) = ed.refs.collapsed.clone() {
+                            ref_edit(app, ui, d, &mut ed.refs, &key, 340.0);
+                            apply_ref_value(&mut ed, d, &key);
+                            return;
+                        }
+                        body(app, ui, d, &mut ed);
+                    });
+                })
+        })
+    });
+    crate::dialogs::focus_dialog_on_tab(ctx, stops, last_stop, ed.refs.collapsed.is_none() && app.message.is_none() && !ed.ask_stop && !ed.ask_close);
     if ed.refs.pick.is_some() && !ed.refs.drawn {
         ed.refs.pick = None;
     }

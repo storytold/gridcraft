@@ -82,9 +82,10 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                             ui.caption(egui::RichText::new("Resolved").small().color(t.accent));
                         }
                     });
-                    crate::controls::selectable_caption(ui, text);
+                    // Keep comment text selectable for drag/copy without taking keyboard focus away from the grid.
+                    ui.add(egui::Label::new(text).selectable(true).wrap());
                     for (a, txt) in replies {
-                        crate::controls::selectable_caption(ui, &format!("↳ {a}: {txt}"));
+                        ui.add(egui::Label::new(egui::RichText::new(format!("↳ {a}: {txt}")).color(t.text)).selectable(true).wrap());
                     }
                 };
                 for thread in &c.other_threads {

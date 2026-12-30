@@ -420,14 +420,18 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
 }
 
 /// OK (offered while `enabled`) and Cancel at the bottom right, as the other dialogs place them:
-/// (OK clicked, Cancel clicked).
+/// (OK confirmed, Cancel clicked). Handles forwarded Enter from focused radios and checkboxes
+/// while preserving Space activation and multiline text entry.
 fn ok_cancel(ui: &mut Ui, enabled: bool) -> (bool, bool) {
     let (mut ok, mut cancel) = (false, false);
     ui.add_space(8.0);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let t = Tokens::get(ui.ctx());
-        ok = ui.add_enabled(enabled, crate::controls::Action::new(egui::RichText::new("   OK   ").color(t.on_accent)).fill(t.accent)).clicked();
-        cancel = ui.action(" Cancel ").clicked();
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let ok_clicked = ui.add_enabled(enabled, crate::controls::Action::primary("   OK   ")).clicked();
+            cancel = ui.action(" Cancel ").clicked();
+            let enter = !cancel && crate::controls::consume_forwarded_enter(ui.ctx());
+            ok = enabled && (ok_clicked || enter);
+        });
     });
     (ok, cancel)
 }

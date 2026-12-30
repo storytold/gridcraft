@@ -56,29 +56,34 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 let label = cols[1].caption(lang.tr("Type (custom format code):"));
                 let width = cols[1].available_width();
                 number_format_edited |= cols[1].add(crate::controls::Input::new(&mut code).desired_width(width)).labelled_by(label.id).changed();
-                for c in [
-                    "0",
-                    "0.00",
-                    "#,##0",
-                    "#,##0.00",
-                    "#,##0;[Red]-#,##0",
-                    "0%",
-                    "0.00%",
-                    "0.00E+00",
-                    "# ?/?",
-                    "m/d/yyyy",
-                    "d-mmm-yy",
-                    "mmmm d, yyyy",
-                    "h:mm AM/PM",
-                    "h:mm:ss",
-                    "[h]:mm:ss",
-                    "@",
-                ] {
-                    if cols[1].compact_action(c).clicked() {
-                        code = c.to_string();
-                        number_format_edited = true;
-                    }
-                }
+                egui::ScrollArea::vertical().id_salt("format_cells_number_presets").max_height(170.0).auto_shrink([false, true]).show(
+                    &mut cols[1],
+                    |ui| {
+                        for c in [
+                            "0",
+                            "0.00",
+                            "#,##0",
+                            "#,##0.00",
+                            "#,##0;[Red]-#,##0",
+                            "0%",
+                            "0.00%",
+                            "0.00E+00",
+                            "# ?/?",
+                            "m/d/yyyy",
+                            "d-mmm-yy",
+                            "mmmm d, yyyy",
+                            "h:mm AM/PM",
+                            "h:mm:ss",
+                            "[h]:mm:ss",
+                            "@",
+                        ] {
+                            if ui.compact_action(c).clicked() {
+                                code = c.to_string();
+                                number_format_edited = true;
+                            }
+                        }
+                    },
+                );
             });
             if number_format_edited {
                 st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);

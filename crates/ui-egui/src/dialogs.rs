@@ -39,8 +39,8 @@ use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
-pub(crate) use show::build_params;
 pub use show::show;
+pub(crate) use show::{build_params, focus_dialog_on_tab};
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
 

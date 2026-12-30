@@ -653,8 +653,7 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
     // left.
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let t = crate::theme::Tokens::get(ui.ctx());
-            let solve = ui.add(crate::controls::Action::new(egui::RichText::new("  Solve  ").color(t.on_accent)).fill(t.accent));
+            let solve = ui.add(crate::controls::Action::primary("  Solve  "));
             if solve.clicked() && !text(d, "objective").trim().is_empty() {
                 *confirm = true;
             }

@@ -13,9 +13,7 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
         )
     });
     let width = ui.available_width();
-    // Keep keyboard focus in the search field so Tab never moves onto a result row and stops arrows.
-    let r = ui
-        .add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text("Type a command, e.g. freeze, chart, bold…").lock_focus(true));
+    let r = ui.add(egui::TextEdit::singleline(&mut d.search).desired_width(width).hint_text("Type a command, e.g. freeze, chart, bold…"));
 
     if !d.focus_initialized {
         r.request_focus();
@@ -64,6 +62,20 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
 
     d.list_index = d.list_index.min(last);
 
+    let current_text = cmds.get(d.list_index).map(|(_, label, menu, shortcut)| match shortcut {
+        Some(keys) => format!("{label}  ({keys})    {menu}"),
+        None => format!("{label}    {menu}"),
+    });
+    let prev_announced = d.values.get("_announced").and_then(|v| v.as_str()).map(str::to_owned);
+    if current_text != prev_announced {
+        if let Some(text) = &current_text {
+            craft_ui::runtime::access::announce(ui.ctx(), text.clone(), craft_ui::runtime::access::Politeness::Polite);
+            d.values.insert("_announced".into(), json!(text));
+        } else {
+            d.values.remove("_announced");
+        }
+    }
+
     egui::ScrollArea::vertical().max_height(LIST_HEIGHT).auto_shrink([true, false]).show(ui, |ui| {
         let scroll_area_width = ui.available_width();
         for (i, (id, label, menu, shortcut)) in cmds.iter().enumerate() {
@@ -71,7 +83,8 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
                 Some(keys) => format!("{label}  ({keys})    {menu}"),
                 None => format!("{label}    {menu}"),
             };
-            // Result rows stay out of the Tab order so arrows always move the highlight from the search field.
+            // Result rows stay out of the Tab order so arrows always move the highlight and live
+            // announcements report the highlighted command to screen readers.
             let r = ui.add(
                 egui::Button::selectable(i == d.list_index, text.clone())
                     .truncate()
@@ -91,7 +104,8 @@ pub(super) fn command_search(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dial
             r.on_hover_text(format!("{text}\n{id}"));
         }
     });
-    if ui.input(|i| i.key_pressed(Key::Enter)) {
+    let field_owns_enter = r.has_focus() || r.lost_focus() || ui.ctx().memory(|m| m.focused()).is_none();
+    if field_owns_enter && ui.input(|i| i.key_pressed(Key::Enter)) {
         *confirm = true;
     }
     if *confirm && let Some((id, ..)) = cmds.get(d.list_index) {
