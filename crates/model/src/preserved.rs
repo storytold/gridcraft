@@ -234,8 +234,8 @@ impl Preserved {
 impl Preserved {
     /// The same content with the references of its embedded charts rewritten: `rewrite` for the
     /// formulas of their parts, `rewrite_chart` for each chart as it was read that `changes`.
-    /// `None` when nothing changes. A chart with a part that can't be rewritten is left as it was,
-    /// so it no longer equals the model's and a save writes it from the model.
+    /// `None` when nothing changes. A chart with a part that can't follow the edit loses its parts,
+    /// so a save writes it from the model.
     pub(crate) fn rewrite_charts(
         &self,
         changes: &dyn Fn(&Chart) -> bool,
@@ -245,15 +245,19 @@ impl Preserved {
         let mut out: Option<Preserved> = None;
         for (i, c) in self.charts.iter().enumerate() {
             let formulas = |p: &PreservedPart| if p.content_type.contains("chart") { rewrite_formulas(&p.data, rewrite) } else { Some(None) };
-            let Some(parts) = c.parts.iter().map(formulas).collect::<Option<Vec<_>>>() else { continue };
+            let parts: Option<Vec<_>> = c.parts.iter().map(formulas).collect();
             let moved = changes(&c.chart);
-            if !moved && parts.iter().all(Option::is_none) {
+            if !moved && parts.as_ref().is_some_and(|parts| parts.iter().all(Option::is_none)) {
                 continue;
             }
             let Some(kept) = out.get_or_insert_with(|| self.clone()).charts.get_mut(i) else { continue };
             if moved {
                 rewrite_chart(&mut kept.chart);
             }
+            let Some(parts) = parts else {
+                kept.parts.clear();
+                continue;
+            };
             for (part, data) in kept.parts.iter_mut().zip(parts) {
                 if let Some(data) = data {
                     part.data = data.into();
@@ -266,35 +270,129 @@ impl Preserved {
 
 /// A chart part with `rewrite` applied to the text of its formulas (`c:f`, and `c15:f` and
 /// `c15:sqref` in its extensions), the rest byte for byte. `Some(None)` when nothing changes;
-/// `None` when the part isn't UTF-8 or a formula is written in a way this doesn't read (a numeric
-/// character reference, CDATA or a comment).
+/// `None` when the part isn't UTF-8 or a changed formula isn't spelled alike in files.
 fn rewrite_formulas(data: &[u8], rewrite: &dyn Fn(&mut String) -> bool) -> Option<Option<Vec<u8>>> {
     let xml = std::str::from_utf8(data).ok()?;
     let (mut out, mut done, mut at) = (String::new(), 0, 0);
-    while let Some((tag, text)) = xml.get(at..).and_then(|rest| rest.split_once('<')?.1.split_once('>')) {
-        let start = xml.len() - text.len();
-        at = start;
+    while let Some((piece, rest)) = next_markup(xml.get(at..)?) {
+        at = xml.len() - rest.len();
+        let Markup::Tag(tag) = piece else { continue };
         let name = tag.split(|c: char| c.is_ascii_whitespace()).next().unwrap_or_default();
         if tag.starts_with('/') || tag.ends_with('/') || !matches!(name.rsplit(':').next(), Some("f" | "sqref")) {
             continue;
         }
-        let (text, end) = text.split_once('<')?;
-        if text.contains("&#") || !end.starts_with('/') {
-            return None;
+        let start = at;
+        let (mut formula, mut end) = (String::new(), start);
+        loop {
+            let text = xml.get(end..)?;
+            formula.push_str(&unescape(text.get(..text.find('<')?)?));
+            let (piece, rest) = next_markup(text)?;
+            if let Markup::Tag(_) = piece {
+                end += text.find('<')?;
+                break;
+            }
+            if let Markup::CData(text) = piece {
+                formula.push_str(text);
+            }
+            end = xml.len() - rest.len();
         }
-        let mut formula = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
         if rewrite(&mut formula) {
+            if !spelled_alike_in_files(&formula) {
+                return None;
+            }
             out.push_str(xml.get(done..start)?);
             out.push_str(&formula.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
-            done = start + text.len();
+            done = end;
         }
-        at = start + text.len();
+        at = end;
     }
     if done == 0 {
         return Some(None);
     }
     out.push_str(xml.get(done..)?);
     Some(Some(out.into_bytes()))
+}
+
+/// What a `<` opens: a tag (what stands between its angle brackets), a CDATA section (its text),
+/// or a comment, instruction or declaration.
+enum Markup<'a> {
+    Tag(&'a str),
+    CData(&'a str),
+    Other,
+}
+
+/// The first piece of markup of `xml` and what follows it.
+fn next_markup(xml: &str) -> Option<(Markup<'_>, &str)> {
+    let rest = xml.split_once('<')?.1;
+    if let Some(text) = rest.strip_prefix("![CDATA[") {
+        return text.split_once("]]>").map(|(text, rest)| (Markup::CData(text), rest));
+    }
+    if let Some(text) = rest.strip_prefix("!--") {
+        return text.split_once("-->").map(|(_, rest)| (Markup::Other, rest));
+    }
+    let (tag, after) = rest.split_once('>')?;
+    Some((if tag.starts_with(['!', '?']) { Markup::Other } else { Markup::Tag(tag) }, after))
+}
+
+/// XML text with its predefined and numeric references read; any other is left as written.
+fn unescape(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let read = after.split_once(';').and_then(|(name, after)| {
+            let c = match name {
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                "amp" => '&',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = number.strip_prefix('x').map_or_else(|| number.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())?;
+                    char::from_u32(code)?
+                }
+            };
+            Some((c, after))
+        });
+        rest = match read {
+            Some((c, after)) => {
+                out.push(c);
+                after
+            }
+            None => {
+                out.push('&');
+                after
+            }
+        };
+    }
+    out + rest
+}
+
+/// Whether a formula printed for the model reads the same in a file: only references, names and
+/// unions. Files spell spills, `@`, `[@Column]`, trim references and newer functions their own way,
+/// and a chart keeps no original with an error in it.
+fn spelled_alike_in_files(formula: &str) -> bool {
+    let (mut quote, mut before) = (None, ' ');
+    for c in formula.chars() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => {
+                let call = c == '(' && (before.is_alphanumeric() || matches!(before, '_' | '.'));
+                if call || matches!(c, '#' | '@') || matches!((before, c), (':', '.') | ('.', ':')) {
+                    return false;
+                }
+                if matches!(c, '\'' | '"') {
+                    quote = Some(c);
+                }
+            }
+        }
+        before = c;
+    }
+    true
 }
 
 /// A kept part the reader could not keep: its package name, its unpacked size and why it was

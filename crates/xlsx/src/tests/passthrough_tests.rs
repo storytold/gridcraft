@@ -2142,13 +2142,30 @@ fn kept_charts_follow_a_reference_edit() {
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     let moved = chart.replace("Data!$A$2:$A$4", "Data!$A$3:$A$5").replace("Data!$B$1<", "Data!$B$2<").replace("Data!$B$2:$B$4", "Data!$B$3:$B$5");
     assert_eq!(u.text(&written_chart(&u)), moved);
-    // A part that can't be rewritten isn't kept with its old references.
-    let escaped = chart.replace("<c:f>Data!", "<c:f>&#68;ata!");
-    let (mut wb, _) = read_xlsx(&embedded_chart_package(&escaped, CHART_RELS)).unwrap();
-    rename(&mut wb);
+    // However the reference is written; text that only looks like one stays.
+    let title = |text: &str| chart.replace("<c:f>Notes!$A$1</c:f>", text);
+    let renamed_title = |chart: &str| {
+        let (mut wb, _) = read_xlsx(&embedded_chart_package(chart, CHART_RELS)).unwrap();
+        wb.sheet_mut(1).unwrap().name = "Titles".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.text(&written_chart(&u))
+    };
+    for text in ["<c:f>&#78;ote&#x73;!$A$1</c:f>", "<c:f><![CDATA[Notes!]]>$A$1</c:f>", "<c:f>Notes!<!-- > -->$A$1</c:f>"] {
+        assert_eq!(renamed_title(&title(text)), title("<c:f>Titles!$A$1</c:f>"), "{text}");
+    }
+    let quoted = "<!-- > <c:f>Notes!$A$1</c:f> --><c:f>";
+    assert_eq!(renamed_title(&chart.replace("<c:f>Notes!", &format!("{quoted}Notes!"))), chart.replace("<c:f>Notes!", &format!("{quoted}Titles!")));
+    // A reference that files spell another way, or that is left without a place, is written from
+    // the model.
+    let spill = renamed_title(&title("<c:f>_xlfn.ANCHORARRAY(Notes!$A$1)</c:f>"));
+    assert!(!spill.contains("Titles!") && !spill.contains("Notes!"), "{spill}");
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "#REF".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, "Notes", &["Data".to_string(), "Notes".to_string()]));
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     let written = u.text(&written_chart(&u));
-    assert!(written.contains("'R &amp; D'!") && !written.contains("ata!"), "{written}");
+    assert!(!written.contains("#REF!"), "{written}");
 }
 
 #[test]
