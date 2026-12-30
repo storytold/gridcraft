@@ -153,6 +153,9 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
             Expr::Name(n) if n.starts_with(PREFIX) => {}
             Expr::Name(n) => problem = Some(format!("There's no field named '{n}'.")),
             Expr::Ref(_) | Expr::Struct(_) => problem = Some("A calculated field can't refer to cells or tables; use field names.".into()),
+            // A reference built from text is a reference all the same, and the one way to a range
+            // whose array an operator or ROW/COLUMN builds for almost no work.
+            Expr::Call(f, _) if f.as_str() == "INDIRECT" => problem = Some("A calculated field can't use INDIRECT: it refers to cells.".into()),
             // Evaluated once per group and per report, with only the first value kept: Excel does not
             // allow functions that need arrays in a calculated field, and these build one from scalars.
             Expr::Call(f, _) if matches!(f.as_str(), "SEQUENCE" | "RANDARRAY" | "MAKEARRAY" | "EXPAND" | "MUNIT") => {
@@ -387,6 +390,8 @@ mod tests {
             assert!(compile(f, &fields).unwrap_err().contains("builds an array"), "{f}");
         }
         assert!(compile("=SUM({1,2,3})*Sales", &fields).is_ok(), "an array constant is bounded by the formula's own length");
+        let e = compile("=ROW(INDIRECT(\"R1C1:R1000C1\",FALSE))*Sales", &fields).unwrap_err();
+        assert!(e.contains("INDIRECT"), "a reference built from text is a reference: {e}");
     }
 
     #[test]
