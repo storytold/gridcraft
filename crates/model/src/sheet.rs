@@ -490,7 +490,6 @@ impl Sheet {
         }
         self.inherited_style_id(c)
     }
-
     /// The style of this address from its row or column, without a cell override.
     pub fn inherited_style_id(&self, c: CellRef) -> StyleId {
         if let Some(s) = self.rows.get(&c.row).and_then(|r| r.style) {
@@ -505,7 +504,7 @@ impl Sheet {
     /// Replaces content, removing any picture at this address. Style-only edits use set_style.
     pub fn set_cell(&mut self, c: CellRef, cell: Cell) {
         self.cell_pictures.remove(&c);
-        self.cells.set(c, cell);
+        self.store_cell(c, cell);
     }
     pub fn remove_cell(&mut self, c: CellRef) -> Option<Cell> {
         self.cell_pictures.remove(&c);
@@ -528,7 +527,16 @@ impl Sheet {
     pub fn set_style(&mut self, c: CellRef, style: StyleId) {
         let mut cell = self.cells.get(c).cloned().unwrap_or_default();
         cell.style = style;
-        self.cells.set(c, cell);
+        self.store_cell(c, cell);
+    }
+
+    /// A present empty default cell resets its inherited line format; absence would inherit it.
+    fn store_cell(&mut self, c: CellRef, cell: Cell) {
+        if cell.is_blank() && self.inherited_style_id(c) != StyleId::DEFAULT {
+            self.cells.set_explicit(c, cell);
+        } else {
+            self.cells.set(c, cell);
+        }
     }
 
     // ---- geometry

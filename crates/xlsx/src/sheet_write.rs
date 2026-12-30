@@ -193,7 +193,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     part.columns = build_craft_cols(sheet, &sid);
     part.merges = sheet.merges.iter().filter(|m| !m.is_single()).copied().map(to_craft_range).collect();
 
-    let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
+    let (rows, explicit_defaults) =
+        build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
     let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
@@ -229,6 +230,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &ext_xml);
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
+    // craft-xlsx omits `s` when the index is 0. An explicit default still has to be written,
+    // or Excel and the next open inherit the row or column format.
+    stamp_explicit_default_styles(&mut xml, &explicit_defaults);
     if !notes_frag.is_empty() {
         let after_data = xml
             .find("</sheetData>")
@@ -765,8 +769,9 @@ struct SheetCellData<'a> {
     dynamic: &'a BTreeMap<CellRef, RangeRef>,
 }
 
-fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> Vec<CraftRow> {
+fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> (Vec<CraftRow>, Vec<String>) {
     let SheetCellData { workbook, index, sheet, overrides, extra, dynamic } = data;
+    let mut explicit_defaults = Vec::new();
     let mut keys: Vec<(CellRef, Option<&Cell>)> = Vec::with_capacity(sheet.cells.len());
     keys.extend(sheet.cells.iter().map(|(c, cell)| (c, Some(cell))));
     if !sheet.cell_pictures.is_empty() || !extra.is_empty() || !overrides.is_empty() || !keys.is_sorted_by_key(|(c, _)| *c) {
@@ -822,6 +827,9 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             if legacy_cell.is_some() {
                 cell = legacy_cell.as_ref();
             }
+            if cell.is_some_and(|c| sid(c.style) == 0) && sheet.inherited_style_id(cell_ref) != gridcraft_model::StyleId::DEFAULT {
+                explicit_defaults.push(cell_ref.a1());
+            }
             craft_cells.push(build_craft_cell(
                 CellWriteInput {
                     reference: cell_ref,
@@ -847,7 +855,47 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             attrs: Vec::new(),
         });
     }
-    rows
+    (rows, explicit_defaults)
+}
+
+/// Writes `s="0"` on cell tags that craft-xlsx would leave without a style.
+fn stamp_explicit_default_styles(xml: &mut String, refs: &[String]) {
+    if refs.is_empty() {
+        return;
+    }
+    let wanted: std::collections::HashSet<&str> = refs.iter().map(String::as_str).collect();
+    let mut out = String::with_capacity(xml.len() + refs.len() * 6);
+    let mut i = 0;
+    while let Some(rel) = xml[i..].find("<c ") {
+        let start = i + rel;
+        out.push_str(&xml[i..start]);
+        let end = xml[start..].find('>').map(|p| start + p).unwrap_or(xml.len());
+        let tag = &xml[start..end];
+        let styled = tag.contains(" s=\"") || tag.contains(" s='");
+        let reference = quoted_attr(tag, "r");
+        if !styled && reference.is_some_and(|r| wanted.contains(r)) {
+            if let Some(body) = tag.strip_suffix('/') {
+                out.push_str(body);
+                out.push_str(" s=\"0\"/");
+            } else {
+                out.push_str(tag);
+                out.push_str(" s=\"0\"");
+            }
+        } else {
+            out.push_str(tag);
+        }
+        i = end;
+    }
+    out.push_str(&xml[i..]);
+    *xml = out;
+}
+
+fn quoted_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let at = tag.find(&key)? + key.len();
+    let rest = tag.get(at..)?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
 }
 
 fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> CraftCell {

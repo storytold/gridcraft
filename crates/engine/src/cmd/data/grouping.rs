@@ -258,13 +258,13 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     s.grouped("Subtotal", |s| {
         // When the grouping field is itself summarised its total cells can't hold the captions, so,
         // as Excel does, a caption column goes in front of the list and the list moves one right.
-        let (label_col, cols, end_col) = if cols.contains(&group_col) {
+        let (label_col, cols) = if cols.contains(&group_col) {
             let at = RangeRef::cols(r.start.col, r.start.col).a1();
             s.execute("home.insertColumns", json!({"sheet": sheet, "cols": at}))?;
             let shifted = cols.iter().map(|&c| if c >= r.start.col { c.saturating_add(1) } else { c }).collect::<Vec<u32>>();
-            (r.start.col, shifted, r.end.col.saturating_add(1).min(gridcraft_core::MAX_COLS - 1))
+            (r.start.col, shifted)
         } else {
-            (group_col, cols, r.end.col)
+            (group_col, cols)
         };
         // The totals go below each group, so the outline puts summary rows below their detail (the
         // Subtotal dialog's "Summary below data"), in the same undo step.
@@ -282,10 +282,8 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
                 let range = RangeRef::new(CellRef::new(*g0, *c), CellRef::new(*g1, *c)).a1();
                 s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(row, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
             }
-            s.execute(
-                "home.bold",
-                json!({"sheet": sheet, "range": RangeRef::new(CellRef::new(row, r.start.col), CellRef::new(row, end_col)).a1(), "on": true}),
-            )?;
+            // Excel bolds only the label of a total row, not the amount cells.
+            s.execute("home.bold", json!({"sheet": sheet, "range": lbl, "on": true}))?;
             s.execute("data.group", json!({"sheet": sheet, "rows": format!("{}:{}", g0 + 1, g1 + 1)}))?;
             inserted += 1;
         }
@@ -293,6 +291,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         let lbl = CellRef::new(last, label_col).a1();
         s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
         s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
+        s.execute("home.bold", json!({"sheet": sheet, "range": lbl, "on": true}))?;
         for c in &cols {
             let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
             s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(last, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;

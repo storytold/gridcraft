@@ -16,6 +16,17 @@ impl SheetApp {
         {
             self.grid.last_border = preset;
         }
+        if r.as_ref().ok().is_some_and(|result| result["formattingSkipped"] == true) {
+            let text = "Some formatting was skipped because this insertion is too large. Review the inserted cells or insert smaller ranges.";
+            if let Some(notice) = self.notice.as_mut().filter(|n| n.kind == NoticeKind::Warning) {
+                if !notice.text.contains(text) {
+                    notice.text.push(' ');
+                    notice.text.push_str(text);
+                }
+            } else {
+                self.notice = Some(crate::Notice { text: text.into(), kind: NoticeKind::Warning, action: None });
+            }
+        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
