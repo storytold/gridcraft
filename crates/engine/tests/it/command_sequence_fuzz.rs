@@ -1205,7 +1205,13 @@ fn a_trimmed_history_undone_in_the_sequence_stops_at_its_oldest_step() {
 fn redo_stops_at_the_oldest_step_its_history_kept() {
     let h = Harness::new("sales");
     let selection = h.s.doc().expect("document").selection.clone();
-    let entry = |wb: &Arc<Workbook>| HistoryEntry { label: String::new(), wb: wb.clone(), selection: selection.clone(), retained_bytes: 0 };
+    let entry = |wb: &Arc<Workbook>| HistoryEntry {
+        label: String::new(),
+        wb: wb.clone(),
+        selection: selection.clone(),
+        retained_bytes: 0,
+        chart_generations: Default::default(),
+    };
     let end = Arc::new((*h.wb()).clone());
     let kept = Arc::new((*h.wb()).clone());
     // Both steps kept: the first one undone went onto the redo history with the final workbook.

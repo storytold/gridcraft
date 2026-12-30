@@ -891,6 +891,41 @@ mod quartile_tests {
         }
     }
 
+    #[test]
+    fn chart_wide_text_inheritance_reaches_native_data_labels() {
+        let mut ch = Chart {
+            id: 1,
+            kind: ChartKind::Funnel,
+            anchor: Default::default(),
+            title: None,
+            series: vec![Series { values: "{1,2}".into(), ..Default::default() }],
+            legend: LegendPos::None,
+            data_labels: true,
+            data_table: None,
+            gridlines: true,
+            style: 2,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: gridcraft_model::ChartFormat::default(),
+        };
+        ch.format.text.insert("chart".into(), gridcraft_model::ChartTextFormat { name: Some("Courier New".into()), ..Default::default() });
+        ch.format.text.insert("data_labels".into(), gridcraft_model::ChartTextFormat { size: Some(18.0), ..Default::default() });
+        let xml = write_chartex(&Workbook::default(), 0, &ch, &mut Vec::new());
+        let labels = xml.split("<cx:dataLabels").nth(1).expect("native data labels");
+        assert!(labels.contains("typeface=\"Courier New\""), "the inherited chart font reaches Excel: {labels}");
+        assert!(labels.contains("sz=\"1800\""), "the local 18 pt size is written: {labels}");
+        let back = read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap();
+        assert_eq!(back.format.text.get("chart").and_then(|t| t.name.as_deref()), Some("Courier New"), "the font stays chart-wide");
+        assert_eq!(back.format.text.get("data_labels").and_then(|t| t.size), Some(18.0), "the size stays local");
+        assert_eq!(back.format.data_label_style().name.as_deref(), Some("Courier New"));
+        assert_eq!(back.format.data_label_style().size, Some(18.0));
+    }
+
     /// A native ChartEx file may number its axes arbitrarily; the roles come from `valScaling` and
     /// `catScaling`, not from GridCraft's own ids 0 and 1.
     #[test]

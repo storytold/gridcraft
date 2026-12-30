@@ -98,37 +98,31 @@ impl PicCache {
     /// document image allowance holds; `None` once the fallback count or bytes run out. The
     /// builder receives the remaining image count and bytes so it can bound its own layers.
     fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce(usize, u64) -> Option<Vec<FallbackOp>>) -> Option<&[FallbackOp]> {
-        if let Some(ops) = self.fallbacks.get(&key) {
-            return Some(ops);
+        if !self.fallbacks.contains_key(&key) && !self.rejected_fallbacks.contains(&key) {
+            let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
+            let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
+            if room_images == 0 {
+                self.rejected_fallbacks.insert(key);
+            } else if let Some(ops) = make(room_images, room_bytes) {
+                let images = ops.iter().filter(|op| matches!(op, FallbackOp::Image(_))).count();
+                let bytes: u64 = ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        FallbackOp::Image((rgba, ..)) => Some(rgba.len() as u64),
+                        FallbackOp::Text(_) => None,
+                    })
+                    .sum();
+                if images == 0 || images > room_images || bytes > room_bytes {
+                    self.rejected_fallbacks.insert(key);
+                } else {
+                    self.fallback_images += images;
+                    self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
+                    self.fallbacks.insert(key, ops);
+                }
+            } else {
+                self.rejected_fallbacks.insert(key);
+            }
         }
-        if self.rejected_fallbacks.contains(&key) {
-            return None;
-        }
-        let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
-        let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
-        if room_images == 0 {
-            self.rejected_fallbacks.insert(key);
-            return None;
-        }
-        let Some(ops) = make(room_images, room_bytes) else {
-            self.rejected_fallbacks.insert(key);
-            return None;
-        };
-        let images = ops.iter().filter(|op| matches!(op, FallbackOp::Image(_))).count();
-        let bytes: u64 = ops
-            .iter()
-            .filter_map(|op| match op {
-                FallbackOp::Image((rgba, ..)) => Some(rgba.len() as u64),
-                FallbackOp::Text(_) => None,
-            })
-            .sum();
-        if images == 0 || images > room_images || bytes > room_bytes {
-            self.rejected_fallbacks.insert(key);
-            return None;
-        }
-        self.fallback_images += images;
-        self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
-        self.fallbacks.insert(key, ops);
         self.fallbacks.get(&key).map(Vec::as_slice)
     }
 
@@ -802,7 +796,8 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 #[cfg(test)]
 mod tests {
     use super::{PlanStep, fallback_plan, scale_prims};
-    use gridcraft_chart::{ChartTextFormat, HAlign, Prim, VAlign};
+    use gridcraft_chart::{HAlign, Prim, VAlign};
+    use gridcraft_model::ChartTextFormat;
 
     fn text_at(x: f32, y: f32, text: &str) -> Prim {
         Prim::Text {

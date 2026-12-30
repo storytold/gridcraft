@@ -664,6 +664,33 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
         },
         None => return None,
     }
+    // Bucket boundaries emit the last vertex of one bucket and the first of the next, which on a
+    // smooth monotone stretch are one source vertex apart: a near-duplicate whose tiny edge makes
+    // the exact miter inset cross itself. Drop points closer than 1e-3 of the outline's larger
+    // dimension to the previous kept point, keeping the loop closed.
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+    for &[x, y] in &kept {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    let gap = 1e-3 * (max_x - min_x).max(max_y - min_y);
+    if gap > 0.0 {
+        let mut deduped: Vec<[f32; 2]> = Vec::with_capacity(kept.len());
+        for p in kept {
+            if deduped.last().is_none_or(|last| (p[0] - last[0]).hypot(p[1] - last[1]) > gap) {
+                deduped.push(p);
+            }
+        }
+        while deduped.len() > 2 && (deduped[0][0] - deduped[deduped.len() - 1][0]).hypot(deduped[0][1] - deduped[deduped.len() - 1][1]) <= gap {
+            deduped.pop();
+        }
+        kept = deduped;
+    }
+    if kept.len() < 3 {
+        return None;
+    }
     Some(std::borrow::Cow::Owned(kept))
 }
 

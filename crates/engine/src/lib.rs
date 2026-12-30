@@ -82,7 +82,7 @@ pub struct HistoryEntry {
     /// Chart generations that were current for `wb`: undo/redo compares them with the live
     /// generations so a restored chart is known to be the same instance or a replacement that
     /// reused its id.
-    chart_generations: std::collections::HashMap<(u64, u32), u64>,
+    pub chart_generations: std::collections::HashMap<(u64, u32), u64>,
 }
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
@@ -426,6 +426,7 @@ fn push_history(
     trim_to_budget(history, UNDO_BYTES_LIMIT);
 }
 
+#[cfg(test)]
 fn push_history_with_budget(
     history: &mut Vec<HistoryEntry>,
     label: String,

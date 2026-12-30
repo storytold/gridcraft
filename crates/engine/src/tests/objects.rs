@@ -647,6 +647,53 @@ fn multi_step_undo_and_redo_give_a_replaced_chart_a_new_lifetime() {
 }
 
 #[test]
+fn select_data_with_the_same_range_advances_the_series_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let life = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("chart.selectData", json!({"chart": id, "range": "A1:C4"})).unwrap();
+    let rebuilt = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(rebuilt.generation, life.generation, "rebuilding the series keeps the chart's generation");
+    assert_ne!(rebuilt.series, life.series, "selectData rebuilds the series even when the range is unchanged");
+    // A display-only edit still preserves both lifetimes.
+    s.execute("chart.set", json!({"chart": id, "title": "Sales"})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), rebuilt, "a format edit keeps the rebuilt series lifetime");
+}
+
+#[test]
+fn undoing_a_macro_that_replaced_a_chart_gives_the_restored_chart_a_new_generation() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let pick_on_original = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute(
+        "macro.save",
+        json!({"name": "Swap", "steps": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+        ]}),
+    )
+    .unwrap();
+    s.execute("macro.run", json!({"name": "Swap", "overwrite": true})).unwrap();
+    let pick_on_replacement = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(pick_on_replacement.generation, pick_on_original.generation, "the macro's insert reuses the id as a new chart");
+    // One undo restores the original chart under the same id; its generation must not match the
+    // replacement's, so a picture pick started on the replacement is rejected.
+    s.execute("edit.undo", json!({})).unwrap();
+    let restored = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(restored.generation, pick_on_replacement.generation, "Undo rejects a pick started on the replacement chart");
+    // Redo puts the replacement back; it must not inherit the restored chart's generation either.
+    s.execute("edit.redo", json!({})).unwrap();
+    let redone = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(redone.generation, restored.generation, "Redo rejects a pick started on the restored chart");
+}
+
+#[test]
 fn a_dry_run_inside_a_script_keeps_a_pending_picks_lifetime() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))

@@ -668,6 +668,11 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
             // series that drew it. A background picture has no owner, so it stays the chart area's.
             Prim::Image { clip, .. } if bounds.contains(p.to_pos2()) && clip.as_ref().is_none_or(|c| c.len() < 3 || polygon_contains(c)) => {
                 hit = true;
+                // A data label's picture fill inherits the owning series but selects the label
+                // before ownership can claim the image.
+                if drawing.is_data_label(index) {
+                    return remember(ChartElement::DataLabels);
+                }
                 if let Some(i) = drawing.owner(index) {
                     return remember(ChartElement::Series(i));
                 }
@@ -2195,6 +2200,91 @@ mod hit_tests {
             out.textures_delta.clear();
             assert!(checked);
         }
+    }
+
+    #[test]
+    fn a_picture_filled_data_label_background_selects_the_label() {
+        use gridcraft_engine::model::{ChartDataLabels, ChartPictureFill, ChartSurface};
+        /// A 1×1 opaque-red PNG.
+        const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg==";
+        let session = session_with("column", "A1:B3", json!([["Month", "East"], ["Jan", 5], ["Feb", 7]]));
+        let wb = &session.doc().unwrap().wb;
+        let mut chart = wb.active().unwrap().charts[0].clone();
+        chart.data_labels = true;
+        chart.format.data_label_options = Some(ChartDataLabels {
+            text: gridcraft_engine::model::ChartTextFormat { size: Some(72.0), ..Default::default() },
+            fill: ChartSurface {
+                picture: Some(ChartPictureFill {
+                    data: std::sync::Arc::new(gridcraft_engine::model::b64::decode(RED_PNG_B64).unwrap_or_default()),
+                    mime: "image/png".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let rect = chart_rect(&chart);
+        let ctx = egui::Context::default();
+        let mut checked = false;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let data = gridcraft_chart::resolve(wb, 0, &chart);
+            let m = EguiMeasure { painter: ui.painter(), z: 1.0 };
+            let drawing = gridcraft_chart::render_drawing(&chart, &data, chart.anchor.width, chart.anchor.height, &m);
+            let image = drawing
+                .prims
+                .iter()
+                .enumerate()
+                .find_map(|(i, p)| match p {
+                    Prim::Image { x, y, w, h, .. } if drawing.is_data_label(i) && drawing.owner(i).is_some() => {
+                        Some(Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)))
+                    }
+                    _ => None,
+                })
+                .expect("the picture-filled data label draws tiles");
+            // The text primitive's hit box, as `element_at` tests it.
+            let text_boxes: Vec<Rect> = drawing
+                .prims
+                .iter()
+                .filter_map(|p| {
+                    let Prim::Text { x, y, text, size, bold, format, align, valign, rotation, .. } = p else { return None };
+                    if *rotation != 0.0 {
+                        return None;
+                    }
+                    let sz = ui.painter().layout_no_wrap(text.clone(), text_font(format, *size, *bold), Color32::BLACK).size();
+                    let ax = match align {
+                        HAlign::Left => 0.0,
+                        HAlign::Center => 0.5,
+                        HAlign::Right => 1.0,
+                    };
+                    let ay = match valign {
+                        VAlign::Top => 0.0,
+                        VAlign::Middle => 0.5,
+                        VAlign::Bottom => 1.0,
+                    };
+                    let local = Rect::from_min_size(pos2(-sz.x * ax, -sz.y * ay), sz).expand(3.0);
+                    Some(Rect::from_min_size(pos2(*x + local.min.x, *y + local.min.y), local.size()))
+                })
+                .collect();
+            let mut probe = None;
+            for yi in 0..=8 {
+                for xi in 0..=8 {
+                    let pt = image.min + vec2(image.width() * xi as f32 / 8.0, image.height() * yi as f32 / 8.0);
+                    if !text_boxes.iter().any(|r| r.contains(pt)) {
+                        probe = Some(pt);
+                        break;
+                    }
+                }
+                if probe.is_some() {
+                    break;
+                }
+            }
+            let probe = probe.expect("a point on the label's picture background outside the text box");
+            let hit = element_at(ui, wb, 0, &chart, rect, rect.min + probe.to_vec2());
+            assert_eq!(hit, ChartElement::DataLabels, "a click on the picture-backed label background selects the label");
+            checked = true;
+        });
+        out.textures_delta.clear();
+        assert!(checked);
     }
 
     #[test]

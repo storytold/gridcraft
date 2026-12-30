@@ -291,8 +291,8 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
         let reflection_ok = |reflection: &gridcraft_model::ChartReflection| {
             length_ok(reflection.blur)
                 && length_ok(reflection.distance)
-                && reflection.start_pos.is_none_or(|pos| pos <= 100.0)
-                && reflection.end_pos.is_none_or(|pos| pos <= 100.0)
+                && reflection.start_pos.is_none_or(|pos| (0.0..=100.0).contains(&pos))
+                && reflection.end_pos.is_none_or(|pos| (0.0..=100.0).contains(&pos))
                 && length_ok(reflection.size_x)
                 && length_ok(reflection.size_y)
                 && reflection.start_alpha.is_none_or(|alpha| alpha <= 100)

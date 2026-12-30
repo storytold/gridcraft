@@ -66,24 +66,28 @@ fn prim_bytes(p: &Prim) -> usize {
         + match p {
             Prim::Line { pts, .. } | Prim::Polygon { pts, .. } => pts.len().saturating_mul(std::mem::size_of::<[f32; 2]>()),
             Prim::Text { text, .. } => text.len(),
-            // Picture fills keep their encoded bytes in the prim. Tiles share one allocation, so
-            // the payload is charged once for the entry (see `entry_bytes`), never per tile. The
-            // clip polygon is per-tile and belongs in the entry budget here.
-            Prim::Image { clip, .. } => clip.as_ref().map_or(0, |c| c.len().saturating_mul(std::mem::size_of::<[f32; 2]>())),
+            // Picture payloads and clip polygons are shared across tiles, so `entry_bytes` charges
+            // each allocation once for the entry, never per tile.
             _ => 0,
         }
 }
 
-/// The primitives of one chart plus their distinct picture payloads: a tiled fill lays out many
-/// prims over one `Arc`, and its bytes belong to the entry only once.
+/// The primitives of one chart plus their distinct picture payloads and clip polygons: a tiled
+/// fill lays out many prims over one `Arc`, and its bytes belong to the entry only once.
 fn entry_bytes(prims: &[Prim]) -> usize {
-    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut seen_data: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut seen_clips: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut shared = 0usize;
     for p in prims {
-        if let Prim::Image { data, .. } = p
-            && seen.insert(std::sync::Arc::as_ptr(data) as usize)
-        {
-            shared = shared.saturating_add(data.len());
+        if let Prim::Image { data, clip, .. } = p {
+            if seen_data.insert(std::sync::Arc::as_ptr(data) as usize) {
+                shared = shared.saturating_add(data.len());
+            }
+            if let Some(clip) = clip
+                && seen_clips.insert(std::sync::Arc::as_ptr(clip) as usize)
+            {
+                shared = shared.saturating_add(clip.len().saturating_mul(std::mem::size_of::<[f32; 2]>()));
+            }
         }
     }
     prims.iter().map(prim_bytes).fold(shared, usize::saturating_add)
@@ -303,6 +307,30 @@ mod tests {
         let big = cache.get(1, &w, 0, 0, (1.0, 1.0), || line_prim(MAX_BYTES / 4 / std::mem::size_of::<[f32; 2]>() + 1000));
         assert!(!big.prims.is_empty());
         assert_eq!((cache.len(), cache.bytes), (0, 0));
+    }
+
+    #[test]
+    fn shared_picture_payloads_and_clips_are_counted_once() {
+        let data = Arc::new(vec![7u8; 1024]);
+        let clip = Arc::new(vec![[0.0f32, 0.0]; 4096]);
+        let tile = |x: f32| Prim::Image {
+            x,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            data: data.clone(),
+            mime: "image/png".into(),
+            alpha: 1.0,
+            source: None,
+            clip: Some(clip.clone()),
+            fallback: None,
+            fallback_clip: None,
+            decorative: false,
+        };
+        let prims: Vec<Prim> = (0..512).map(|i| tile(i as f32)).collect();
+        let bytes = entry_bytes(&prims);
+        let expected = prims.len() * std::mem::size_of::<Prim>() + data.len() + clip.len() * std::mem::size_of::<[f32; 2]>();
+        assert_eq!(bytes, expected, "each shared payload and clip allocation is charged once, not once per tile");
     }
 
     #[test]

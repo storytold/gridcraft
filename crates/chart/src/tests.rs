@@ -2479,7 +2479,7 @@ fn funnel_label_contrast_uses_the_effective_label_style() {
     let (color, size) = prims
         .iter()
         .find_map(|p| match p {
-            Prim::Text { text, color, size, .. } if text == "5" => Some((*color, *size)),
+            Prim::Text { text, color, size, .. } if text == "$5" => Some((*color, *size)),
             _ => None,
         })
         .expect("the narrow bar's value label");

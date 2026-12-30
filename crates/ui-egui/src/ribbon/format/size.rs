@@ -135,6 +135,22 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
     edit
 }
 
+/// The `chart.set` parameters for a committed size, keeping only dimensions that differ from
+/// `current`; `None` when nothing changed so focus loss alone never touches the document.
+fn size_params(id: u32, current: (f32, f32), (width, height): (f32, f32), commit_width: bool, commit_height: bool) -> Option<serde_json::Value> {
+    let mut params = json!({"chart": id});
+    let mut changed = false;
+    if commit_width && width != current.0 {
+        params["width"] = json!(width);
+        changed = true;
+    }
+    if commit_height && height != current.1 {
+        params["height"] = json!(height);
+        changed = true;
+    }
+    changed.then_some(params)
+}
+
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let t = Tokens::get(ui.ctx());
     let draft = ui.scope_id().with(("ribbon_chart_size", app.ui_window()));
@@ -189,19 +205,33 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
     } else if height_edit.commit || width_edit.commit {
         ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
-        // Send only the field the user committed: the other value in the draft can be stale
-        // after an external `chart.set` changes that dimension.
-        let mut params = json!({"chart": id});
-        if width_edit.commit {
-            params["width"] = json!(width);
+        // Send only a dimension the user actually changed: the other value in the draft can be
+        // stale after an external `chart.set`, and focus loss after Undo commits the stored size
+        // unchanged, which must not add an undo entry or clear redo.
+        if let Some(params) = size_params(id, current, (width, height), width_edit.commit, height_edit.commit) {
+            act(app, "chart.set", params);
         }
-        if height_edit.commit {
-            params["height"] = json!(height);
-        }
-        act(app, "chart.set", params);
     } else if height_edit.active || width_edit.active {
         ui.data_mut(|d| d.insert_temp(draft, (id, width, height)));
     } else {
         ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committing_an_unchanged_size_skips_chart_set() {
+        assert!(size_params(3, (320.0, 240.0), (320.0, 240.0), true, true).is_none());
+        assert!(size_params(3, (320.0, 240.0), (320.0, 240.0), true, false).is_none());
+        let only_width = size_params(3, (320.0, 240.0), (400.0, 240.0), true, true).unwrap();
+        assert_eq!(only_width, json!({"chart": 3, "width": 400.0}));
+        let only_height = size_params(3, (320.0, 240.0), (320.0, 300.0), true, true).unwrap();
+        assert_eq!(only_height, json!({"chart": 3, "height": 300.0}));
+        // An uncommitted field is never sent even when the draft differs.
+        assert!(size_params(3, (320.0, 240.0), (400.0, 300.0), false, false).is_none());
+        assert_eq!(size_params(3, (320.0, 240.0), (320.0, 300.0), false, true).unwrap(), json!({"chart": 3, "height": 300.0}));
     }
 }

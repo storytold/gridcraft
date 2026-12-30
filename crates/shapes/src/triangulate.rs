@@ -243,8 +243,15 @@ fn signed_area(points: &[[f32; 2]], index: &[usize]) -> f32 {
 }
 
 /// Twice the signed area of the triangle `o -> a -> b`; positive is a left turn.
+///
+/// The differences and products are evaluated in `f64`: with coordinates near 100, an `f32`
+/// product loses enough precision that a near-collinear ear can be accepted and cover a vertex
+/// outside the outline (`FlowChartMagneticTape`).
 fn cross(o: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    let (ox, oy) = (f64::from(o[0]), f64::from(o[1]));
+    let (ax, ay) = (f64::from(a[0]) - ox, f64::from(a[1]) - oy);
+    let (bx, by) = (f64::from(b[0]) - ox, f64::from(b[1]) - oy);
+    (ax * by - ay * bx) as f32
 }
 
 fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -664,6 +671,22 @@ fn a_hole_vertex_on_an_ear_edge_still_blocks_the_ear() {
         area += cross(t[0], t[1], t[2]).abs() * 0.5;
     }
     assert!((area - (10_000.0 - 72.0)).abs() < 1.0, "outer minus hole area, got {area}");
+}
+
+#[test]
+fn magnetic_tape_triangles_do_not_cover_a_point_outside_the_outline() {
+    let paths = crate::geometry(crate::ShapePreset::FlowChartMagneticTape, 100.0, 100.0);
+    let outline = paths.iter().find(|p| p.closed && !p.hole).expect("a filled outline");
+    let polygon = &outline.points;
+    let probe = [88.0, 83.0];
+    let index: Vec<usize> = (0..polygon.len()).collect();
+    assert!(!inside(polygon, &index, probe), "the probe lies outside the outline");
+    let tris = triangle_indices(polygon);
+    assert!(!tris.is_empty(), "the outline is triangulated");
+    for tri in &tris {
+        let t = [polygon[tri[0] as usize], polygon[tri[1] as usize], polygon[tri[2] as usize]];
+        assert!(!point_in_triangle(probe, t[0], t[1], t[2], 0.0), "triangle {t:?} covers the outside probe {probe:?}");
+    }
 }
 
 #[test]
