@@ -386,7 +386,8 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         let mut search = val(d, "search");
         let command = val(d, "command");
         ui.caption("Command:");
-        ui.add(crate::controls::Input::new(&mut search).hint_text("Search commands").desired_width(f32::INFINITY).id_salt("assign_search"));
+        ui.add(crate::controls::Input::new(&mut search).hint_text("Search commands").desired_width(f32::INFINITY).id_salt("assign_search"))
+            .accessible_name("Command:");
         egui::Frame::NONE.fill(t.input_bg).stroke(Stroke::new(1.0, t.input_border)).inner_margin(2.0).show(ui, |ui| {
             ui.set_min_size(vec2(ui.available_width(), 130.0));
             egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
@@ -557,9 +558,11 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     if !text_only {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.caption("Name:");
+            let label = app.ui.language.tr("Name:");
+            ui.caption(label);
             let mut name = val(d, "name");
-            ui.add(crate::controls::Input::new(&mut name).hint_text(c.display_name()).desired_width(200.0).id_salt("control_name"));
+            ui.add(crate::controls::Input::new(&mut name).hint_text(c.display_name()).desired_width(200.0).id_salt("control_name"))
+                .accessible_name(label);
             d.values.insert("name".into(), json!(name));
         });
         for (key, label) in [("locked", "Locked (when the sheet is protected)"), ("print", "Print object")] {

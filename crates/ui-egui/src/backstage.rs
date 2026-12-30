@@ -729,7 +729,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
     section(ui, lang, "Properties");
     egui::Grid::new("backstage_props").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
         ui.caption(RichText::new(lang.tr("Location")).color(t.text_dim));
-        ui.caption(path.as_deref().unwrap_or(lang.tr("Not saved yet")));
+        ui.add(egui::Label::new(path.as_deref().unwrap_or(lang.tr("Not saved yet"))).selectable(true));
         ui.end_row();
         ui.caption(RichText::new(lang.tr("Sheets")).color(t.text_dim));
         ui.caption(sheets.to_string());
@@ -902,7 +902,7 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
             [("Version", crate::channel::version().to_string()), ("Platform", platform()), ("Licence", env!("CARGO_PKG_LICENSE").to_string())]
         {
             ui.caption(RichText::new(lang.tr(label)).color(t.text_dim));
-            ui.caption(value);
+            ui.add(egui::Label::new(value).selectable(true));
             ui.end_row();
         }
     });

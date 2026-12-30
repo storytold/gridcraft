@@ -999,14 +999,14 @@ impl Picker {
             return egui::InnerResponse { inner: None, response: ui.allocate_response(size, egui::Sense::hover()) };
         }
         let (_, rect) = ui.allocate_space(size);
+        let was_focused = craft_ui::runtime::focus::is_focused(ui.ctx(), id);
         let button = trigger.show_at(ui, rect);
         let activated = button.clicked() || button.response.clicked();
         let response = button.response;
         record_dialog_stop(ui, response.id);
         let return_focus_key = list.with("return_focus");
         if activated && !was_open {
-            let focused = craft_ui::runtime::focus::is_focused(ui.ctx(), id);
-            ui.data_mut(|data| data.insert_temp(return_focus_key, focused));
+            ui.data_mut(|data| data.insert_temp(return_focus_key, was_focused));
         }
         let height = ui.spacing().combo_height;
         let needs_focus_key = menu_needs_focus_key(list);
@@ -1087,14 +1087,13 @@ impl Picker {
             if closed_by_escape {
                 crate::framework::consume_escape(ui.ctx());
             }
-            if closed_by_escape || closed_by_key {
-                if had_focus || in_close_on_escape_scope(ui.ctx()) {
-                    craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
-                } else if let Some(focus) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id))
-                    && (focus.id == id || focus.layer_id.id == list)
-                {
-                    focus.surrender_focus();
-                }
+            if (closed_by_escape || closed_by_key) && (had_focus || in_close_on_escape_scope(ui.ctx())) {
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
+                ui.ctx().request_repaint();
+            } else if let Some(focus) = ui.memory(|m| m.focused()).and_then(|focused| ui.ctx().read_response(focused))
+                && (focus.id == id || focus.layer_id.id == list)
+            {
+                focus.surrender_focus();
                 ui.ctx().request_repaint();
             }
         }

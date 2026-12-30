@@ -264,7 +264,9 @@ pub fn status(app: &mut SheetApp, ui: &mut Ui) {
         ui.caption(egui::RichText::new(format!("Debugging “{name}”")).font(theme::ui_font(12.5)).color(t.text));
         if app.macros.editor.is_none() {
             let show = ui.add(
-                crate::controls::Action::new(egui::RichText::new(app.ui.language.tr("Show")).font(theme::ui_font(12.0))).min_size(vec2(40.0, 18.0)),
+                crate::controls::Action::new(egui::RichText::new(app.ui.language.tr("Show")).font(theme::ui_font(12.0)))
+                    .small()
+                    .min_size(vec2(40.0, 18.0)),
             );
             if show.on_hover_text("Open the macro in the step editor").clicked() {
                 app.open_dialog("macroEditor", json!({"macro": name}));
@@ -277,8 +279,9 @@ pub fn status(app: &mut SheetApp, ui: &mut Ui) {
     ui.painter().circle_filled(r.center(), 4.5, t.recording);
     let text = format!("{} · {n} step{}", app.ui.language.tr("Recording"), if n == 1 { "" } else { "s" });
     ui.caption(egui::RichText::new(text).font(theme::ui_font(12.5)).color(t.text));
-    let stop =
-        ui.add(crate::controls::Action::new(egui::RichText::new(app.ui.language.tr("Stop")).font(theme::ui_font(12.0))).min_size(vec2(40.0, 18.0)));
+    let stop = ui.add(
+        crate::controls::Action::new(egui::RichText::new(app.ui.language.tr("Stop")).font(theme::ui_font(12.0))).small().min_size(vec2(40.0, 18.0)),
+    );
     if stop.on_hover_text("Stop recording and save the macro").clicked() {
         stop_recording(app);
     }

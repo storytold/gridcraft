@@ -17,9 +17,9 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog) {
         "Models" => crate::credits::models_ui(ui),
         _ => {
             ui.caption(egui::RichText::new(crate::channel::name()).heading());
-            ui.caption(format!("Version {}", crate::channel::version()));
+            ui.add(egui::Label::new(format!("Version {}", crate::channel::version())).selectable(true));
             if let Some(commit) = crate::channel::commit() {
-                ui.caption(egui::RichText::new(format!("Built from {commit}")).small());
+                ui.add(egui::Label::new(egui::RichText::new(format!("Built from {commit}")).small()).selectable(true));
             }
             ui.add_space(4.0);
             ui.caption("A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft.");

@@ -158,8 +158,8 @@ fn watch(app: &mut SheetApp, ui: &mut Ui) {
         for w in list.as_array().cloned().unwrap_or_default() {
             let cell = w["cell"].as_str().unwrap_or("").to_string();
             ui.caption(&cell);
-            ui.caption(w["value"].as_str().unwrap_or(""));
-            ui.caption(w["formula"].as_str().unwrap_or(""));
+            ui.add(egui::Label::new(w["value"].as_str().unwrap_or("")).selectable(true));
+            ui.add(egui::Label::new(w["formula"].as_str().unwrap_or("")).selectable(true));
             if crate::widgets::icon_button(ui, crate::icons::Icon::Close, Tokens::get(ui.ctx()).text_dim, "Delete", vec2(18.0, 18.0)).clicked() {
                 let _ = app.session.run("formulas.watchWindow", json!({"remove": cell}));
             }

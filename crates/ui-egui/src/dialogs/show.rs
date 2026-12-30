@@ -270,13 +270,14 @@ fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let row_height = ui.spacing().interact_size.y;
     let row_step = row_height + ui.spacing().item_spacing.y;
     let copy_label = app.ui.language.tr("Copy");
+    let copy_tip = app.ui.language.tr("Copy full entry");
     let mut copy_index = None;
     egui::ScrollArea::vertical().max_height(360.0).show_rows(ui, row_height, rows.len(), |ui, range| {
         for row in rows.get(range).unwrap_or_default() {
             ui.push_id(row.index, |ui| {
                 let row_resp =
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), row_height), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let copy = ui.compact_action(copy_label).on_hover_text("Copy full entry");
+                        let copy = ui.compact_action(copy_label).on_hover_text(copy_tip);
                         if copy.clicked() {
                             copy_index = Some(row.index);
                         }

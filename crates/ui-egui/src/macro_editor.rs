@@ -1935,8 +1935,9 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
         StepKind::Stop { message, rollback } => {
             let (mut m, mut rb) = (message.clone(), rollback);
-            ui.caption("Message:");
-            let a = ui.add(crate::controls::Input::new(&mut m).desired_width(f32::INFINITY).id_salt(("me_stop", &path))).changed();
+            let label = ui.caption("Message:");
+            let a =
+                ui.add(crate::controls::Input::new(&mut m).desired_width(f32::INFINITY).id_salt(("me_stop", &path))).labelled_by(label.id).changed();
             let b = ui.check(&mut rb, "Undo what the macro did before stopping").changed();
             if (a || b)
                 && let Some(StepKind::Stop { message, rollback }) = step_mut(&mut ed.draft.steps, &path).map(|s| &mut s.kind)
@@ -1948,9 +1949,12 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
     }
     ui.add_space(6.0);
-    ui.caption("Note:");
+    let note_label = ui.caption("Note:");
     let mut note = st.note.clone();
-    if ui.add(crate::controls::Input::new(&mut note).multiline(2).desired_width(f32::INFINITY).id_salt(("me_note", &path))).changed()
+    if ui
+        .add(crate::controls::Input::new(&mut note).multiline(2).desired_width(f32::INFINITY).id_salt(("me_note", &path)))
+        .labelled_by(note_label.id)
+        .changed()
         && let Some(s) = step_mut(&mut ed.draft.steps, &path)
     {
         s.note = note;
@@ -1988,7 +1992,12 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
                 }
                 Json::String(s) => {
                     let mut text = s.clone();
-                    if ui.add(crate::controls::Input::new(&mut text).desired_width(220.0).id_salt(("me_p", path, k))).changed() && text != *s {
+                    if ui
+                        .add(crate::controls::Input::new(&mut text).desired_width(220.0).id_salt(("me_p", path, k)))
+                        .accessible_name(k.as_str())
+                        .changed()
+                        && text != *s
+                    {
                         sets.push((k.clone(), json!(text)));
                     }
                 }
@@ -2008,13 +2017,15 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
                     let jk = format!("json:{path}:{k}");
                     let mut text = d.values.get(&jk).and_then(Json::as_str).map(str::to_string).unwrap_or_else(|| other.to_string());
                     let ok = serde_json::from_str::<Json>(&text).is_ok();
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(220.0)
-                            .font(egui::TextStyle::Monospace)
-                            .text_color(if ok { t.text } else { t.danger })
-                            .id_salt(("me_pj", path, k)),
-                    );
+                    let r = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(220.0)
+                                .font(egui::TextStyle::Monospace)
+                                .text_color(if ok { t.text } else { t.danger })
+                                .id_salt(("me_pj", path, k)),
+                        )
+                        .accessible_name(k.as_str());
                     if r.changed() {
                         if let Ok(v) = serde_json::from_str::<Json>(&text) {
                             sets.push((k.clone(), v));
@@ -2097,8 +2108,8 @@ fn inputs_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
     let before = i.clone();
     ui.rule();
     egui::Grid::new("me_input").num_columns(2).spacing(vec2(8.0, 4.0)).show(ui, |ui| {
-        ui.caption("Name:");
-        ui.add(crate::controls::Input::new(&mut i.name).desired_width(140.0).id_salt("me_in_name"));
+        let label = ui.caption("Name:");
+        ui.add(crate::controls::Input::new(&mut i.name).desired_width(140.0).id_salt("me_in_name")).labelled_by(label.id);
         ui.end_row();
         ui.caption("Shape:");
         ui.horizontal(|ui| {

@@ -30,11 +30,13 @@ impl<'a, T: Numeric> Number<'a, T> {
         self
     }
 }
-/// Default maximum decimal places shown by floating-point number fields.
+/// Default maximum decimal places (and significant digits for small nonzero floats) shown by
+/// floating-point number fields while pinned `craft-libs` `NumberCodec` has no exponent display
+/// form yet.
 const MAX_FLOAT_DECIMALS: usize = 12;
-/// Upper bound on dynamically widened decimal places for tiny non-zero floats (e.g. `1e-13`) while
-/// pinned `craft-libs` `NumberCodec` has no exponent display form yet.
-const MAX_TINY_FLOAT_DECIMALS: usize = 18;
+/// Upper bound on a content-sized number field's width so very large or tiny numbers scroll
+/// inside the box instead of stretching their row or dialog.
+const MAX_NUMBER_WIDTH: f32 = 160.0;
 
 fn parse_scientific(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|n| n.is_finite())
@@ -42,7 +44,12 @@ fn parse_scientific(text: &str) -> Option<f64> {
 
 pub(crate) fn float_decimals(current: f64) -> usize {
     let mag = current.abs();
-    if (1e-16..1e-12).contains(&mag) { ((-mag.log10().floor()) as usize + 2).min(MAX_TINY_FLOAT_DECIMALS) } else { MAX_FLOAT_DECIMALS }
+    if mag > 0.0 && mag < 1.0 {
+        let leading = (-mag.log10().floor()).max(0.0) as usize;
+        leading + MAX_FLOAT_DECIMALS - 1
+    } else {
+        MAX_FLOAT_DECIMALS
+    }
 }
 
 pub(crate) fn number_codec(integral: bool, current: f64) -> NumberCodec {
@@ -83,8 +90,9 @@ impl<T: Numeric> egui::Widget for Number<'_, T> {
         if !self.unit.is_empty() {
             field = field.unit(self.unit.to_owned());
         }
-        let size =
-            craft_ui::runtime::measure::run(ui.ctx(), || field.measure_in(ui, craft_behavior::Proposal::Ideal)).max(ui.spacing().interact_size);
+        let measured = craft_ui::runtime::measure::run(ui.ctx(), || field.measure_in(ui, craft_behavior::Proposal::Ideal));
+        let min = ui.spacing().interact_size;
+        let size = egui::vec2(measured.x.clamp(min.x, MAX_NUMBER_WIDTH.max(min.x)), measured.y.max(min.y));
         let (id, rect) = ui.allocate_space(size);
         let mut response = field.id(id).show_at(ui, rect).edit.response;
         if super::in_close_on_escape_scope(ui.ctx()) {
@@ -150,13 +158,19 @@ mod tests {
 
     #[test]
     fn number_codec_preserves_tiny_and_large_values() {
-        assert!(float_decimals(1e-13) >= 13);
-        assert_eq!(float_decimals(0.0), 12);
-        assert_eq!(float_decimals(2_000_000_000_000.0), 12);
+        assert!(float_decimals(1e-17) > float_decimals(1e-13));
+        assert_eq!(number_codec(false, 0.1 + 0.2).format(&Some(0.1 + 0.2)), "0.3");
+        assert_eq!(number_codec(false, 1.1).format(&Some(1.1)), "1.1");
+        assert_eq!(number_codec(false, 1.2345e-11).format(&Some(1.2345e-11)), "0.000000000012345");
+        assert_eq!(number_codec(false, 1.9e-12).format(&Some(1.9e-12)), "0.0000000000019");
+        assert_eq!(number_codec(false, 1.9e-13).format(&Some(1.9e-13)), "0.00000000000019");
         assert_eq!(number_codec(false, 1e-13).format(&Some(1e-13)), "0.0000000000001");
         assert_eq!(number_codec(false, -2.5e-14).format(&Some(-2.5e-14)), "-0.000000000000025");
+        assert_eq!(number_codec(false, 1e-17).format(&Some(1e-17)), "0.00000000000000001");
         assert_eq!(number_codec(false, 2_000_000_000_000.0).format(&Some(2_000_000_000_000.0)), "2000000000000");
         assert_eq!(number_codec(false, 15_000_000_000_000.0).format(&Some(15_000_000_000_000.0)), "15000000000000");
-        assert_eq!(number_codec(false, 1e-13).parse("1e-13", &Some(0.0)), Ok(Some(1e-13)));
+        assert_eq!(number_codec(false, 1e-17).parse("1e-17", &Some(0.0)), Ok(Some(1e-17)));
+        let tiny = number_codec(false, f64::MIN_POSITIVE).format(&Some(f64::MIN_POSITIVE));
+        assert_ne!(tiny, "0");
     }
 }

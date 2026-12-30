@@ -73,8 +73,10 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 if ui.choice(i == d.list_index, field(n, "name")).clicked() {
                     d.list_index = i;
                 }
-                ui.caption(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>());
-                ui.caption(field(n, "refersTo"));
+                ui.add(
+                    egui::Label::new(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>()).selectable(true),
+                );
+                ui.add(egui::Label::new(field(n, "refersTo")).selectable(true));
                 ui.caption(field(n, "scope"));
                 ui.end_row();
             }

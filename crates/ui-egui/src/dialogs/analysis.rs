@@ -477,8 +477,9 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
     });
     let mut goal = text(d, "goal");
     ui.horizontal(|ui| {
-        ui.caption("To:");
-        if ui.options("Set Objective", &mut goal, [("max".to_owned(), "Max"), ("min".to_owned(), "Min"), ("value".to_owned(), "Value Of:")]) {
+        let to = lang.tr("To:");
+        ui.caption(to);
+        if ui.options(to, &mut goal, [("max".to_owned(), "Max"), ("min".to_owned(), "Min"), ("value".to_owned(), "Value Of:")]) {
             d.values.insert("goal".into(), json!(goal));
         }
         edit(ui, d, "value", 80.0, "Value Of:");
@@ -681,7 +682,7 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
 /// Solver Results: the outcome, and keeping or restoring the variable cells.
 pub(super) fn solver_results(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let message = d.values.get("message").and_then(Json::as_str).unwrap_or("").to_string();
-    ui.caption(message);
+    ui.add(egui::Label::new(message).selectable(true));
     let changed = d.values.get("changed").and_then(Json::as_bool).unwrap_or(false);
     let restore = d.values.get("restore").and_then(Json::as_bool).unwrap_or(false);
     if changed {
