@@ -701,6 +701,40 @@ mod regional_number_tests {
     }
 
     #[test]
+    fn year_less_typed_dates_follow_the_region_and_survive_f2() {
+        use gridcraft_engine::core::{DateSystem, date::datetime_from_serial, parse::current_year};
+        // 11/12 is 11 December where the day comes first and 12 November where the month does.
+        for (tag, typed, (month, day)) in
+            [("it-IT", "11/12", (12, 11)), ("en-GB", "11/12", (12, 11)), ("de-DE", "11.12", (12, 11)), ("en-US", "11/12", (11, 12))]
+        {
+            let mut session = gridcraft_engine::Session::new();
+            session.set_system_region(gridcraft_engine::core::region::find(tag).unwrap());
+            session.new_workbook();
+            let mut app = SheetApp::new(session, Default::default());
+            // The clock decides the year, so it is read on both sides of the entry.
+            let before = current_year();
+            app.begin_edit(Some(typed.into()), false);
+            // Enter in the Tab direction: the selection moves to B1 for the second entry below.
+            assert!(app.commit_edit(0, 1, false, false), "{:?}", app.message);
+            let after = current_year();
+            assert_eq!(app.session.doc().unwrap().selection.active, CellRef::new(0, 1), "{typed} in {tag}");
+            let Value::Number(serial) = a1(&app) else { panic!("{typed} in {tag} is {:?}", a1(&app)) };
+            let date = datetime_from_serial(DateSystem::D1900, serial).unwrap();
+            assert_eq!((date.month, date.day), (month, day), "{typed} in {tag}");
+            assert!((before..=after).contains(&i64::from(date.year)), "{typed} in {tag}: year {}", date.year);
+            // F2 shows text that, entered again, is the same date. The text itself is not pinned.
+            let shown = {
+                let doc = app.session.doc().unwrap();
+                gridcraft_engine::display::edit_text(&doc.wb, doc.wb.active().unwrap(), CellRef::new(0, 0))
+            };
+            app.begin_edit(Some(shown.clone()), false);
+            assert!(app.commit_edit(0, 0, false, false), "{:?}", app.message);
+            let doc = app.session.doc().unwrap();
+            assert_eq!(doc.wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(serial), "{typed} in {tag}, F2 text {shown:?}");
+        }
+    }
+
+    #[test]
     fn a_signed_formula_language_decimal_stays_text_under_regional_marks() {
         // Spanish formulas write 1,5; an en-US regional format writes 1.5. Neither -1,5 nor 1,5 is a number.
         let mut session = gridcraft_engine::Session::new();

@@ -1122,6 +1122,24 @@ mod tests {
         assert_eq!(pin("en-GB", "2026-09-25").format, Some("yyyy-mm-dd"));
         // Day and month of the current year, month and year.
         assert_eq!(pin("de-DE", "25.9").format, Some("d-mmm"));
+        // A date typed without a year is that month and day of the current year, read in the
+        // region's order. The clock decides the year, so it is read on both sides of the entry.
+        let year_less = |region: &str, typed: &str| {
+            let before = current_year();
+            let parsed = pin(region, typed);
+            let after = current_year();
+            let Value::Number(n) = parsed.value else { panic!("{typed} in {region} is {:?}", parsed.value) };
+            let date = crate::date::datetime_from_serial(DateSystem::D1900, n).unwrap();
+            assert!((before..=after).contains(&i64::from(date.year)), "{typed} in {region}: year {}", date.year);
+            assert_eq!(parsed.format, Some("d-mmm"), "{typed} in {region}");
+            (date.month, date.day)
+        };
+        assert_eq!(year_less("it-IT", "11/12"), (12, 11));
+        assert_eq!(year_less("en-GB", "11/12"), (12, 11));
+        assert_eq!(year_less("de-DE", "11.12"), (12, 11));
+        assert_eq!(year_less("en-US", "11/12"), (11, 12));
+        // Year-first regions write the month before the day.
+        assert_eq!(year_less("ja-JP", "11/12"), (11, 12));
         assert_eq!(pin("en-GB", "9/2026").format, Some("mmm-yy"));
         assert_eq!(pin("en-GB", "9/2026").value, Value::Number(46266.0));
         assert_eq!(pin("ja-JP", "2026/9").value, Value::Number(46266.0));
