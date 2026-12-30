@@ -89,11 +89,10 @@ fn decimal(name: &str, value: f64) -> Result<Scalar, EvalError> {
 }
 
 /// Recognizes the optional `const` argument of `LINEST`/`LINESTX`: a constant Boolean expression
-/// (`TRUE`, `FALSE`, `TRUE()`, `FALSE()`, `NOT(TRUE())`, ...). Anything referencing a column,
-/// measure or table is an X expression/column.
+/// (`TRUE`, `FALSE`, `TRUE()`, `FALSE()`, `NOT(TRUE())`, a Boolean `VAR`, ...). Anything
+/// referencing a column, measure or table is an X expression/column.
 fn const_flag(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context) -> Option<bool> {
-    // A variable that holds a Boolean is the `const` argument too: `VAR flag = FALSE()`.
-    if !is_constant_expr(expr) && !matches!(expr, BoundExpr::Variable { .. }) {
+    if !is_constant_expr(expr) {
         return None;
     }
     match ev.eval(expr, ctx) {
@@ -102,11 +101,13 @@ fn const_flag(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context) -> Option
     }
 }
 
-/// Whether the expression is made only of literals and pure calls/unary/binary operators: a
-/// candidate for the optional `const` argument instead of an X expression.
+/// Whether the expression is made only of literals, variables and pure calls/unary/binary
+/// operators: a candidate for the optional `const` argument instead of an X expression. A variable
+/// is constant too, including inside a call (`NOT(flag)`), so a Boolean `VAR` behaves like its
+/// literal.
 fn is_constant_expr(expr: &BoundExpr) -> bool {
     match expr {
-        BoundExpr::Literal(_) => true,
+        BoundExpr::Literal(_) | BoundExpr::Variable { .. } => true,
         BoundExpr::Unary { expr, .. } => is_constant_expr(expr),
         BoundExpr::Binary { left, right, .. } => is_constant_expr(left) && is_constant_expr(right),
         BoundExpr::Call { args, .. } => args.iter().all(is_constant_expr),
@@ -344,6 +345,25 @@ fn beta_inv(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     } else {
         None
     };
+    // A reflected coordinate that underflowed to zero can still scale back into range
+    // (`BETA.INV(0.375, 1, 0.00048828125, -1e308, 0)` has w = 0.625^2048). In the small-w regime
+    // I_w(beta, alpha) ~ w^beta / (beta B(beta, alpha)); recover log(w) analytically and scale in
+    // log space while that approximation is valid.
+    if let Some(w) = reflected
+        && w <= f64::MIN_POSITIVE
+        && (alpha - 1.0) * w < 1.0e-8
+        && complement > 0.0
+    {
+        let log_w = (complement.ln() + beta.ln() + ln_beta(beta, alpha)) / beta;
+        let difference = hi - lo;
+        if difference.is_finite() && difference > 0.0 {
+            let shift = (log_w + difference.ln()).exp();
+            let value = hi - shift;
+            if value.is_finite() && value >= lo && value <= hi {
+                return decimal("BETA.INV", value);
+            }
+        }
+    }
     // `lo + z * (hi - lo)` overflows for wide finite bounds; the convex form stays representable.
     // A subnormal pair rounds one product to zero, so the midpoint uses the exact `midpoint`,
     // which rounds correctly, and probability 1 keeps the exact upper bound. Far-apart bounds also

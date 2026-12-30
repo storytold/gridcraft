@@ -280,6 +280,23 @@ fn caller_built_prefix_not_over_arithmetic_operand_round_trips() {
 }
 
 #[test]
+fn prefix_not_before_a_row_constructor_keeps_tuple_membership() {
+    // `NOT (a, b) IN {...}` is the prefix NOT over tuple membership, not the function form.
+    let expr = expression("NOT (T[A], T[B]) IN { (1, 2) }");
+    assert!(
+        matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+            if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::In, left, .. }
+                if matches!(&left.kind, ExprKind::Tuple(_)))),
+        "{expr:?}"
+    );
+    let printed = print_expression(&expr);
+    assert_eq!(expression(&printed), expr, "printed {printed:?}");
+    // The function form stays a call: `NOT(FALSE())` negates before the `IN` applies.
+    let call = expression("NOT(FALSE()) IN {TRUE(), FALSE()}");
+    assert!(matches!(&call.kind, ExprKind::Binary { op: BinaryOp::In, .. }), "{call:?}");
+}
+
+#[test]
 fn in_operator_with_lists_and_table_expressions() {
     for (src, canonical) in [
         ("1 IN { 1 }", "1 IN { 1 }"),

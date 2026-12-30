@@ -974,9 +974,6 @@ fn disambiguated_clause(
         return Ok((clause, None));
     }
     let origins = relation_column_origins(ev, relation);
-    if !origins.iter().any(Option::is_some) {
-        return Ok((clause, None));
-    }
     let mut columns: Vec<(usize, usize)> = Vec::new();
     let mut has_expression_key = false;
     for key in &clause.order {
@@ -984,6 +981,12 @@ fn disambiguated_clause(
             BoundExpr::Column { table, column } => columns.push((table, column)),
             _ => has_expression_key = true,
         }
+    }
+    // A relation with no model-backed column cannot be disambiguated by model identity, but an
+    // expression ordering (`ORDERBY([Seq])` over a computed relation) still appends the relation's
+    // uniquely named derived columns as tie-breakers.
+    if !origins.iter().any(Option::is_some) && !has_expression_key {
+        return Ok((clause, None));
     }
     let unique = |positions: &[usize]| {
         let mut seen = BTreeSet::new();

@@ -737,7 +737,9 @@ impl Parser {
             }
             TokenKind::BracketIdent(word) => Ok(Expr::new(ExprKind::Name(NameRef::unqualified(Name::bracketed(word))), token.span)),
             TokenKind::Not => {
-                if matches!(self.peek(), TokenKind::LParen) {
+                // A parenthesised row constructor is not a call argument list: `NOT (a, b) IN {...}`
+                // is the prefix `NOT` over tuple membership, which the printer also emits.
+                if matches!(self.peek(), TokenKind::LParen) && !self.paren_is_row_constructor() {
                     // The function form `NOT(<logical>)` is a primary: its result is the operand of
                     // any following binary operator, so `NOT(FALSE()) IN {TRUE()}` negates FALSE
                     // before the `IN` applies. A single binary operand reparses as the prefix
@@ -859,6 +861,30 @@ impl Parser {
             }
         };
         Ok(Expr::new(ExprKind::Call(Call { name, args }), name_span.to(close_span)))
+    }
+
+    /// Whether the parenthesised token group at the current position is a row constructor whose
+    /// tuple membership follows: `NOT (a, b) IN {...}` is the prefix `NOT` over tuple membership,
+    /// not the function form `NOT(...)` with a two-element argument list.
+    fn paren_is_row_constructor(&self) -> bool {
+        let mut depth = 0usize;
+        let mut comma = false;
+        let mut tokens = self.tokens.iter().skip(self.i).peekable();
+        while let Some(token) = tokens.next() {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return comma && matches!(tokens.peek().map(|next| &next.kind), Some(TokenKind::In));
+                    }
+                }
+                TokenKind::Comma if depth == 1 => comma = true,
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `( expr )` is grouping (parentheses are not AST nodes), `( a, b, ... )` is a row

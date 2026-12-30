@@ -1135,11 +1135,30 @@ fn current_row_index(
     if wanted.is_empty() {
         return Ok(CurrentRow::Missing);
     }
+    // A derived relation column (no model origin) narrows the candidates further when the current
+    // row context supplies its value: `CROSSJOIN(T, {2, 1})` keeps T's model identity and adds a
+    // derived `Value` column that still distinguishes the relation's rows. Only origin-less columns
+    // take part, so a derived namesake never replaces a model column the identity resolved by
+    // origin.
+    let derived: Vec<(usize, Scalar)> = relation_frame
+        .map(|frame| {
+            table
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(position, _)| table.column_origin(*position).is_none())
+                .filter_map(|(position, column)| frame.get_name(&column.name).map(|value| (position, value)))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut matches = table
         .rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value))))
+        .filter(|(_, row)| {
+            wanted.iter().all(|(column, value)| row.get(*column).is_some_and(|candidate| identity_match(candidate, value)))
+                && derived.iter().all(|(position, value)| row.get(*position).is_some_and(|candidate| identity_match(candidate, value)))
+        })
         .map(|(index, _)| index);
     let Some(first) = matches.next() else { return Ok(CurrentRow::Missing) };
     let candidates: Vec<usize> = std::iter::once(first).chain(matches).collect();

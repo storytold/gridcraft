@@ -17,6 +17,23 @@ mod inner {
         assert_ne!(free, variable);
     }
 
+    #[test]
+    fn linestx_accepts_a_negated_boolean_variable_as_the_const_argument() {
+        // A variable inside a call is still the const argument: `NOT(flag)` behaves like
+        // `NOT(TRUE())` and forces the intercept to zero instead of becoming an extra predictor.
+        let variable =
+            eval("VAR flag = TRUE() RETURN SUMX(LINESTX(Sales, Sales[Amount], Sales[Quantity], NOT(flag)), [Intercept])").expect("LINESTX");
+        let literal = eval("SUMX(LINESTX(Sales, Sales[Amount], Sales[Quantity], NOT(TRUE())), [Intercept])").expect("LINESTX literal");
+        assert_eq!(variable, literal);
+        assert_eq!(variable, Scalar::Decimal(0.0));
+    }
+
+    #[test]
+    fn beta_inv_recovers_an_underflowed_reflected_coordinate_in_log_space() {
+        // w = 0.625^2048 underflows to zero, but w * (hi - lo) is still representable.
+        close(number("BETA.INV(0.375, 1, 0.00048828125, -1e308, 0)"), -9.16801933777e-111);
+    }
+
     fn model() -> DataModel {
         let mut model = DataModel {
             tables: vec![

@@ -145,6 +145,27 @@ mod inner {
         let table = evaluator.evaluate_table(&bound).expect("evaluates");
         let numbers: Vec<Scalar> = table.rows.iter().map(|row| row[2].clone()).collect();
         assert_eq!(numbers, vec![Scalar::Integer(2), Scalar::Integer(1)]);
+        // A derived relation column distinguishes rows the model identity cannot: `CROSSJOIN(T, {2,1})`
+        // keeps T's model origin and adds a derived `Value`, so ROWNUMBER resolves the current row
+        // through the derived value instead of reporting an ambiguity.
+        {
+            let cross = DataModel {
+                tables: vec![ModelTable {
+                    name: "T".into(),
+                    columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                    rows: vec![vec![Scalar::Integer(1)]],
+                }],
+                relationships: Vec::new(),
+                measures: Vec::new(),
+            };
+            let evaluator = Evaluator::new(&cross).expect("evaluator");
+            let expr =
+                parse_expression("ADDCOLUMNS(CROSSJOIN(T, {2, 1}), \"N\", ROWNUMBER(CROSSJOIN(T, {2, 1}), ORDERBY([Value])))").expect("parses");
+            let bound = Binder::new(&cross).bind_expression(&expr).expect("binds");
+            let crossed = evaluator.evaluate_table(&bound).expect("evaluates");
+            let index = crossed.column_index("N").expect("N column");
+            assert_eq!(crossed.rows.iter().map(|row| row[index].clone()).collect::<Vec<_>>(), vec![Scalar::Integer(2), Scalar::Integer(1)]);
+        }
         // An expression key that ties gets the same distinguishing-column extension as a direct
         // column key: `Amount + 0` is [10, 10], so Id breaks the tie and numbers (1,10) first.
         let expr = parse_expression("ADDCOLUMNS(T, \"N\", ROWNUMBER(T, ORDERBY(T[Amount] + 0)))").expect("parses");

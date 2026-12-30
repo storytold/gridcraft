@@ -6,6 +6,16 @@ mod inner {
     use gridcraft_dax::value::{Scalar, TableValue};
     use gridcraft_dax::{Binder, Evaluator, FilterContext, ScalarKey, bind_formula, parse_expression};
 
+    #[test]
+    fn index_disambiguates_a_fully_computed_relation_with_its_derived_columns() {
+        // A relation with no model-backed column still appends its uniquely named derived columns
+        // as tie-breakers: both Seq values are 0, so Id ascending selects Id=1.
+        let table =
+            eval_table("INDEX(1, SELECTCOLUMNS({2, 1}, \"Seq\", 0, \"Id\", [Value]), ORDERBY([Seq]))").expect("INDEX over a computed relation");
+        let id = table.column_index("Id").expect("Id column");
+        assert_eq!(table.rows[0][id], Scalar::Integer(1));
+    }
+
     fn number_column(name: &str) -> ModelColumn {
         ModelColumn { name: name.into(), data_type: Some("Double".into()) }
     }

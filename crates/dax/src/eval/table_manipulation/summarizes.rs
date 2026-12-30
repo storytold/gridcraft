@@ -900,8 +900,19 @@ fn group_details(
     let mut retained_values = 0usize;
     let mut retained_keys = 0usize;
     for (row_index, row) in table.rows.iter().enumerate() {
+        let unavailable = table.unavailable_in_row(row_index);
         let mut values = Vec::with_capacity(accesses.len());
         for access in &accesses {
+            // A locally resolved group cell the source axis could not supply must not become a
+            // group key: the placeholder would silently read as an ordinary BLANK.
+            if let Some(position) = access.direct.or(access.by_name)
+                && unavailable.contains(&position)
+            {
+                return Err(EvalError::new(format!(
+                    "visual calculation cannot supply computed column `[{}]` for the selected axis row",
+                    access.name
+                )));
+            }
             values.push(group_value(ev, row, access, &mut related_keys)?);
         }
         let key: Vec<ScalarKey> = group_key(&values);
@@ -3794,6 +3805,30 @@ mod tests {
     use crate::Relationship;
     use crate::model::{DataModel, ModelColumn, ModelTable};
     use crate::{Binder, parse_expression};
+
+    #[test]
+    fn grouping_rejects_an_unavailable_computed_cell() {
+        let model = DataModel {
+            tables: vec![ModelTable {
+                name: "T".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            }],
+            relationships: Vec::new(),
+            measures: Vec::new(),
+        };
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let table = TableValue::new(
+            vec![TableColumn { name: "K".into() }, TableColumn { name: "X".into() }],
+            vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(2), Scalar::Blank]],
+        )
+        .with_column_origins(vec![Some((0, 0)), None])
+        .with_row_unavailable(vec![Vec::new(), vec![1]]);
+        let columns = vec![ColumnRef { table: 0, column: 1, name: "X".into(), derived: Some(1) }];
+        let error = group_details(&evaluator, &table, &columns, &FilterContext::default(), "GROUPBY")
+            .expect_err("the unavailable computed cell must not become a group key");
+        assert!(error.to_string().contains("[X]"), "{error}");
+    }
 
     const ROWS: usize = 12_000;
     const REGIONS: usize = 50;
