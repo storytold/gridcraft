@@ -287,6 +287,20 @@ mod inner {
                     ],
                 },
                 ModelTable {
+                    name: "ShiftedResidual".into(),
+                    columns: vec![
+                        ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
+                        ModelColumn { name: "Y".into(), data_type: Some("Double".into()) },
+                    ],
+                    // With the Y origin at 1 the shifted responses lose ±1 to rounding; the exact
+                    // fit is slope -1 and intercept 1.
+                    rows: vec![
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(1e16)],
+                        vec![Scalar::Decimal(0.0), Scalar::Decimal(1.0)],
+                        vec![Scalar::Decimal(1.0), Scalar::Decimal(-1e16)],
+                    ],
+                },
+                ModelTable {
                     name: "OrderResponseB".into(),
                     columns: vec![
                         ModelColumn { name: "X".into(), data_type: Some("Double".into()) },
@@ -1207,5 +1221,18 @@ mod inner {
         assert!((cdf / 1e-304 - 1.0).abs() < 1e-3, "cdf = {cdf}");
         let quantile = number("BETA.INV(1e-200, 0.5, 1, 0, 1e308)");
         assert!((quantile / 1e-92 - 1.0).abs() < 1e-6, "quantile = {quantile}");
+    }
+
+    #[test]
+    fn linest_centers_the_values_with_their_rounding_residuals() {
+        // The exact fit is slope -1 and intercept 1: the centered response is `1e16 - 1/3`, which
+        // a single f64 rounds to `1e16`.
+        for source in ["LINEST(ShiftedResidual[Y], ShiftedResidual[X])", "LINESTX(ShiftedResidual, ShiftedResidual[Y], ShiftedResidual[X])"] {
+            let table = eval_table(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let slope = cell(&table, "Slope1");
+            let intercept = cell(&table, "Intercept");
+            assert!((slope + 1.0).abs() < 1e-9, "{source}: slope = {slope}");
+            assert!((intercept - 1.0).abs() < 1e-9, "{source}: intercept = {intercept}");
+        }
     }
 }

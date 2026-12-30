@@ -1018,6 +1018,13 @@ fn add_scaled_square(scale: &mut f64, scaled: &mut f64, value: f64) {
     }
 }
 
+/// `(value + residual) - mean` as a double-double: the rounded difference and the residual the
+/// subtraction lost, so a large shift does not erase the small part of a centered value.
+fn centered_pair(value: f64, residual: f64, mean: f64) -> (f64, f64) {
+    let (difference, difference_error) = two_diff(value, mean);
+    double_double_sum(difference, difference_error, residual, 0.0)
+}
+
 /// Least squares fit with Excel's regression statistics. Collinear X columns are dropped
 /// (their slope is 0) so a singular normal-equation matrix still produces a fit.
 fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError> {
@@ -1056,11 +1063,20 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let x_bar: Vec<f64> =
         if constant { xs.iter().zip(&x_errors).map(|(column, errors)| mean_with_residuals(column, errors, nf)).collect() } else { vec![0.0; k] };
     let y_bar = if constant { mean_with_residuals(y, &y_errors, nf) } else { 0.0 };
-    let magnitudes: Vec<f64> = xs
+    // The centered values keep the rounding residual of the shift: `value - origin` is only
+    // exact as a pair, and the mean is a rounded sum of those pairs. Centering with the residual
+    // included keeps a term like `1e16 - 1/3` alive, which a single f64 rounds to `1e16`.
+    let centered_x: Vec<Vec<(f64, f64)>> = xs
         .iter()
+        .zip(&x_errors)
         .enumerate()
-        .map(|(column, values)| values.iter().map(|value| (value - x_bar.get(column).copied().unwrap_or(0.0)).abs()).fold(0.0, f64::max))
+        .map(|(column, (values, errors))| {
+            let mean = x_bar.get(column).copied().unwrap_or(0.0);
+            values.iter().zip(errors).map(|(&value, &error)| centered_pair(value, error, mean)).collect()
+        })
         .collect();
+    let centered_y: Vec<(f64, f64)> = y.iter().zip(&y_errors).map(|(&value, &error)| centered_pair(value, error, y_bar)).collect();
+    let magnitudes: Vec<f64> = centered_x.iter().map(|values| values.iter().map(|&(hi, lo)| (hi + lo).abs()).fold(0.0, f64::max)).collect();
     let mut scales = vec![1.0; k];
     for (column, magnitude) in magnitudes.iter().copied().enumerate() {
         if magnitude.is_finite() && magnitude > 0.0 {
@@ -1073,30 +1089,48 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let build_normal = |scales: &[f64]| -> (Vec<Vec<f64>>, Vec<ScaledResponse>) {
         let mut xtx = vec![vec![0.0; k]; k];
         let mut xty = vec![ScaledResponse::default(); k];
-        for (index, y_value) in y.iter().enumerate() {
-            let raw: Vec<f64> = xs
+        for index in 0..n {
+            // The centered predictor and response are double-doubles, so the scaled pair keeps
+            // both halves: the high parts carry the bulk and the low parts carry what the large
+            // shift rounded away.
+            let scaled: Vec<(f64, f64)> = centered_x
                 .iter()
                 .enumerate()
-                .map(|(column, values)| values.get(index).copied().unwrap_or(0.0) - x_bar.get(column).copied().unwrap_or(0.0))
+                .map(|(column, values)| {
+                    let (hi, lo) = values.get(index).copied().unwrap_or((0.0, 0.0));
+                    let scale = scales.get(column).copied().unwrap_or(1.0);
+                    (hi / scale, lo / scale)
+                })
                 .collect();
-            let centered: Vec<f64> = raw.iter().enumerate().map(|(column, value)| value / scales.get(column).copied().unwrap_or(1.0)).collect();
-            let y_centered = y_value - y_bar;
-            for (i, di) in centered.iter().enumerate() {
+            let (y_hi, y_lo) = centered_y.get(index).copied().unwrap_or((0.0, 0.0));
+            for (i, &(di, dlo)) in scaled.iter().enumerate() {
                 if let Some(total) = xty.get_mut(i) {
                     // Keep the response cross-product exponent-aware: a subnormal response times a
                     // fraction-sized normalized predictor (`0.25 * 5e-324`) underflows ordinary
                     // multiplication even though the slope, once the predictor's scale is undone,
                     // is representable. `(1e-230 / 1e100) * 1e150` is `1e-180`, not zero.
-                    let centered = raw.get(i).copied().unwrap_or(0.0);
+                    let (x_hi, x_lo) = centered_x.get(i).and_then(|values| values.get(index)).copied().unwrap_or((0.0, 0.0));
                     let scale = scales.get(i).copied().unwrap_or(1.0);
-                    let (mantissa, exponent) = normalized_response_product(centered, y_centered, scale);
+                    let (mantissa, exponent) = normalized_response_product(x_hi, y_hi, scale);
                     total.add_product(mantissa, exponent);
+                    // The product of the two double-doubles keeps its cross terms, so the small
+                    // part of a centered value survives the cancellation of the large ones: the
+                    // cross-products of `(1, 1e16), (0, 1), (1, -1e16)` cancel exactly without
+                    // the `1/3` that the residual carries. Each term is formed on its own so an
+                    // extreme magnitude cannot overflow the sum.
+                    for (centered, response) in [(x_hi, y_lo), (x_lo, y_hi), (x_lo, y_lo)] {
+                        if centered == 0.0 || response == 0.0 {
+                            continue;
+                        }
+                        let (mantissa, exponent) = normalized_response_product(centered, response, scale);
+                        total.add_product(mantissa, exponent);
+                    }
                 }
-                for (j, dj) in centered.iter().enumerate() {
+                for (j, &(dj, dlo_j)) in scaled.iter().enumerate() {
                     if let Some(row) = xtx.get_mut(i)
                         && let Some(value) = row.get_mut(j)
                     {
-                        *value += di * dj;
+                        *value += di * dj + di * dlo_j + dlo * dj;
                     }
                 }
             }
@@ -1191,13 +1225,25 @@ fn regress(y: &[f64], xs: &[Vec<f64>], constant: bool) -> Result<Fit, EvalError>
     let mut regression_scaled = 0.0_f64;
     let mut total_scale = 0.0_f64;
     let mut total_scaled = 0.0_f64;
-    for (index, y_value) in y.iter().enumerate() {
-        let predicted =
-            intercept_shifted + xs.iter().zip(&slopes).map(|(column, slope)| slope * column.get(index).copied().unwrap_or(0.0)).sum::<f64>();
-        add_scaled_square(&mut residual_scale, &mut residual_scaled, y_value - predicted);
-        let regression_term = if constant { predicted - y_bar } else { predicted };
+    for index in 0..n {
+        // The prediction is formed in the centered frame, where the intercept is zero, and every
+        // term keeps the residual of its own subtraction: the residual of the fit is then the
+        // difference of two centered values, not the difference of two rounded ones.
+        let mut predicted_hi = 0.0_f64;
+        let mut predicted_lo = 0.0_f64;
+        for (column, slope) in slopes.iter().enumerate() {
+            let (hi, lo) = centered_x.get(column).and_then(|values| values.get(index)).copied().unwrap_or((0.0, 0.0));
+            let product = slope * hi;
+            let error = slope.mul_add(hi, -product) + slope * lo;
+            let (sum, residual) = two_sum(predicted_hi, product);
+            predicted_hi = sum;
+            predicted_lo += residual + error;
+        }
+        let (y_hi, y_lo) = centered_y.get(index).copied().unwrap_or((0.0, 0.0));
+        add_scaled_square(&mut residual_scale, &mut residual_scaled, (y_hi - predicted_hi) + (y_lo - predicted_lo));
+        let regression_term = predicted_hi + predicted_lo;
         add_scaled_square(&mut regression_scale, &mut regression_scaled, regression_term);
-        let total_term = if constant { y_value - y_bar } else { *y_value };
+        let total_term = y_hi + y_lo;
         add_scaled_square(&mut total_scale, &mut total_scaled, total_term);
     }
     let ssresid = residual_scale * residual_scale * residual_scaled;
