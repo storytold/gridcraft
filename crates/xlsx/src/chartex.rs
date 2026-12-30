@@ -338,11 +338,13 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         // native style imports as before.
         let native_text = crate::chart::text_props_from_part(dl);
         let states_effects = crate::chart::part_states_effects(dl);
+        let base = format.text.get("chart").cloned().unwrap_or_default();
         crate::chart::reconcile_label_role(
             format.text.entry("data_labels".to_string()).or_default(),
             Some(&mut options.text),
             &native_text,
             states_effects,
+            Some(&base),
         );
         format.data_label_options = (!options.is_default()).then_some(options);
     }
@@ -823,12 +825,11 @@ fn data_labels_xml(ch: &Chart) -> String {
         }
         s.push_str(&crate::chart::surface_xml(&options.fill, "cx"));
     }
-    // The role's own text properties are written whether or not options exist, so a role-only
-    // style (size 18 with no override) survives natively, not just in the extension.
-    let mut merged = ch.format.text.get("data_labels").cloned().unwrap_or_default();
-    if let Some(options) = options {
-        crate::chart::merge_text_props(&mut merged, &options.text);
-    }
+    // Write the effective label style — chart-wide role, the data-label role and its options
+    // merged as the renderer resolves it — so an inherited font or weight reaches Excel even when
+    // the local label role only overrides the size. Import reconciles against the same inherited
+    // effective style, keeping chart-wide values on the chart role instead of localising them.
+    let merged = ch.format.data_label_style();
     if crate::chart::text_has_props(&merged) {
         s.push_str(&crate::chart::text_txpr(Some(&merged), "cx"));
     }

@@ -119,8 +119,10 @@ const MAX_PICTURE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDUCED_CACHE_BYTES: usize = 32 * 1024 * 1024;
 /// Most polygon-edge tests the picture masks of one draw call may perform. Side-by-side tiles of
 /// one fill share their clipped polygon and y box, so their scanlines are scanned once and reused;
-/// a tile whose rows would pass this allowance falls back to masking to the polygon's bounding
-/// box, which scans no edges. Keeps a workbook-chosen clip from multiplying work across tiles.
+/// a tile whose rows would pass this allowance is masked at a lower vertical resolution whose
+/// exact scanlines fit the remainder, so the rendered polygon stays bounded by the clip rather
+/// than its bounding box. Only when not even one scanline fits does it fall back to the bounding
+/// box. Keeps a workbook-chosen clip from multiplying work across tiles.
 const MAX_MASK_WORK: u64 = 16_000_000;
 /// Most scanline crossings kept for reuse across the tiles of one fill. A tile past this is still
 /// masked, but its rows are not retained and the work allowance bounds the repeated scans.
@@ -137,7 +139,9 @@ struct MaskCache {
     bounds: (f32, f32, f32, f32),
     /// Chart box `(y bits, h bits, pixel height)` the retained rows were scanned for.
     box_key: (u32, u32, u32),
-    /// Sorted crossings of the polygon with each output row's scanline.
+    /// Full output rows represented by each retained scanline (1 for an exact per-row scan).
+    stride: usize,
+    /// Sorted crossings of the polygon with each retained output row's scanline.
     rows: Vec<Vec<f32>>,
     rows_bytes: usize,
     /// Polygon-edge tests left for this draw call.
@@ -146,7 +150,7 @@ struct MaskCache {
 
 impl Default for MaskCache {
     fn default() -> Self {
-        Self { clip: None, bounds: (0.0, 0.0, 0.0, 0.0), box_key: (0, 0, 0), rows: Vec::new(), rows_bytes: 0, work: MAX_MASK_WORK }
+        Self { clip: None, bounds: (0.0, 0.0, 0.0, 0.0), box_key: (0, 0, 0), stride: 1, rows: Vec::new(), rows_bytes: 0, work: MAX_MASK_WORK }
     }
 }
 
@@ -587,7 +591,9 @@ fn mask_picture_to_bounds(rgba: &mut [u8], pw: usize, ph: usize, (x, y, w, h): (
 /// `x`/`y`/`w`/`h` chart box, falls outside the even-odd `clip` polygon in chart coordinates.
 /// Pixels only ever lose opacity, so the picture can be embedded with a soft mask. The edge tests
 /// are charged against the draw call's [`MAX_MASK_WORK`], and tiles sharing a clip and y box reuse
-/// one scanned set of scanlines instead of rescanning the polygon edges per tile.
+/// one scanned set of scanlines instead of rescanning the polygon edges per tile. When the full
+/// per-row scan does not fit the remaining allowance, a coarser vertical sampling whose exact
+/// scanlines do fit keeps the polygon's shape instead of expanding it to its bounding box.
 fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32, f32, f32, f32), clip: &[[f32; 2]], cache: &mut MaskCache) {
     let (pw, ph) = (pw as usize, ph as usize);
     if pw == 0 || ph == 0 || rgba.len() < pw * ph * 4 || !(w > 0.0 && h > 0.0) {
@@ -605,25 +611,46 @@ fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32
         cache.clip = Some(clip_key);
         cache.bounds = (x0, y0, x1, y1);
         cache.box_key = (0, 0, 0);
+        cache.stride = 1;
         cache.rows.clear();
         cache.rows_bytes = 0;
     }
     let box_key = (y.to_bits(), h.to_bits(), ph as u32);
-    if cache.box_key != box_key || cache.rows.len() != ph {
-        // Charge every row's edge tests before scanning any of them.
-        let cost = ph as u64 * clip.len() as u64;
+    let reuse = cache.box_key == box_key && cache.stride >= 1 && cache.rows.len() == ph.div_ceil(cache.stride);
+    if !reuse {
+        let full_cost = ph as u64 * clip.len() as u64;
+        let stride = if full_cost <= cache.work {
+            1
+        } else {
+            let affordable = cache.work / clip.len() as u64;
+            if affordable == 0 {
+                mask_picture_to_bounds(rgba, pw, ph, (x, y, w, h), cache.bounds);
+                return;
+            }
+            (ph as u64).div_ceil(affordable).max(1) as usize
+        };
+        let sample_rows = ph.div_ceil(stride);
+        // Charge every retained scanline's edge tests before scanning any of them.
+        let cost = sample_rows as u64 * clip.len() as u64;
         if cost > cache.work {
             mask_picture_to_bounds(rgba, pw, ph, (x, y, w, h), cache.bounds);
             return;
         }
         cache.work -= cost;
         cache.box_key = box_key;
+        cache.stride = stride;
         cache.rows.clear();
         cache.rows_bytes = 0;
         let mut keep = true;
-        for row in 0..ph {
-            let mut spans = polygon_spans(clip, y + (row as f32 + 0.5) / ph as f32 * h);
-            mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &spans, pw, x, w);
+        for coarse in 0..sample_rows {
+            let first = coarse * stride;
+            let band_rows = (ph - first).min(stride);
+            // The scanline runs through the middle of the band's covered full rows.
+            let scan_y = y + (first as f32 + band_rows as f32 * 0.5) / ph as f32 * h;
+            let mut spans = polygon_spans(clip, scan_y);
+            for row in first..(first + band_rows) {
+                mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &spans, pw, x, w);
+            }
             if keep {
                 // `polygon_spans` reserves for the clip's vertex count; shrink before retaining
                 // and charge the allocation the cache actually keeps.
@@ -638,9 +665,10 @@ fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32
                 }
             }
         }
-        if cache.rows.len() != ph {
+        if cache.rows.len() != sample_rows {
             // An incomplete row cache cannot be reused: make the next tile scan its rows again.
             cache.box_key = (0, 0, 0);
+            cache.stride = 1;
             cache.rows.clear();
             cache.rows_bytes = 0;
         }
@@ -648,7 +676,8 @@ fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32
     }
     // Side-by-side tiles of one fill share the clip and y box: reuse their scanline crossings.
     for row in 0..ph {
-        mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &cache.rows[row], pw, x, w);
+        let spans = &cache.rows[(row / cache.stride).min(cache.rows.len().saturating_sub(1))];
+        mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], spans, pw, x, w);
     }
 }
 
@@ -1322,6 +1351,27 @@ mod image_tests {
         mask_picture_to_polygon(&mut next, 10, 10, (0.0, 10.0, 10.0, 10.0), &clip, &mut spent);
         assert_eq!(spent.work, 1, "aggregate work stays bounded across tiles");
         assert!(next.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "the next tile lies outside the polygon bounds");
+    }
+
+    #[test]
+    fn a_tight_mask_allowance_keeps_the_polygon_shape_at_lower_resolution() {
+        // A 20-row tile and a 3-vertex triangle cost 60 edge tests at full resolution; with 40
+        // tests left the mask samples every second scanline (30 tests) and still clears pixels
+        // outside the triangle even though they lie inside its bounding box.
+        let clip = vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]];
+        let mut tile = vec![255u8; 20 * 20 * 4];
+        let mut cache = MaskCache { work: 40, ..Default::default() };
+        mask_picture_to_polygon(&mut tile, 20, 20, (0.0, 0.0, 100.0, 100.0), &clip, &mut cache);
+        assert_eq!(cache.stride, 2, "the mask lowers its vertical resolution to fit the allowance");
+        assert_eq!(cache.work, 10, "ten sampled scanlines of three edges each");
+        assert_eq!(tile[3], 255, "a pixel inside the triangle keeps its opacity");
+        let bottom_right = (19 * 20 + 19) * 4 + 3;
+        assert_eq!(tile[bottom_right], 0, "a pixel inside the bounding box but outside the triangle is cleared");
+        // A side-by-side tile with the same y box reuses the coarse scanlines without more work.
+        let mut next = vec![255u8; 20 * 20 * 4];
+        mask_picture_to_polygon(&mut next, 20, 20, (100.0, 0.0, 100.0, 100.0), &clip, &mut cache);
+        assert_eq!(cache.work, 10, "the coarse scanlines are shared across tiles");
+        assert!(next.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "the next tile lies outside the clip");
     }
 
     #[test]

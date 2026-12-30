@@ -10,8 +10,8 @@ use super::pattern;
 use super::points;
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
-    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, PointLabel, Prim, Rgba, Scale,
-    SeriesData, TEXT, VAlign, WHITE, clean, configured_scale, fixed_scale, nice_scale, point_label,
+    Chart, ChartData, ChartKind, Ctx, DARK_TEXT, Fmt, HAlign, LABEL_SIZE, MAX_CATS, MAX_LABELS, MAX_MARKERS, MIN_BAR_PX, PointLabel, Prim, Rgba,
+    Scale, SeriesData, TEXT, VAlign, WHITE, clean, configured_scale, fixed_scale, nice_scale, point_label,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -549,6 +549,7 @@ fn draw_area_run_pattern(
     gradient: Option<&gridcraft_model::ChartGradient>,
     fx: Option<&gridcraft_model::ChartEffects>,
     plot: Bx,
+    border: Option<(Rgba, f32)>,
 ) {
     if top.len() == 1
         && let (Some(t), Some(b)) = (top.first().copied(), base.first().copied())
@@ -581,7 +582,7 @@ fn draw_area_run_pattern(
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
         let start = ctx.out.len();
-        draw_area_run(ctx, top, base, cw, color, gradient, fx);
+        draw_area_run(ctx, top, base, cw, color, gradient, fx, border);
         clip_plot_prims(ctx, start, plot);
         return;
     };
@@ -625,12 +626,26 @@ fn draw_area_series<'a>(
     // Resolve the solid fill before encoding it in an image: `style_series` cannot recolour a
     // rasterised area, so a later fill override would otherwise be lost with effects present.
     let color = style.and_then(|f| f.fill_color).unwrap_or(s.color);
+    // The configured border, applied as its own outline when a raster filter replaces the fill.
+    let border = style.and_then(|f| f.border_width).filter(|w| *w > 0.0).map(|w| (style.and_then(|f| f.line_color).unwrap_or(DARK_TEXT), w));
     let mut top = Vec::with_capacity(row.len() * 2);
     let mut base = Vec::with_capacity(row.len());
     for (j, sp) in row.iter().enumerate() {
         let (b, t) = sp.unwrap_or((0.0, 0.0));
         if sc.logarithmic && !(t.is_finite() && t > 0.0) {
-            draw_area_run_pattern(ctx, std::mem::take(&mut top), std::mem::take(&mut base), g.cw, color, picture, pattern, gradient, fx, g.plot);
+            draw_area_run_pattern(
+                ctx,
+                std::mem::take(&mut top),
+                std::mem::take(&mut base),
+                g.cw,
+                color,
+                picture,
+                pattern,
+                gradient,
+                fx,
+                g.plot,
+                border,
+            );
             continue;
         }
         let c = cat_center(g, j);
@@ -655,7 +670,7 @@ fn draw_area_series<'a>(
             area_labels.push((c, y, label, valign, color));
         }
     }
-    draw_area_run_pattern(ctx, top, base, g.cw, color, picture, pattern, gradient, fx, g.plot);
+    draw_area_run_pattern(ctx, top, base, g.cw, color, picture, pattern, gradient, fx, g.plot, border);
 }
 
 /// Per-point overrides a bar series takes from its format.

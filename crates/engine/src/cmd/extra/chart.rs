@@ -229,7 +229,9 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
     if rebuilt.is_none() && categories.is_none() && remove.is_empty() {
         return Err(bad("chart.selectData", "missing `range`, `categories` or `removeSeries`"));
     }
-    with_chart(s, p, move |c| {
+    let rebuilt_range = rebuilt.is_some();
+    let before = s.doc()?.wb.clone();
+    let out = with_chart(s, p, move |c| {
         if let Some((series, source, by_rows)) = rebuilt {
             c.series = series;
             c.format.series.clear();
@@ -252,7 +254,19 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         Ok(())
-    })
+    })?;
+    // Rebuilding from a range replaces every series even when the same range produces equal
+    // series data, so record it explicitly rather than inferring it from snapshot differences.
+    if rebuilt_range
+        && !std::sync::Arc::ptr_eq(&before, &s.doc()?.wb)
+        && let Some(id) = out.get("chart").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
+    {
+        let sheet = s.doc()?.wb.active_sheet();
+        if let Ok(d) = s.doc_mut() {
+            d.mark_chart_series_rebuilt(sheet, id);
+        }
+    }
+    Ok(out)
 }
 
 /// Points the chart's series at another block of cells on their sheet, keeping each series'

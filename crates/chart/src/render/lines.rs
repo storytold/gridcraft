@@ -493,6 +493,7 @@ pub(super) fn draw_area_run(
     color: Rgba,
     gradient: Option<&ChartGradient>,
     fx: Option<&ChartEffects>,
+    border: Option<(Rgba, f32)>,
 ) {
     if top.len() == 1 {
         // A single point: give it some width.
@@ -509,21 +510,23 @@ pub(super) fn draw_area_run(
     let mut outline = top.clone();
     outline.extend(base.iter().rev().copied());
     let shape = effects::Shape::Polygon(&outline);
-    if let Some(fx) = fx {
-        ctx.out.extend(effects::backdrop(&shape, color, fx, &mut ctx.raster, false));
-    }
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
-    if let Some(g) = gradient
-        && let Some(bands) = fill::area_bands(&top, &base, g)
-    {
+    // Automatic backdrop/overlay effects follow the rendered gradient midpoint, as wedges do, and
+    // keep the solid colour when the banding is unavailable.
+    let bands = gradient.and_then(|g| fill::area_bands(&top, &base, g));
+    let effect_color = if bands.is_some() { gradient.map_or(color, fill::mid_color) } else { color };
+    if let Some(fx) = fx {
+        ctx.out.extend(effects::backdrop(&shape, effect_color, fx, &mut ctx.raster, false));
+    }
+    if let Some(bands) = bands {
         ctx.out.extend(bands);
         if let Some(fx) = fx {
-            ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
+            ctx.out.extend(effects::overlay(&shape, effect_color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
         return;
     }
     let mut soft_edge_applied = false;
-    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, color, fx, &mut ctx.raster, &mut soft_edge_applied));
+    let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, effect_color, fx, &mut ctx.raster, &mut soft_edge_applied));
     let replacement = filtered.is_none().then(|| fx.and_then(|fx| effects::fallback_fill(&shape, color, fx))).flatten();
     if replacement.is_some() {
         soft_edge_applied = true;
@@ -538,7 +541,15 @@ pub(super) fn draw_area_run(
     if let Some(prims) = replacement {
         ctx.out.extend(prims);
     } else if let Some(prim) = filtered {
+        // A raster filter replaces the fill polygon with an image, which the series style pass
+        // cannot stroke: emit the configured border as its own outline over the replacement.
         ctx.out.push(prim);
+        if let Some(stroke) = border {
+            let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
+            if poly.len() >= 3 {
+                ctx.out.push(Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) });
+            }
+        }
     } else {
         let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
         if poly.len() >= 3 {
@@ -546,7 +557,7 @@ pub(super) fn draw_area_run(
         }
     }
     if let Some(fx) = fx {
-        ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, fill_filter));
+        ctx.out.extend(effects::overlay(&shape, effect_color, fx, &mut ctx.raster, fill_filter));
     }
 }
 
@@ -658,5 +669,46 @@ mod smooth_tests {
         assert!(top_kept.iter().any(|p| p[1] == 99.0), "top max spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 101.0), "base min spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 199.0), "base max spike preserved");
+    }
+
+    #[test]
+    fn area_gradient_effects_follow_the_rendered_midpoint() {
+        let format = gridcraft_model::ChartFormat::default();
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &crate::ApproxMeasure,
+            format: &format,
+            size: [0.0, 0.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
+            raster: Default::default(),
+            image_tiles: super::super::fill::MAX_DRAWING_IMAGE_TILES,
+            pattern_left: super::super::pattern::MAX_DRAWING_PATTERN_PRIMS,
+        };
+        let top = vec![[0.0, 10.0], [100.0, 10.0], [200.0, 10.0]];
+        let base = vec![[0.0, 100.0], [100.0, 100.0], [200.0, 100.0]];
+        let gradient = ChartGradient::two_stop([255, 0, 0, 255], [255, 0, 0, 255]);
+        let fx = ChartEffects {
+            reflection: Some(gridcraft_model::ChartReflection {
+                start_alpha: Some(100),
+                end_alpha: Some(100),
+                distance: Some(2.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        draw_area_run(&mut ctx, top, base, 10.0, [0, 0, 255, 255], Some(&gradient), Some(&fx), None);
+        let first = ctx.out.first().expect("reflection strips precede the gradient bands");
+        let Prim::Polygon { fill, .. } = first else { panic!("reflection strip is a polygon: {first:?}") };
+        assert_eq!(&fill[..3], &[255, 0, 0], "automatic reflection colour follows the gradient midpoint: {fill:?}");
+        assert!(
+            ctx.out.iter().any(|p| matches!(p, Prim::Polygon { pts, fill, .. }
+                if fill[..3] == [255, 0, 0] && pts.iter().all(|q| q[1] <= 100.5))),
+            "the gradient bands still paint inside the area"
+        );
     }
 }

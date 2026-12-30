@@ -7,6 +7,17 @@ use std::collections::hash_map::Entry;
 /// A decoded picture: RGBA pixels, width, height.
 type Decoded = (Vec<u8>, u32, u32);
 
+/// One step of a rasterised chart fallback, in the chart's original primitive order: a raster
+/// layer of shape primitives, or a vector text run.
+enum FallbackOp {
+    Image(Decoded),
+    Text(Vec<gridcraft_chart::Prim>),
+}
+
+/// Most raster layers one chart fallback may use; past it the fallback keeps the single-layer
+/// shape-then-text form so a chart with many alternating runs stays bounded.
+const MAX_FALLBACK_LAYERS: usize = 8;
+
 /// A rendered chart kept for reuse: its primitives, cost units and (payload pointer, bytes).
 type CachedChart = (Vec<gridcraft_chart::Prim>, usize, Vec<(usize, u64)>);
 
@@ -37,13 +48,13 @@ pub(super) struct PicCache {
     /// Chart cost units emitted so far. Each page a chart touches gets its own copy in the PDF,
     /// so a workbook-controlled anchor over thousands of pages would multiply them without bound.
     pub(super) chart_prims: usize,
-    /// Text primitives of a rasterised chart, drawn over the bitmap so titles, axis labels and
-    /// legends survive the text-free rasteriser.
-    fallback_text: std::collections::HashMap<(usize, usize), Vec<gridcraft_chart::Prim>>,
-    /// Raster fallbacks for charts whose vectors did not fit, reused by every page they touch.
-    fallbacks: std::collections::HashMap<(usize, usize), Decoded>,
+    /// Raster fallbacks for charts whose vectors did not fit, as ordered layers and text runs
+    /// reused by every page the chart touches.
+    fallbacks: std::collections::HashMap<(usize, usize), Vec<FallbackOp>>,
     /// Bytes of pixels in `fallbacks`.
     fallback_bytes: u64,
+    /// Raster layers in `fallbacks`.
+    fallback_images: usize,
     /// Charts whose fallback was rejected by the document allowance; never tried again.
     rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
     /// Encoded image payloads retained by `charts`, charged when a drawing is cached.
@@ -83,31 +94,42 @@ impl PicCache {
     /// The chart's primitives for one more page, or `None` once they no longer fit
     /// [`MAX_CHART_PRIMS`](super::MAX_CHART_PRIMS). `render` runs at most once per chart; a chart
     /// that doesn't fit is dropped at once and remembered, so its vectors are never retained.
-    /// The first raster fallback for `key`, kept for later pages while the document allowance
-    /// holds; `None` once the fallback count or bytes run out.
-    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce() -> Option<Decoded>) -> Option<&Decoded> {
-        if self.fallbacks.contains_key(&key) {
-            return self.fallbacks.get(&key);
+    /// The ordered fallback layers and text runs for `key`, kept for later pages while the
+    /// document image allowance holds; `None` once the fallback count or bytes run out. The
+    /// builder receives the remaining image count and bytes so it can bound its own layers.
+    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce(usize, u64) -> Option<Vec<FallbackOp>>) -> Option<&[FallbackOp]> {
+        if let Some(ops) = self.fallbacks.get(&key) {
+            return Some(ops);
         }
         if self.rejected_fallbacks.contains(&key) {
             return None;
         }
-        if self.fallbacks.len() >= MAX_CHART_FALLBACKS {
+        let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
+        let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
+        if room_images == 0 {
             self.rejected_fallbacks.insert(key);
             return None;
         }
-        let Some(decoded) = make() else {
+        let Some(ops) = make(room_images, room_bytes) else {
             self.rejected_fallbacks.insert(key);
             return None;
         };
-        let size = decoded.0.len() as u64;
-        if self.fallback_bytes.saturating_add(size) > MAX_FALLBACK_BYTES {
+        let images = ops.iter().filter(|op| matches!(op, FallbackOp::Image(_))).count();
+        let bytes: u64 = ops
+            .iter()
+            .filter_map(|op| match op {
+                FallbackOp::Image((rgba, ..)) => Some(rgba.len() as u64),
+                FallbackOp::Text(_) => None,
+            })
+            .sum();
+        if images == 0 || images > room_images || bytes > room_bytes {
             self.rejected_fallbacks.insert(key);
             return None;
         }
-        self.fallback_bytes = self.fallback_bytes.saturating_add(size);
-        self.fallbacks.insert(key, decoded);
-        self.fallbacks.get(&key)
+        self.fallback_images += images;
+        self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
+        self.fallbacks.insert(key, ops);
+        self.fallbacks.get(&key).map(Vec::as_slice)
     }
 
     pub(super) fn chart(&mut self, key: (usize, usize), render: impl FnOnce() -> Vec<gridcraft_chart::Prim>) -> Option<&[gridcraft_chart::Prim]> {
@@ -309,6 +331,198 @@ fn scale_prims(prims: &[gridcraft_chart::Prim], sx: f32, sy: f32) -> Vec<gridcra
         .collect()
 }
 
+/// One step of a chart fallback before rasterisation.
+enum PlanStep {
+    Shapes(Vec<gridcraft_chart::Prim>),
+    Text(Vec<gridcraft_chart::Prim>),
+}
+
+type Bounds = (f32, f32, f32, f32);
+
+fn pts_bounds(pts: &[[f32; 2]]) -> Option<Bounds> {
+    let mut b = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let mut any = false;
+    for p in pts {
+        if p[0].is_finite() && p[1].is_finite() {
+            any = true;
+            b.0 = b.0.min(p[0]);
+            b.1 = b.1.min(p[1]);
+            b.2 = b.2.max(p[0]);
+            b.3 = b.3.max(p[1]);
+        }
+    }
+    any.then_some(b)
+}
+
+/// Conservative chart-space bounds of a non-text primitive.
+fn shape_bounds(p: &gridcraft_chart::Prim) -> Option<Bounds> {
+    use gridcraft_chart::Prim;
+    match p {
+        Prim::Rect { x, y, w, h, .. } | Prim::Image { x, y, w, h, .. } => {
+            (x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()).then_some((x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)))
+        }
+        Prim::Line { pts, width, .. } => {
+            let b = pts_bounds(pts)?;
+            let w = if width.is_finite() { width.max(0.0) * 0.5 } else { 0.0 };
+            Some((b.0 - w, b.1 - w, b.2 + w, b.3 + w))
+        }
+        Prim::Polygon { pts, .. } => pts_bounds(pts),
+        Prim::Wedge { cx, cy, r_outer, .. } => {
+            (cx.is_finite() && cy.is_finite() && r_outer.is_finite()).then_some((cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer))
+        }
+        Prim::Circle { cx, cy, r, .. } => (cx.is_finite() && cy.is_finite() && r.is_finite()).then_some((cx - r, cy - r, cx + r, cy + r)),
+        Prim::Text { .. } => None,
+    }
+}
+
+/// Chart-space bounds of a text primitive, measured with the PDF font.
+fn text_bounds(p: &gridcraft_chart::Prim) -> Option<Bounds> {
+    let gridcraft_chart::Prim::Text { x, y, text, size, bold, format, align, valign, rotation, .. } = p else {
+        return None;
+    };
+    if ![x, y, size].iter().all(|v| v.is_finite()) || *size <= 0.0 {
+        return None;
+    }
+    let w = gridcraft_chart::Measure::text_width_font(&PdfMeasure, text, *size, *bold, format.name.as_deref());
+    let (x0, x1) = match align {
+        gridcraft_chart::HAlign::Left => (*x, *x + w),
+        gridcraft_chart::HAlign::Center => (*x - w * 0.5, *x + w * 0.5),
+        gridcraft_chart::HAlign::Right => (*x - w, *x),
+    };
+    let (y0, y1) = match valign {
+        gridcraft_chart::VAlign::Top => (*y - *size * 0.1, *y + *size * 1.15),
+        gridcraft_chart::VAlign::Middle => (*y - *size * 0.65, *y + *size * 0.6),
+        gridcraft_chart::VAlign::Bottom => (*y - *size * 1.15, *y + *size * 0.1),
+    };
+    if rotation.is_finite() && rotation.abs() > 1e-3 {
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let r = ((x1 - x0).hypot(y1 - y0)) * 0.5 + 1.0;
+        return Some((cx - r, cy - r, cx + r, cy + r));
+    }
+    Some((x0, y0, x1, y1))
+}
+
+fn bounds_overlap(a: Bounds, b: Bounds) -> bool {
+    a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1
+}
+
+fn push_text_step(steps: &mut Vec<PlanStep>, text: Vec<gridcraft_chart::Prim>) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(PlanStep::Text(existing)) = steps.last_mut() {
+        existing.extend(text);
+    } else {
+        steps.push(PlanStep::Text(text));
+    }
+}
+
+/// Partitions a chart's primitives into raster layers and text runs in drawing order. Text that
+/// a later shape overlaps is kept between the shape layers around it; text no later shape
+/// overlaps is drawn after the shapes, unchanged. Text stays in its original relative order.
+fn fallback_plan(prims: &[gridcraft_chart::Prim]) -> Vec<PlanStep> {
+    use gridcraft_chart::Prim;
+    let bounds: Vec<Option<Bounds>> = prims.iter().map(|p| if matches!(p, Prim::Text { .. }) { None } else { shape_bounds(p) }).collect();
+    let text_b: Vec<Option<Bounds>> = prims.iter().map(text_bounds).collect();
+    let mut steps = Vec::new();
+    let mut pending_shapes = Vec::new();
+    let mut pending_text = Vec::new();
+    for (i, p) in prims.iter().enumerate() {
+        if matches!(p, Prim::Text { .. }) {
+            let covered = text_b[i].is_some_and(|tb| {
+                prims[i + 1..]
+                    .iter()
+                    .enumerate()
+                    .any(|(k, later)| !matches!(later, Prim::Text { .. }) && bounds[i + 1 + k].is_some_and(|sb| bounds_overlap(tb, sb)))
+            });
+            if covered {
+                if !pending_shapes.is_empty() {
+                    steps.push(PlanStep::Shapes(std::mem::take(&mut pending_shapes)));
+                }
+                push_text_step(&mut steps, std::mem::take(&mut pending_text));
+                push_text_step(&mut steps, vec![p.clone()]);
+            } else {
+                pending_text.push(p.clone());
+            }
+        } else {
+            pending_shapes.push(p.clone());
+        }
+    }
+    if !pending_shapes.is_empty() {
+        steps.push(PlanStep::Shapes(pending_shapes));
+    }
+    push_text_step(&mut steps, pending_text);
+    steps
+}
+
+/// The bounded single-layer fallback: all shapes in one bitmap, all text over it.
+fn simple_fallback_plan(prims: &[gridcraft_chart::Prim]) -> Vec<PlanStep> {
+    use gridcraft_chart::Prim;
+    let shapes: Vec<_> = prims.iter().filter(|p| !matches!(p, Prim::Text { .. })).cloned().collect();
+    let text: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Text { .. })).cloned().collect();
+    let mut steps = Vec::new();
+    if !shapes.is_empty() {
+        steps.push(PlanStep::Shapes(shapes));
+    }
+    push_text_step(&mut steps, text);
+    steps
+}
+
+/// Rasterises `prims` into ordered layers and text runs within the document's remaining fallback
+/// image count and bytes. Returns `None` when the single-layer fallback cannot fit the budget.
+#[allow(clippy::too_many_arguments)]
+fn build_fallback_ops(
+    prims: &[gridcraft_chart::Prim],
+    wpx: u32,
+    hpx: u32,
+    sx: f32,
+    sy: f32,
+    max_images: usize,
+    max_bytes: u64,
+) -> Option<Vec<FallbackOp>> {
+    let layer_bytes = u64::from(wpx).saturating_mul(u64::from(hpx)).saturating_mul(4);
+    let layers_in = |plan: &[PlanStep]| plan.iter().filter(|s| matches!(s, PlanStep::Shapes(_))).count();
+    let mut plan = fallback_plan(prims);
+    let max_layers = MAX_FALLBACK_LAYERS.min(max_images);
+    let layers = layers_in(&plan);
+    if layers == 0 || layers > max_layers || layer_bytes.saturating_mul(layers as u64) > max_bytes {
+        plan = simple_fallback_plan(prims);
+        let simple_layers = layers_in(&plan);
+        if simple_layers == 0 || simple_layers > max_images || layer_bytes.saturating_mul(simple_layers as u64) > max_bytes {
+            return None;
+        }
+    }
+    let mut ops = Vec::with_capacity(plan.len());
+    let mut first_layer = true;
+    let mut text_seen = false;
+    for step in plan {
+        match step {
+            PlanStep::Shapes(shapes) => {
+                let scaled = scale_prims(&shapes, sx, sy);
+                // The first layer carries the chart's white backing as the single-layer fallback
+                // does; later layers are transparent so they cover only their own shapes and let
+                // earlier text and layers show through.
+                let background = if first_layer && !text_seen { [255, 255, 255, 255] } else { [0, 0, 0, 0] };
+                let (rgba, complete) = gridcraft_chart::rasterize_checked(&scaled, wpx, hpx, background);
+                if !complete {
+                    log::warn!("chart fallback raster exhausted its scan-work allowance; leaving the chart out instead of a partial image");
+                    return None;
+                }
+                ops.push(FallbackOp::Image((rgba, wpx, hpx)));
+                first_layer = false;
+            }
+            PlanStep::Text(text) => {
+                if !text.is_empty() {
+                    text_seen = true;
+                    ops.push(FallbackOp::Text(text));
+                }
+            }
+        }
+    }
+    Some(ops)
+}
+
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
@@ -386,40 +600,31 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             // omitting it; a complete-chart fallback is not decoration, so it uses the document
             // image room directly instead of the optional-effect reserve.
             let (ix, iy, iw, ih) = place(r);
-            let mut fresh_text = None;
-            let admitted = match pics.chart_fallback((si, chi), || {
+            if let Some(ops) = pics.chart_fallback((si, chi), |max_images, max_bytes| {
                 let data = gridcraft_chart::resolve(wb, si, ch);
                 let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
-                fresh_text = Some(prims.iter().filter(|p| matches!(p, gridcraft_chart::Prim::Text { .. })).cloned().collect::<Vec<_>>());
                 let max_side = 1600.0_f64;
                 let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
                 let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
                 let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
-                // The bitmap is stretched over the chart frame, so its geometry must be rendered
-                // in bitmap pixels: scale the non-text primitives to match while the vector text
-                // labels stay in chart points under the same frame transform.
+                // The bitmaps are stretched over the chart frame, so their geometry must be
+                // rendered in bitmap pixels: scale the shape primitives to match while the vector
+                // text stays in chart points under the same frame transform.
                 let (sx, sy) = (if r.2 > 0.0 { wpx as f32 / r.2 as f32 } else { 1.0 }, if r.3 > 0.0 { hpx as f32 / r.3 as f32 } else { 1.0 });
-                let raster_prims = scale_prims(&prims, sx, sy);
-                let (rgba, complete) = gridcraft_chart::rasterize_checked(&raster_prims, wpx, hpx, [255, 255, 255, 255]);
-                if !complete {
-                    // Past the scan allowance the buffer is only a partial drawing: decline it
-                    // rather than placing a half-drawn chart with complete labels over it.
-                    log::warn!("chart fallback raster exhausted its scan-work allowance; leaving the chart out instead of a partial image");
-                }
-                complete.then_some((rgba, wpx, hpx))
+                build_fallback_ops(&prims, wpx, hpx, sx, sy, max_images, max_bytes)
             }) {
-                Some((rgba, wpx, hpx)) => pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]),
-                None => false,
-            };
-            // Store the labels whenever the bitmap was cached, even if this page refused to place
-            // it, so a later page that admits the cached bitmap still draws its labels.
-            if let Some(text) = fresh_text
-                && pics.fallbacks.contains_key(&(si, chi))
-            {
-                pics.fallback_text.entry((si, chi)).or_insert(text);
-            }
-            if admitted && let Some(text) = pics.fallback_text.get(&(si, chi)) {
-                draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k });
+                let mut admitted = true;
+                for op in ops {
+                    match op {
+                        FallbackOp::Image((rgba, wpx, hpx)) => {
+                            if !pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]) {
+                                admitted = false;
+                            }
+                        }
+                        FallbackOp::Text(text) if admitted => draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k }),
+                        FallbackOp::Text(_) => {}
+                    }
+                }
             }
         }
     }
@@ -596,8 +801,54 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 
 #[cfg(test)]
 mod tests {
-    use super::scale_prims;
-    use gridcraft_chart::Prim;
+    use super::{PlanStep, fallback_plan, scale_prims};
+    use gridcraft_chart::{ChartTextFormat, HAlign, Prim, VAlign};
+
+    fn text_at(x: f32, y: f32, text: &str) -> Prim {
+        Prim::Text {
+            role: String::new(),
+            format: Box::new(ChartTextFormat::default()),
+            x,
+            y,
+            text: text.into(),
+            size: 10.0,
+            color: [0, 0, 0, 255],
+            bold: false,
+            align: HAlign::Left,
+            valign: VAlign::Top,
+            rotation: 0.0,
+        }
+    }
+
+    fn rect_at(x: f32, y: f32, w: f32, h: f32) -> Prim {
+        Prim::Rect { x, y, w, h, fill: Some([1, 2, 3, 255]), stroke: None, radius: 0.0 }
+    }
+
+    #[test]
+    fn fallback_plan_keeps_text_under_a_later_covering_shape() {
+        // A covered label sits between the shapes before it and the opaque legend over it: the
+        // plan must draw the legend bitmap after the label, not move the label above everything.
+        let prims = vec![rect_at(0.0, 0.0, 100.0, 100.0), text_at(50.0, 50.0, "42"), rect_at(40.0, 40.0, 20.0, 20.0), text_at(42.0, 42.0, "Legend")];
+        let plan = fallback_plan(&prims);
+        let kinds: Vec<&str> = plan.iter().map(|s| if matches!(s, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect();
+        assert_eq!(kinds, ["shape", "text", "shape", "text"], "label is drawn between the two shape layers");
+        match &plan[1] {
+            PlanStep::Text(t) => assert_eq!(t.len(), 1, "the covered label is its own text run"),
+            _ => unreachable!(),
+        }
+        match &plan[3] {
+            PlanStep::Text(t) => assert!(matches!(&t[0], Prim::Text { text, .. } if text == "Legend")),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn fallback_plan_keeps_one_layer_when_no_text_is_covered() {
+        let prims = vec![rect_at(0.0, 0.0, 100.0, 100.0), text_at(10.0, 10.0, "Title"), rect_at(80.0, 80.0, 10.0, 10.0)];
+        let plan = fallback_plan(&prims);
+        let kinds: Vec<&str> = plan.iter().map(|s| if matches!(s, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect();
+        assert_eq!(kinds, ["shape", "text"], "uncovered text stays over the single shape layer");
+    }
 
     #[test]
     fn fallback_raster_primitives_scale_into_bitmap_pixels() {

@@ -10,6 +10,10 @@ smoothed path do not produce selection boxes. Gridlines are selected as a group.
 the elements that actually exist, and
 Ctrl/Cmd+1 opens chart formatting when a chart is selected.
 
+Per-point formatting is available through the Format pane even though a point
+click selects its series: with a point selected, set its fill, and for line-series
+points set its line and marker formatting.
+
 The formatting pane offers an element selector, Fill & Line, element options,
 and Size & Properties. It includes axis bounds/units, primary logarithmic and
 reversed axes, major/minor tick marks and strokes; series lines/markers and
@@ -24,9 +28,10 @@ chart selection is released. The chart context menu offers element-relevant
 formatting and deletion actions and preserves Select Data and chart-kind controls.
 Legend groups can be dragged after enabling **Overlay Legend**; trendline-label groups can be dragged directly.
 
-This is not full Excel formatting parity: error bars, 3-D, arbitrary
-per-point selection/styles and the complete data-label layout model are not implemented;
-effect support and its limits are listed in `chart-parity.md`.
+This is not full Excel formatting parity: error bars, 3-D, and the complete
+data-label layout model are not implemented; per-point formatting covers point
+fills and line-series line and marker controls. Effect support and its limits are
+listed in `chart-parity.md`.
 Series hit testing checks the ownership metadata the renderer records in
 `Drawing.owners` (`drawing.owner(index)`) before falling back to rendered
 colors, so owned series remain separately selectable even when their colors

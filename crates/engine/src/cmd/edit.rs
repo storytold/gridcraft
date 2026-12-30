@@ -199,18 +199,20 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     for _ in 0..steps {
         let Some(e) = d.undo.pop() else { break };
         let cur_wb = d.wb.clone();
+        let cur_generations = d.chart_lifetimes.generations();
         // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
         // Sync per restored entry: a multi-step Undo can pass through a chart deleted and
         // re-inserted under the same id, which one final sync would keep as the same lifetime.
-        d.chart_lifetimes.sync(&cur_wb, &d.wb);
+        // The entry's recorded generations tell a restored same chart from a replacement.
+        d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_generations));
         d.selection = e.selection;
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection);
+        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, cur_generations);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
@@ -227,16 +229,18 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     for _ in 0..steps {
         let Some(e) = d.redo.pop() else { break };
         let cur_wb = d.wb.clone();
-        let cur_selection = d.selection.clone();
+        let cur_generations = d.chart_lifetimes.generations();
+        let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
         // Sync per restored entry: a multi-step Redo can pass through a chart deleted and
         // re-inserted under the same id, which one final sync would keep as the same lifetime.
-        d.chart_lifetimes.sync(&cur_wb, &d.wb);
+        // The entry's recorded generations tell a restored same chart from a replacement.
+        d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_generations));
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
+        crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, cur_generations);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);

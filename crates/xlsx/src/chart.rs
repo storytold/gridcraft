@@ -2067,8 +2067,28 @@ pub(crate) fn reconcile_label_role(
     mut options: Option<&mut gridcraft_model::ChartTextFormat>,
     native: &gridcraft_model::ChartTextFormat,
     states_effects: bool,
+    base: Option<&gridcraft_model::ChartTextFormat>,
 ) {
-    let mut effective = role.clone();
+    // Resolve the effective renderer style: the chart-wide role, then the local label role, then
+    // the label options over it. Values inherited from the chart role match the native effective
+    // style and stay on the chart role.
+    let mut effective = base.cloned().unwrap_or_default();
+    let local_fill = role.color.is_some() || role.gradient.is_some() || role.pattern.is_some() || role.picture.is_some();
+    if local_fill {
+        effective.color = role.color;
+        effective.gradient = role.gradient.clone();
+        effective.pattern = role.pattern.clone();
+        effective.picture = role.picture.clone();
+    }
+    effective.name = role.name.clone().or(effective.name);
+    effective.size = role.size.or(effective.size);
+    effective.bold = role.bold.or(effective.bold);
+    effective.italic = role.italic.or(effective.italic);
+    effective.caps = role.caps.or(effective.caps);
+    effective.effects_explicit = role.effects_explicit || !role.effects.is_default();
+    if role.effects_explicit || !role.effects.is_default() {
+        effective.effects = role.effects.clone();
+    }
     if let Some(options) = options.as_deref() {
         merge_text_props(&mut effective, options);
     }
@@ -2208,8 +2228,15 @@ fn merge_native_text(
             // against the effective style so option overrides (and an option picture) are not
             // copied into the role, while a native-only property still imports. A file with no
             // stored format still imports its native text into the role.
+            let base = format.text.get("chart").cloned().unwrap_or_default();
             let role_style = format.text.entry(role.to_string()).or_default();
-            reconcile_label_role(role_style, format.data_label_options.as_mut().map(|options| &mut options.text), &native, states_effects);
+            reconcile_label_role(
+                role_style,
+                format.data_label_options.as_mut().map(|options| &mut options.text),
+                &native,
+                states_effects,
+                Some(&base),
+            );
             return;
         }
         let target = format.text.entry(role.to_string()).or_default();

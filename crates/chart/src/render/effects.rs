@@ -374,6 +374,13 @@ fn inset_polygon(pts: &[[f32; 2]], inset: f32) -> Option<Vec<[f32; 2]>> {
         if !inside_outline([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], pts) {
             return None;
         }
+        // A collapsed inset (inset past half the polygon's width/height) inverts its edges while
+        // its signed area can stay positive: every offset edge must still run along its original.
+        let orig = [pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]];
+        let off = [b[0] - a[0], b[1] - a[1]];
+        if off[0] * orig[0] + off[1] * orig[1] <= 0.0 {
+            return None;
+        }
     }
     Some(out)
 }
@@ -698,6 +705,10 @@ fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<
 pub(super) fn fallback_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Option<Vec<Prim>> {
     let soft = effects.soft_edge.as_ref()?;
     let radius = length(Some(soft.radius));
+    // `filtered_fill` treats radius 0 as inactive; the fallback must not replace the fill then.
+    if radius <= 0.0 {
+        return None;
+    }
     let inner = inset_outline(shape, radius)?;
     let mut out = Vec::new();
     match *shape {
@@ -1301,6 +1312,27 @@ mod tests {
             fallback_fill(&Shape::Polygon(&pts), FILL, &soft).is_none(),
             "a zero-width retraced tail has no containment-preserving inset, so the caller keeps the crisp fill"
         );
+    }
+
+    #[test]
+    fn collapsed_polygon_insets_are_rejected() {
+        // Inset past half the rectangle's width/height inverts every offset edge but keeps a
+        // positive signed area and passes the vertex/midpoint containment checks.
+        let outline = [[0.0, 0.0], [300.0, 0.0], [300.0, 200.0], [0.0, 200.0]];
+        assert!(inset_polygon(&outline, 10.0).is_some(), "a normal inset stays valid");
+        assert!(inset_polygon(&outline, 175.0).is_none(), "an inset through collapse is refused");
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 175.0 }), ..Default::default() };
+        assert!(fallback_fill(&Shape::Polygon(&outline), FILL, &soft).is_none(), "the caller keeps the crisp fill");
+    }
+
+    #[test]
+    fn zero_radius_soft_edge_fallback_does_not_replace_the_fill() {
+        let outline = [[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [0.0, 50.0]];
+        for radius in [0.0, -1.0, f32::NAN] {
+            let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius }), ..Default::default() };
+            assert!(fallback_fill(&rect(), FILL, &soft).is_none(), "rectangle radius {radius} is inactive");
+            assert!(fallback_fill(&Shape::Polygon(&outline), FILL, &soft).is_none(), "polygon radius {radius} is inactive");
+        }
     }
 
     #[test]

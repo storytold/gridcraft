@@ -1,6 +1,6 @@
 //! Render-level coverage for the modelled effects (see `render::effects`).
 
-use gridcraft_model::{Chart, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat};
+use gridcraft_model::{Chart, ChartBlur, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat};
 
 use super::{ApproxMeasure, ChartKind, Prim, chart, render, sample};
 
@@ -316,6 +316,29 @@ fn a_gradient_filled_surface_gets_no_solid_soft_edge_bands() {
     crisp.format.chart_area.effects = ChartEffects::default();
     let prims = rendered(&with, kind);
     assert_eq!(prims, rendered(&crisp, kind), "a gradient fill skips the soft-edge bands instead of painting solid colour over it");
+}
+
+#[test]
+fn a_blurred_area_keeps_its_configured_border() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    let border = [12, 34, 56, 255];
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            border_width: Some(2.0),
+            line_color: Some(border),
+            effects: ChartEffects { blur: Some(ChartBlur { radius: 2.0 }), ..Default::default() },
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&c, kind);
+    assert!(prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the blur rasterises the area fill");
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
+            if fill[3] == 0 && *color == border && *width == 2.0)),
+        "the area border is emitted as an outline over the replacement fill"
+    );
 }
 
 #[test]

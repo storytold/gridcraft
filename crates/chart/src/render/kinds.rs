@@ -301,7 +301,15 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             if chart.data_labels {
                 let value = s.values.get(j).copied().flatten().unwrap_or(0.0);
                 if let Some(label) = point_label(chart, 0, j, value, &s.number_format, &s.name, labels.get(j).map(String::as_str), None) {
-                    let color = if ctx.tw(&label.text, LABEL_SIZE) + 4.0 <= bw { on(s.color) } else { TEXT };
+                    // Measure the style the label actually paints with (caps, size, weight, family
+                    // and legend key), not the default size, so a large label that spills off the
+                    // dark bar keeps the readable chart-background colour.
+                    let style = ctx.label_style(Some(&label));
+                    let size = style.size.unwrap_or(LABEL_SIZE);
+                    let bold = style.bold.unwrap_or(false);
+                    let shown = if style.caps.unwrap_or(false) { label.text.to_uppercase() } else { label.text.clone() };
+                    let key = if label.legend_key { (size * 0.85).max(1.0) + 2.0 } else { 0.0 };
+                    let color = if ctx.tw_weight_font(&shown, size, bold, style.name.as_deref()) + key + 4.0 <= bw { on(s.color) } else { TEXT };
                     ctx.data_label_point(plot.cx(), yc, &label, LABEL_SIZE, color, HAlign::Center, VAlign::Middle, s.color);
                 }
             }
@@ -1210,7 +1218,19 @@ mod quartile_tests {
         let first = ctx.out.first().expect("reflection strips precede the gradient bands");
         let Prim::Polygon { fill, .. } = first else { panic!("reflection strip is a polygon: {first:?}") };
         assert_eq!(&fill[..3], &[255, 0, 0], "automatic reflection colour follows the gradient midpoint: {fill:?}");
-        assert!(ctx.out.len() > 1, "the gradient bands still paint");
+        // Reflection strips lie below the wedge (y > 180); band polygons lie inside the original
+        // right-half sector, so their presence proves the gradient itself still paints.
+        let bands = ctx
+            .out
+            .iter()
+            .skip(1)
+            .filter(|p| {
+                matches!(p, Prim::Polygon { pts, fill, .. }
+                    if fill[..3] == [255, 0, 0]
+                        && pts.iter().all(|q| q[0] >= 99.5 && (q[0] - 100.0).powi(2) + (q[1] - 100.0).powi(2) <= 80.5 * 80.5))
+            })
+            .count();
+        assert!(bands > 0, "the gradient bands still paint inside the wedge: {} prims", ctx.out.len());
     }
 
     #[test]

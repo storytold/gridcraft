@@ -2464,6 +2464,30 @@ fn funnel_value_labels_follow_the_data_labels_flag() {
 }
 
 #[test]
+fn funnel_label_contrast_uses_the_effective_label_style() {
+    let data = ChartData {
+        category_levels: vec![],
+        palette: vec![],
+        categories: vec!["a".into(), "b".into()],
+        series: vec![series("S", &[5.0, 100.0], [20, 96, 130, 255], ChartKind::Funnel)],
+    };
+    let mut c = chart(ChartKind::Funnel);
+    c.data_labels = true;
+    c.format.data_label_options =
+        Some(ChartDataLabels { text: gridcraft_model::ChartTextFormat { size: Some(72.0), ..Default::default() }, ..Default::default() });
+    let prims = render(&c, &data, 500.0, 350.0, &ApproxMeasure);
+    let (color, size) = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { text, color, size, .. } if text == "5" => Some((*color, *size)),
+            _ => None,
+        })
+        .expect("the narrow bar's value label");
+    assert_eq!(size, 72.0);
+    assert_eq!(color, crate::render::TEXT, "a 72-point label wider than the dark bar keeps the chart text colour");
+}
+
+#[test]
 fn pie_points_follow_workbook_theme() {
     let mut wb = Workbook::new();
     wb.theme.colors[4] = 0x4F6D8A;

@@ -285,12 +285,14 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
         value.is_finite() && value >= 0.0
     }
     fn effects_ok(effects: &gridcraft_model::ChartEffects) -> bool {
-        let shadow_ok = |shadow: &gridcraft_model::ChartShadow| length_ok(shadow.blur) && length_ok(shadow.distance);
+        let shadow_ok = |shadow: &gridcraft_model::ChartShadow| {
+            length_ok(shadow.blur) && length_ok(shadow.distance) && shadow.alpha.is_none_or(|alpha| alpha <= 100)
+        };
         let reflection_ok = |reflection: &gridcraft_model::ChartReflection| {
             length_ok(reflection.blur)
                 && length_ok(reflection.distance)
-                && length_ok(reflection.start_pos)
-                && length_ok(reflection.end_pos)
+                && reflection.start_pos.is_none_or(|pos| pos <= 100.0)
+                && reflection.end_pos.is_none_or(|pos| pos <= 100.0)
                 && length_ok(reflection.size_x)
                 && length_ok(reflection.size_y)
                 && reflection.start_alpha.is_none_or(|alpha| alpha <= 100)
@@ -299,7 +301,7 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
         effects.blur.as_ref().is_none_or(|blur| radius_ok(blur.radius))
             && effects.outer_shadow.as_ref().is_none_or(shadow_ok)
             && effects.inner_shadow.as_ref().is_none_or(shadow_ok)
-            && effects.glow.as_ref().is_none_or(|glow| length_ok(glow.radius))
+            && effects.glow.as_ref().is_none_or(|glow| length_ok(glow.radius) && glow.alpha.is_none_or(|alpha| alpha <= 100))
             && effects.soft_edge.as_ref().is_none_or(|edge| radius_ok(edge.radius))
             && effects.reflection.as_ref().is_none_or(reflection_ok)
     }
@@ -316,7 +318,10 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
         || !label_effects_ok
         || !series_effects_ok
     {
-        return Err(bad(cmd, "Effect lengths must be finite and non-negative; reflection alpha must be between 0 and 100"));
+        return Err(bad(
+            cmd,
+            "Effect lengths must be finite and non-negative; shadow, glow and reflection alpha must be between 0 and 100; reflection positions must be between 0 and 100",
+        ));
     }
     // One opacity source per gradient stop: fold a stop's colour alpha into its percent alpha so
     // the renderer, the format pane and the XLSX writer agree.
@@ -683,6 +688,13 @@ mod tests {
             json!({"reflection": {"end_pos": -1}}),
             json!({"reflection": {"size_x": -1}}),
             json!({"reflection": {"size_y": -1}}),
+            json!({"outer_shadow": {"alpha": 101}}),
+            json!({"inner_shadow": {"alpha": 101}}),
+            json!({"glow": {"alpha": 101}}),
+            json!({"reflection": {"start_alpha": 101}}),
+            json!({"reflection": {"end_alpha": 101}}),
+            json!({"reflection": {"start_pos": 101}}),
+            json!({"reflection": {"end_pos": 101}}),
         ] {
             let result = s.execute("chart.set", json!({"format": {"chart_area": {"effects": effect}}}));
             assert!(result.is_err(), "{effect} must be rejected");
@@ -693,11 +705,11 @@ mod tests {
             "chart.set",
             json!({"format": {"chart_area": {"effects": {
                 "blur": {"radius": 0},
-                "outer_shadow": {"blur": 0, "distance": 0},
-                "inner_shadow": {"blur": 2, "distance": 1.5},
-                "glow": {"radius": 3},
+                "outer_shadow": {"blur": 0, "distance": 0, "alpha": 100},
+                "inner_shadow": {"blur": 2, "distance": 1.5, "alpha": 0},
+                "glow": {"radius": 3, "alpha": 100},
                 "soft_edge": {"radius": 0},
-                "reflection": {"blur": 1, "distance": 2, "start_pos": 0, "end_pos": 100, "size_x": 50, "size_y": 0}
+                "reflection": {"blur": 1, "distance": 2, "start_alpha": 0, "end_alpha": 100, "start_pos": 0, "end_pos": 100, "size_x": 50, "size_y": 0}
             }}}}),
         )
         .unwrap();

@@ -84,6 +84,7 @@ fn legacy_kinds_keep_their_written_tokens_and_read_back() {
 
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     let read = &back.sheets[0].shapes;
+    assert_eq!(read.len(), kinds.len(), "every legacy shape survives import");
     let presets = [ShapePreset::Rect, ShapePreset::RoundRect, ShapePreset::Ellipse, ShapePreset::Triangle, ShapePreset::Line, ShapePreset::Line];
     for ((got, (kind, _)), want) in read.iter().zip(kinds).zip(presets) {
         assert_eq!(got.kind, kind);
