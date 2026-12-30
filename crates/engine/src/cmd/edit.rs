@@ -218,6 +218,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    forget_circles_of_gone_sheets(d);
     d.apply_region(region);
     d.calc.rebuild(&d.wb);
     if let Some(rewrite) = list_kept {
@@ -247,6 +248,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
+    forget_circles_of_gone_sheets(d);
     d.apply_region(region);
     d.calc.rebuild(&d.wb);
     if let Some(rewrite) = list_kept {
@@ -254,6 +256,15 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     }
     d.revision += 1;
     Ok(json!({"redone": label}))
+}
+
+/// Undo and Redo leave the validation circles where they are, except on a sheet the restored
+/// workbook doesn't have by that name: a sheet that takes the name later would show them.
+fn forget_circles_of_gone_sheets(d: &mut crate::DocState) {
+    if !d.validation_circles.is_empty() {
+        let wb = d.wb.clone();
+        d.follow_validation_circles(&wb, &[]);
+    }
 }
 
 // ---------------------------------------------------------------- clear

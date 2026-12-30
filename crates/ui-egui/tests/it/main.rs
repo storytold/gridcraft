@@ -135,6 +135,7 @@ mod translated_form_fields;
 mod ui_clock;
 mod undo_while_grouping;
 mod validation_alert;
+mod validation_circles;
 mod validation_input_message;
 mod validation_list_search;
 mod wheel_zoom;

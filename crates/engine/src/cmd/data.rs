@@ -41,7 +41,7 @@ pub use validation::{
     LIST_MATCH_CAP, LIST_SOURCE_BUDGET, ListSource, check_validation, display_validation_list_source, filter_list_items, list_items,
     list_search_source, search_fold, search_matches, search_term,
 };
-use validation::{circle_invalid, validate_cmd, validation, validation_list_cmd};
+use validation::{circle_invalid, clear_validation_circles, validate_cmd, validation, validation_list_cmd};
 pub(super) use validation::{move_rule_formula, moved_rule_parts, remove_rule_cells, remove_validation_cells};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -116,7 +116,24 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             validation_list_cmd
         ),
-        cmd!(noundo "data.circleInvalid", "Circle Invalid Data", ["Data", "Data Tools", "Data Validation"], None, "{} → {invalid: [cell], truncated: bool (true when the 100,000-cell scan allowance ended before every range was checked)}", has_doc, circle_invalid),
+        cmd!(
+            noundo "data.circleInvalid",
+            "Circle Invalid Data",
+            ["Data", "Data Tools", "Data Validation"],
+            None,
+            "{} → {invalid: [cell], truncated: bool (true when the 100,000-cell scan allowance ended before every range was checked)}; circles the listed cells on the active sheet, replacing its circles, until it runs again or data.clearValidationCircles (document.inspect: sheets[].validationCircles; not saved, no undo step)",
+            has_doc,
+            circle_invalid
+        ),
+        cmd!(
+            noundo "data.clearValidationCircles",
+            "Clear Validation Circles",
+            ["Data", "Data Tools", "Data Validation"],
+            None,
+            "{} (removes the active sheet's validation circles; the rules stay)",
+            has_doc,
+            clear_validation_circles
+        ),
         CommandSpec {
             shortcut_mac: Some("Cmd+Shift+K"),
             ..cmd!(
