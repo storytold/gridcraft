@@ -1,14 +1,23 @@
 //! Formula text conversion between the model (canonical text, no `=`) and files (`_xlfn.`
 //! prefixes for newer functions).
 
+use gridcraft_core::quote_sheet;
 use gridcraft_formula::Expr;
-use gridcraft_model::Formula;
+use gridcraft_model::{Formula, Sheet};
+
+struct Xlsx;
+
+impl gridcraft_formula::printer::Dialect for Xlsx {
+    fn scalar_text_limit(&self) -> Option<std::num::NonZeroUsize> {
+        std::num::NonZeroUsize::new(255)
+    }
+}
 
 /// Formula text for a file.
 pub fn to_file(f: &Formula) -> String {
     match f.expr_arc() {
         // Most formulas have nothing the file spells differently: print them without copying.
-        Some(e) if !needs_file_spelling(&e) => gridcraft_formula::print(&e),
+        Some(e) if !needs_file_spelling(&e) => gridcraft_formula::printer::print_with(&e, &Xlsx),
         Some(e) => expr_to_file(Expr::clone(&e)),
         None => f.text.clone(),
     }
@@ -47,6 +56,7 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
         Expr::Name(n) if scope.iter().any(|s| s.eq_ignore_ascii_case(&n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
         Expr::Unary(op, x) => Expr::Unary(op, sub(x, scope)),
         Expr::Paren(x) => Expr::Paren(sub(x, scope)),
+        Expr::Binary(op, a, b) if !matches!(*a, Expr::Binary(..)) => Expr::Binary(op, sub(a, scope), sub(b, scope)),
         Expr::Binary(op, a, b) => {
             // A long chain such as A1+A2+… nests on its left: follow it in a loop, not one
             // level of recursion per operand.
@@ -111,8 +121,16 @@ fn expr_to_file(e: Expr) -> String {
         // reference that became `#REF!` (its cell was deleted) as plain `#REF!`.
         Expr::Unary(gridcraft_formula::UnOp::Spill, r) if matches!(*r, Expr::Error(_)) => *r,
         Expr::Unary(gridcraft_formula::UnOp::Spill, r) => Expr::Call("_xlfn.ANCHORARRAY".into(), vec![*r]),
-        // Nor an `@` operator: Excel writes `@x` as `_xlfn.SINGLE(x)`.
-        Expr::Unary(gridcraft_formula::UnOp::At, x) => Expr::Call("_xlfn.SINGLE".into(), vec![*x]),
+        // Nor an `@` operator: Excel writes `@x` as `_xlfn.SINGLE(x)`. The reader puts back the
+        // parentheses of `@(A1:A3*2)`, `@(-A1:A3)` and the like, so only those are dropped;
+        // others (a union's, redundant ones) are kept so the text reads back the same.
+        Expr::Unary(gridcraft_formula::UnOp::At, x) => Expr::Call(
+            "_xlfn.SINGLE".into(),
+            vec![match *x {
+                Expr::Paren(inner) if rewrapped_by_single(&inner) => *inner,
+                other => other,
+            }],
+        ),
         // Nor the `[@Col]` shorthand: files spell it `[[#This Row],[Col]]`, or Excel repairs
         // the file and drops the table. Carried as a name, which prints verbatim.
         Expr::Struct(st) => Expr::Name(gridcraft_formula::printer::struct_ref_file(&st)),
@@ -125,7 +143,14 @@ fn expr_to_file(e: Expr) -> String {
         }
         other => other,
     });
-    gridcraft_formula::print(&e)
+    gridcraft_formula::printer::print_with(&e, &Xlsx)
+}
+
+/// The operands whose parentheses the reader adds back to `_xlfn.SINGLE(x)` (see the formula
+/// parser): a binary operation other than a union, and a prefix or postfix operator.
+fn rewrapped_by_single(e: &Expr) -> bool {
+    use gridcraft_formula::{BinOp, UnOp};
+    matches!(e, Expr::Binary(op, ..) if *op != BinOp::Union) || matches!(e, Expr::Unary(UnOp::Neg | UnOp::Plus | UnOp::Percent, _))
 }
 
 /// `_xlpm.x` → `x` (any case, as the parser upper-cases function names).
@@ -158,7 +183,7 @@ fn strip_param_prefixes(e: Expr) -> Expr {
 const DUMMY_FUNCTION: &str = "__xludf.DUMMYFUNCTION";
 
 /// Whether `text` may hold Google Sheets' export wrapper: a cheap test before parsing.
-fn mentions_dummy_function(text: &str) -> bool {
+pub(crate) fn mentions_dummy_function(text: &str) -> bool {
     const NEEDLE: &[u8] = b"DUMMYFUNCTION";
     text.as_bytes().windows(NEEDLE.len()).any(|w| w.eq_ignore_ascii_case(NEEDLE))
 }
@@ -174,11 +199,8 @@ pub(crate) fn unwrap_google_sheets(text: &str, known: &dyn Fn(&str) -> bool) -> 
     Some(gridcraft_formula::print(&strip_param_prefixes(unwrapped)))
 }
 
-/// The original formula inside Google Sheets' export wrapper
-/// `IFERROR(__xludf.DUMMYFUNCTION("<formula, quotes doubled>"),<cached value>)`, if `e` is that
-/// wrapper, the text parses and every function it calls is `known`. The parser has already undone
-/// the doubled quotes. The cached value is also the cell's `<v>`, which the reader keeps.
-fn dummy_function_inner(e: &Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr> {
+/// The source text inside a Google Sheets export wrapper, with doubled quotes already undone by the parser.
+fn dummy_function_source(e: &Expr) -> Option<&str> {
     let Expr::Call(name, args) = e else { return None };
     // The parser has already dropped an `_xlfn.` prefix from IFERROR.
     if !name.eq_ignore_ascii_case("IFERROR") {
@@ -189,6 +211,12 @@ fn dummy_function_inner(e: &Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr> 
         return None;
     }
     let [Expr::Text(src)] = inner.as_slice() else { return None };
+    Some(src)
+}
+
+/// The original formula if GridCraft can calculate every function it calls.
+fn dummy_function_inner(e: &Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr> {
+    let src = dummy_function_source(e)?;
     // The text came out of a formula within the length limit, so it is within it too; check
     // anyway rather than rely on that.
     if src.len() > gridcraft_formula::MAX_FORMULA_LEN && src.chars().count() > gridcraft_formula::MAX_FORMULA_LEN {
@@ -246,6 +274,76 @@ fn unwrap_dummy_functions(e: Expr, known: &dyn Fn(&str) -> bool) -> Option<Expr>
     Some(rewritten)
 }
 
+/// How the open warning about retained Google Sheets fallbacks begins; the interface recognises
+/// the warning by it.
+pub const GOOGLE_SHEETS_ADVISORY_PREFIX: &str = "Some Google Sheets formulas ";
+
+/// A workbook-level summary of formulas still holding Google Sheets fallback values after import.
+#[derive(Default)]
+pub(crate) struct GoogleSheetsFallbacks {
+    cells: u64,
+    examples: Vec<String>,
+    functions: Vec<String>,
+}
+
+impl GoogleSheetsFallbacks {
+    const EXAMPLE_LIMIT: usize = 4;
+    const FUNCTION_LIMIT: usize = 4;
+
+    pub(crate) fn record_sheet(&mut self, sheet: &Sheet, known: &dyn Fn(&str) -> bool) {
+        for (at, cell) in sheet.cells.iter() {
+            let Some(formula) = cell.formula.as_ref().filter(|f| mentions_dummy_function(&f.text)) else { continue };
+            let Some(expr) = formula.expr.as_deref() else { continue };
+            let mut retained = false;
+            expr.walk(&mut |e| {
+                let Some(src) = dummy_function_source(e) else { return };
+                retained = true;
+                // A cell can be an example even when its inner formula cannot name a function.
+                if self.functions.len() < Self::FUNCTION_LIMIT
+                    && let Ok(inner) = gridcraft_formula::parse(src)
+                {
+                    // Reuse the writer's lexical scoping to distinguish local calls from functions.
+                    prefix_params(strip_param_prefixes(inner), &[]).walk(&mut |e| {
+                        if let Expr::Call(name, _) = e
+                            && self.functions.len() < Self::FUNCTION_LIMIT
+                            && !name.starts_with(PARAM_PREFIX)
+                            && name.len() <= 64
+                            && !name.eq_ignore_ascii_case(DUMMY_FUNCTION)
+                            && !known(name)
+                            && !self.functions.contains(name)
+                        {
+                            self.functions.push(name.clone());
+                        }
+                    });
+                }
+            });
+            if retained {
+                let range = formula.array.or_else(|| sheet.spill_ranges.get(&at).copied());
+                self.cells = self.cells.saturating_add(range.map_or(1, |range| range.count()));
+                if self.examples.len() < Self::EXAMPLE_LIMIT {
+                    let address = range.filter(|range| !range.is_single()).map_or_else(|| at.a1(), |range| range.a1());
+                    self.examples.push(format!("{}!{address}", quote_sheet(&sheet.name)));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn warning(&self) -> Option<String> {
+        if self.cells == 0 {
+            return None;
+        }
+        let count = self.cells;
+        let examples = self.examples.join(", ");
+        let mut message = format!(
+            "{GOOGLE_SHEETS_ADVISORY_PREFIX}could not be restored and may keep returning saved fallback values when inputs change. Affected cells ({count} total): {examples}."
+        );
+        if !self.functions.is_empty() {
+            message.push_str(&format!(" Unsupported functions include {}.", self.functions.join(", ")));
+        }
+        Some(message)
+    }
+}
+
 /// What the engine passes as `known` (`gridcraft_calc::is_known_function`), for tests here: the
 /// function library plus the evaluator's own functions the tests use.
 #[cfg(test)]
@@ -255,6 +353,15 @@ pub(crate) fn test_known_function(n: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xlsx_long_text_is_written_as_short_quoted_literals() {
+        let first = "a".repeat(254);
+        let rest = "😀\"last";
+        let input = format!("LEN(\"{first}{}\")", rest.replace('"', "\"\""));
+        let expected = format!("LEN((\"{first}\"&\"😀\"\"last\"))");
+        assert_eq!(to_file(&Formula::new(&input)), expected);
+        assert_eq!(text_to_file(&input), expected);
+    }
     use super::*;
 
     /// Formulas without a file spelling skip the rewrite; the text must be what it would give.
@@ -317,6 +424,18 @@ mod tests {
             }
         }
         assert!(checked > gridcraft_functions::all().len() * 10, "only {checked} formulas parsed");
+    }
+
+    /// NETWORKDAYS.INTL and WORKDAY.INTL are in the file format's own function list: saved without
+    /// `_xlfn.` (LibreOffice gives #NAME? for the prefixed spelling), and the prefixed spelling of a
+    /// file written by an older version still reads (#3517, #2775).
+    #[test]
+    fn intl_day_functions_are_saved_without_the_prefix() {
+        let f = Formula::new("NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),1)+WORKDAY.INTL(DATE(2026,1,5),3,1)");
+        assert_eq!(to_file(&f), "NETWORKDAYS.INTL(DATE(2026,1,5),DATE(2026,1,9),1)+WORKDAY.INTL(DATE(2026,1,5),3,1)");
+        assert_eq!(text_to_file("=WORKDAY.INTL(A1,3,1)"), "WORKDAY.INTL(A1,3,1)");
+        assert_eq!(from_file("_xlfn.NETWORKDAYS.INTL(A1,B1,1)+_xlfn.WORKDAY.INTL(A1,3,1)"), "NETWORKDAYS.INTL(A1,B1,1)+WORKDAY.INTL(A1,3,1)");
+        assert_eq!(from_file("NETWORKDAYS.INTL(A1,B1,1)"), "NETWORKDAYS.INTL(A1,B1,1)");
     }
 
     #[test]

@@ -12,6 +12,7 @@ struct Agg {
     product: f64,
     min: f64,
     max: f64,
+    error: Option<gridcraft_core::CellError>,
 }
 
 impl Agg {
@@ -20,23 +21,34 @@ impl Agg {
             return;
         }
         self.count += 1;
-        if let Value::Number(n) = v {
-            if self.nums == 0 {
-                self.min = *n;
-                self.max = *n;
-                self.product = 1.0;
+        match v {
+            Value::Number(n) => {
+                if self.nums == 0 {
+                    self.min = *n;
+                    self.max = *n;
+                    self.product = 1.0;
+                }
+                self.nums += 1;
+                self.sum += n;
+                self.product *= n;
+                self.min = self.min.min(*n);
+                self.max = self.max.max(*n);
             }
-            self.nums += 1;
-            self.sum += n;
-            self.product *= n;
-            self.min = self.min.min(*n);
-            self.max = self.max.max(*n);
+            Value::Error(e) if self.error.is_none() => self.error = Some(*e),
+            _ => {}
         }
     }
     fn result(&self, func: &str) -> Value {
+        if func == "count" {
+            return Value::number(self.count as f64);
+        }
+        if matches!(func, "countNums" | "countnums") {
+            return Value::number(self.nums as f64);
+        }
+        if let Some(e) = self.error {
+            return Value::Error(e);
+        }
         match func {
-            "count" => Value::number(self.count as f64),
-            "countNums" | "countnums" => Value::number(self.nums as f64),
             "average" => {
                 if self.nums == 0 {
                     Value::Error(gridcraft_core::CellError::Div0)
@@ -60,6 +72,24 @@ enum Key {
 }
 
 const MAX_CONSOLIDATE_CELLS: u64 = 5_000_000;
+
+/// The cells a consolidated table writes: every row key meets every column key, plus a label for
+/// each key on the sides that have labels.
+fn output_cells(rows: usize, cols: usize, top: bool, left: bool) -> u64 {
+    let (r, c) = (rows as u64, cols as u64);
+    r.saturating_mul(c).saturating_add(if top { c } else { 0 }).saturating_add(if left { r } else { 0 })
+}
+
+#[cfg(test)]
+#[test]
+fn the_output_limit_counts_label_cells() {
+    // A million row keys and four column keys are 4 million cells, 5 million with the row labels.
+    assert_eq!(output_cells(1_000_000, 4, false, false), 4_000_000);
+    assert_eq!(output_cells(1_000_000, 4, false, true), 5_000_000);
+    assert!(output_cells(1_000_000, 5, false, true) > MAX_CONSOLIDATE_CELLS);
+    assert_eq!(output_cells(3, 2, true, true), 6 + 2 + 3);
+    assert_eq!(output_cells(usize::MAX, usize::MAX, true, true), u64::MAX);
+}
 
 pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.consolidate";
@@ -89,20 +119,22 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         }
         None => (d.wb.active_sheet(), d.selection.active),
     };
+    // Keys in first-seen order, each with its index: a lookup is one probe, not a scan.
     let mut row_keys: Vec<Key> = Vec::new();
     let mut col_keys: Vec<Key> = Vec::new();
+    let mut row_index: HashMap<Key, usize> = HashMap::new();
+    let mut col_index: HashMap<Key, usize> = HashMap::new();
     let mut row_label: HashMap<Key, String> = HashMap::new();
     let mut col_label: HashMap<Key, String> = HashMap::new();
     let mut aggs: HashMap<(usize, usize), Agg> = HashMap::new();
     let mut total: u64 = 0;
-    let index_of = |keys: &mut Vec<Key>, k: Key| -> usize {
-        match keys.iter().position(|x| *x == k) {
-            Some(i) => i,
-            None => {
-                keys.push(k);
-                keys.len() - 1
-            }
-        }
+    // Writing from inside a source would overwrite its values or formulas (#3799).
+    let mut dest_in_source = false;
+    let index_of = |keys: &mut Vec<Key>, index: &mut HashMap<Key, usize>, k: Key| -> usize {
+        *index.entry(k).or_insert_with_key(|k| {
+            keys.push(k.clone());
+            keys.len() - 1
+        })
     };
     for t in &srcs {
         let (si, r) = parse_range(&d.wb, t, CMD)?;
@@ -110,6 +142,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         if total > MAX_CONSOLIDATE_CELLS {
             return Err(bad(CMD, "the sources are too large"));
         }
+        dest_in_source |= si == dsi && r.contains(dest);
         let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
         let r0 = r.start.row + top as u32;
         let c0 = r.start.col + left as u32;
@@ -131,7 +164,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 Key::Pos(col - c0)
             };
-            cols.push((col, index_of(&mut col_keys, k)));
+            cols.push((col, index_of(&mut col_keys, &mut col_index, k)));
         }
         for row in r0..=r.end.row {
             let k = if left {
@@ -145,7 +178,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             } else {
                 Key::Pos(row - r0)
             };
-            let ri = index_of(&mut row_keys, k);
+            let ri = index_of(&mut row_keys, &mut row_index, k);
             for (col, ci) in &cols {
                 aggs.entry((ri, *ci)).or_default().add(&sh.value(CellRef::new(row, *col)));
             }
@@ -156,6 +189,12 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         || out_c0 as u64 + col_keys.len() as u64 > gridcraft_core::MAX_COLS as u64
     {
         return Err(EngineError::Other("The consolidated data doesn't fit below and right of the destination.".into()));
+    }
+    if output_cells(row_keys.len(), col_keys.len(), top, left) > MAX_CONSOLIDATE_CELLS {
+        return Err(bad(CMD, "the consolidated table would be too large"));
+    }
+    if dest_in_source {
+        return Err(EngineError::Other("A source reference overlaps the destination area.".into()));
     }
     let mut cells: Vec<(CellRef, Value)> = Vec::new();
     if top {

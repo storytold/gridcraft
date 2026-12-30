@@ -1,7 +1,7 @@
 //! Date and time functions.
 
 use gridcraft_core::date::{DateTime, datetime_from_serial, days_in_month, is_leap, serial_from_ymd, serial_in_system};
-use gridcraft_core::parse::parse_input;
+use gridcraft_core::parse::parse_input_in;
 use gridcraft_core::{CellError, DateSystem, Value};
 
 use crate::util::{R, S, arg, as_array, has, num, num_val, opt_bool, opt_num, scalar, text, to_int};
@@ -230,6 +230,7 @@ fn datedif(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     num_val(r as f64)
 }
 
+/// Reads date or time text with the same parser and region as regional cell entry.
 fn parsed_text(a: &[Arg], c: &mut dyn Ctx) -> R<(f64, &'static str)> {
     let v = scalar(arg(a, 0)?);
     let Value::Text(t) = v else {
@@ -238,13 +239,14 @@ fn parsed_text(a: &[Arg], c: &mut dyn Ctx) -> R<(f64, &'static str)> {
             _ => CellError::Value,
         });
     };
-    let p = parse_input(&t, c.date_system());
+    let p = parse_input_in(&t, c.date_system(), c.region());
     match (p.value, p.format) {
         (Value::Number(n), Some(f)) if f.contains(['d', 'y', 'h']) => Ok((n, f)),
         _ => Err(CellError::Value),
     }
 }
 
+/// Return the whole-day serial of regional date text, rejecting time-only input.
 fn datevalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let (n, f) = parsed_text(a, c)?;
     if !f.contains(['d', 'y']) {
@@ -253,6 +255,7 @@ fn datevalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     num_val(n.floor())
 }
 
+/// Return the fractional-day serial of regional time text, discarding any date component.
 fn timevalue(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let (n, _) = parsed_text(a, c)?;
     num_val(n - n.floor())
@@ -416,13 +419,17 @@ fn workday_core(a: &[Arg], c: &mut dyn Ctx, mask: [bool; 7], hol: Option<&Arg>) 
     if days == 0 {
         return num_val(start as f64);
     }
+    // The holidays on working days, still sorted (`holidays` sorts them), so each step counts
+    // the ones it passed with two binary searches rather than a scan of every holiday: a run of
+    // consecutive holidays takes one step per holiday.
+    let hs: Vec<i64> = hs.into_iter().filter(|&h| !mask[weekday0(sys, h)]).collect();
     let dir = days.signum();
     let mut cur = start;
     let mut rem = days.abs();
     while rem > 0 {
         let next = advance(sys, cur, rem, dir, &mask, per_week);
         let (lo, hi) = if dir > 0 { (cur + 1, next) } else { (next, cur - 1) };
-        rem = hs.iter().filter(|&&h| h >= lo && h <= hi && !mask[weekday0(sys, h)]).count() as i64;
+        rem = hs.partition_point(|&h| h <= hi).saturating_sub(hs.partition_point(|&h| h < lo)) as i64;
         cur = next;
         if !(0..=MAX_SERIAL as i64).contains(&cur) {
             return Err(CellError::Num);
@@ -473,8 +480,9 @@ pub(crate) fn yearfrac_core(sys: DateSystem, s: i64, e: i64, basis: i64) -> R<f6
                 days / year_len
             } else {
                 let years = (d2.year - d1.year + 1) as f64;
-                let span = ymd_serial(sys, d2.year as i64 + 1, 1, 1).unwrap_or(e + 1) - ymd_serial(sys, d1.year as i64, 1, 1).unwrap_or(s);
-                days / (span as f64 / years)
+                // Real calendar-year lengths: 1900-system serials would count the fictitious 29 February 1900 (#4098).
+                let span: f64 = (d1.year..=d2.year).map(|y| if is_leap(y) { 366.0 } else { 365.0 }).sum();
+                days / (span / years)
             }
         }
         2 => days / 360.0,
@@ -492,7 +500,16 @@ fn yearfrac(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let sys = c.date_system();
     let s = day_arg(a, 0, sys)?;
     let e = day_arg(a, 1, sys)?;
-    let basis = if has(a, 2) { to_int(num(a, 2)?)? } else { 0 };
+    let basis = if has(a, 2) {
+        let raw = num(a, 2)?;
+        // Excel rejects any negative basis before truncation: -0.9 would truncate to 0 and slip through.
+        if raw < 0.0 {
+            return Err(CellError::Num);
+        }
+        to_int(raw)?
+    } else {
+        0
+    };
     num_val(yearfrac_core(sys, s, e, basis)?)
 }
 
@@ -755,6 +772,23 @@ mod tests {
         is_err(ev("TIMEVALUE", vec![t("x")]), CellError::Value);
     }
 
+    /// Security: WORKDAY counts the holidays each step passes by binary search, so a long run of
+    /// consecutive holidays is linear work, not one scan of every holiday per holiday.
+    #[test]
+    fn workday_over_many_consecutive_holidays() {
+        let start = d(2000.0, 1.0, 3.0);
+        let hol: Vec<f64> = (1..=200_000).map(|i| start + f64::from(i)).collect();
+        let out = ev("WORKDAY.INTL", vec![n(start), n(1.0), n(11.0), av(col(&hol))]);
+        // Sundays are the only weekend (11): 200,000 days of holidays are skipped, landing on the
+        // first working day after them.
+        let after = start + 200_001.0;
+        let sunday = ev("WEEKDAY", vec![n(after), n(2.0)]) == nv(7.0);
+        close(out, if sunday { after + 1.0 } else { after });
+        // Holidays on a weekend don't push the result out.
+        let fri = d(2026.0, 10.0, 9.0);
+        close(ev("WORKDAY", vec![n(fri), n(1.0), av(col(&[fri + 1.0, fri + 3.0]))]), fri + 4.0);
+    }
+
     #[test]
     fn day_counts() {
         close(ev("DAYS", vec![n(d(2021.0, 3.0, 15.0)), n(d(2021.0, 2.0, 1.0))]), 42.0);
@@ -818,6 +852,21 @@ mod tests {
     }
 
     #[test]
+    fn yearfrac_basis1_final_supported_year_counts_whole_year() {
+        // Issue #4100: January 1 of year 10000 has no serial; 9997..=9999 each have 365 days.
+        close(ev("YEARFRAC", vec![n(d(9997.0, 3.0, 1.0)), n(d(9999.0, 3.0, 1.0)), n(1.0)]), 2.0);
+        close(ev("YEARFRAC", vec![n(d(9997.0, 3.0, 1.0)), n(d(9999.0, 12.0, 31.0)), n(1.0)]), 1035.0 / 365.0);
+        close(ev("YEARFRAC", vec![n(d(9996.0, 3.0, 1.0)), n(d(9999.0, 3.0, 1.0)), n(1.0)]), 1095.0 / (1461.0 / 4.0));
+    }
+
+    #[test]
+    fn yearfrac_actual_average_year_ignores_fictitious_1900_leap_day() {
+        // #4098: 1900 and 1901 each have 365 days, so the average year is 365 and 366 elapsed days give 366/365 (Excel 16).
+        close(ev("YEARFRAC", vec![n(d(1900.0, 3.0, 1.0)), n(d(1901.0, 3.0, 2.0)), n(1.0)]), 1.002_739_726_027_397_4);
+        close(ev("YEARFRAC", vec![n(d(1900.0, 3.0, 1.0)), n(d(1901.0, 3.0, 2.0)), n(3.0)]), 1.002_739_726_027_397_4);
+    }
+
+    #[test]
     fn yearfrac_basis0_feb_end_to_31() {
         // Excel 16: a February-end start keeps its original day for the end-31 test, so 31 days.
         close(ev("YEARFRAC", vec![n(d(2021.0, 2.0, 28.0)), n(d(2021.0, 3.0, 31.0)), n(0.0)]), 0.086_111_111_111_111_11);
@@ -827,6 +876,19 @@ mod tests {
         close(ev("YEARFRAC", vec![n(d(2021.0, 1.0, 30.0)), n(d(2021.0, 3.0, 31.0)), n(0.0)]), 1.0 / 6.0);
         close(ev("YEARFRAC", vec![n(d(2020.0, 2.0, 29.0)), n(d(2021.0, 2.0, 28.0)), n(0.0)]), 1.0);
         close(ev("YEARFRAC", vec![n(d(2021.0, 2.0, 28.0)), n(d(2021.0, 2.0, 28.0)), n(0.0)]), 0.0);
+    }
+
+    #[test]
+    fn yearfrac_rejects_negative_fractional_basis() {
+        // Excel rejects any negative basis: -0.9 must not truncate to 0.
+        let (s, e) = (n(d(2024.0, 1.0, 15.0)), n(d(2025.0, 6.0, 30.0)));
+        is_err(ev("YEARFRAC", vec![s.clone(), e.clone(), n(-0.9)]), CellError::Num);
+        // A positive fraction still truncates to basis 0.
+        let whole = match ev("YEARFRAC", vec![s.clone(), e.clone(), n(0.0)]) {
+            Value::Number(x) => x,
+            v => panic!("YEARFRAC basis 0 gave {v:?}"),
+        };
+        close_tol(ev("YEARFRAC", vec![s, e, n(0.9)]), whole, 1e-12);
     }
 
     #[test]
@@ -860,6 +922,84 @@ mod tests {
         let spec = crate::lookup("DATEVALUE").unwrap();
         close(crate::call(spec, &[t("2/29/1904")], &mut ctx), 59.0);
         is_err(crate::call(spec, &[t("2/29/1900")], &mut ctx), CellError::Value);
+    }
+
+    #[test]
+    /// Read DATEVALUE text in the context region while preserving canonical numeric coercion.
+    fn datevalue_uses_the_context_region() {
+        let spec = crate::lookup("DATEVALUE").unwrap();
+        let mut ctx = TestCtx { region: gridcraft_core::region::find("en-GB").unwrap(), ..TestCtx::default() };
+        close(crate::call(spec, &[t("13/01/2026")], &mut ctx), d(2026.0, 1.0, 13.0));
+        close(crate::call(spec, &[t("02/01/2026")], &mut ctx), d(2026.0, 1.0, 2.0));
+        close(crate::call(spec, &[t("02/01/26 18:00")], &mut ctx), d(2026.0, 1.0, 2.0));
+        close(crate::call(spec, &[t("2026-01-13")], &mut ctx), d(2026.0, 1.0, 13.0));
+        close(crate::call(spec, &[t("13-Jan-2026")], &mut ctx), d(2026.0, 1.0, 13.0));
+        close(crate::call(spec, &[t("29/02/1900")], &mut ctx), 60.0);
+        for invalid in ["01/13/2026", "31/04/2026", "29/02/2025", "123", "£3"] {
+            is_err(crate::call(spec, &[t(invalid)], &mut ctx), CellError::Value);
+        }
+        is_err(crate::call(spec, &[n(46035.0)], &mut ctx), CellError::Value);
+        is_err(crate::call(spec, &[e(CellError::Ref)], &mut ctx), CellError::Ref);
+
+        // Contexts that do not select a region retain the existing en-US interpretation.
+        close(ev("DATEVALUE", vec![t("02/01/2026")]), d(2026.0, 2.0, 1.0));
+        is_err(ev("DATEVALUE", vec![t("13/01/2026")]), CellError::Value);
+    }
+
+    #[test]
+    /// Apply regional date order under both 1900 and 1904 workbook calendars.
+    fn regional_datevalue_and_timevalue_respect_the_date_system() {
+        let date = crate::lookup("DATEVALUE").unwrap();
+        let time = crate::lookup("TIMEVALUE").unwrap();
+        for sys in [gridcraft_core::DateSystem::D1900, gridcraft_core::DateSystem::D1904] {
+            for (region, leap_day, january, invalid) in [
+                ("en-US", "02/29/1904", "01/13/2026", "04/31/2026"),
+                ("en-GB", "29/02/1904", "13/01/2026", "31/04/2026"),
+                ("ja-JP", "1904/02/29", "2026/01/13", "2026/04/31"),
+            ] {
+                let mut ctx = TestCtx { sys, region: gridcraft_core::region::find(region).unwrap(), ..TestCtx::default() };
+                close(crate::call(date, &[t(leap_day)], &mut ctx), gridcraft_core::date::serial_from_ymd(sys, 1904, 2, 29).unwrap());
+                close(crate::call(time, &[t(&format!("{january} 18:00"))], &mut ctx), 0.75);
+                close(crate::call(time, &[t("6:00 PM")], &mut ctx), 0.75);
+                is_err(crate::call(time, &[t(&format!("{invalid} 18:00"))], &mut ctx), CellError::Value);
+            }
+        }
+        let mut ctx =
+            TestCtx { sys: gridcraft_core::DateSystem::D1904, region: gridcraft_core::region::find("en-GB").unwrap(), ..TestCtx::default() };
+        close(crate::call(date, &[t("01/01/1904")], &mut ctx), 0.0);
+        is_err(crate::call(date, &[t("29/02/1900")], &mut ctx), CellError::Value);
+        is_err(ev("TIMEVALUE", vec![t("13/01/2026 18:00")]), CellError::Value);
+    }
+
+    #[test]
+    /// Use the shared parser for localized months and YMD text in both date-text functions.
+    fn date_text_functions_share_regional_names_and_year_first_order() {
+        let date = crate::lookup("DATEVALUE").unwrap();
+        let time = crate::lookup("TIMEVALUE").unwrap();
+        for (region, input) in
+            [("it-IT", "13 gennaio 2026"), ("fr-FR", "13 janvier 2026"), ("de-DE", "13. Januar 2026"), ("ja-JP", "26/01/13"), ("ja-JP", "2026/01/13")]
+        {
+            let mut ctx = TestCtx { region: gridcraft_core::region::find(region).unwrap(), ..TestCtx::default() };
+            close(crate::call(date, &[t(input)], &mut ctx), d(2026.0, 1.0, 13.0));
+            close(crate::call(time, &[t(&format!("{input} 18:00"))], &mut ctx), 0.75);
+        }
+        let mut ctx = TestCtx { region: gridcraft_core::region::find("ja-JP").unwrap(), ..TestCtx::default() };
+        close(crate::call(date, &[t("26/01/02")], &mut ctx), d(2026.0, 1.0, 2.0));
+        close(crate::call(time, &[t("午後3:30")], &mut ctx), 15.5 / 24.0);
+        close(crate::call(time, &[t("午前3:30")], &mut ctx), 3.5 / 24.0);
+        is_err(crate::call(date, &[t("13/01/2026")], &mut ctx), CellError::Value);
+        is_err(crate::call(time, &[t("午後13:30")], &mut ctx), CellError::Value);
+    }
+
+    #[test]
+    /// Keep implicit date arguments and numeric text canonical outside DATEVALUE and TIMEVALUE.
+    fn regional_date_text_does_not_change_other_functions_text_coercion() {
+        let mut ctx = TestCtx { region: gridcraft_core::region::find("it-IT").unwrap(), ..TestCtx::default() };
+        let date = crate::lookup("DATEVALUE").unwrap();
+        close(crate::call(date, &[t("02/01/2026")], &mut ctx), d(2026.0, 1.0, 2.0));
+        close(crate::call(crate::lookup("VALUE").unwrap(), &[t("1,234")], &mut ctx), 1234.0);
+        close(crate::call(crate::lookup("VALUE").unwrap(), &[t("1.234")], &mut ctx), 1.234);
+        close(crate::call(crate::lookup("MONTH").unwrap(), &[t("02/01/2026")], &mut ctx), 2.0);
     }
 
     #[test]

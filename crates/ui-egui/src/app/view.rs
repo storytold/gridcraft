@@ -6,6 +6,12 @@ impl SheetApp {
         self.session.active().map(|d| (d.uid, d.wb.active_sheet()))
     }
 
+    /// The active workbook and worksheet by identity, even when the tab order changes.
+    pub(crate) fn sheet_key(&self) -> Option<(u64, u64)> {
+        let doc = self.session.active()?;
+        Some((doc.uid, doc.wb.active()?.uid.get()))
+    }
+
     /// The active window and sheet: each window scrolls on its own.
     fn scroll_key(&self) -> Option<(u64, u64)> {
         Some((self.session.active_window()?, self.session.active()?.wb.active()?.uid.get()))
