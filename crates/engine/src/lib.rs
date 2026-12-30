@@ -1180,10 +1180,10 @@ fn rebase_open_groups(
                 let mut old_cell = os_eff.cells.get(c).cloned();
                 for (target_sheet, edits) in &formula_edits {
                     if let Some(cell) = old_cell.as_mut() {
-                        apply_rollback_formula_edits(cell, &os.name, target_sheet, edits);
+                        apply_rollback_formula_edits(cell, &ns.name, target_sheet, edits);
                     }
                     if let Some(cell) = ns_cell.as_mut() {
-                        apply_rollback_formula_edits(cell, &os.name, target_sheet, edits);
+                        apply_rollback_formula_edits(cell, &ns.name, target_sheet, edits);
                     }
                 }
                 merge_rebased_cell(target, CellRef::new(row, col), old_cell.as_ref(), ns_cell.as_ref(), style_changed);

@@ -207,9 +207,32 @@ fn move_line_index(v: u32, at: u32, count: u32, to: u32) -> Option<u32> {
     Some(if q >= to { q.checked_add(count)? } else { q })
 }
 
+fn move_line_span(lo: u32, hi: u32, at: u32, count: u32, to: u32, max: u32) -> (u32, u32) {
+    let mut points = vec![lo, hi];
+    for b in [at, at.saturating_add(count), to, to.saturating_add(count)] {
+        if b > lo && b <= hi {
+            points.push(b - 1);
+        }
+        if b >= lo && b <= hi {
+            points.push(b);
+        }
+    }
+    let mut out_lo = max - 1;
+    let mut out_hi = 0u32;
+    for p in points {
+        if let Some(m) = move_line_index(p.min(max - 1), at, count, to) {
+            let m = m.min(max - 1);
+            out_lo = out_lo.min(m);
+            out_hi = out_hi.max(m);
+        }
+    }
+    (out_lo, out_hi)
+}
+
 /// Adjusts a formula living on sheet `host` after a line move on sheet `target`, matching the
 /// replicas' line-move mapping (`StructOp` with `move_to`): lines in the moved block land at
-/// `to`, lines between shift by `count`, and the rest stay put.
+/// `to`, lines between shift by `count`, and the rest stay put. Ranges map every interior row or
+/// column across the move boundaries so a rotated span keeps its full extent.
 pub fn move_lines(e: Expr, host: &str, target: &str, axis: Axis, at: u32, count: u32, to: u32) -> Expr {
     let mr = |v: u32| move_line_index(v, at, count, to).unwrap_or(v).min(MAX_ROWS - 1);
     let mc = |v: u32| move_line_index(v, at, count, to).unwrap_or(v).min(MAX_COLS - 1);
@@ -219,21 +242,21 @@ pub fn move_lines(e: Expr, host: &str, target: &str, axis: Axis, at: u32, count:
                 (RefKind::Cell(a), Axis::Rows) => RefKind::Cell(Anchor { row: mr(a.row), ..*a }),
                 (RefKind::Cell(a), Axis::Cols) => RefKind::Cell(Anchor { col: mc(a.col), ..*a }),
                 (RefKind::Range(a, b), Axis::Rows) => {
-                    let (x, y) = (mr(a.row), mr(b.row));
-                    RefKind::Range(Anchor { row: x.min(y), ..*a }, Anchor { row: x.max(y), ..*b })
+                    let (lo, hi) = move_line_span(a.row.min(b.row), a.row.max(b.row), at, count, to, MAX_ROWS);
+                    RefKind::Range(Anchor { row: lo, ..*a }, Anchor { row: hi, ..*b })
                 }
                 (RefKind::Range(a, b), Axis::Cols) => {
-                    let (x, y) = (mc(a.col), mc(b.col));
-                    RefKind::Range(Anchor { col: x.min(y), ..*a }, Anchor { col: x.max(y), ..*b })
+                    let (lo, hi) = move_line_span(a.col.min(b.col), a.col.max(b.col), at, count, to, MAX_COLS);
+                    RefKind::Range(Anchor { col: lo, ..*a }, Anchor { col: hi, ..*b })
                 }
                 (RefKind::Rows(r0, a0, r1, a1), Axis::Rows) => {
-                    let (x, y) = (mr(*r0), mr(*r1));
-                    RefKind::Rows(x.min(y), *a0, x.max(y), *a1)
+                    let (lo, hi) = move_line_span((*r0).min(*r1), (*r0).max(*r1), at, count, to, MAX_ROWS);
+                    RefKind::Rows(lo, *a0, hi, *a1)
                 }
                 (RefKind::Rows(r0, a0, r1, a1), Axis::Cols) => RefKind::Rows(*r0, *a0, *r1, *a1),
                 (RefKind::Cols(c0, a0, c1, a1), Axis::Cols) => {
-                    let (x, y) = (mc(*c0), mc(*c1));
-                    RefKind::Cols(x.min(y), *a0, x.max(y), *a1)
+                    let (lo, hi) = move_line_span((*c0).min(*c1), (*c0).max(*c1), at, count, to, MAX_COLS);
+                    RefKind::Cols(lo, *a0, hi, *a1)
                 }
                 (RefKind::Cols(c0, a0, c1, a1), Axis::Rows) => RefKind::Cols(*c0, *a0, *c1, *a1),
             };

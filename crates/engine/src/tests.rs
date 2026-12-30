@@ -9402,6 +9402,86 @@ fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
 }
 
 #[test]
+fn rebase_move_formula_range_keeps_interior_rows() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut t = Session::new();
+    t.new_workbook();
+    t.execute("cell.set", json!({"cell": "A11", "input": "=SUM(A1:A3)"})).unwrap();
+    let formula_cell = t.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(10, 0)).cloned().unwrap();
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    let mut new = old.clone();
+    Arc::make_mut(&mut new.sheets[0]).cells.set(CellRef::new(10, 0), formula_cell);
+    let mv = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 2, count: 1, insert: false, move_to: Some(0) };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![mv.clone()],
+        rollback_struct: vec![mv],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let cell = groups[0].wb.active().unwrap().cells.get(CellRef::new(10, 0)).cloned().expect("peer formula kept");
+    let text = cell.formula.as_ref().expect("formula kept").text.trim_start_matches('=').to_string();
+    assert_eq!(text, "SUM(A1:A3)", "range spanning moved and intervening rows keeps all rows");
+}
+
+#[test]
+fn rebase_rollback_formula_uses_the_renamed_host_sheet() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut t = Session::new();
+    t.new_workbook();
+    t.execute("cell.set", json!({"cell": "A11", "input": "=A5"})).unwrap();
+    let formula_cell = t.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(10, 0)).cloned().unwrap();
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    let mut new = old.clone();
+    {
+        let sh = Arc::make_mut(&mut new.sheets[0]);
+        sh.name = "Renamed".into();
+        sh.cells.set(CellRef::new(10, 0), formula_cell);
+    }
+    let ins = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: true, move_to: None };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![ins.clone()],
+        rollback_struct: vec![ins],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let cell = groups[0].wb.active().unwrap().cells.get(CellRef::new(9, 0)).cloned().expect("peer formula kept");
+    let text = cell.formula.as_ref().expect("formula kept").text.trim_start_matches('=').to_string();
+    assert_eq!(text, "A4", "same-sheet reference follows the renamed host's rolled-back insert");
+}
+
+#[test]
 fn rebase_maps_peer_formula_through_a_group_row_move() {
     use crate::OpenGroup;
     use gridcraft_collab::{Axis, StructOp};
