@@ -28,11 +28,50 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     });
     let mut what = d.values.get("what").and_then(Json::as_str).unwrap_or("").to_string();
     let mut with = d.values.get("with").and_then(Json::as_str).unwrap_or("").to_string();
+    let what_id = ui.make_persistent_id("find.what");
+    let with_id = ui.make_persistent_id("find.with");
+    // Enter in a text box (or with nothing focused) runs Find Next. It is taken before the boxes
+    // are drawn, so the box keeps the cursor and the "couldn't find" message opened by this press
+    // stays up instead of being dismissed by it; a focused button still gets its own Enter.
+    let focused = ui.ctx().memory(|m| m.focused());
+    let enter_field = focused.filter(|&f| f == what_id || f == with_id);
+    let consumed = (focused.is_none() || enter_field.is_some()) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    let enter = consumed || ui.input(|i| i.key_pressed(Key::Enter));
+    // A message over the dialog takes the cursor; once it is closed the cursor goes back to the box
+    // Enter was pressed in, so a mistyped search can be corrected at once (#5412). Asked for while
+    // no widget has focus, until the box holds it where it can stay (the closed message's layer
+    // blocks the dialog one frame longer). Focus on any other widget (Tab, a click) ends the
+    // request. Memory's focus, not `Response::has_focus`, which is also false while the window
+    // itself is in the background.
+    let mut refocus = if app.message.is_none() { d.values.get("refocus").and_then(Json::as_str).map(str::to_owned) } else { None };
+    let refocus_id = match refocus.as_deref() {
+        Some("what") => Some(what_id),
+        Some("with") if d.tab == "Replace" => Some(with_id),
+        // The Replace tab was left: there is no "Replace with" box to go back to.
+        _ => None,
+    };
+    let layer = ui.layer_id();
+    let done = refocus_id.is_none_or(|id| {
+        ui.memory(|m| match m.focused() {
+            Some(f) if f == id => m.allows_interaction(layer),
+            Some(_) => true,
+            None => false,
+        })
+    });
+    if refocus.is_some() && done {
+        d.values.remove("refocus");
+        refocus = None;
+    }
+    // Noted after the check above, so it is first acted on in a later frame, after the Find Next
+    // this press runs has had the chance to open a message.
+    if consumed && let Some(f) = enter_field {
+        d.values.insert("refocus".into(), json!(if f == with_id { "with" } else { "what" }));
+    }
     ui.horizontal(|ui| {
         let label = ui.label("Find what:");
-        let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(260.0)).labelled_by(label.id);
+        let r = ui.add(egui::TextEdit::singleline(&mut what).id(what_id).desired_width(260.0)).labelled_by(label.id);
         // Like Excel, the cursor starts in "Find what" - asked for once, so clicking another field still works.
-        if !d.values.contains_key("focused") {
+        if !d.values.contains_key("focused") || refocus.as_deref() == Some("what") {
             r.request_focus();
             d.values.insert("focused".into(), json!(true));
         }
@@ -40,7 +79,10 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     if d.tab == "Replace" {
         ui.horizontal(|ui| {
             let label = ui.label("Replace with:");
-            ui.add(egui::TextEdit::singleline(&mut with).desired_width(244.0)).labelled_by(label.id);
+            let r = ui.add(egui::TextEdit::singleline(&mut with).id(with_id).desired_width(244.0)).labelled_by(label.id);
+            if refocus.as_deref() == Some("with") {
+                r.request_focus();
+            }
         });
     }
     let mut case = d.values.get("matchCase").and_then(Json::as_bool).unwrap_or(false);
@@ -95,7 +137,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
-        if ui.button("Find Next").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+        if ui.button("Find Next").clicked() || enter {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }
