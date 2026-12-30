@@ -960,10 +960,58 @@ pub const LIBRARY: &[(&str, Icon)] = &[
     ("text", Icon::TextBox),
     ("trace", Icon::Trace),
     ("validation", Icon::Validation),
+    ("calendar", Icon::Calendar),
+    ("clock", Icon::Clock),
+    ("info", Icon::Info),
+    ("print", Icon::Print),
+    ("play", Icon::Play),
+    ("stop", Icon::StopSquare),
+    ("cut", Icon::Cut),
+    ("copy", Icon::Copy),
+    ("paste", Icon::Paste),
+    ("eraser", Icon::Eraser),
+    ("undo", Icon::Undo),
+    ("redo", Icon::Redo),
 ];
 
 pub fn from_name(name: &str) -> Option<Icon> {
     LIBRARY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, i)| *i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_names_resolve_case_insensitively() {
+        for (name, icon) in [
+            ("CaLeNdAr", Icon::Calendar),
+            ("CLOCK", Icon::Clock),
+            ("Info", Icon::Info),
+            ("PRINT", Icon::Print),
+            ("Play", Icon::Play),
+            ("STOP", Icon::StopSquare),
+            ("CuT", Icon::Cut),
+            ("COPY", Icon::Copy),
+            ("Paste", Icon::Paste),
+            ("ERASER", Icon::Eraser),
+            ("Undo", Icon::Undo),
+            ("rEdO", Icon::Redo),
+        ] {
+            assert_eq!(from_name(name), Some(icon));
+        }
+        assert_eq!(from_name("CHECK"), Some(Icon::Check));
+        assert_eq!(from_name("not-an-icon"), None);
+    }
+
+    #[test]
+    fn library_roundtrips_with_unique_names_and_glyphs() {
+        for (i, (name, icon)) in LIBRARY.iter().enumerate() {
+            assert_eq!(from_name(name), Some(*icon));
+            assert!(!LIBRARY[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)));
+            assert!(!LIBRARY[..i].iter().any(|(_, other)| other == icon));
+        }
+    }
 }
 
 fn paint_alignment(g: &G<'_>, icon: Icon, c: Color32, light: Color32, blue: Color32) {
