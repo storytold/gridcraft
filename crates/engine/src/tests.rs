@@ -9402,6 +9402,115 @@ fn rebase_missing_line_property_entry_keeps_only_the_peers_change() {
 }
 
 #[test]
+fn rebase_maps_peer_formula_through_a_group_row_move() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, StructOp};
+    use std::sync::Arc;
+    let mut t = Session::new();
+    t.new_workbook();
+    t.execute("cell.set", json!({"cell": "A11", "input": "=A2"})).unwrap();
+    let formula_cell = t.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(10, 0)).cloned().unwrap();
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    let mut new = old.clone();
+    Arc::make_mut(&mut new.sheets[0]).cells.set(CellRef::new(10, 0), formula_cell);
+    let mv = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 0, count: 1, insert: false, move_to: Some(2) };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![mv.clone()],
+        rollback_struct: vec![mv],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[]);
+    let cell = groups[0].wb.active().unwrap().cells.get(CellRef::new(10, 0)).cloned().expect("peer formula kept");
+    let text = cell.formula.as_ref().expect("formula kept").text.trim_start_matches('=').to_string();
+    assert_eq!(text, "A3", "peer reference to a shifted intervening row follows the line move");
+}
+
+#[test]
+fn rebase_keeps_only_one_deleted_row_when_peer_deletes_the_next_line() {
+    use crate::OpenGroup;
+    use gridcraft_collab::{Axis, LineDiff, SheetLineChange, StructOp};
+    use std::sync::Arc;
+    let mut s = Session::new();
+    s.new_workbook();
+    let doc = s.doc().unwrap().uid;
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "4"})).unwrap();
+    let snap = s.doc().unwrap().wb.clone();
+    let uid = snap.sheets[0].uid.get();
+    let name = snap.sheets[0].name.clone();
+    let old = (*snap).clone();
+    let new = (*snap).clone();
+    let del = StructOp { sheet: name, sheet_uid: uid, axis: Axis::Rows, at: 1, count: 1, insert: false, move_to: None };
+    let change = SheetLineChange { uid, rows: LineDiff::new(vec![Some(0), None, Some(1)]), cols: LineDiff::default() };
+    let mut groups = vec![OpenGroup {
+        id: 1,
+        doc,
+        label: "G".into(),
+        start: 0,
+        wb: snap,
+        selection: Default::default(),
+        redo: vec![],
+        recorded: None,
+        struct_ops: 0,
+        local_struct: vec![del.clone()],
+        rollback_struct: vec![del.clone()],
+    }];
+    crate::rebase_open_groups(&mut groups, doc, &Arc::new(old), &Arc::new(new), &[change]);
+    assert_eq!(groups[0].rollback_struct, vec![del], "peer-deleted tail row is not mistaken for a group deletion");
+}
+
+#[test]
+fn rollback_formula_edits_adjust_foreign_sheet_references() {
+    let mut t = Session::new();
+    t.new_workbook();
+    t.execute("cell.set", json!({"cell": "A1", "input": "=Sheet1!A5"})).unwrap();
+    let mut cell = t.doc().unwrap().wb.active().unwrap().cells.get(CellRef::new(0, 0)).cloned().unwrap();
+    let op = gridcraft_collab::StructOp {
+        sheet: "Sheet1".into(),
+        sheet_uid: 1,
+        axis: gridcraft_collab::Axis::Rows,
+        at: 0,
+        count: 1,
+        insert: true,
+        move_to: None,
+    };
+    let edits = crate::rollback_formula_edits_by_sheet(&[op], &[]);
+    let (target, list) = edits.iter().find(|(name, _)| name == "Sheet1").unwrap();
+    crate::apply_rollback_formula_edits(&mut cell, "Sheet2", target, list);
+    let text = cell.formula.as_ref().unwrap().text.trim_start_matches('=').to_string();
+    assert_eq!(text, "Sheet1!A4", "foreign-sheet reference follows the rolled-back insert");
+}
+
+#[test]
+fn merge_validations_rehosts_formulas_when_trimming_top_left() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::Validation;
+    let v = |range: &str, f1: &str| Validation { ranges: vec![RangeRef::parse(range).unwrap()], f1: f1.into(), ..Default::default() };
+    let mut target = vec![v("A1:A5", "A1>10")];
+    let old = vec![v("A1:A2", "A1>1")];
+    let new = vec![v("A1:A2", "A1>2")];
+    crate::merge_validations(&mut target, &old, &new);
+    let trimmed = target.iter().find(|r| r.ranges == vec![RangeRef::parse("A3:A5").unwrap()]).expect("remaining subrange");
+    assert_eq!(trimmed.f1.trim_start_matches('='), "A3>10", "trimmed rule formula follows the new top-left");
+}
+
+#[test]
 fn rebase_keeps_peer_edit_on_the_surviving_row_in_a_mixed_insert_delete() {
     use crate::OpenGroup;
     use gridcraft_collab::{Axis, StructOp};

@@ -199,6 +199,50 @@ pub fn adjust(e: Expr, host: &str, target: &str, edit: &Edit) -> Expr {
     })
 }
 
+fn move_line_index(v: u32, at: u32, count: u32, to: u32) -> Option<u32> {
+    if v >= at && v < at.saturating_add(count) {
+        return to.checked_add(v - at);
+    }
+    let q = if v < at { v } else { v.checked_sub(count)? };
+    Some(if q >= to { q.checked_add(count)? } else { q })
+}
+
+/// Adjusts a formula living on sheet `host` after a line move on sheet `target`, matching the
+/// replicas' line-move mapping (`StructOp` with `move_to`): lines in the moved block land at
+/// `to`, lines between shift by `count`, and the rest stay put.
+pub fn move_lines(e: Expr, host: &str, target: &str, axis: Axis, at: u32, count: u32, to: u32) -> Expr {
+    let mr = |v: u32| move_line_index(v, at, count, to).unwrap_or(v).min(MAX_ROWS - 1);
+    let mc = |v: u32| move_line_index(v, at, count, to).unwrap_or(v).min(MAX_COLS - 1);
+    e.map(&mut |x| match x {
+        Expr::Ref(r) if on_target(&r, host, target) => {
+            let kind = match (&r.kind, axis) {
+                (RefKind::Cell(a), Axis::Rows) => RefKind::Cell(Anchor { row: mr(a.row), ..*a }),
+                (RefKind::Cell(a), Axis::Cols) => RefKind::Cell(Anchor { col: mc(a.col), ..*a }),
+                (RefKind::Range(a, b), Axis::Rows) => {
+                    let (x, y) = (mr(a.row), mr(b.row));
+                    RefKind::Range(Anchor { row: x.min(y), ..*a }, Anchor { row: x.max(y), ..*b })
+                }
+                (RefKind::Range(a, b), Axis::Cols) => {
+                    let (x, y) = (mc(a.col), mc(b.col));
+                    RefKind::Range(Anchor { col: x.min(y), ..*a }, Anchor { col: x.max(y), ..*b })
+                }
+                (RefKind::Rows(r0, a0, r1, a1), Axis::Rows) => {
+                    let (x, y) = (mr(*r0), mr(*r1));
+                    RefKind::Rows(x.min(y), *a0, x.max(y), *a1)
+                }
+                (RefKind::Rows(r0, a0, r1, a1), Axis::Cols) => RefKind::Rows(*r0, *a0, *r1, *a1),
+                (RefKind::Cols(c0, a0, c1, a1), Axis::Cols) => {
+                    let (x, y) = (mc(*c0), mc(*c1));
+                    RefKind::Cols(x.min(y), *a0, x.max(y), *a1)
+                }
+                (RefKind::Cols(c0, a0, c1, a1), Axis::Rows) => RefKind::Cols(*c0, *a0, *c1, *a1),
+            };
+            Expr::Ref(Reference { sheet: r.sheet, kind })
+        }
+        other => other,
+    })
+}
+
 /// [`adjust`] for a borrowed formula: `None` when the edit leaves it exactly as it is, so a
 /// caller can skip unaffected formulas without copying, rebuilding or printing them.
 pub fn adjust_if_changed(e: &Expr, host: &str, target: &str, edit: &Edit) -> Option<Expr> {

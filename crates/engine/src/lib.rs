@@ -269,32 +269,71 @@ fn adjust_sheet_formulas(sh: &mut gridcraft_model::Sheet, host: &str, target: &s
     }
 }
 
-/// Structural formula edits for the inverse of a rebased rollback list, in application order.
-fn rollback_formula_edits(ops: &[gridcraft_collab::StructOp], uid: u64, sheet: &str) -> Vec<gridcraft_formula::adjust::Edit> {
+#[derive(Clone)]
+enum RollbackFormulaEdit {
+    Standard(gridcraft_formula::adjust::Edit),
+    LineMove { axis: gridcraft_formula::adjust::Axis, at: u32, count: u32, to: u32 },
+}
+
+fn rollback_formula_edit(op: &gridcraft_collab::StructOp) -> RollbackFormulaEdit {
     use gridcraft_formula::adjust::{Axis as FAxis, Edit};
-    let mut out = Vec::new();
+    let axis = match op.axis {
+        gridcraft_collab::Axis::Rows => FAxis::Rows,
+        gridcraft_collab::Axis::Cols => FAxis::Cols,
+    };
+    if let Some(to) = op.move_to {
+        RollbackFormulaEdit::LineMove { axis, at: to, count: op.count, to: op.at }
+    } else if op.insert {
+        RollbackFormulaEdit::Standard(Edit::Delete { axis, at: op.at, count: op.count })
+    } else {
+        RollbackFormulaEdit::Standard(Edit::Insert { axis, at: op.at, count: op.count })
+    }
+}
+
+fn rollback_formula_edits_by_sheet(
+    ops: &[gridcraft_collab::StructOp],
+    sheets: &[Arc<gridcraft_model::Sheet>],
+) -> Vec<(String, Vec<RollbackFormulaEdit>)> {
+    let mut out: Vec<(String, Vec<RollbackFormulaEdit>)> = Vec::new();
     for op in ops.iter().rev() {
-        if !struct_op_on(op, uid, sheet) {
-            continue;
-        }
-        let axis = match op.axis {
-            gridcraft_collab::Axis::Rows => FAxis::Rows,
-            gridcraft_collab::Axis::Cols => FAxis::Cols,
-        };
-        if let Some(to) = op.move_to {
-            let end = to.saturating_add(op.count).saturating_sub(1);
-            let (from, to_row, to_col) = match op.axis {
-                gridcraft_collab::Axis::Rows => (gridcraft_core::RangeRef::rows(to, end), op.at, 0),
-                gridcraft_collab::Axis::Cols => (gridcraft_core::RangeRef::cols(to, end), 0, op.at),
-            };
-            out.push(Edit::Move { from, to_row, to_col });
-        } else if op.insert {
-            out.push(Edit::Delete { axis, at: op.at, count: op.count });
+        let target = if op.sheet_uid != 0 {
+            sheets.iter().find(|s| s.uid.get() == op.sheet_uid).map(|s| s.name.clone()).unwrap_or_else(|| op.sheet.clone())
         } else {
-            out.push(Edit::Insert { axis, at: op.at, count: op.count });
+            op.sheet.clone()
+        };
+        let edit = rollback_formula_edit(op);
+        if let Some((_, list)) = out.iter_mut().find(|(name, _)| *name == target) {
+            list.push(edit);
+        } else {
+            out.push((target, vec![edit]));
         }
     }
     out
+}
+
+fn apply_rollback_formula_edits(cell: &mut gridcraft_model::Cell, host: &str, target: &str, edits: &[RollbackFormulaEdit]) {
+    if edits.is_empty() {
+        return;
+    }
+    let Some(f) = cell.formula.as_mut() else { return };
+    let expr = match f.expr.clone() {
+        Some(e) => e,
+        None => match gridcraft_formula::parse(f.text.trim_start_matches('=')) {
+            Ok(parsed) => Arc::new(parsed),
+            Err(_) => return,
+        },
+    };
+    let mut e = (*expr).clone();
+    for ed in edits {
+        e = match ed {
+            RollbackFormulaEdit::Standard(edit) => gridcraft_formula::adjust::adjust(e, host, target, edit),
+            RollbackFormulaEdit::LineMove { axis, at, count, to } => gridcraft_formula::adjust::move_lines(e, host, target, *axis, *at, *count, *to),
+        };
+    }
+    let text = if f.text.starts_with('=') { format!("={}", gridcraft_formula::print(&e)) } else { gridcraft_formula::print(&e) };
+    let f = Arc::make_mut(f);
+    f.text = text;
+    f.expr = Some(Arc::new(e));
 }
 
 /// Rebases open undo-group snapshots on remote collaboration changes so a rollback keeps the
@@ -809,6 +848,35 @@ fn group_delete_runs(positions: &[u32]) -> Vec<(u32, u32)> {
     runs
 }
 
+fn mapped_snapshot_runs(origin: u32, len: u32, old_pos: u32, diff: Option<&gridcraft_collab::LineDiff>) -> Vec<(u32, u32, u32)> {
+    if diff.is_none_or(|d| d.is_identity()) {
+        return vec![(origin, len, old_pos)];
+    }
+    let Some(diff) = diff else { return vec![(origin, len, old_pos)] };
+    let mut out = Vec::new();
+    let mut run: Option<(u32, u32, u32)> = None;
+    for k in 0..len {
+        let Some(n) = diff.map(old_pos.saturating_add(k)) else {
+            if let Some(r) = run.take() {
+                out.push(r);
+            }
+            continue;
+        };
+        match run {
+            Some((o, l, s)) if n == s.saturating_add(l) => run = Some((o, l.saturating_add(1), s)),
+            Some(r) => {
+                out.push(r);
+                run = Some((origin.saturating_add(k), 1, n));
+            }
+            None => run = Some((origin.saturating_add(k), 1, n)),
+        }
+    }
+    if let Some(r) = run {
+        out.push(r);
+    }
+    out
+}
+
 fn missing_snapshot_ranges(working: &[(u32, u32, u32)], limit: u32, include_tail: bool) -> Vec<(u32, u32)> {
     let mut ranges: Vec<(u32, u32)> = working.iter().map(|(origin, len, _)| (*origin, origin.saturating_add(*len))).collect();
     ranges.sort_unstable();
@@ -909,11 +977,13 @@ fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::
         for (start, count) in group_delete_runs(&group_positions).into_iter().rev() {
             desired.push(gridcraft_collab::StructOp { at: start, count, insert: false, move_to: None, ..template.clone() });
         }
+        let group_missing = missing_snapshot_ranges(&surviving, limit, !track.had_insert);
         let mut working: Vec<(u32, u32, u32)> = Vec::new();
         for (origin, len, old_pos) in surviving {
-            let Some(mapped) = map_pos(old_pos) else { continue };
-            let removed_before = group_positions.iter().filter(|g| **g < mapped).count() as u32;
-            working.push((origin, len, mapped.saturating_sub(removed_before)));
+            for (run_origin, run_len, mapped) in mapped_snapshot_runs(origin, len, old_pos, diff) {
+                let removed_before = group_positions.iter().filter(|g| **g < mapped).count() as u32;
+                working.push((run_origin, run_len, mapped.saturating_sub(removed_before)));
+            }
         }
         let mut i = 0;
         while i < working.len() {
@@ -939,7 +1009,7 @@ fn rebase_rollback_struct(g: &mut OpenGroup, old_sheets: &[Arc<gridcraft_model::
             i += 1;
         }
         let mut restores = Vec::new();
-        for (a, b) in missing_snapshot_ranges(&working, limit, !track.had_insert) {
+        for (a, b) in group_missing {
             let count = b - a;
             let at = working
                 .iter()
@@ -1102,17 +1172,19 @@ fn rebase_open_groups(
             }
             rebase_sheet_properties(target, os_eff, ns, &old.styles, &new.styles, styles);
             target.name = ns.name.clone();
-            let formula_edits = rollback_formula_edits(&rollback_struct, os.uid.get(), &os.name);
+            let formula_edits = rollback_formula_edits_by_sheet(&rollback_struct, &new.sheets);
             for (c, mut ns_cell, style_changed) in changes {
                 let rows = apply_local_struct(&rollback_struct, os.uid.get(), &os.name, gridcraft_collab::Axis::Rows, c.row, true);
                 let cols = apply_local_struct(&rollback_struct, os.uid.get(), &os.name, gridcraft_collab::Axis::Cols, c.col, true);
                 let (Some(row), Some(col)) = (rows, cols) else { continue };
                 let mut old_cell = os_eff.cells.get(c).cloned();
-                if let Some(cell) = old_cell.as_mut() {
-                    adjust_cell_formula(cell, &os.name, &os.name, &formula_edits);
-                }
-                if let Some(cell) = ns_cell.as_mut() {
-                    adjust_cell_formula(cell, &os.name, &os.name, &formula_edits);
+                for (target_sheet, edits) in &formula_edits {
+                    if let Some(cell) = old_cell.as_mut() {
+                        apply_rollback_formula_edits(cell, &os.name, target_sheet, edits);
+                    }
+                    if let Some(cell) = ns_cell.as_mut() {
+                        apply_rollback_formula_edits(cell, &os.name, target_sheet, edits);
+                    }
                 }
                 merge_rebased_cell(target, CellRef::new(row, col), old_cell.as_ref(), ns_cell.as_ref(), style_changed);
             }
@@ -1344,8 +1416,18 @@ fn merge_validations(target: &mut Vec<gridcraft_model::Validation>, old: &[gridc
     }
     for (cut, rule) in deltas {
         for t in target.iter_mut() {
+            let before = gridcraft_core::RangeRef::top_left(&t.ranges);
             let remaining = subtract_ranges(&t.ranges, cut);
-            t.ranges = remaining;
+            if remaining != t.ranges {
+                if let (Some(from), Some(to)) = (before, gridcraft_core::RangeRef::top_left(&remaining))
+                    && from != to
+                {
+                    for f in t.formulas_mut() {
+                        *f = crate::cmd::data::move_rule_formula(f, from, to);
+                    }
+                }
+                t.ranges = remaining;
+            }
         }
         target.retain(|t| !t.ranges.is_empty());
         if let Some(rule) = rule {
