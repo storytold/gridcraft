@@ -7,7 +7,8 @@
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Axis, Call, Definition, Evaluate, Expr, ExprKind, FunctionParam, Literal, Name, NameRef, NameStyle, Query, StartValue, UnaryOp, VisualShape,
+    Axis, BinaryOp, Call, Definition, Evaluate, Expr, ExprKind, FunctionParam, Literal, Name, NameRef, NameStyle, Query, StartValue, UnaryOp,
+    VisualShape,
 };
 
 /// An expression-level `VAR ... RETURN ...` binds looser than every operator, so it needs
@@ -234,6 +235,12 @@ fn write_literal(out: &mut String, literal: &Literal) {
     }
 }
 
+/// A `NOT(...)` call on the left of `IN` must stay grouped: `NOT (a, b) IN {...}` is prefix `NOT`
+/// over tuple membership, so an ungrouped call would reparse to a different tree.
+fn is_not_call(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Call(call) if call.name.text.eq_ignore_ascii_case("NOT"))
+}
+
 fn write_call_head(out: &mut String, call: &Call) {
     write_name(out, &call.name);
     out.push('(');
@@ -365,6 +372,12 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                     stack.push(Task::Text(" "));
                     stack.push(Task::Text(op.symbol()));
                     stack.push(Task::Text(" "));
+                    // A `NOT(...)` call on the left of `IN` keeps its grouping: printed bare,
+                    // `NOT (a, b) IN {...}` reparses as prefix `NOT` over tuple membership.
+                    if matches!(op, BinaryOp::In) && is_not_call(left) {
+                        out.push('(');
+                        stack.push(Task::Text(")"));
+                    }
                     stack.push(Task::Expr(left, left_min));
                 }
                 ExprKind::Call(call) => {

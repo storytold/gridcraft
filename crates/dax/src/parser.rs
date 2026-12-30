@@ -1004,6 +1004,22 @@ mod tests {
     use crate::{parse_expression, print_expression};
 
     #[test]
+    fn grouped_not_call_before_in_round_trips() {
+        // `(NOT((1, 2))) IN {(1, 2)}` parses with the `NOT` call on the left of `IN`. Printed
+        // without its grouping, `NOT((1, 2)) IN {...}` would reparse as prefix `NOT` over tuple
+        // membership, so the printer keeps the call's outer parentheses.
+        let expr = parse_expression("(NOT((1, 2))) IN {(1, 2)}").expect("parse");
+        assert!(
+            matches!(&expr.kind, ExprKind::Binary { op: BinaryOp::In, left, .. }
+                if matches!(&left.kind, ExprKind::Call(_))),
+            "{expr:?}"
+        );
+        let printed = print_expression(&expr);
+        assert!(printed.starts_with('('), "{printed:?}");
+        assert_eq!(parse_expression(&printed).expect("reparse"), expr, "printed {printed:?}");
+    }
+
+    #[test]
     fn prefix_not_over_a_redundantly_grouped_row_constructor_is_tuple_membership() {
         // `NOT ((1, 2)) IN {(1, 2)}` groups the row constructor once more; the prefix `NOT` still
         // negates the tuple membership instead of calling the function form `NOT(Tuple)`.

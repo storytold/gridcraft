@@ -698,3 +698,103 @@ fn totals_validate_a_correlated_filter_after_installing_the_period_restriction()
     assert_number(eval_measure(&model, "MTD", FilterContext::default()), 2.0);
     assert_number(eval_measure(&model, "CB", FilterContext::default()), 2.0);
 }
+
+#[test]
+fn totalmtd_retires_the_replaced_date_correlation_from_the_saved_selection() {
+    // TOTALMTD replaces Calendar[Date] with the month-to-date period, so the diagonal correlation
+    // over Calendar[Date] and Dim[K] no longer applies to the saved selection: the window relation
+    // reads the period rows instead of being refused for the obsolete pairs.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Calendar".into(),
+                columns: vec![column("Date", "DateTime")],
+                rows: vec![vec![date(2024, 1, 1)], vec![date(2024, 1, 2)]],
+            },
+            ModelTable { name: "Dim".into(), columns: vec![column("K", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![column("D", "DateTime"), column("K", "Int64")],
+                rows: vec![
+                    vec![date(2024, 1, 1), Scalar::Integer(1)],
+                    vec![date(2024, 1, 1), Scalar::Integer(2)],
+                    vec![date(2024, 1, 2), Scalar::Integer(2)],
+                ],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "D".into(),
+                to_table: "Calendar".into(),
+                to_column: "Date".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let source = r#"ADDCOLUMNS(FILTER(Fact, Fact[D] = DATE(2024, 1, 1) && Fact[K] = 1), "Pick", CALCULATE(TOTALMTD(COUNTROWS(INDEX(1, ORDERBY(Fact[D], ASC, Fact[K], ASC))), Calendar[Date]), TREATAS(UNION(ROW("X", DATE(2024, 1, 1), "Y", 1), ROW("X", DATE(2024, 1, 2), "Y", 2)), Calendar[Date], Dim[K])))"#;
+    let expr = parse_expression(source).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let table = evaluator.evaluate_table(&bound).unwrap_or_else(|error| panic!("{source}: {}", error.message));
+    let pick = table.column_index("Pick").expect("Pick column");
+    assert_eq!(table.rows[0][pick].to_number(), Some(1.0));
+}
+
+#[test]
+fn totalmtd_installs_a_correlated_filter_check_on_its_saved_selection() {
+    // The diagonal TREATAS filter supplied as TOTALMTD's optional filter is exact in the Fact row
+    // context, but the saved selection (which lacks the row transition) admits the unlisted
+    // (AK = 1, BJ = 2) row. The call's check is registered on that selection so the inferred
+    // INDEX relation refuses the widened read instead of selecting the unlisted pair.
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let relationship = |from_column: &str, to: &str, to_column: &str| Relationship {
+        from_table: "Fact".into(),
+        from_column: from_column.into(),
+        to_table: to.into(),
+        to_column: to_column.into(),
+        bidirectional: false,
+        inactive: false,
+    };
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable { name: "A".into(), columns: vec![column("K", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable { name: "B".into(), columns: vec![column("J", "Int64")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
+            ModelTable {
+                name: "Calendar".into(),
+                columns: vec![column("Date", "DateTime")],
+                rows: vec![vec![date(2024, 1, 1)], vec![date(2024, 1, 2)]],
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![column("AK", "Int64"), column("BJ", "Int64")],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(1)],
+                    vec![Scalar::Integer(1), Scalar::Integer(2)],
+                    vec![Scalar::Integer(2), Scalar::Integer(2)],
+                ],
+            },
+        ],
+        relationships: vec![relationship("AK", "A", "K"), relationship("BJ", "B", "J")],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let source = r#"ADDCOLUMNS(FILTER(Fact, Fact[AK] = 1 && Fact[BJ] = 1), "Pick", CALCULATE(TOTALMTD(SUMX(INDEX(2, ORDERBY(Fact[AK], ASC, Fact[BJ], ASC)), Fact[BJ]), Calendar[Date], TREATAS(UNION(ROW("X", 1, "Y", 1), ROW("X", 2, "Y", 2)), A[K], B[J]))))"#;
+    let expr = parse_expression(source).expect("parses");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+    let error = evaluator.evaluate_table(&bound).expect_err("the widened saved selection must be refused");
+    assert!(error.message.contains("correlated cross-table filter"), "{}", error.message);
+}
