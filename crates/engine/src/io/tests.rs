@@ -1984,3 +1984,53 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
+
+/// A file opened in a day-first region shows its built-in short date that way, beside a `dd/mm/yyyy`
+/// and an `mm/dd/yyyy` cell that show as written. The region reaches the open three ways: chosen
+/// before it, given as the system's before it (the desktop app at start-up), and chosen after it.
+#[test]
+fn an_opened_file_shows_its_short_date_in_the_session_region() {
+    use gridcraft_core::CellRef;
+    use serde_json::json;
+
+    let mut s = crate::Session::new();
+    s.new_workbook();
+    // 30 November 2026 in each of the three cells.
+    s.execute("range.setValues", json!({"range": "A1:C1", "values": [[46_356.0, 46_356.0, 46_356.0]]})).unwrap();
+    for (cell, code) in [("A1", "m/d/yyyy"), ("B1", "dd/mm/yyyy"), ("C1", "mm/dd/yyyy")] {
+        s.execute("home.numberFormat", json!({"range": cell, "code": code})).unwrap();
+    }
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+
+    /// What a case runs on the session: before the open, and after it.
+    type Step = fn(&mut crate::Session);
+    let cases: [(&str, Step, Step); 3] = [
+        (
+            "chosen before the open",
+            |s| {
+                s.set_region("en-GB").unwrap();
+            },
+            |_| {},
+        ),
+        ("the system's, before the open", |s| s.set_system_region(gridcraft_core::region::find("en-GB").unwrap()), |_| {}),
+        (
+            "chosen after the open",
+            |_| {},
+            |s| {
+                s.execute("app.region", json!({"region": "en-GB"})).unwrap();
+            },
+        ),
+    ];
+    for (how, before, after) in cases {
+        let mut s = crate::Session::new();
+        before(&mut s);
+        s.execute("file.open", json!({"name": "dates.xlsx", "base64": saved["base64"]})).unwrap();
+        after(&mut s);
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        let shown = |at: &str| crate::display::cell_text(&d.wb, sh, CellRef::parse(at).unwrap());
+        assert_eq!(shown("A1"), "30/11/2026", "the built-in short date, {how}");
+        assert_eq!(shown("B1"), "30/11/2026", "`dd/mm/yyyy`, {how}");
+        assert_eq!(shown("C1"), "11/30/2026", "`mm/dd/yyyy`, {how}");
+    }
+}
