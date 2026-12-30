@@ -323,10 +323,14 @@ fn header_footer_confirm_after_sheet_switch_is_rejected() {
     let mut h = crate::support::blank_harness(4);
     let app = h.state_mut();
     app.run("home.insertSheet", json!({"before": 1})).unwrap();
+    // Insertion activates the new tab (index 1); make the origin sheet 0 active first.
+    app.run("sheet.activate", json!({"sheet": 0})).unwrap();
+    assert_eq!(app.session.active().unwrap().wb.active_sheet(), 0);
     app.run("pageLayout.headerFooter", json!({"footer": "&COrigin"})).unwrap();
     control(&mut h, "ui.dialog", json!({"name": "headerFooter"}));
     assert_eq!(h.state().dialog.as_ref().unwrap().values["footer"], json!("&COrigin"));
     h.state_mut().run("sheet.activate", json!({"sheet": 1})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().wb.active_sheet(), 1);
     let undo_before = h.state().session.active().unwrap().undo.len();
     control(&mut h, "ui.dialog.set", json!({"field": "footer", "value": "&CWrong"}));
     assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(false));
