@@ -147,6 +147,14 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                     v[key] = json!(inches.max(0.0));
                 }
             }
+            // Trim the repeat-title fields so padded input parses and a whitespace-only
+            // field clears only its own axis; the command still rejects malformed text
+            // without changing either axis.
+            for key in ["titleRows", "titleCols"] {
+                if let Some(text) = d.values.get(key).and_then(Json::as_str) {
+                    v[key] = json!(text.trim());
+                }
+            }
         }
         _ => {}
     }

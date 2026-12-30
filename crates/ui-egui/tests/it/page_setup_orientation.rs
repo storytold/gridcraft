@@ -207,3 +207,104 @@ fn page_setup_draft_quality_shows_and_updates_only_the_active_sheet() {
     assert_eq!(print_settings(&h), &PrintSettings { draft: true, ..other });
     assert_eq!(h.state().session.active().unwrap().wb.sheet(1).unwrap().print, before);
 }
+
+fn control(h: &mut Harness, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let ctx = h.ctx.clone();
+    match handle(h.state_mut(), &ctx, method, &params) {
+        Outcome::Done(v) => v,
+        Outcome::Screenshot { .. } => json!(null),
+    }
+}
+
+#[test]
+fn page_setup_print_titles_prefill_change_clear_and_reject_independently() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("pageLayout.pageSetup", json!({"titleRows": "1:2", "titleCols": "A:B", "left": 1.25, "pageOrder": "overThenDown", "printArea": "A1:D4"}))
+        .unwrap();
+    let before = print_settings(&h).clone();
+    assert_eq!(before.title_rows, Some((0, 1)));
+    assert_eq!(before.title_cols, Some((0, 1)));
+
+    app.run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Print Titles").click();
+    h.run_steps(3);
+    let dialog = h.state().dialog.as_ref().expect("Print Titles opens Page Setup");
+    assert_eq!(dialog.values["titleRows"], json!("1:2"));
+    assert_eq!(dialog.values["titleCols"], json!("A:B"));
+
+    // Change only the rows; the columns, margins, order and print area stay.
+    assert_eq!(control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "2:3"}))["titleRows"], json!("2:3"));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
+    let changed = print_settings(&h).clone();
+    assert_eq!(changed.title_rows, Some((1, 2)));
+    assert_eq!(changed.title_cols, Some((0, 1)));
+    assert_eq!(changed.margins, before.margins);
+    assert_eq!(changed.page_order, before.page_order);
+    assert_eq!(changed.print_area, before.print_area);
+
+    // Reopening prefills both axes; blanking the rows clears only the rows.
+    control(&mut h, "ui.dialog", json!({"name": "pageSetup", "tab": "Sheet"}));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["titleRows"], json!("2:3"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["titleCols"], json!("A:B"));
+    control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "  "}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
+    assert_eq!(print_settings(&h).title_rows, None);
+    assert_eq!(print_settings(&h).title_cols, Some((0, 1)));
+
+    // One undo restores the cleared rows and keeps the columns.
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(print_settings(&h).title_rows, Some((1, 2)));
+    assert_eq!(print_settings(&h).title_cols, Some((0, 1)));
+
+    // Malformed input is refused and erases neither axis.
+    control(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
+    control(&mut h, "ui.dialog.set", json!({"field": "titleRows", "value": "not-rows"}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(false));
+    assert!(h.state().dialog.is_some());
+    assert_eq!(print_settings(&h).title_rows, Some((1, 2)));
+    assert_eq!(print_settings(&h).title_cols, Some((0, 1)));
+    h.state_mut().dialog = None;
+
+    // Cross-axis and cell input is refused before either axis can change.
+    for (field, value) in [("titleRows", "A:B"), ("titleCols", "1:2"), ("titleRows", "A1:B2"), ("titleCols", "A1:B2")] {
+        control(&mut h, "ui.dialog", json!({"name": "pageSetup"}));
+        control(&mut h, "ui.dialog.set", json!({"field": field, "value": value}));
+        assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(false), "{field}={value}");
+        assert!(h.state().dialog.is_some(), "{field}={value} keeps the dialog open");
+        assert_eq!(print_settings(&h).title_rows, Some((1, 2)), "{field}={value}");
+        assert_eq!(print_settings(&h).title_cols, Some((0, 1)), "{field}={value}");
+        h.state_mut().dialog = None;
+    }
+
+    // Page Layout also reaches the existing Header & Footer dialog and its &P of &N footer.
+    h.state_mut().run("ui.ribbonTab", json!({"tab": "Page Layout"})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Header & Footer").click();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().name, "headerFooter");
+    control(&mut h, "ui.dialog.set", json!({"field": "footer", "value": "&C&P of &N"}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(true));
+    assert_eq!(print_settings(&h).footer, "&C&P of &N");
+    assert_eq!(print_settings(&h).title_rows, Some((1, 2)));
+}
+
+#[test]
+fn header_footer_confirm_after_sheet_switch_is_rejected() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("home.insertSheet", json!({"before": 1})).unwrap();
+    app.run("pageLayout.headerFooter", json!({"footer": "&COrigin"})).unwrap();
+    control(&mut h, "ui.dialog", json!({"name": "headerFooter"}));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["footer"], json!("&COrigin"));
+    h.state_mut().run("sheet.activate", json!({"sheet": 1})).unwrap();
+    let undo_before = h.state().session.active().unwrap().undo.len();
+    control(&mut h, "ui.dialog.set", json!({"field": "footer", "value": "&CWrong"}));
+    assert_eq!(control(&mut h, "ui.dialog.confirm", json!({}))["ok"], json!(false));
+    assert!(h.state().dialog.is_some(), "stale Header & Footer stays open");
+    assert_eq!(h.state().session.active().unwrap().undo.len(), undo_before, "no undo step is added");
+    let wb = &h.state().session.active().unwrap().wb;
+    assert_eq!(wb.sheet(0).unwrap().print.footer, "&COrigin", "the origin sheet is unchanged");
+    assert_eq!(wb.sheet(1).unwrap().print.footer, "", "the switched-to sheet is not written");
+}
