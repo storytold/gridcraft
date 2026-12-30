@@ -184,7 +184,7 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
                 .map(|(id, _, size)| {
                     let here = at;
                     at += size + gap;
-                    (id, here.max(0.0))
+                    (id, here)
                 })
                 .collect()
         };
@@ -193,6 +193,10 @@ pub(super) fn align(s: &mut Session, p: &Json) -> Result<Json> {
             "distributeV" => spread(false),
             _ => Vec::new(),
         };
+        // Objects too large for the space between the outer two would have to start off the sheet.
+        if spread.iter().any(|s| s.1 < -0.001) {
+            return Err(bad("arrange.align", "there is not enough room to distribute these objects"));
+        }
         let spread_at = |id: u32| spread.iter().find(|s| s.0 == id).map(|s| s.1);
         let shc = sheet.clone();
         for (id, a) in anchors_of(sheet, kind) {

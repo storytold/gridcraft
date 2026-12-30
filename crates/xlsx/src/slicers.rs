@@ -65,9 +65,9 @@ impl SlicersIn {
     }
 
     /// Whether a defined name is one the writer makes again: the filter's range, or the
-    /// placeholder Excel keeps for a slicer cache.
-    pub(crate) fn is_regenerated_name(&self, lower: &str, text: &str) -> bool {
-        lower == "_xlnm._filterdatabase" || (text == "#N/A" && self.names.contains(lower))
+    /// placeholder Excel keeps for a slicer cache, which is always a name of the workbook.
+    pub(crate) fn is_regenerated_name(&self, lower: &str, text: &str, sheet_scoped: bool) -> bool {
+        lower == "_xlnm._filterdatabase" || (!sheet_scoped && text == "#N/A" && self.names.contains(lower))
     }
 }
 

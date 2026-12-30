@@ -3,7 +3,7 @@ use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
     data_target, edit, json,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- filter
 
@@ -410,38 +410,59 @@ fn id_splits_base(id: &str, base: &str) -> bool {
         || id.strip_prefix("f:").and_then(stored).is_some_and(|(_, tail)| tail.is_some())
 }
 
-/// Checks whether a non-blank cell with formatted value `shown` matches any primary stored identity (`d:`, `c:`, `f:`, `w:`, `s:`).
-fn row_matches_primary_identities(wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str, identities: &[String]) -> bool {
-    let base = cell_base_token(v, shown);
-    // Stored bases are re-folded, so identities saved with ASCII-only folding match every row of their merged entry.
-    let stored = |rest| normalized_identity_base(rest).filter(|(b, _)| *b == base).map(|(_, tail)| tail);
-    let mut formula_enc: Option<Option<String>> = None;
-    let mut slicer_enc: Option<Option<String>> = None;
-    identities.iter().any(|id| {
-        if let Some(rest) = id.strip_prefix("d:") {
-            stored(rest) == Some(None)
-        } else if let Some(rest) = id.strip_prefix("c:") {
-            if stored(rest) != Some(None) {
-                return false;
+/// A values criterion's stored identities, indexed once so matching a row doesn't scan them all.
+#[derive(Default)]
+struct IdentityKeys<'a> {
+    /// `fmtws:` entries: formatted values that are only whitespace.
+    whitespace: HashSet<&'a str>,
+    /// Whether there is any identity of another kind.
+    has_primary: bool,
+    /// `s:` entries: slicer button texts.
+    slicer: HashSet<&'a str>,
+    /// `d:`, `c:`, `f:` and `w:` entries by their base, re-folded so identities saved with ASCII-only
+    /// folding match every row of their merged entry.
+    by_base: HashMap<String, Vec<(&'a str, Option<&'a str>)>>,
+}
+
+impl<'a> IdentityKeys<'a> {
+    fn new(identities: &'a [String]) -> Self {
+        let mut keys = IdentityKeys::default();
+        for id in identities {
+            if let Some(whitespace) = id.strip_prefix("fmtws:") {
+                keys.whitespace.insert(whitespace);
+                continue;
             }
-            formula_enc.get_or_insert_with(|| visible_formula_text(wb, sh, c).map(|ft| pct_encode(&ft.trim().to_ascii_lowercase()))).is_none()
-        } else if let Some(rest) = id.strip_prefix("f:") {
-            let Some(Some(tail)) = stored(rest) else {
-                return false;
-            };
-            formula_enc.get_or_insert_with(|| visible_formula_text(wb, sh, c).map(|ft| pct_encode(&ft.trim().to_ascii_lowercase()))).as_deref()
-                == Some(tail)
-        } else if let Some(rest) = id.strip_prefix("w:") {
-            let Some(Some(tail)) = stored(rest) else {
-                return false;
-            };
-            shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == tail
-        } else if let Some(rest) = id.strip_prefix("s:") {
-            slicer_enc.get_or_insert_with(|| slicer_tile_of(v, shown).map(|t| pct_encode(&t.to_lowercase()))).as_deref() == Some(rest)
-        } else {
-            false
+            keys.has_primary = true;
+            let Some((prefix, rest)) = id.split_once(':') else { continue };
+            if prefix == "s" {
+                keys.slicer.insert(rest);
+            } else if let Some((base, tail)) = normalized_identity_base(rest) {
+                keys.by_base.entry(base).or_default().push((prefix, tail));
+            }
         }
-    })
+        keys
+    }
+
+    /// Whether a non-blank cell with formatted value `shown` matches any primary identity.
+    fn matches(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, shown: &str) -> bool {
+        if !self.slicer.is_empty() && slicer_tile_of(v, shown).is_some_and(|t| self.slicer.contains(pct_encode(&t.to_lowercase()).as_str())) {
+            return true;
+        }
+        if self.by_base.is_empty() {
+            return false;
+        }
+        let Some(stored) = self.by_base.get(&cell_base_token(v, shown)) else { return false };
+        let mut formula_enc: Option<Option<String>> = None;
+        let mut formula =
+            || formula_enc.get_or_insert_with(|| visible_formula_text(wb, sh, c).map(|ft| pct_encode(&ft.trim().to_ascii_lowercase()))).clone();
+        stored.iter().any(|&(prefix, tail)| match (prefix, tail) {
+            ("d", None) => true,
+            ("c", None) => formula().is_none(),
+            ("f", Some(tail)) => formula().as_deref() == Some(tail),
+            ("w", Some(tail)) => shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == tail,
+            _ => false,
+        })
+    }
 }
 
 /// Header-and-data range covered by a table's own AutoFilter (excluding any totals row).
@@ -491,6 +512,7 @@ struct PreparedFilter<'a> {
     criteria: &'a [(u32, FilterCriterion)],
     criterion_blanks: Vec<bool>,
     criterion_values: HashMap<usize, ValueKeys>,
+    identities: HashMap<usize, IdentityKeys<'a>>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
 }
 
@@ -517,6 +539,14 @@ impl<'a> PreparedFilter<'a> {
                 Some((i, ValueKeys::new(wb, sh, range, col, values)))
             })
             .collect();
+        let identities = criteria
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, c))| {
+                let FilterCriterion::Values { identities, .. } = c else { return None };
+                Some((i, IdentityKeys::new(identities)))
+            })
+            .collect();
         let mut col_stats = HashMap::new();
         for (i, (off, c)) in criteria.iter().enumerate() {
             if matches!(c, FilterCriterion::Top10 { .. } | FilterCriterion::AboveAverage(_)) {
@@ -538,7 +568,7 @@ impl<'a> PreparedFilter<'a> {
                 col_stats.insert(i, (thr, avg));
             }
         }
-        Self { range, criteria, criterion_blanks, criterion_values, col_stats }
+        Self { range, criteria, criterion_blanks, criterion_values, identities, col_stats }
     }
 
     fn preformatted(&self, i: usize, row: u32) -> Option<&str> {
@@ -570,19 +600,16 @@ impl<'a> PreparedFilter<'a> {
         let shown = || known_shown.or_else(|| self.preformatted(i, row)).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)));
         let text = || display_text(wb, sh, c, shown());
         match crit {
-            FilterCriterion::Values { values, blanks, identities } => {
+            FilterCriterion::Values { values, blanks, .. } => {
                 let matches_non_blank = || {
                     let shown = shown();
-                    if identities
-                        .iter()
-                        .filter_map(|id| id.strip_prefix("fmtws:"))
-                        .any(|ws_enc| shown.trim().is_empty() && pct_encode(&shown.to_ascii_lowercase()) == ws_enc)
+                    let identities = self.identities.get(&i);
+                    if shown.trim().is_empty() && identities.is_some_and(|k| k.whitespace.contains(pct_encode(&shown.to_ascii_lowercase()).as_str()))
                     {
                         return true;
                     }
-                    let has_primary = identities.iter().any(|id| !id.starts_with("fmtws:"));
-                    if has_primary {
-                        row_matches_primary_identities(wb, sh, c, &v, shown, identities)
+                    if let Some(keys) = identities.filter(|k| k.has_primary) {
+                        keys.matches(wb, sh, c, &v, shown)
                     } else {
                         self.criterion_values.get(&i).is_some_and(|keys| {
                             keys.labels.contains_key(&filter_case_key(text().trim()))

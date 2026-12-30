@@ -256,18 +256,15 @@ fn set_attr(e: &BytesStart, key: &str, value: &str) -> BytesStart<'static> {
 }
 
 /// The criteria saved in a table's `<autoFilter>`: its own, plus those of a sheet AutoFilter
-/// that starts on the table's header row. GridCraft filters a table through the sheet
+/// that starts on the table's header row and filters one of its columns (which a slicer can do
+/// from outside the filter's range). GridCraft filters a table through the sheet
 /// AutoFilter, but a file can't hold a sheet AutoFilter that overlaps a table (the sheet element
 /// is left out), so without this the criteria would be lost and the rows they hide would reopen
 /// as rows hidden by hand, which SUBTOTAL 1-11 counts.
 pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterion)> {
     let mut criteria = t.filter.clone();
     let Some(af) = sheet.autofilter.as_ref().filter(|af| {
-        t.header_row
-            && t.filter_button
-            && af.range.start.row == t.range.start.row
-            && af.range.intersects(&t.range)
-            && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
+        t.header_row && t.filter_button && af.range.start.row == t.range.start.row && t.data_range().is_some_and(|d| af.range.end.row >= d.end.row)
     }) else {
         return criteria;
     };

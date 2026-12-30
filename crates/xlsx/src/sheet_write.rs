@@ -695,7 +695,9 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
     if let Some(af) = &sheet.autofilter
         && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
     {
-        frag.push_str(&autofilter_xml(af.range, &af.criteria, out));
+        // A column past the range would make the file invalid; its table keeps the criterion.
+        let within: Vec<_> = af.criteria.iter().filter(|(off, _)| *off < af.range.width()).cloned().collect();
+        frag.push_str(&autofilter_xml(af.range, &within, out));
     }
 
     let mut order: Vec<usize> = (0..sheet.cond_formats.len()).collect();

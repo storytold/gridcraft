@@ -141,14 +141,18 @@ pub fn items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<SlicerItem> {
     }
     let chosen: Option<std::collections::HashSet<String>> = selection(wb, sheet, sl).map(|s| s.iter().map(|v| key(v)).collect());
     // A header filter can name a value differently from its button (Show Formulas keeps the result,
-    // the button its formatted text), so a button whose rows pass the filter is selected as well.
+    // the button its formatted text), so the buttons follow the rows that pass it.
     let passing = passing_values(wb, sl);
     let present = present_values(wb, sl);
     let mut out: Vec<SlicerItem> = values
         .into_iter()
         .map(|value| {
             let k = key(&value);
-            let selected = chosen.as_ref().is_none_or(|c| c.contains(&k) || passing.contains(&k));
+            // With a value filter on the column, what is on is what that filter lets through.
+            let selected = match &passing {
+                Some(passing) => passing.contains(&k),
+                None => chosen.as_ref().is_none_or(|c| c.contains(&k)),
+            };
             SlicerItem { selected, has_data: present.as_ref().is_none_or(|p| p.contains(&k)), value }
         })
         .collect();
@@ -162,9 +166,10 @@ fn total_order_key(n: f64) -> i64 {
     bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
-/// The buttons with a row that passes the slicer column's own value filter.
-fn passing_values(wb: &Workbook, sl: &Slicer) -> std::collections::HashSet<String> {
-    let found = find_table(wb, &sl.table).and_then(|(_, sh, t)| {
+/// The buttons with a row that passes the slicer column's own value filter; `None` without one,
+/// or for a table without a header row, which is not filtered.
+fn passing_values(wb: &Workbook, sl: &Slicer) -> Option<std::collections::HashSet<String>> {
+    find_table(wb, &sl.table).filter(|(_, _, t)| t.header_row).and_then(|(_, sh, t)| {
         let (on_sheet, off) = criterion_slot(sh, t, &sl.column)?;
         let (range, criteria) = if on_sheet {
             let af = sh.autofilter.as_ref()?;
@@ -181,8 +186,7 @@ fn passing_values(wb: &Workbook, sl: &Slicer) -> std::collections::HashSet<Strin
                 .map(|v| key(&v))
                 .collect(),
         )
-    });
-    found.unwrap_or_default()
+    })
 }
 
 /// The values that still have a row once every other column's filter applies.
@@ -216,7 +220,13 @@ fn set_selection(wb: &mut Workbook, sheet: usize, id: u32, selected: Option<Vec<
         let sl = shown_on.slicers.iter().find(|s| s.id == id)?;
         let (home, sh, t) = find_table(wb, &sl.table)?;
         let (on_sheet, off) = criterion_slot(sh, t, &sl.column)?;
-        Some((home, t.name.clone(), sl.column.clone(), t.data_range()?.end.row, t.range, off, on_sheet))
+        // A table with only its header has no data rows, and its filter can still be cleared.
+        let mut last_row = t.data_range().map_or(t.range.start.row, |d| d.end.row);
+        // A loaded sheet filter may reach further down than the table: its rows are refreshed too.
+        if let Some(af) = sh.autofilter.as_ref().filter(|_| on_sheet) {
+            last_row = last_row.max(af.range.end.row);
+        }
+        Some((home, t.name.clone(), sl.column.clone(), last_row, t.range, off, on_sheet))
     });
     let Some((home, table, column, last_row, table_range, off, on_sheet)) = info else {
         return Err(bad("slicer", "the slicer's table or column no longer exists"));

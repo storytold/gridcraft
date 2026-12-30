@@ -229,9 +229,50 @@ fn a_percentage_button_is_on_when_the_header_filter_names_its_result() {
     wb.sheet_mut(0).unwrap().show_formulas = true;
     s.execute("insert.table", json!({"range": "A1:A3", "name": "Parts"})).unwrap();
     s.execute("insert.slicer", json!({"table": "Parts", "fields": ["Share"]})).unwrap();
-    s.execute("data.filter", json!({"range": "A1:A3"})).ok();
+    s.execute("home.numberFormat", json!({"range": "A2:A3", "format": "0%"})).unwrap();
     s.execute("data.filterBy", json!({"column": "A", "values": ["0.5"]})).unwrap();
     let wb = &s.doc().unwrap().wb;
     let on: Vec<String> = items(wb, 0, &wb.sheets[0].slicers[0]).into_iter().filter(|i| i.selected).map(|i| i.value).collect();
-    assert_eq!(on.len(), 1, "{on:?}");
+    assert_eq!(on, ["50%"]);
+}
+
+#[test]
+fn a_table_with_only_its_header_lets_go_of_its_slicer() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A1", "name": "Empty", "header": true})).unwrap();
+    let made = ids(&s.execute("insert.slicer", json!({"table": "Empty", "fields": ["Name"]})).unwrap());
+    s.execute("slicer.clear", json!({"slicer": made[0]})).unwrap();
+    s.execute("slicer.delete", json!({"slicer": made[0]})).unwrap();
+    assert!(s.doc().unwrap().wb.active().unwrap().slicers.is_empty());
+}
+
+#[test]
+fn distributing_without_room_moves_nothing() {
+    let mut s = sales();
+    let made = ids(&s.execute("insert.slicer", json!({"fields": ["Region", "Product", "Qty"]})).unwrap());
+    s.execute("slicer.set", json!({"slicer": made[1], "width": 3000.0})).unwrap();
+    let before = s.doc().unwrap().wb.active().unwrap().slicers.iter().map(|x| x.anchor).collect::<Vec<_>>();
+    assert!(s.execute("arrange.align", json!({"kind": "slicer", "ids": made, "align": "distributeH"})).is_err());
+    let after = s.doc().unwrap().wb.active().unwrap().slicers.iter().map(|x| x.anchor).collect::<Vec<_>>();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_slicer_beside_the_sheet_filter_keeps_its_choice_when_saved() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["one"], ["two"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "F1", "values": [["Region"], ["East"], ["West"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "F1:F3", "name": "Other", "header": true})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).unwrap();
+    s.execute("insert.slicer", json!({"table": "Other", "fields": ["Region"]})).unwrap();
+    s.execute("slicer.toggle", json!({"value": "East"})).unwrap();
+    let (back, warnings) = reopened(&s);
+    let wb = &back.doc().unwrap().wb;
+    let sheet = wb.sheets[0].clone();
+    assert!(sheet.autofilter.as_ref().is_none_or(|af| af.criteria.is_empty()), "{warnings:?}");
+    assert_eq!(selection(wb, 0, &sheet.slicers[0]), Some(vec!["East".to_string()]));
+    assert!(sheet.is_row_hidden(2));
 }
