@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             list
         ),
         cmd!(
-            noundo "chat.send",
+            nohistory "chat.send",
             "Send Chat Message",
             [],
             None,
@@ -34,10 +34,10 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             send
         ),
-        cmd!(noundo "chat.edit", "Edit Chat Message", [], None, "{id, text} → {id}. Only your own messages", has_doc, edit),
-        cmd!(noundo "chat.delete", "Delete Chat Message", [], None, "{id} → {id}. Only your own; it stays as \"Message deleted\"", has_doc, delete),
+        cmd!(nohistory "chat.edit", "Edit Chat Message", [], None, "{id, text} → {id}. Only your own messages", has_doc, edit),
+        cmd!(nohistory "chat.delete", "Delete Chat Message", [], None, "{id} → {id}. Only your own; it stays as \"Message deleted\"", has_doc, delete),
         cmd!(
-            noundo "chat.clear",
+            nohistory "chat.clear",
             "Clear Chat",
             [],
             None,

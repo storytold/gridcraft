@@ -758,6 +758,21 @@ fn queries_take_no_copy_of_the_history() {
 }
 
 #[test]
+fn chat_mutations_take_no_copy_of_the_history() {
+    // Chat is never an undo step: a chat command can't change the undo/redo history, so it needs
+    // no copy of it for panic recovery (which would clone every history workbook).
+    let mut s = s();
+    set(&mut s, "A1", "1");
+    super::HISTORY_COPIES.with(|n| n.set(0));
+    let id = s.execute("chat.send", json!({"text": "hello"})).unwrap()["id"].clone();
+    s.execute("chat.edit", json!({"id": id, "text": "edited"})).unwrap();
+    s.execute("chat.delete", json!({"id": id})).unwrap();
+    s.execute("chat.clear", json!({})).unwrap();
+    assert_eq!(super::HISTORY_COPIES.with(|n| n.get()), 0, "chat commands don't change the history, so no copy is taken");
+    assert_eq!(undo_labels(&s), ["Enter Cell"], "chat changes are not undo steps");
+}
+
+#[test]
 fn every_query_leaves_the_history_alone() {
     // What lets a query skip the copy: none of them changes the undo or redo history.
     let mut s = Session::new();
