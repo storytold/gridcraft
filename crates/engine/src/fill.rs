@@ -147,6 +147,13 @@ pub fn starts_with_date(wb: &Workbook, sheet: usize, src: RangeRef) -> bool {
     cell.formula.is_none() && cell.value.is_number() && is_date_format(wb.styles.get(cell.style).num_fmt.as_str())
 }
 
+/// Whether the first cell of `src` is a numeric date for the Series dialog. Series
+/// reads the evaluated value, unlike AutoFill which copies and adjusts formulas.
+pub fn series_starts_with_date(wb: &Workbook, sheet: usize, src: RangeRef) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    sh.value_ref(src.start).is_some_and(Value::is_number) && is_date_format(wb.styles.get(sh.style_id(src.start)).num_fmt.as_str())
+}
+
 /// Built-in custom lists.
 fn lists() -> Vec<Vec<String>> {
     let short_days: Vec<String> = WEEKDAYS.iter().map(|d| d.get(..3).unwrap_or(d).to_string()).collect();

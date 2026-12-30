@@ -397,7 +397,7 @@ impl Dialog {
         use Field::*;
         let date = app.session.active().is_some_and(|d| {
             let range = d.selection.ranges.first().copied().unwrap_or_default();
-            gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), range)
+            gridcraft_engine::fill::series_starts_with_date(&d.wb, d.wb.active_sheet(), range)
         });
         let kind = if date { "date" } else { "linear" };
         let date_unit = date.then_some("day");
@@ -1440,6 +1440,43 @@ mod tests {
             dialog.set_value("type", json!("date"));
             assert_eq!(dialog.values["dateUnit"], "month");
         }
+    }
+
+    #[test]
+    fn series_dialog_recognizes_a_formula_date_without_offering_autofill_dates() {
+        use gridcraft_engine::core::{CellRef, RangeRef, Value};
+        let mut session = gridcraft_engine::Session::default();
+        session.set_system_region(&gridcraft_engine::core::region::EN_US);
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for (cell, input, format, kind) in [
+            ("A1", "=DATE(2026,1,30)", "yyyy-mm-dd", "date"),
+            ("B1", "=DATE(2026,1,30)", "General", "linear"),
+            ("C1", "=1/0", "yyyy-mm-dd", "linear"),
+        ] {
+            app.run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+            app.run("home.numberFormat", json!({"range": cell, "code": format})).unwrap();
+            app.run("selection.set", json!({"range": cell})).unwrap();
+            let dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+            assert_eq!(dialog.values["type"], kind, "{cell}");
+        }
+        app.run("selection.set", json!({"range": "A1"})).unwrap();
+        let d = app.session.active().unwrap();
+        assert!(!gridcraft_engine::fill::starts_with_date(&d.wb, d.wb.active_sheet(), RangeRef::parse("A1").unwrap()));
+        let mut dialog = Dialog::open(&mut app, "series", json!({})).unwrap();
+        assert_eq!(dialog.values["dateUnit"], "day");
+        dialog.set_value("dateUnit", json!("weekday"));
+        dialog.set_value("stop", json!("2/2/2026"));
+        app.dialog = Some(dialog);
+        let ctx = egui::Context::default();
+        let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, "ui.dialog.confirm", &json!({})) else {
+            panic!("dialog confirmation must return immediately");
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        assert!(sh.cell(CellRef::new(0, 0)).unwrap().formula.is_some(), "the seed keeps its formula");
+        assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(46055.0), "the weekday series advances Friday to Monday");
+        assert_eq!(sh.value(CellRef::new(2, 0)), Value::Empty);
     }
 
     #[test]
