@@ -745,9 +745,9 @@ fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
 /// polygons have an edge ring; wedges skip it. `blur` (or, when absent, `distance`) sets the ring's
 /// thickness; a symmetric ring ignores `direction`.
 fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::Budget, out: &mut Vec<Prim>) {
-    let color = shadow.color.unwrap_or(BLACK);
+    let base_color = shadow.color.unwrap_or(BLACK);
     let opacity = percent(shadow.alpha);
-    let Some(tinted_color) = tint(color, opacity) else { return };
+    let Some(tinted_color) = tint(base_color, opacity) else { return };
     let blur = length(shadow.blur);
     let thickness = blur.max(length(shadow.distance));
     if thickness <= 0.0 {
@@ -759,7 +759,7 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
         let points = shape_outline(shape);
         if rasterfx::try_spend(&points, pad, blur, budget)
             && let Some(prim) =
-                rasterfx::coverage(&points, pad).map(|mask| mask.inner_shadow(dx, dy, blur)).and_then(|mask| mask.image(color, opacity, None))
+                rasterfx::coverage(&points, pad).map(|mask| mask.inner_shadow(dx, dy, blur)).and_then(|mask| mask.image(base_color, opacity, None))
         {
             out.push(prim);
             return;
@@ -780,13 +780,18 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
             if pts.len() < 3 {
                 return;
             }
-            let Some(pts) = bounded_outline(pts) else {
+            if let Some(pts) = bounded_outline(pts)
+                && let Some(inner) = inset_polygon(pts.as_ref(), thickness)
+            {
+                edge_quads(pts.as_ref(), &inner, color, out);
                 return;
-            };
-            let Some(inner) = inset_polygon(pts.as_ref(), thickness) else {
-                return;
-            };
-            edge_quads(pts.as_ref(), &inner, color, out);
+            }
+            // A baseline-crossing area outline has lobed regions whose signed areas cancel, so
+            // no single inset polygon represents its ring. Paint the sharp ring from the same
+            // containment-preserving coverage raster the blurred path uses.
+            if let Some(prim) = rasterfx::sharp_inner_ring(pts, thickness, budget).and_then(|mask| mask.image(base_color, opacity, None)) {
+                out.push(prim);
+            }
         }
         Shape::Wedge { .. } => {}
     }
@@ -1440,6 +1445,22 @@ mod tests {
         assert!(matches!(&out[0], Prim::Image { fallback: Some(_), .. }), "a replacement fill carries its solid fallback");
         // Without a raster replacement the vector band fallback still exists for huge shapes.
         assert_eq!(prims(&ChartEffects { inner_shadow: None, ..Default::default() }).len(), 0);
+    }
+
+    #[test]
+    fn sharp_inner_shadow_survives_baseline_crossing_area_lobes() {
+        // Two opposite-area lobes whose signed areas cancel: no single inset polygon represents
+        // the contour, but the sharp inner shadow must still paint inside the fill.
+        let mut offsets: Vec<f32> = (0..100).map(|i| 10.0 + (i % 9) as f32).collect();
+        offsets.extend(offsets.clone().iter().rev().map(|value| -value));
+        let mut pts: Vec<[f32; 2]> = offsets.iter().enumerate().map(|(i, &o)| [i as f32 * 2.0, 100.0 + o]).collect();
+        pts.extend((0..offsets.len()).rev().map(|i| [i as f32 * 2.0, 100.0]));
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        let shadow = ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(60), distance: Some(3.0), ..Default::default() };
+        inner_shadow(&Shape::Polygon(&pts), &shadow, &mut budget, &mut out);
+        assert_eq!(out.len(), 1, "baseline-crossing lobes keep their sharp inner shadow: {out:?}");
+        assert!(matches!(&out[0], Prim::Image { fallback: None, .. }), "a crisp raster ring, not a solid fill: {out:?}");
     }
 
     #[test]

@@ -81,12 +81,34 @@ pub(crate) fn set_element_scope(ctx: &egui::Context, scope: (u64, u64)) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("chart_element_scope"), scope));
 }
 
-/// The lifetime generation of chart `id` in the current workbook. Replacing a chart bumps it, so
-/// every window drops the element it had selected on the old chart without sharing selections
-/// between windows that still show the same chart.
-fn element_generation(ctx: &egui::Context, id: u32) -> u64 {
-    let wb = element_scope(ctx).0;
+/// The lifetime generation of chart `id` in workbook `wb`. Replacing a chart bumps it, so every
+/// window drops the element it had selected on the old chart without sharing selections between
+/// windows that still show the same chart, and a pending picture pick can reject a replacement.
+pub(crate) fn chart_generation(ctx: &egui::Context, wb: u64, id: u32) -> u64 {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element_generation", wb, id)))).unwrap_or(0)
+}
+
+/// The lifetime generation of chart `id` in the current workbook scope.
+fn element_generation(ctx: &egui::Context, id: u32) -> u64 {
+    chart_generation(ctx, element_scope(ctx).0, id)
+}
+
+/// A series' identity across structural changes: removing or adding an earlier series shifts the
+/// index, so a pending picture and a window selection check this snapshot instead of the index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChartSeriesIdentity {
+    pub(crate) name: Option<String>,
+    pub(crate) values: String,
+    pub(crate) categories: Option<String>,
+}
+
+/// The identity of every series of `chart`, in order.
+pub(crate) fn series_identity(chart: &gridcraft_engine::model::Chart) -> Vec<ChartSeriesIdentity> {
+    chart
+        .series
+        .iter()
+        .map(|series| ChartSeriesIdentity { name: series.name.clone(), values: series.values.clone(), categories: series.categories.clone() })
+        .collect()
 }
 
 /// The cached-bounds key for one window's selection of `id` in a chart lifetime.
@@ -181,6 +203,47 @@ pub(crate) fn remap_removed_series(ctx: &egui::Context, id: u32, removed: usize)
         }
         d.insert_temp(key, selections);
     });
+}
+
+/// Invalidates every window's series selection on chart `id` while keeping other elements.
+fn invalidate_series_selections(ctx: &egui::Context, wb: u64, id: u32, generation: u64) {
+    let key = selections_key(wb, id, generation);
+    let Some(mut selections) = ctx.data_mut(|d| d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key)) else { return };
+    let mut changed = Vec::new();
+    for (window, element) in &mut selections {
+        if matches!(element, ChartElement::Series(_)) && *element != ChartElement::Series(usize::MAX) {
+            *element = ChartElement::Series(usize::MAX);
+            changed.push(*window);
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        for window in changed {
+            d.remove::<(ChartElement, Rect)>(bounds_id_for(wb, window, id, generation));
+        }
+        d.insert_temp(key, selections);
+    });
+}
+
+/// Records every chart's series identity in `wb`. With `invalidate`, a chart whose series list
+/// changed since the last record (Undo or Redo) has its series selections invalidated in every
+/// window, so a following Delete cannot remove a different series.
+pub(crate) fn sync_series_identity(ctx: &egui::Context, wb: &Workbook, invalidate: bool) {
+    let wb_id = element_scope(ctx).0;
+    for sheet in &wb.sheets {
+        for chart in &sheet.charts {
+            let generation = chart_generation(ctx, wb_id, chart.id);
+            let key = egui::Id::unique(("chart_series_identity", wb_id, chart.id, generation));
+            let current = series_identity(chart);
+            let previous = ctx.data_mut(|d| d.get_temp::<Vec<ChartSeriesIdentity>>(key));
+            if invalidate && previous.as_ref().is_some_and(|previous| *previous != current) {
+                invalidate_series_selections(ctx, wb_id, chart.id, generation);
+            }
+            ctx.data_mut(|d| d.insert_temp(key, current));
+        }
+    }
 }
 
 /// The selected chart's focusable accessibility surface, registered while it is painted.

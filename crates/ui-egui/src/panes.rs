@@ -2308,7 +2308,12 @@ struct PendingPicture {
     sheet: usize,
     window: u64,
     chart: u32,
+    /// The chart lifetime when the pick started: a replacement reusing the id rejects the result.
+    chart_generation: u64,
     target: PictureTarget,
+    /// The chart's series identity when a series target started: any structural change rejects
+    /// the result instead of applying it to whichever series moved into the index.
+    series_identity: Option<Vec<crate::chartview::ChartSeriesIdentity>>,
     inbox: crate::Inbox,
     arrived: Option<(ChartPictureFill, String)>,
 }
@@ -2380,6 +2385,34 @@ fn apply_picture_target(format: &mut gridcraft_engine::model::ChartFormat, targe
     }
 }
 
+/// The format a validated picture writes: the slot's fill is set and the chart-wide point-label
+/// overrides are synchronized with it, so a series-local label fill cannot keep overriding the
+/// chosen picture.
+fn picture_target_format(
+    before: &gridcraft_engine::model::ChartFormat,
+    target: &PictureTarget,
+    fill: ChartPictureFill,
+) -> Option<gridcraft_engine::model::ChartFormat> {
+    let mut format = before.clone();
+    if !apply_picture_target(&mut format, target, fill) {
+        return None;
+    }
+    crate::chart_tools::sync_series_point_labels(before, &mut format);
+    Some(format)
+}
+
+/// Whether a pending pick still belongs to the chart and series it started on: the chart's
+/// lifetime generation must match, and a series target's series must be unchanged.
+fn picture_pick_still_valid(pick: &PendingPicture, current: &[crate::chartview::ChartSeriesIdentity], generation: u64) -> bool {
+    if generation != pick.chart_generation {
+        return false;
+    }
+    match (&pick.series_identity, &pick.target) {
+        (Some(expected), PictureTarget::Series(_)) => current == expected,
+        _ => true,
+    }
+}
+
 /// Applies a browser picture picker's result once its bytes arrive, on its original chart and
 /// element and in the workbook/sheet it was picked from.
 fn poll_picture_picks(app: &mut SheetApp, ctx: &egui::Context) {
@@ -2408,19 +2441,18 @@ fn poll_picture_picks(app: &mut SheetApp, ctx: &egui::Context) {
             keep.push(pick);
             continue;
         }
-        let Some(mut format) = app
-            .session
-            .active()
-            .and_then(|d| d.wb.sheet(pick.sheet))
-            .and_then(|sh| sh.charts.iter().find(|c| c.id == pick.chart))
-            .map(|c| c.format.clone())
+        let generation = crate::chartview::chart_generation(ctx, pick.wb, pick.chart);
+        let Some(chart) = app.session.active().and_then(|d| d.wb.sheet(pick.sheet)).and_then(|sh| sh.charts.iter().find(|c| c.id == pick.chart))
         else {
             continue;
         };
-        let identity = fill.data.clone();
-        if !apply_picture_target(&mut format, &pick.target, fill) {
+        if !picture_pick_still_valid(&pick, &crate::chartview::series_identity(chart), generation) {
             continue;
         }
+        let identity = fill.data.clone();
+        let Some(mut format) = picture_target_format(&chart.format, &pick.target, fill) else {
+            continue;
+        };
         ctx.data_mut(|d| {
             d.insert_temp::<NamedPicture>(picture_file_id(pick.wb, pick.window, pick.chart, &pick.target), (identity, name));
         });
@@ -2527,9 +2559,29 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, slot: &PictureSlot, f
             let inbox = crate::Inbox::default();
             start(inbox.clone());
             let sheet = app.session.active().map(|d| d.wb.active_sheet()).unwrap_or(0);
+            let chart_generation = crate::chartview::chart_generation(ui.ctx(), wb, slot.chart);
+            let series_identity = matches!(slot.target, PictureTarget::Series(_))
+                .then(|| {
+                    app.session
+                        .active()
+                        .and_then(|d| d.wb.sheet(sheet))
+                        .and_then(|sh| sh.charts.iter().find(|chart| chart.id == slot.chart))
+                        .map(crate::chartview::series_identity)
+                })
+                .flatten();
             let mut pending_pictures = ui.ctx().data_mut(|d| d.get_temp::<Vec<PendingPicture>>(pending_pictures_id())).unwrap_or_default();
             pending_pictures.retain(|pick| !(pick.wb == wb && pick.window == window && pick.chart == slot.chart && pick.target == slot.target));
-            pending_pictures.push(PendingPicture { wb, sheet, window, chart: slot.chart, target: slot.target.clone(), inbox, arrived: None });
+            pending_pictures.push(PendingPicture {
+                wb,
+                sheet,
+                window,
+                chart: slot.chart,
+                chart_generation,
+                target: slot.target.clone(),
+                series_identity,
+                inbox,
+                arrived: None,
+            });
             ui.ctx().data_mut(|d| d.insert_temp(pending_pictures_id(), pending_pictures));
         } else {
             app.alert(crate::widgets::tr(ui, "Choosing a picture is not available in this host.").to_string());
@@ -3192,6 +3244,69 @@ fn chart_number_f32_default(ui: &mut Ui, label: &str, value: &mut Option<f32>, d
         }
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod chart_picture_tests {
+    use super::*;
+    use gridcraft_engine::model::{ChartDataLabels, ChartFormat, ChartPointLabels, ChartSeriesFormat, ChartSurface};
+
+    fn identity(name: &str) -> crate::chartview::ChartSeriesIdentity {
+        crate::chartview::ChartSeriesIdentity { name: Some(name.to_string()), values: format!("Sheet1!${name}$1:${name}$3"), categories: None }
+    }
+
+    fn pick(target: PictureTarget, series: Option<Vec<crate::chartview::ChartSeriesIdentity>>, generation: u64) -> PendingPicture {
+        PendingPicture {
+            wb: 1,
+            sheet: 0,
+            window: 2,
+            chart: 7,
+            chart_generation: generation,
+            target,
+            series_identity: series,
+            inbox: crate::Inbox::default(),
+            arrived: None,
+        }
+    }
+
+    #[test]
+    fn a_picture_pick_is_rejected_once_its_series_shifted() {
+        let before = vec![identity("A"), identity("B")];
+        let after = vec![identity("B"), identity("C")];
+        let pending = pick(PictureTarget::Series(1), Some(before.clone()), 3);
+        assert!(!picture_pick_still_valid(&pending, &after, 3), "a series that moved into the index rejects the result");
+        assert!(picture_pick_still_valid(&pending, &before, 3), "an unchanged series list keeps the result");
+    }
+
+    #[test]
+    fn a_picture_pick_is_rejected_once_its_chart_was_replaced() {
+        let pending = pick(PictureTarget::ChartArea, None, 3);
+        assert!(!picture_pick_still_valid(&pending, &[], 4), "a replacement reusing the chart id rejects the result");
+        assert!(picture_pick_still_valid(&pending, &[], 3), "the same chart lifetime keeps the result");
+    }
+
+    #[test]
+    fn a_point_label_picture_clears_the_series_local_fill() {
+        let mut before = ChartFormat::default();
+        before.data_label_options =
+            Some(ChartDataLabels { points: [(0u32, ChartPointLabels::default())].into_iter().collect(), ..Default::default() });
+        let local = before.series.entry(0).or_insert_with(ChartSeriesFormat::default);
+        local.label_points.insert(
+            0,
+            ChartPointLabels {
+                fill: ChartSurface { fill: Some([255, 0, 0, 255]), ..Default::default() },
+                text: gridcraft_engine::model::ChartTextFormat { size: Some(14.0), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        let picture = ChartPictureFill { data: std::sync::Arc::new(vec![1, 2, 3]), mime: "image/png".into(), ..Default::default() };
+        let after = picture_target_format(&before, &PictureTarget::DataLabelPointSurface(0), picture).expect("the point takes the picture");
+        let group = after.data_label_options.as_ref().and_then(|options| options.points.get(&0));
+        assert!(group.and_then(|point| point.fill.picture.as_ref()).is_some(), "the group point keeps the chosen picture");
+        let label = after.series.get(&0).and_then(|series| series.label_points.get(&0));
+        assert!(label.is_none_or(|label| label.fill.fill.is_none()), "the local red label fill no longer overrides the picture");
+        assert_eq!(label.and_then(|label| label.text.size), Some(14.0), "an unrelated local label property survives");
     }
 }
 

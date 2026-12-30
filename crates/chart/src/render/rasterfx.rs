@@ -130,6 +130,45 @@ impl Mask {
         Mask { x: self.x + dx, y: self.y + dy, w: self.w, h: self.h, alpha: self.alpha.clone(), shape_bottom: self.shape_bottom + dy }
     }
 
+    /// A sharp inner ring: the covered pixels within `thickness` chart points of the mask's
+    /// boundary. At the raster's one-pixel-per-point scale, a pixel is on the ring when any of
+    /// its eight neighbours at that radius is uncovered. Used when a self-crossing outline (an
+    /// area series crossing its baseline) cannot be inset as one simple polygon.
+    pub(super) fn inner_ring(&self, thickness: f32) -> Mask {
+        let (w, h) = (self.w, self.h);
+        let mut alpha = vec![0.0f32; w * h];
+        let reach = thickness.max(1.0).round() as i64;
+        let diagonal = (thickness.max(1.0) / std::f32::consts::SQRT_2).round().max(1.0) as i64;
+        let dirs = [
+            (reach, 0),
+            (-reach, 0),
+            (0, reach),
+            (0, -reach),
+            (diagonal, diagonal),
+            (diagonal, -diagonal),
+            (-diagonal, diagonal),
+            (-diagonal, -diagonal),
+        ];
+        for row in 0..h {
+            for col in 0..w {
+                let cov = self.alpha[row * w + col];
+                if cov <= 0.0 {
+                    continue;
+                }
+                let mut inside = 1.0f32;
+                for (dx, dy) in dirs {
+                    let nx = col as i64 + dx;
+                    let ny = row as i64 + dy;
+                    let neighbour =
+                        if nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 { self.alpha[ny as usize * w + nx as usize] } else { 0.0 };
+                    inside = inside.min(neighbour);
+                }
+                alpha[row * w + col] = cov * (1.0 - inside);
+            }
+        }
+        Mask { x: self.x, y: self.y, w, h, alpha, shape_bottom: self.shape_bottom }
+    }
+
     /// The mask surrounded by `pad` transparent points on every side, or `None` past the raster
     /// limits.
     pub(super) fn padded(&self, pad: f32) -> Option<Mask> {
@@ -377,6 +416,20 @@ pub(super) fn try_spend_pair(points: &[[f32; 2]], pad: f32, first: f32, second: 
     let Some(a) = blur_cost(points, pad, first) else { return false };
     let Some(b) = blur_cost(points, pad, second) else { return false };
     budget.spend(a.saturating_add(b))
+}
+
+/// A sharp inner ring for an outline that no single polygon inset can represent. `None` when the
+/// raster limits or the drawing work allowance are exceeded, so the caller keeps the crisp fill.
+pub(super) fn sharp_inner_ring(points: &[[f32; 2]], thickness: f32, budget: &mut Budget) -> Option<Mask> {
+    if thickness <= 0.0 || !thickness.is_finite() || !try_spend(points, 0.0, 0.0, budget) {
+        return None;
+    }
+    let mask = coverage(points, 0.0)?;
+    let pixels = (mask.w as u64).saturating_mul(mask.h as u64);
+    if !budget.spend(pixels.saturating_mul(8)) {
+        return None;
+    }
+    Some(mask.inner_ring(thickness))
 }
 
 /// The blurred fill of a shape, for `a:blur`. `None` when the blur radius is zero or the raster

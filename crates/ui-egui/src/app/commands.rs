@@ -84,6 +84,15 @@ impl SheetApp {
         }
         // Requests the command made (a dialog, a draft) belong to the window it left active.
         self.follow_active_window();
+        if matches!(id, "edit.undo" | "edit.redo")
+            && r.is_ok()
+            && let Some(ctx) = self.chart_context.clone()
+            && let Some(d) = self.session.active()
+        {
+            // Undo/Redo can restore or remove chart series; selections stored by index must not
+            // silently point at a different series afterwards.
+            crate::chartview::sync_series_identity(&ctx, &d.wb, true);
+        }
         self.after_engine();
         if id == "formulas.autoSum"
             && let Some(ed) = self.editor.as_mut()
@@ -413,6 +422,11 @@ impl SheetApp {
     pub fn after_engine(&mut self) {
         // The requests belong to the window the command left active.
         self.follow_active_window();
+        if let Some(ctx) = self.chart_context.clone()
+            && let Some(d) = self.session.active()
+        {
+            crate::chartview::sync_series_identity(&ctx, &d.wb, false);
+        }
         self.prune_selected_object();
         self.prune_views();
         for req in self.session.take_ui_requests() {

@@ -396,8 +396,10 @@ pub(crate) fn picture_prims(
     if crop[2] - crop[0] <= EPS || crop[3] - crop[1] <= EPS {
         return Some(Vec::new());
     }
-    let clip = clip.and_then(clip_polygon);
-    let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>, clip: Option<Vec<[f32; 2]>>| Prim::Image {
+    // One clip identity shared by every tile: the print mask cache keys on the clip `Arc`'s
+    // address, so per-tile clones of the same polygon must not allocate fresh `Arc`s.
+    let clip: Option<std::sync::Arc<Vec<[f32; 2]>>> = clip.and_then(clip_polygon).map(std::sync::Arc::new);
+    let image = |x: f32, y: f32, w: f32, h: f32, source: Option<[f32; 4]>, clip: Option<std::sync::Arc<Vec<[f32; 2]>>>| Prim::Image {
         x,
         y,
         w,
@@ -406,7 +408,7 @@ pub(crate) fn picture_prims(
         mime: picture.mime.clone(),
         alpha,
         source,
-        clip: clip.map(std::sync::Arc::new),
+        clip: clip.clone(),
         fallback: None,
         fallback_clip: None,
         decorative: false,
@@ -639,6 +641,28 @@ mod tests {
             picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, None, &mut tiles_left).expect("a transparent picture is valid");
         assert!(prims.is_empty(), "a fully transparent picture paints nothing");
         assert_eq!(tiles_left, 1, "a transparent picture charges no tiles");
+    }
+
+    #[test]
+    fn tiled_picture_tiles_share_one_clip_identity() {
+        let picture = gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            tile: Some(gridcraft_model::ChartTile { scale_x: Some(25.0), scale_y: Some(25.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let clip = vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]];
+        let mut tiles_left = MAX_DRAWING_IMAGE_TILES;
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, Some(&clip), &mut tiles_left).expect("tiled prims");
+        let clips: Vec<&std::sync::Arc<Vec<[f32; 2]>>> = prims
+            .iter()
+            .filter_map(|prim| match prim {
+                Prim::Image { clip: Some(clip), .. } => Some(clip),
+                _ => None,
+            })
+            .collect();
+        assert!(clips.len() > 1, "several tiles are emitted: {prims:?}");
+        assert!(clips.iter().all(|shared| std::sync::Arc::ptr_eq(shared, clips[0])), "every tile shares one clip identity");
     }
 
     #[test]

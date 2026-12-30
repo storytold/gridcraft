@@ -622,10 +622,13 @@ fn mask_picture_to_polygon(rgba: &mut [u8], pw: u32, ph: u32, (x, y, w, h): (f32
         cache.rows_bytes = 0;
         let mut keep = true;
         for row in 0..ph {
-            let spans = polygon_spans(clip, y + (row as f32 + 0.5) / ph as f32 * h);
+            let mut spans = polygon_spans(clip, y + (row as f32 + 0.5) / ph as f32 * h);
             mask_row(&mut rgba[row * pw * 4..(row + 1) * pw * 4], &spans, pw, x, w);
             if keep {
-                cache.rows_bytes += spans.len() * std::mem::size_of::<f32>();
+                // `polygon_spans` reserves for the clip's vertex count; shrink before retaining
+                // and charge the allocation the cache actually keeps.
+                spans.shrink_to_fit();
+                cache.rows_bytes += spans.capacity() * std::mem::size_of::<f32>();
                 if cache.rows_bytes <= MAX_MASK_SCANLINE_BYTES {
                     cache.rows.push(spans);
                 } else {
@@ -1277,6 +1280,26 @@ mod image_tests {
             assert_eq!(MAX_MASK_WORK - cache.work, spent, "tile {k} reuses the scanlines without scanning edges again");
             assert!(tile.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "tile {k} lies outside the triangle");
         }
+    }
+
+    #[test]
+    fn polygon_row_cache_accounts_for_each_rows_allocated_capacity() {
+        // A 4,096-vertex tall outline whose rows hold two crossings each: `polygon_spans`
+        // reserves for the clip's full vertex count on every row, so retaining those reserves
+        // uncharged would exceed the scanline cache budget many times over.
+        let mut clip = Vec::new();
+        for i in 0..2048 {
+            clip.push([if i % 2 == 0 { 0.0 } else { 0.25 }, i as f32 * 2.0]);
+        }
+        for i in (0..2048).rev() {
+            clip.push([5.0, i as f32 * 2.0]);
+        }
+        let mut tile = vec![255u8; 1100 * 4];
+        let mut cache = MaskCache::default();
+        mask_picture_to_polygon(&mut tile, 1, 1100, (0.0, 0.0, 1.0, 4200.0), &clip, &mut cache);
+        assert!(cache.rows_bytes <= MAX_MASK_SCANLINE_BYTES, "the row cache stays within its byte budget");
+        let retained: usize = cache.rows.iter().map(|row| row.capacity() * std::mem::size_of::<f32>()).sum();
+        assert_eq!(cache.rows_bytes, retained, "the cache charges the capacity it retains");
     }
 
     #[test]
