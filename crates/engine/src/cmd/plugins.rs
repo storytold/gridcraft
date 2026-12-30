@@ -718,6 +718,12 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     let journal_len = s.journal.len();
     let mut failure = None;
     for (id, params) in &reply.commands {
+        // Earlier batch commands may have changed the active sheet or a button; check the
+        // restriction against the state this command will actually run in, before it runs.
+        if let Some(forbidden) = batch_command_forbidden(s, id, params) {
+            failure = Some(format!("a plugin command can't run `{forbidden}`"));
+            break;
+        }
         if let Err(e) = s.execute(id, params.clone()) {
             failure = Some(format!("{id}: {e}"));
             break;

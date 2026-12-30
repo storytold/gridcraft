@@ -38,11 +38,12 @@ fn main() {
     }
     gridcraft_engine::plugin::set_host_language("it");
     let dir = setup();
-    let tests: [Case; 6] = [
+    let tests: [Case; 7] = [
         ("initialize_announces_features_and_language", initialize_announces_features_and_language),
         ("commands_see_the_document", commands_see_the_document),
         ("open_results_are_checked_and_returned", open_results_are_checked_and_returned),
         ("dialog_results_are_validated_bounded_and_returned", dialog_results_are_validated_bounded_and_returned),
+        ("batch_restrictions_are_rechecked_against_updated_state", batch_restrictions_are_rechecked_against_updated_state),
         ("events_go_to_the_plugins_that_declared_them", events_go_to_the_plugins_that_declared_them),
         ("a_slow_event_never_holds_up_the_save_or_close", a_slow_event_never_holds_up_the_save_or_close),
     ];
@@ -122,6 +123,11 @@ fn serve() {
                     }
                 }
                 "dialog" => json!({"result": {"commands": [write], "dialog": q["dialog"], "message": "Pick a file", "result": {"listed": 2}}}),
+                "batchGuard" => json!({"result": {"commands": [
+                    {"command": "sheet.activate", "params": {"sheet": 1}},
+                    {"command": "control.press", "params": {"id": q["button"], "approve": true}},
+                    {"command": "no.suchCommand", "params": {}}
+                ]}}),
                 other => json!({"error": {"code": -32000, "message": format!("unknown command {other}")}}),
             }
         } else {
@@ -167,7 +173,7 @@ impl Drop for TempDir {
 fn setup() -> TempDir {
     let dir = TempDir::new("gridcraft-engine-protocol", "setup");
     let exe = std::env::current_exe().unwrap();
-    let commands = json!([{"id": "hello", "label": "Hello"}, {"id": "openFile", "label": "Open"}, {"id": "dialog", "label": "Dialog"}]);
+    let commands = json!([{"id": "hello", "label": "Hello"}, {"id": "openFile", "label": "Open"}, {"id": "dialog", "label": "Dialog"}, {"id": "batchGuard", "label": "Guard"}]);
     for (id, events) in [(PLUGIN, json!(["documentOpened", "documentSaved", "documentClosed"])), (QUIET, json!([]))] {
         let pdir = dir.join(id);
         std::fs::create_dir_all(&pdir).unwrap();
@@ -320,6 +326,24 @@ fn dialog_results_are_validated_bounded_and_returned(_dir: &std::path::Path) {
         assert!(!e.is_empty(), "{bad}");
         assert_eq!(a1(&s), Value::Empty, "{bad}: nothing ran");
     }
+}
+
+fn batch_restrictions_are_rechecked_against_updated_state(dir: &std::path::Path) {
+    let mut s = session();
+    let csv = dir.join("exported.csv");
+    s.run("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+    s.run("sheet.activate", json!({"sheet": 1})).unwrap();
+    let button = s
+        .run("insert.button", json!({"text": "Export", "command": "file.exportCsv", "params": {"path": csv.display().to_string()}}))
+        .unwrap()["control"]
+        .clone();
+    s.run("sheet.activate", json!({"sheet": 0})).unwrap();
+    // The batch activates Sheet2 (where the button lives) and then presses it, then fails on an
+    // unknown command: the press must be refused against the state it actually runs in.
+    let e = run(&mut s, QUIET, "batchGuard", json!({"button": button})).unwrap_err();
+    assert!(e.contains("file.exportCsv"), "{e}");
+    assert!(!csv.exists(), "the refused batch must not write the file: {e}");
+    assert_eq!(s.active().unwrap().wb.active_sheet(), 0, "the active sheet is rolled back");
 }
 
 fn events_go_to_the_plugins_that_declared_them(dir: &std::path::Path) {
