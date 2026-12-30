@@ -1184,6 +1184,19 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Clear recent files" => "Wyczyść listę ostatnich plików",
         "Default column width for new workbooks (pixels)" => "Domyślna szerokość kolumn w nowych skoroszytach (piksele)",
         "Default currency" => "Domyślna waluta",
+        // Additional interface labels (AI-assisted; reviewed by the contributor, a native Polish speaker).
+        "By Column" => "Według kolumny",
+        "By Row" => "Według wiersza",
+        "Currency position" => "Położenie symbolu waluty",
+        "Default zoom for new workbooks" => "Domyślne powiększenie nowych skoroszytów",
+        "Edit cells on double-click" => "Edytuj komórki po dwukrotnym kliknięciu",
+        "Formula result =" => "Wynik formuły =",
+        "Insert Function…" => "Wstaw funkcję…",
+        "Named ranges and recent references" => "Nazwane zakresy i ostatnie odwołania",
+        "Or select a category:" => "Lub wybierz kategorię:",
+        "Show page breaks" => "Pokazuj podziały stron",
+        "This function takes no arguments." => "Ta funkcja nie przyjmuje argumentów.",
+        "Visible sheets" => "Widoczne arkusze",
         _ => return None,
     })
 }

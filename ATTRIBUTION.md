@@ -61,3 +61,9 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | Unicode values of the Symbol encoding in `crates/pdf/src/symbol.rs` (the code-to-character map; numbers only, no file copied) | Unicode, Inc. | `symbol.txt`, "Adobe Symbol Encoding to Unicode", table version 1.0 (2011-07-12), at unicode.org/Public/MAPPINGS/VENDORS/ADOBE/ | Unicode, Inc.'s notice in the file: "Unicode, Inc. hereby grants the right to freely use the information supplied in this file in the creation of products supporting the Unicode Standard, and to make copies of this file in any form for internal or external distribution as long as this notice remains attached." The file is provided as-is, without warranties | Separate from Adobe's Core 14 notice (previous row), which covers the character codes and widths; the Unicode values come from this table |
 
 Arabic PDF text uses Noto Sans Arabic from the optional [craft-fonts build input](https://github.com/storytold/craft-fonts), pinned by the release workflow. Author: The Noto Project Authors. Licence: SIL Open Font License 1.1. Native unbundled export uses an installed Noto Sans Arabic face. No new asset file is committed.
+
+### Polish interface additions (2026-12-30)
+
+12 missing UI keys in the active Polish catalog, original AI-assisted wording from the
+English source at `gridcraft@5b4f12c124b5f926ea4fdb6708f13f50ec67d0be` (OpenAI ChatGPT).
+Reviewed by the contributor, a native Polish speaker; maintainer approval pending; existing translations remain unchanged.
