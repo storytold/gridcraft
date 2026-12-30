@@ -485,16 +485,17 @@ pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_
     }
 }
 
-pub(super) fn draw_area_run(
-    ctx: &mut Ctx,
-    mut top: Vec<[f32; 2]>,
-    mut base: Vec<[f32; 2]>,
-    cw: f32,
-    color: Rgba,
-    gradient: Option<&ChartGradient>,
-    fx: Option<&ChartEffects>,
-    border: Option<(Rgba, f32)>,
-) {
+/// The fill, effects and configured border one area run paints with.
+pub(super) struct AreaFill<'a> {
+    pub color: Rgba,
+    pub gradient: Option<&'a ChartGradient>,
+    pub fx: Option<&'a ChartEffects>,
+    /// Configured border drawn over a raster replacement fill.
+    pub border: Option<(Rgba, f32)>,
+}
+
+pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, cw: f32, fill: AreaFill<'_>) {
+    let AreaFill { color, gradient, fx, border } = fill;
     if top.len() == 1 {
         // A single point: give it some width.
         if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {
@@ -701,7 +702,8 @@ mod smooth_tests {
             }),
             ..Default::default()
         };
-        draw_area_run(&mut ctx, top, base, 10.0, [0, 0, 255, 255], Some(&gradient), Some(&fx), None);
+        let fill = AreaFill { color: [0, 0, 255, 255], gradient: Some(&gradient), fx: Some(&fx), border: None };
+        draw_area_run(&mut ctx, top, base, 10.0, fill);
         let first = ctx.out.first().expect("reflection strips precede the gradient bands");
         let Prim::Polygon { fill, .. } = first else { panic!("reflection strip is a polygon: {first:?}") };
         assert_eq!(&fill[..3], &[255, 0, 0], "automatic reflection colour follows the gradient midpoint: {fill:?}");

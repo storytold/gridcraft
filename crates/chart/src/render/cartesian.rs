@@ -3,8 +3,8 @@ use super::fill;
 use super::frame::{AxisUnit, Bx, CatAxis, ValAxis, frame, on, value_range};
 use super::legend::cat_label;
 use super::lines::{
-    base_without_point_segments, draw_area_run, draw_base_markers, draw_clipped_runs, draw_clipped_units, draw_point_markers, draw_point_segments,
-    inside_plot, style_series,
+    AreaFill, base_without_point_segments, draw_area_run, draw_base_markers, draw_clipped_runs, draw_clipped_units, draw_point_markers,
+    draw_point_segments, inside_plot, style_series,
 };
 use super::pattern;
 use super::points;
@@ -582,7 +582,7 @@ fn draw_area_run_pattern(
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
         let start = ctx.out.len();
-        draw_area_run(ctx, top, base, cw, color, gradient, fx, border);
+        draw_area_run(ctx, top, base, cw, AreaFill { color, gradient, fx, border });
         clip_plot_prims(ctx, start, plot);
         return;
     };

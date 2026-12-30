@@ -326,6 +326,7 @@ fn scale_prims(prims: &[gridcraft_chart::Prim], sx: f32, sy: f32) -> Vec<gridcra
 }
 
 /// One step of a chart fallback before rasterisation.
+#[derive(Debug)]
 enum PlanStep {
     Shapes(Vec<gridcraft_chart::Prim>),
     Text(Vec<gridcraft_chart::Prim>),
@@ -829,11 +830,11 @@ mod tests {
         assert_eq!(kinds, ["shape", "text", "shape", "text"], "label is drawn between the two shape layers");
         match &plan[1] {
             PlanStep::Text(t) => assert_eq!(t.len(), 1, "the covered label is its own text run"),
-            _ => unreachable!(),
+            other => panic!("expected a text run, got {other:?}"),
         }
         match &plan[3] {
             PlanStep::Text(t) => assert!(matches!(&t[0], Prim::Text { text, .. } if text == "Legend")),
-            _ => unreachable!(),
+            other => panic!("expected a text run, got {other:?}"),
         }
     }
 
