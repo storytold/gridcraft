@@ -712,10 +712,10 @@ pub fn status_bar_button_width(ui: &Ui, visible: &str) -> f32 {
 }
 
 /// A focusable, ghost-styled status-bar button whose visible text and accessible name may differ.
-pub fn status_bar_button(ui: &mut Ui, accessible_name: &str, visible: &str) -> Response {
+pub fn status_bar_button(ui: &mut Ui, id: egui::Id, accessible_name: &str, visible: &str) -> Response {
     let mut button = status_bar_button_widget(accessible_name.to_owned(), visible.to_owned());
     let measured = craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal));
-    let (id, rect) = ui.allocate_space(measured);
+    let (_, rect) = ui.allocate_space(measured);
     button.id(id).show_at(ui, rect).response
 }
 
@@ -1003,6 +1003,11 @@ impl Picker {
         let activated = button.clicked() || button.response.clicked();
         let response = button.response;
         record_dialog_stop(ui, response.id);
+        let return_focus_key = list.with("return_focus");
+        if activated && !was_open {
+            let focused = craft_ui::runtime::focus::is_focused(ui.ctx(), id);
+            ui.data_mut(|data| data.insert_temp(return_focus_key, focused));
+        }
         let height = ui.spacing().combo_height;
         let needs_focus_key = menu_needs_focus_key(list);
         let shown = egui::Popup::menu(&response)
@@ -1076,13 +1081,20 @@ impl Picker {
             });
         }
         if was_open && !now_open {
+            let had_focus = ui.data_mut(|data| data.remove_temp::<bool>(return_focus_key)).unwrap_or(false);
             let closed_by_key = take_menu_closed_by_key(ui.ctx(), list);
             let closed_by_escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) || crate::framework::escape_pressed(ui.ctx());
             if closed_by_escape {
                 crate::framework::consume_escape(ui.ctx());
             }
             if closed_by_escape || closed_by_key {
-                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
+                if had_focus || in_close_on_escape_scope(ui.ctx()) {
+                    craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
+                } else if let Some(focus) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id))
+                    && (focus.id == id || focus.layer_id.id == list)
+                {
+                    focus.surrender_focus();
+                }
                 ui.ctx().request_repaint();
             }
         }

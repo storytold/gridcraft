@@ -73,7 +73,7 @@ fn comments(app: &mut SheetApp, ui: &mut Ui) {
                 ui.set_width(ui.available_width());
                 let mut show_thread = |ui: &mut Ui, author: &str, text: &str, replies: &[(String, String)], resolved: bool| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.link_action(egui::RichText::new(&cell).strong()).clicked() {
+                        if ui.link(egui::RichText::new(&cell).family(egui::FontFamily::Name(theme::UI_BOLD.into())).strong()).clicked() {
                             let _ = app.run("selection.set", json!({"cell": cell}));
                             app.grid.ensure_visible = true;
                         }

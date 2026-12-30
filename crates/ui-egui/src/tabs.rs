@@ -484,6 +484,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let menu_id = egui::Id::unique("gridcraft.status_bar.menu");
     let menu_anchor_key = menu_id.with("anchor");
+    let zoom_id = menu_id.with("zoom");
     let mut open_menu_at: Option<Rect> = None;
     let mut focused_rect: Option<Rect> = None;
     let mut bar_layer = ui.layer_id();
@@ -554,7 +555,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
                     let visible = format!("{zoom}%");
                     let zoom_name = format!("{visible}, {}", app.ui.language.tr("Zoom"));
-                    let zoom_btn = crate::controls::status_bar_button(ui, &zoom_name, &visible);
+                    let zoom_btn = crate::controls::status_bar_button(ui, zoom_id, &zoom_name, &visible);
                     if zoom_btn.has_focus() {
                         focused_rect = Some(zoom_btn.rect);
                     }
@@ -635,16 +636,16 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // would paint over the mode text such as "Ready" at the left end (#4187).
                     let stats = selection_statistics(app);
                     let copy_word = app.ui.language.tr("Copy");
-                    let widths: Vec<f32> = stats.iter().map(|p| crate::controls::status_bar_button_width(ui, p)).collect();
+                    let widths: Vec<f32> = stats.iter().map(|(_, p)| crate::controls::status_bar_button_width(ui, p)).collect();
                     // Each button is followed by egui's automatic item spacing as well as the
                     // explicit 10 points of `add_space` below.
                     let gap = 10.0 + ui.spacing().item_spacing.x;
                     let keep = fitting_statistics(&widths, ui.available_width(), gap);
                     let span = stats.len();
-                    for p in stats.into_iter().skip(span - keep).rev() {
+                    for (key, p) in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
                         let name = format!("{p}, {copy_word}");
-                        let resp = crate::controls::status_bar_button(ui, &name, &p)
+                        let resp = crate::controls::status_bar_button(ui, menu_id.with(key), &name, &p)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(app.ui.language.tr("Click to copy"));
                         if resp.has_focus() {
@@ -701,8 +702,9 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             });
         if let Some((opener, pending)) = keyboard {
             if escape {
-                ui.memory_mut(|m| m.request_focus(opener));
-                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(opener));
+                let target = if ui.ctx().viewport(|v| v.this_pass.widgets.get(opener).is_some()) { opener } else { zoom_id };
+                ui.memory_mut(|m| m.request_focus(target));
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(target));
                 ui.ctx().request_repaint();
             } else if egui::Popup::is_id_open(ui.ctx(), menu_id) {
                 ui.data_mut(|d| d.insert_temp(keyboard_key, Some((opener, pending))));
@@ -714,7 +716,7 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
 /// The statistics the status bar shows for a selection of more than one cell, left to right: Average, Count,
 /// Numerical Count, Minimum, Maximum, Sum. Each one shows when it is turned on (`view.statusBar`)
 /// and the selection has a value for it.
-pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
+fn selection_statistics(app: &SheetApp) -> Vec<(&'static str, String)> {
     let Some(d) = app.session.active() else { return vec![] };
     let Some(sh) = d.wb.active() else { return vec![] };
     if d.selection.is_single_cell() {
@@ -730,27 +732,27 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
     // The label the right-click menu shows, then the value: clicking a statistic copies the part
     // after `": "`.
     let lang = app.ui.language;
-    let part = |label: &str, value: String| format!("{}: {value}", lang.tr(label));
+    let part = |key: &'static str, label: &str, value: String| (key, format!("{}: {value}", lang.tr(label)));
     let mut parts = Vec::new();
     if on.average
         && let Some(a) = st.average
     {
-        parts.push(part("Average", fmt(a)));
+        parts.push(part("average", "Average", fmt(a)));
     }
     if on.count && st.count > 0 {
-        parts.push(part("Count", st.count.to_string()));
+        parts.push(part("count", "Count", st.count.to_string()));
     }
     if on.numerical_count && st.count > 0 {
-        parts.push(part("Numerical Count", st.numeric.to_string()));
+        parts.push(part("numericalCount", "Numerical Count", st.numeric.to_string()));
     }
     if on.minimum && st.numeric > 0 {
-        parts.push(part("Minimum", fmt(st.min)));
+        parts.push(part("minimum", "Minimum", fmt(st.min)));
     }
     if on.maximum && st.numeric > 0 {
-        parts.push(part("Maximum", fmt(st.max)));
+        parts.push(part("maximum", "Maximum", fmt(st.max)));
     }
     if on.sum && st.numeric > 0 {
-        parts.push(part("Sum", fmt(st.sum)));
+        parts.push(part("sum", "Sum", fmt(st.sum)));
     }
     parts
 }
@@ -806,6 +808,10 @@ mod tests {
         app.session.active().unwrap().wb.sheets.iter().map(|s| s.name.clone()).collect()
     }
 
+    fn statistic_labels(app: &SheetApp) -> Vec<String> {
+        super::selection_statistics(app).into_iter().map(|(_, label)| label).collect()
+    }
+
     #[test]
     fn status_bar_statistics_follow_the_interface_language() {
         use crate::i18n::Language;
@@ -819,10 +825,10 @@ mod tests {
         app.run("view.statusBar", json!({"numericalCount": true, "minimum": true, "maximum": true})).unwrap();
         let parts = [("Average", "2"), ("Count", "3"), ("Numerical Count", "3"), ("Minimum", "1"), ("Maximum", "3"), ("Sum", "6")];
         let english: Vec<String> = parts.iter().map(|(label, value)| format!("{label}: {value}")).collect();
-        assert_eq!(super::selection_statistics(&app), english);
+        assert_eq!(statistic_labels(&app), english);
         app.ui.language = Language::It;
         let italian: Vec<String> = parts.iter().map(|(label, value)| format!("{}: {value}", Language::It.tr(label))).collect();
-        assert_eq!(super::selection_statistics(&app), italian, "each label as the right-click menu shows it");
+        assert_eq!(statistic_labels(&app), italian, "each label as the right-click menu shows it");
         assert!(italian.iter().zip(&english).all(|(it, en)| it != en), "the Italian catalog translates every label: {italian:?}");
     }
 
@@ -845,19 +851,19 @@ mod tests {
             app.run("cell.set", json!({"cell": cell, "input": input})).unwrap();
         }
         app.run("selection.set", json!({"range": "A1:A5"})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Average: 4", "Count: 4", "Sum: 12"]);
+        assert_eq!(statistic_labels(&app), ["Average: 4", "Count: 4", "Sum: 12"]);
         app.run("view.statusBar", json!({"numericalCount": true, "minimum": true, "maximum": true})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Average: 4", "Count: 4", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"]);
+        assert_eq!(statistic_labels(&app), ["Average: 4", "Count: 4", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"]);
         app.run("view.statusBar", json!({"average": false, "count": false, "sum": false})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Numerical Count: 3", "Minimum: -1", "Maximum: 9"]);
+        assert_eq!(statistic_labels(&app), ["Numerical Count: 3", "Minimum: -1", "Maximum: 9"]);
         // Text only: Count and Numerical Count, nothing that needs a number.
         app.run("view.statusBar", json!({"average": true, "count": true, "sum": true})).unwrap();
         app.run("cell.set", json!({"cell": "B1", "input": "a"})).unwrap();
         app.run("cell.set", json!({"cell": "B2", "input": "b"})).unwrap();
         app.run("selection.set", json!({"range": "B1:B2"})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Count: 2", "Numerical Count: 0"]);
+        assert_eq!(statistic_labels(&app), ["Count: 2", "Numerical Count: 0"]);
         app.run("selection.set", json!({"range": "A1"})).unwrap();
-        assert!(super::selection_statistics(&app).is_empty(), "one cell shows no statistics");
+        assert!(statistic_labels(&app).is_empty(), "one cell shows no statistics");
     }
 
     #[test]
