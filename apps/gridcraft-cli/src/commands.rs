@@ -181,16 +181,24 @@ fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
 /// link (the same device and inode). An `out` that doesn't exist yet can't be the input.
 fn names_the_same_file(input: &Path, out: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(out)) else { return false };
-    if a == b {
-        return true;
+    a == b || same_device_and_inode(&a, &b)
+}
+
+/// Whether two existing paths have the same device and inode, which on Unix means they are hard
+/// links to one file. Always `false` elsewhere, where only the canonical path comparison applies.
+#[cfg(unix)]
+fn same_device_and_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
-    }
+}
+
+/// Whether two existing paths share a device and inode. Hard links are a Unix notion, so this is
+/// always `false` on other platforms.
+#[cfg(not(unix))]
+fn same_device_and_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
