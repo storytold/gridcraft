@@ -847,6 +847,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         // The picker may suggest a workbook extension; the export writes the chosen format.
         let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
         params["path"] = json!(path);
+        // Like a save, an export that would lose something (the password) asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return true;
+        }
         return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
@@ -861,6 +865,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     }
     if fmt == "pdf" {
         // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
+        // Like a save, a PDF of a password workbook asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return true;
+        }
         return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
@@ -869,24 +877,7 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
             }
         };
     }
-    app.store_view_state();
-    match app.session.run("file.saveBytes", json!({"format": fmt})) {
-        Ok(r) => {
-            let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
-            let name = r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string);
-            match (bytes, &app.services.download) {
-                (Some(b), Some(dl)) => {
-                    dl(&name, &b);
-                    true
-                }
-                _ => false,
-            }
-        }
-        Err(e) => {
-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-            false
-        }
-    }
+    app.hold_save(crate::state::SaveRequest::Download { format: fmt.into(), save_as: false }) || app.download_workbook(fmt, false)
 }
 
 /// Excel's File › Account: product information and the About window.

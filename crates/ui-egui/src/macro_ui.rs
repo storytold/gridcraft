@@ -161,16 +161,43 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
     true
 }
 
-/// After a macro command ran (directly or from a prompt's button): remember the macro and say
-/// what it did.
+/// Shows the `warnings` of a command that ran (an export that lost the workbook's password) in a
+/// message box called `title`, or below the message the command itself left open. An export that
+/// wrote no file has nothing to warn about.
+pub fn show_warnings(app: &mut SheetApp, title: &str, r: &Json) {
+    if gridcraft_engine::macros::run::only_returned_bytes(r) {
+        return;
+    }
+    let warnings = r.get("warnings").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
+    let text = warnings.map(|w| app.ui.language.tr(w)).collect::<Vec<_>>().join("\n\n");
+    if text.is_empty() {
+        return;
+    }
+    match app.message.as_mut() {
+        // The message box translates a message as a whole, so the open one is translated first.
+        Some((_, open)) => {
+            let shown = app.ui.language.tr_error(open);
+            *open = if shown.contains(&text) { shown } else { format!("{shown}\n\n{text}") };
+        }
+        None => app.message = Some((title.into(), text)),
+    }
+}
+
+/// After a macro command ran (directly or from a prompt's button): remember the macro, say what
+/// it did and show what its steps warned about.
 pub fn note_result(app: &mut SheetApp, id: &str, params: &Json, v: &Json) {
     if id == "macro.debug" {
+        // Every answer of a paused run repeats its warnings: they show once, when the run ends.
+        if v["state"] != "paused" {
+            show_warnings(app, "Debug Macro", v);
+        }
         app.macros.debug_result = Some(v.clone());
         return;
     }
     if id != "macro.run" {
         return;
     }
+    show_warnings(app, "Run Macro", v);
     let name = v["macro"].as_str().or(params["name"].as_str()).unwrap_or_default().to_string();
     if name.is_empty() {
         return;

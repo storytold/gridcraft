@@ -32,7 +32,7 @@ pub(crate) fn dispatch(command: Command, io: &mut Io) -> Result<i32, CliError> {
 
 fn exec(io: &mut Io, s: &mut Session, id: &str, params: Value) -> Result<Value, CliError> {
     let r = s.execute_headless(id, params).map_err(CliError::engine);
-    if matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveBytes")
+    if id.starts_with("file.")
         && let Ok(value) = &r
         && let Some(warnings) = value.get("warnings").and_then(Value::as_array)
     {
