@@ -634,12 +634,7 @@ impl TableValue {
     /// Carries the unavailable computed columns of the source rows into this table, mapping every
     /// source column position to the position it takes here: a column this table does not carry
     /// (`None`) drops its marker together with the column.
-    pub fn with_remapped_row_unavailable(
-        mut self,
-        source: &TableValue,
-        indices: &[usize],
-        map: impl Fn(usize) -> Option<usize>,
-    ) -> Self {
+    pub fn with_remapped_row_unavailable(mut self, source: &TableValue, indices: &[usize], map: impl Fn(usize) -> Option<usize>) -> Self {
         if source.row_unavailable.is_empty() {
             return self;
         }
@@ -744,18 +739,11 @@ impl TableValue {
 /// The unavailable computed columns of the source's selected rows, with every source column
 /// position mapped to its position in the result: `map` gives the result position of a source
 /// column, or `None` when the result carries no column for it and the marker goes with the column.
-pub(crate) fn project_row_unavailable(
-    source: &[Vec<usize>],
-    indices: &[usize],
-    map: impl Fn(usize) -> Option<usize>,
-) -> Vec<Vec<usize>> {
+pub(crate) fn project_row_unavailable(source: &[Vec<usize>], indices: &[usize], map: impl Fn(usize) -> Option<usize>) -> Vec<Vec<usize>> {
     if source.is_empty() {
         return Vec::new();
     }
-    indices
-        .iter()
-        .map(|&index| source.get(index).map(|row| row.iter().filter_map(|&column| map(column)).collect()).unwrap_or_default())
-        .collect()
+    indices.iter().map(|&index| source.get(index).map(|row| row.iter().filter_map(|&column| map(column)).collect()).unwrap_or_default()).collect()
 }
 
 /// A runtime evaluation error.

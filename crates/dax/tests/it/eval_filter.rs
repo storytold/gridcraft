@@ -4582,11 +4582,7 @@ mod inner {
             tables: vec![
                 ModelTable { name: "A".into(), columns: vec![column("K")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
                 ModelTable { name: "B".into(), columns: vec![column("J")], rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]] },
-                ModelTable {
-                    name: "Fact".into(),
-                    columns: vec![column("AK"), column("BJ")],
-                    rows: vec![pair(1, 1), pair(1, 2), pair(2, 2)],
-                },
+                ModelTable { name: "Fact".into(), columns: vec![column("AK"), column("BJ")], rows: vec![pair(1, 1), pair(1, 2), pair(2, 2)] },
             ],
             relationships: vec![
                 Relationship {

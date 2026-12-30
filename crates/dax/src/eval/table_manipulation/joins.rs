@@ -1165,9 +1165,8 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     // replaced common columns are gone; a dropped column takes its marker with it, and the
     // appended index column is always available.
     let retained: Vec<usize> = (0..table.columns.len()).filter(|column| !dropped.contains(column)).collect();
-    let unavailable = crate::value::project_row_unavailable(&table.row_unavailable, &kept_indices, |column| {
-        retained.iter().position(|&kept| kept == column)
-    });
+    let unavailable =
+        crate::value::project_row_unavailable(&table.row_unavailable, &kept_indices, |column| retained.iter().position(|&kept| kept == column));
     let mut result = TableValue::new(columns, rows)
         .with_column_origins(origins)
         .with_cleared_filters(table.cleared_filters.iter().copied())

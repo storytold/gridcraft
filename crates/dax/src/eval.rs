@@ -2535,11 +2535,8 @@ impl<'a> Evaluator<'a> {
             if correlation.groups.len() < 2 {
                 continue;
             }
-            let check = CorrelationCheck {
-                filters: selection,
-                relationships: &selection.relationships,
-                retain_inherited: correlation.retain_inherited,
-            };
+            let check =
+                CorrelationCheck { filters: selection, relationships: &selection.relationships, retain_inherited: correlation.retain_inherited };
             reject_correlated_table_filter(self, &check, correlation.table.as_ref(), &correlation.groups)?;
         }
         Ok(())
