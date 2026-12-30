@@ -417,11 +417,12 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     let mut swatches: Vec<egui::Id> = ui.data_mut(|d| d.remove_temp(swatches_id)).unwrap_or_default();
     let mut cur = ui.memory(|m| m.focused()).and_then(|id| swatches.iter().position(|&swatch| swatch == id)).map(|at| (at / COLS, at % COLS));
     swatches.clear();
-    if more.is_none() && egui::containers::menu::is_in_menu(ui) {
+    let in_menu = egui::containers::menu::is_in_menu(ui);
+    if more.is_none() && in_menu {
         crate::controls::set_popup_key_nav(ui, crate::controls::PopupKeyNav::TabOnly);
     }
     let (mut dl, mut dr, mut du, mut dd, mut ent) = (false, false, false, false, false);
-    if more.is_none() {
+    if more.is_none() && (in_menu || (cur.is_some() && !egui::Popup::is_any_open(ui.ctx()))) {
         ui.input(|i| {
             dl = i.key_pressed(egui::Key::ArrowLeft);
             dr = i.key_pressed(egui::Key::ArrowRight);

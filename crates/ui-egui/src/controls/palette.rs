@@ -126,9 +126,11 @@ mod tests {
         let mut session = gridcraft_engine::Session::new();
         session.new_workbook();
         let mut app = crate::SheetApp::new(session, Default::default());
+        app.use_prepared_fonts();
         app.open_dialog("zoom", serde_json::json!({}));
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
+        craft_ui::fonts::load(&ctx, crate::theme::pinned_font_definitions());
         crate::theme::apply(&ctx, dark);
         craft_ui::runtime::frame::set_input(&ctx, craft_ui::runtime::frame::FrameInput::new(super::environment(dark)));
         let mut h = egui_kittest::Harness::builder()

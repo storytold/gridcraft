@@ -312,8 +312,9 @@ fn manage_rules_shift_tab_focuses_last_control_and_tab_scrolls_past_visible_rows
 }
 
 #[test]
-fn color_scale_tiny_number_shows_exponent_color_popup_keeps_enter_escape_and_pickers_are_named() {
+fn color_scale_number_field_keeps_spinbutton_for_tiny_and_large_values_and_pickers_are_named() {
     use egui::{Key, accesskit::Role};
+    use egui_kittest::kittest::NodeT as _;
     let mut session = Session::new();
     session.new_workbook();
     let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
@@ -333,7 +334,8 @@ fn color_scale_tiny_number_shows_exponent_color_popup_keeps_enter_escape_and_pic
     assert!(h.query_by_role_and_label(Role::ComboBox, "Midpoint type").is_some(), "Midpoint type picker is named");
     assert!(h.query_by_role_and_label(Role::ComboBox, "Maximum type").is_some(), "Maximum type picker is named");
 
-    // Set stop 0 to Number with 1e-13: displays with scientific notation rather than rounding to "0".
+    // Set stop 0 to Number with 1e-13: stays a NumberField (Role::SpinButton), does not round
+    // display to "0", and ArrowUp steps its value.
     {
         let d = h.state_mut().dialog.as_mut().unwrap();
         let stops = d.values.get_mut("stops").and_then(|v| v.as_array_mut()).unwrap();
@@ -341,8 +343,9 @@ fn color_scale_tiny_number_shows_exponent_color_popup_keeps_enter_escape_and_pic
         stops[0]["value"] = json!(100.0);
     }
     h.run_steps(4);
-    let field = h.query_all_by_role(Role::TextInput).find(|n| n.value().as_deref() == Some("100")).expect("Minimum value field");
-    field.focus();
+    let spin_node = h.query_all_by_role(Role::SpinButton).find(|n| n.value().as_deref() == Some("100")).expect("Minimum NumberField SpinButton");
+    let spin_id = spin_node.accesskit_node().id();
+    spin_node.focus();
     h.run_steps(2);
     h.input_mut().events.extend([
         Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
@@ -354,8 +357,63 @@ fn color_scale_tiny_number_shows_exponent_color_popup_keeps_enter_escape_and_pic
     h.run_steps(4);
     let stored = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("stored 1e-13");
     assert!((stored - 1e-13).abs() < 1e-18, "stored 1e-13 accurately, got {stored}");
-    let shown_vals: Vec<String> = h.query_all_by_role(Role::TextInput).filter_map(|n| n.value()).collect();
-    assert!(shown_vals.iter().any(|v| v.eq_ignore_ascii_case("1e-13")), "1e-13 displays with an exponent instead of '0': {shown_vals:?}");
+    let tiny_spin = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().id() == spin_id)
+        .expect("1e-13 stays a NumberField (Role::SpinButton) with the same widget id");
+    let tiny_text = tiny_spin.value().unwrap_or_default();
+    assert_ne!(tiny_text, "0", "1e-13 must not round display to '0'");
+    assert_eq!(tiny_text, "0.0000000000001", "1e-13 keeps its non-zero digit: {tiny_text:?}");
+    tiny_spin.focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowUp);
+    h.run_steps(3);
+    let stepped_tiny = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("stepped tiny");
+    assert!(stepped_tiny > 1e-13, "ArrowUp steps a very small value (1e-13 -> {stepped_tiny})");
+
+    // 2000000000000 displays all digits ("2000000000000", not "2e12"), stays Role::SpinButton,
+    // and ArrowUp steps it to 2000000000001.
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        let stops = d.values.get_mut("stops").and_then(|v| v.as_array_mut()).unwrap();
+        stops[0]["value"] = json!(2_000_000_000_000.0);
+    }
+    h.run_steps(4);
+    let large_spin = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().id() == spin_id)
+        .expect("2000000000000 stays a NumberField (Role::SpinButton)");
+    assert_eq!(large_spin.value().as_deref(), Some("2000000000000"), "2000000000000 keeps all its digits");
+    large_spin.focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowUp);
+    h.run_steps(3);
+    let stepped_large = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("stepped large");
+    assert_eq!(stepped_large, 2_000_000_000_001.0, "ArrowUp steps 2000000000000 to 2000000000001");
+
+    // Typing a 14-digit number ("15000000000000") across the 13-digit boundary keeps the exact
+    // same NumberField without swapping widgets mid-typing.
+    let field = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().id() == spin_id).expect("NumberField before 14-digit typing");
+    field.focus();
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+    ]);
+    h.run_steps(1);
+    for chunk in ["150000000000", "0", "0"] {
+        h.input_mut().events.push(Event::Text(chunk.into()));
+        h.run_steps(2);
+        let kept =
+            h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().id() == spin_id).expect("NumberField must not swap widgets mid-typing");
+        assert!(kept.is_focused(), "NumberField keeps focus after typing chunk {chunk:?}");
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    let typed_large = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("typed 14-digit number");
+    assert_eq!(typed_large, 15_000_000_000_000.0, "14-digit typed number is stored without losing digits");
+    let final_spin = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().id() == spin_id).expect("final SpinButton");
+    assert_eq!(final_spin.value().as_deref(), Some("15000000000000"));
 
     // Open a color scale stop's color popup: Enter in R keeps the outer dialog open, and Escape
     // closes only the color popup without closing New Formatting Rule.
