@@ -383,6 +383,40 @@ fn shift_space_types_a_space_until_a_reference_is_pointed_at() {
 }
 
 #[test]
+fn space_shortcuts_leave_open_quotes_alone() {
+    // The text ends like a place for a reference, but it is inside a text or a sheet name.
+    for typed in ["=LEN(\"a+", "=LEN(\"it's (", "='Q1+"] {
+        let mut h = harness();
+        h.state_mut().cancel_edit();
+        h.state_mut().begin_edit(Some(typed.into()), false);
+        h.run_steps(2);
+        space(&mut h, CTRL | Modifiers::SHIFT);
+        assert!(!text(&h).contains("XFD"), "{}", text(&h));
+        space(&mut h, CTRL);
+        assert!(!text(&h).contains(':'), "{}", text(&h));
+    }
+    // Closed quotes, with the other kind inside, don't matter.
+    let mut h = harness();
+    h.state_mut().cancel_edit();
+    h.state_mut().begin_edit(Some("=LEN(\"it's\")+".into()), false);
+    h.run_steps(2);
+    space(&mut h, CTRL);
+    assert_eq!(text(&h), "=LEN(\"it's\")+F:F");
+}
+
+#[test]
+fn a_space_typed_after_the_shortcut_is_kept() {
+    // As the system sends it: no text with Ctrl+Space, then a plain Space in the same frame.
+    let mut h = harness();
+    let key = |modifiers| Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers };
+    h.input_mut().events.extend([key(CTRL), key(Modifiers::NONE), Event::Text(" ".into())]);
+    h.run_steps(3);
+    // Where it lands is the editor's: code moves the caret only after the frame's typed text is in.
+    let typed = text(&h);
+    assert!(typed.contains("F:F") && typed.contains(' '), "{typed}");
+}
+
+#[test]
 fn space_shortcuts_work_in_the_formula_bar_and_on_another_sheet() {
     let mut h = harness();
     h.state_mut().editor.as_mut().unwrap().from_formula_bar = true;

@@ -911,7 +911,7 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
 /// reference grows to its whole columns, its whole rows or the whole sheet, as the same keys do to
 /// the selection. The keys work in the cell and in the formula bar, where a space is no caret key.
 fn editor_whole_line_keys(app: &mut SheetApp, ui: &mut egui::Ui, ed: &mut crate::editor::EditState) {
-    if !ed.can_point() {
+    if !ed.can_point() || ed.caret_in_quotes() {
         return;
     }
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
@@ -931,10 +931,11 @@ fn editor_whole_line_keys(app: &mut SheetApp, ui: &mut egui::Ui, ed: &mut crate:
             }
             _ => None,
         })?;
-        // The key press also arrives as a typed space, which must not go into the formula.
+        // The key press can also arrive as a typed space, right after it, which must not go into the
+        // formula. A later space is another key press.
         i.events.remove(at);
-        if let Some(typed) = i.events.iter().skip(at).position(|e| matches!(e, egui::Event::Text(t) if t == " ")) {
-            i.events.remove(at + typed);
+        if matches!(i.events.get(at), Some(egui::Event::Text(t)) if t == " ") {
+            i.events.remove(at);
         }
         Some(line)
     });

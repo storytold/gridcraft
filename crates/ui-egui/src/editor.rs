@@ -330,6 +330,17 @@ impl EditState {
         matches!(last, Some('=' | '(' | ',' | '+' | '-' | '*' | '/' | '^' | '&' | '<' | '>' | ':' | ';' | '{'))
     }
 
+    /// Whether the caret is inside quotes still open before it: a text (`"a+`) or a sheet name
+    /// (`'Q1+`), which take no reference.
+    pub fn caret_in_quotes(&self) -> bool {
+        let before = self.text.get(..self.byte_caret()).unwrap_or("");
+        let open = before.chars().fold(None, |open, c| match open {
+            None => matches!(c, '"' | '\'').then_some(c),
+            Some(quote) => (c != quote).then_some(quote),
+        });
+        open.is_some()
+    }
+
     pub fn point_at_caret(&self) -> bool {
         self.point.is_some_and(|(start, end)| end == self.byte_caret() && self.text.get(start..end).is_some())
     }
