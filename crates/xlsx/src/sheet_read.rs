@@ -286,10 +286,10 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
     // craft-xlsx treats a missing `s` and `s="0"` as style 0. An empty `s="0"` is an explicit
     // default that must clear a row or column format; scan the part once columns are known.
-    if let Ok(Some(bytes)) = cx.pkg.read(part) {
-        if let Ok(xml) = std::str::from_utf8(&bytes) {
-            restore_default_formats(&mut sheet, explicit_default_style_cells(xml));
-        }
+    if let Ok(Some(bytes)) = cx.pkg.read(part)
+        && let Ok(xml) = std::str::from_utf8(&bytes)
+    {
+        restore_default_formats(&mut sheet, explicit_default_style_cells(xml));
     }
     if st.may_keep_google_sheets_fallbacks
         && let Some(known) = cx.known_function
@@ -316,12 +316,11 @@ fn explicit_default_style_cells(xml: &str) -> Vec<CellRef> {
         let start = i + rel;
         let end = xml[start..].find('>').map(|p| start + p).unwrap_or(xml.len());
         let tag = &xml[start..end];
-        if tag.contains(" s=\"0\"") || tag.contains(" s='0'") {
-            if let Some(reference) = quoted_attr(tag, "r") {
-                if let Some(cell) = CellRef::parse(reference) {
-                    out.push(cell);
-                }
-            }
+        if (tag.contains(" s=\"0\"") || tag.contains(" s='0'"))
+            && let Some(reference) = quoted_attr(tag, "r")
+            && let Some(cell) = CellRef::parse(reference)
+        {
+            out.push(cell);
         }
         i = end.saturating_add(1);
     }
