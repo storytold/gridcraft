@@ -1708,11 +1708,6 @@ pub(crate) fn with_pattern_theme<R>(theme: &gridcraft_model::Theme, f: impl FnOn
     out
 }
 
-/// The workbook theme active while reading charts (drawing import sets it).
-pub(crate) fn read_theme() -> gridcraft_model::Theme {
-    PATTERN_THEME.with(|slot| slot.borrow().clone())
-}
-
 /// Resolve a DrawingML colour and apply its luminance transforms against `theme`.
 fn resolved_dml_rgb(holder: &El, theme: &gridcraft_model::Theme) -> Option<[u8; 3]> {
     let rgb = dml_color(holder)?.resolve(theme)?;

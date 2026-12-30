@@ -62,6 +62,148 @@ fn chartex_text(tx: &El) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+/// The axis title a native ChartEx axis writes, if any.
+fn chartex_axis_title(root: Option<&El>, is_val: bool) -> Option<String> {
+    let pa = root?.path(&["chart", "plotArea"])?;
+    let ax = pa.kids("axis").find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })?;
+    let title = ax.child("title")?;
+    if let Some(v) = title.path(&["tx", "txData", "v"]).map(|v| v.text.trim()).filter(|t| !t.is_empty()) {
+        return Some(v.to_string());
+    }
+    let rich = title.path(&["tx", "rich"])?;
+    let text: String =
+        rich.kids("p").map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The gridline stroke a native ChartEx axis writes, merged over the stored stroke.
+fn native_grid_stroke(axis: Option<&El>, stored: &gridcraft_model::ChartStroke) -> gridcraft_model::ChartStroke {
+    let Some(grid) = axis.and_then(|axis| axis.child("majorGridlines")) else {
+        return stored.clone();
+    };
+    let sp = grid.child("spPr");
+    let surface = crate::chart::read_surface(sp);
+    let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
+    let mut out = stored.clone();
+    if hidden {
+        // noFill hides the stroke but preserves the stored colour and width.
+        if surface.border_width.is_some() {
+            out.width = surface.border_width;
+        }
+    } else {
+        if let Some(color) = surface.border {
+            // Native files write automatic grey explicitly; only treat it as
+            // automatic when no explicit colour was stored.
+            out.color = if color == [191, 191, 191, 255] && stored.color.is_none() { None } else { Some(color) };
+        }
+        if let Some(width) = surface.border_width {
+            out.width = (width != 0.75).then_some(width);
+        }
+    }
+    out
+}
+
+/// Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
+/// hidden="0" is visible and must stay paired with its parsed series by index.
+fn hidden_true(e: &El) -> bool {
+    matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"))
+}
+
+/// Merge the native ChartEx surfaces, axes and series styling into the stored chart format.
+fn merge_native_chartex(root: &El, kind: ChartKind, series_els: &[&El], series: &mut [Series], format: &mut gridcraft_model::ChartFormat) {
+    if let Some(legend) = root.path(&["chart", "legend"]) {
+        format.legend_overlay = legend.flag("overlay", false);
+    }
+    crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
+    crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
+    if let Some(plot) = root.path(&["chart", "plotArea"]) {
+        crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
+        // ChartEx axis ids are unsigned identifiers, not role codes: pick the axes by their
+        // scaling element, as the title reader above does, and fall back to GridCraft's own
+        // ids 0 and 1 only when a role has no scaling child.
+        let role_axis = |val: bool| {
+            let scaling = if val { "valScaling" } else { "catScaling" };
+            let fallback = if val { "1" } else { "0" };
+            plot.kids("axis").find(|axis| axis.child(scaling).is_some()).or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
+        };
+        format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
+        // The same stroke read as the value axis, applied to the category axis: the writer
+        // emits `vertical_gridline` into the category majorGridlines.
+        let vertical_stored = format.vertical_gridline.clone();
+        let horizontal_stored = format.horizontal_gridline.clone();
+        format.vertical_gridline = native_grid_stroke(role_axis(false), &vertical_stored);
+        format.horizontal_gridline = native_grid_stroke(role_axis(true), &horizontal_stored);
+        // Pair native fills with the same series order the model uses: visible series, then
+        // hidden Pareto columns. Other hidden series are omitted by the chart parser too.
+        let mut native_series: Vec<&El> = series_els.to_vec();
+        if kind == ChartKind::Pareto {
+            native_series.extend(
+                plot.path(&["plotAreaRegion"])
+                    .into_iter()
+                    .flat_map(|region| region.kids("series"))
+                    .filter(|s| s.attr("layoutId") != Some("paretoLine") && hidden_true(s)),
+            );
+        }
+        for (i, native_series) in native_series.into_iter().enumerate() {
+            let Some(sp) = native_series.child("spPr") else { continue };
+            let surface = crate::chart::read_surface(Some(sp));
+            if sp.child("effectLst").is_some() {
+                let stored_effects = format.series.get(&i).map(|style| style.effects.clone()).unwrap_or_default();
+                let fallback = surface.fill.or(surface.border);
+                if !crate::chart::effects_equivalent(&stored_effects, &surface.effects, fallback) {
+                    format.series.entry(i).or_default().effects = surface.effects.clone();
+                }
+            }
+            if sp.path(&["solidFill"]).is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
+                continue;
+            }
+            let native_color = sp.child("solidFill").and_then(dml_color);
+            let stored = format.series.get(&i);
+            let base_color = stored.and_then(|style| style.base_fill_color);
+            if let Some(base) = base_color {
+                // The native fill carries the override, not the series' own colour. Restore
+                // the recorded base so clearing the override can reach it again.
+                let restored = (base != gridcraft_model::Color::Auto).then_some(base);
+                if let Some(series) = series.get_mut(i) {
+                    series.color = restored;
+                }
+            }
+            let fill = surface.fill;
+            let series_color = series.get(i).and_then(|series| series.color.as_ref());
+            let automatic_accent = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
+            let same_as_series = base_color.is_none()
+                && (native_color.as_ref() == series_color || (series_color.is_none() && native_color.as_ref() == Some(&automatic_accent)))
+                && fill.is_none_or(|fill| fill[3] == 255)
+                && surface.gradient.is_none()
+                && surface.pattern.is_none();
+            let native_is_stored_override = base_color.is_some()
+                && native_color.is_some_and(|color| {
+                    stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
+                        && fill.is_none_or(|fill| stored.and_then(|style| style.fill_color).is_some_and(|rgb| rgb[3] == fill[3]))
+                })
+                && fill.is_none_or(|fill| fill[3] == 255)
+                && surface.gradient.is_none()
+                && surface.pattern.is_none();
+            if same_as_series {
+                let remove = if let Some(style) = format.series.get_mut(&i) {
+                    style.fill_color = None;
+                    *style == gridcraft_model::ChartSeriesFormat::default()
+                } else {
+                    false
+                };
+                if remove {
+                    format.series.remove(&i);
+                }
+            } else if !native_is_stored_override {
+                let style = format.series.entry(i).or_default();
+                style.fill_color = fill;
+                style.gradient = surface.gradient;
+                style.pattern = surface.pattern;
+            }
+        }
+    }
+}
+
 pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&El>) -> Option<Chart> {
     use craft_drawingml::chart::ChartType;
     let kind = match dc.kind {
@@ -86,9 +228,6 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             });
         }
     }
-    // Match craft-drawingml's boolean rule: only true literals hide a series. An explicit
-    // hidden="0" is visible and must stay paired with its parsed series by index.
-    let hidden_true = |e: &El| matches!(e.attr("hidden").map(str::trim), Some("1" | "true" | "on" | "t"));
     let series_els: Vec<&El> = root
         .and_then(|r| r.path(&["chart", "plotArea", "plotAreaRegion"]))
         .map(|region| region.kids("series").filter(|s| s.attr("layoutId") != Some("paretoLine") && !hidden_true(s)).collect())
@@ -159,141 +298,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         Some("l") => LegendPos::Left,
         Some(_) => LegendPos::Right,
     };
-    let axis_title = |is_val: bool| -> Option<String> {
-        let pa = root?.path(&["chart", "plotArea"])?;
-        let ax = pa.kids("axis").find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })?;
-        let title = ax.child("title")?;
-        if let Some(v) = title.path(&["tx", "txData", "v"]).map(|v| v.text.trim()).filter(|t| !t.is_empty()) {
-            return Some(v.to_string());
-        }
-        let rich = title.path(&["tx", "rich"])?;
-        let text: String = rich
-            .kids("p")
-            .map(|p| p.kids("r").filter_map(|r| r.child("t")).map(|t| t.text.as_str()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
-        (!text.trim().is_empty()).then_some(text)
-    };
     let mut format = root.and_then(crate::chart::read_custom_format).unwrap_or_default();
     if let Some(root) = root {
-        if let Some(legend) = root.path(&["chart", "legend"]) {
-            format.legend_overlay = legend.flag("overlay", false);
-        }
-        crate::chart::merge_native_surface(&mut format.legend, root.path(&["chart", "legend", "spPr"]));
-        crate::chart::merge_native_surface(&mut format.chart_area, root.child("spPr"));
-        if let Some(plot) = root.path(&["chart", "plotArea"]) {
-            crate::chart::merge_native_surface(&mut format.plot_area, plot.child("spPr"));
-            // ChartEx axis ids are unsigned identifiers, not role codes: pick the axes by their
-            // scaling element, as the title reader above does, and fall back to GridCraft's own
-            // ids 0 and 1 only when a role has no scaling child.
-            let role_axis = |val: bool| {
-                let scaling = if val { "valScaling" } else { "catScaling" };
-                let fallback = if val { "1" } else { "0" };
-                plot.kids("axis")
-                    .find(|axis| axis.child(scaling).is_some())
-                    .or_else(|| plot.kids("axis").find(|axis| axis.attr("id") == Some(fallback)))
-            };
-            format.vertical_gridlines = role_axis(false).is_some_and(|axis| axis.child("majorGridlines").is_some());
-            // The same stroke read as the value axis, applied to the category axis: the writer
-            // emits `vertical_gridline` into the category majorGridlines.
-            let grid_stroke = |axis: Option<&El>, stored: &gridcraft_model::ChartStroke| -> gridcraft_model::ChartStroke {
-                let Some(grid) = axis.and_then(|axis| axis.child("majorGridlines")) else {
-                    return stored.clone();
-                };
-                let sp = grid.child("spPr");
-                let surface = crate::chart::read_surface(sp);
-                let hidden = sp.is_some_and(|sp| sp.path(&["ln", "noFill"]).is_some());
-                let mut out = stored.clone();
-                if hidden {
-                    // noFill hides the stroke but preserves the stored colour and width.
-                    if surface.border_width.is_some() {
-                        out.width = surface.border_width;
-                    }
-                } else {
-                    if let Some(color) = surface.border {
-                        // Native files write automatic grey explicitly; only treat it as
-                        // automatic when no explicit colour was stored.
-                        out.color = if color == [191, 191, 191, 255] && stored.color.is_none() { None } else { Some(color) };
-                    }
-                    if let Some(width) = surface.border_width {
-                        out.width = (width != 0.75).then_some(width);
-                    }
-                }
-                out
-            };
-            let vertical_stored = format.vertical_gridline.clone();
-            let horizontal_stored = format.horizontal_gridline.clone();
-            format.vertical_gridline = grid_stroke(role_axis(false), &vertical_stored);
-            format.horizontal_gridline = grid_stroke(role_axis(true), &horizontal_stored);
-            // Pair native fills with the same series order the model uses: visible series, then
-            // hidden Pareto columns. Other hidden series are omitted by the chart parser too.
-            let mut native_series: Vec<&El> = series_els.clone();
-            if kind == ChartKind::Pareto {
-                native_series.extend(
-                    plot.path(&["plotAreaRegion"])
-                        .into_iter()
-                        .flat_map(|region| region.kids("series"))
-                        .filter(|s| s.attr("layoutId") != Some("paretoLine") && hidden_true(s)),
-                );
-            }
-            for (i, native_series) in native_series.into_iter().enumerate() {
-                let Some(sp) = native_series.child("spPr") else { continue };
-                let surface = crate::chart::read_surface(Some(sp));
-                if sp.child("effectLst").is_some() {
-                    let stored_effects = format.series.get(&i).map(|style| style.effects.clone()).unwrap_or_default();
-                    let fallback = surface.fill.or(surface.border);
-                    if !crate::chart::effects_equivalent(&stored_effects, &surface.effects, fallback) {
-                        format.series.entry(i).or_default().effects = surface.effects.clone();
-                    }
-                }
-                if sp.path(&["solidFill"]).is_none() && sp.child("noFill").is_none() && surface.gradient.is_none() && surface.pattern.is_none() {
-                    continue;
-                }
-                let native_color = sp.child("solidFill").and_then(dml_color);
-                let stored = format.series.get(&i);
-                let base_color = stored.and_then(|style| style.base_fill_color);
-                if let Some(base) = base_color {
-                    // The native fill carries the override, not the series' own colour. Restore
-                    // the recorded base so clearing the override can reach it again.
-                    let restored = (base != gridcraft_model::Color::Auto).then_some(base);
-                    if let Some(series) = series.get_mut(i) {
-                        series.color = restored;
-                    }
-                }
-                let fill = surface.fill;
-                let series_color = series.get(i).and_then(|series| series.color.as_ref());
-                let automatic_accent = gridcraft_model::Color::Theme(4 + (i % 6) as u8, 0);
-                let same_as_series = base_color.is_none()
-                    && (native_color.as_ref() == series_color || (series_color.is_none() && native_color.as_ref() == Some(&automatic_accent)))
-                    && fill.is_none_or(|fill| fill[3] == 255)
-                    && surface.gradient.is_none()
-                    && surface.pattern.is_none();
-                let native_is_stored_override = base_color.is_some()
-                    && native_color.is_some_and(|color| {
-                        stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
-                            && fill.is_none_or(|fill| stored.and_then(|style| style.fill_color).is_some_and(|rgb| rgb[3] == fill[3]))
-                    })
-                    && fill.is_none_or(|fill| fill[3] == 255)
-                    && surface.gradient.is_none()
-                    && surface.pattern.is_none();
-                if same_as_series {
-                    let remove = if let Some(style) = format.series.get_mut(&i) {
-                        style.fill_color = None;
-                        *style == gridcraft_model::ChartSeriesFormat::default()
-                    } else {
-                        false
-                    };
-                    if remove {
-                        format.series.remove(&i);
-                    }
-                } else if !native_is_stored_override {
-                    let style = format.series.entry(i).or_default();
-                    style.fill_color = fill;
-                    style.gradient = surface.gradient;
-                    style.pattern = surface.pattern;
-                }
-            }
-        }
+        merge_native_chartex(root, kind, &series_els, &mut series, &mut format);
     }
     let native_labels = series_els
         .iter()
@@ -371,8 +378,8 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
-        x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
-        y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
+        x_title: dc.axis_titles.0.or_else(|| chartex_axis_title(root, false)),
+        y_title: dc.axis_titles.1.or_else(|| chartex_axis_title(root, true)),
         source: None,
         by_rows: false,
         pivot: None,
