@@ -12,7 +12,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
     let stale = [egui::Id::unique("gridcraft.cell_editor"), egui::Id::unique("gridcraft.formula_bar"), crate::text_box::editor_id()];
     let editing = app.editor.is_some() || app.text_box_editor.is_some();
     if !editing && ctx.memory(|m| m.focused()).is_some_and(|f| stale.contains(&f)) {
-        resp.request_focus();
+        SheetApp::take_keyboard(ctx, resp.id);
     }
     let other_focus = ctx.memory(|m| m.focused()).is_some_and(|f| f != resp.id && (editing || !stale.contains(&f)));
     // An open filter menu owns the keyboard even when a click inside it left focus on nothing (#1516).
@@ -34,16 +34,14 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
         return;
     }
     if ctx.memory(|m| m.focused()).is_none() {
-        resp.request_focus();
+        SheetApp::take_keyboard(ctx, resp.id);
     }
     // The grid owns arrows, Tab and Escape (egui would otherwise move focus between widgets).
-    ctx.memory_mut(|m| {
-        m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
-    });
+    ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, SheetApp::OWN_KEYS));
     request_grid_ime(app, ctx, resp, geo, sh);
     let events = grid_events(app, ctx, sh);
     // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
-    let shortcut_pressed = events.iter().any(|e| {
+    let shortcut_pressed = events.iter().any(|(_, e)| {
         matches!(e, egui::Event::Key { pressed: true, modifiers: m, key, .. }
             if !m.alt && (m.ctrl || m.command || (m.shift && *key == egui::Key::Space)))
     });
@@ -51,10 +49,15 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    for ev in events {
+    for (n, (at, ev)) in events.iter().enumerate() {
+        if keys_to_the_editor(app, ctx, &events[n..], shortcut_ran) {
+            return;
+        }
+        let ev = ev.clone();
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
         if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
+            keys_to_the_editor(app, ctx, &events[n + 1..], shortcut_ran);
             return;
         }
         match ev {
@@ -64,7 +67,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             egui::Event::Cut => {
                 app.copy_to_clipboard(ctx, "edit.cut");
             }
-            egui::Event::Paste(text) => app.paste_external(text),
+            egui::Event::Paste(text) => app.paste_typed(ctx, *at, text),
             // A picture with no text on the clipboard (a screenshot, a browser image) is pasted as
             // a floating picture at the active cell, as Excel does.
             egui::Event::PasteImage(image) => app.paste_color_image(&image),
@@ -79,6 +82,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
                 seed_editor(app, text);
+                keys_to_the_editor(app, ctx, &events[n + 1..], shortcut_ran);
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
@@ -161,6 +165,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         // The same key the English table reads: Ctrl+Shift+, typing `;` is Ctrl+;.
                         let (key, shift) = crate::keymap::us_key(key, physical_key, shift).unwrap_or((key, shift));
                         crate::ribbon::shortcut(app, key, egui::Modifiers { shift, ..m });
+                        shortcut_ran = true;
                     }
                     _ => {}
                 }
@@ -168,6 +173,24 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             _ => {}
         }
     }
+    keys_to_the_editor(app, ctx, &[], shortcut_ran);
+}
+
+/// Once a key has opened an edit (typed text, F2, Ctrl+Enter, Backspace), the grid's keys end for
+/// this pass: the ones after it, `rest`, go to the editor in the next, instead of the next letter
+/// starting an edit over the one it opened. After a shortcut that opened it (Ctrl+; and its date)
+/// its own text is dropped first (Alt+= types `=`), what comes until another key is pressed. Says
+/// whether an edit is open.
+fn keys_to_the_editor(app: &mut SheetApp, ctx: &egui::Context, rest: &[(usize, egui::Event)], shortcut_ran: bool) -> bool {
+    if app.editor.is_none() {
+        return false;
+    }
+    let own_text = |e: &egui::Event| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: false, .. });
+    let own = if shortcut_ran { rest.iter().take_while(|(_, e)| own_text(e)).count() } else { 0 };
+    let rest: Vec<usize> = rest.iter().skip(own).map(|(at, _)| *at).collect();
+    app.hold_keys_where(ctx, |at| rest.contains(&at));
+    SheetApp::drop_keys(ctx);
+    true
 }
 
 /// Open the in-cell editor with typed or committed text and put the caret after it.
@@ -312,10 +335,10 @@ fn toggle_selection_mode(app: &mut SheetApp, shift: bool) {
     let _ = app.run("ui.selectionMode", json!({"mode": mode.id()}));
 }
 
-/// This frame's input events, without those the focused form control took.
-fn grid_events(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> Vec<egui::Event> {
+/// This frame's input events, each with its place in it, without those the focused form control took.
+fn grid_events(app: &mut SheetApp, ctx: &egui::Context, sh: &Sheet) -> Vec<(usize, egui::Event)> {
     let events = ctx.input(|i| i.events.clone());
-    events.into_iter().filter(|ev| !form_control_event(app, sh, ev)).collect()
+    events.into_iter().enumerate().filter(|(_, ev)| !form_control_event(app, sh, ev)).collect()
 }
 
 /// Whether the focused form control takes `ev`: arrows, Page Up and Down, Home, End, Space and

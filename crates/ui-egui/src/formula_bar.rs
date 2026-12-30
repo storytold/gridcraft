@@ -191,6 +191,10 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
                     if !read_only && ui.interact(field, id.with("click"), Sense::click()).clicked() {
                         app.begin_edit(None, true);
                     }
+                    // Keys typed with the click that began the edit wait for the bar's text field.
+                    if app.editor.is_some() {
+                        app.hold_keys(ui.ctx());
+                    }
                     EditorInfo { lines, caret: None }
                 };
                 layout.field = field;
@@ -634,7 +638,7 @@ fn show_edit<'t>(
         .layouter(layouter)
         .lock_focus(true)
         .return_key(None)
-        .event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        .event_filter(SheetApp::OWN_KEYS)
         .show(ui)
 }
 
@@ -653,6 +657,30 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     // Keys the editor handles itself (before the TextEdit sees them), only where it has focus.
     let focused = ui.ctx().memory(|m| m.focused());
     let has_focus = focused == Some(id) || (mine && (ed.request_focus || focused.is_none()));
+    // Keys typed as the edit began wait for the next pass: its text field takes the keyboard after
+    // this pass's keys were read, and the text typed before a Tab or Enter would be lost to the cell.
+    if mine && ed.request_focus && focused != Some(id) && app.dialog.is_none() {
+        app.hold_keys(ui.ctx());
+    }
+    // A key that ends the edit is its last key this pass: the keys after it go where it leads.
+    if has_focus && mine {
+        use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Enter, Escape, Tab};
+        let ends = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key: Enter | Tab | Escape | ArrowUp | ArrowDown | ArrowLeft | ArrowRight, pressed: true, .. })
+        };
+        // Tab may turn what is typed before it into Python code (`=PY`), and is taken before this pass's
+        // text goes in: with text before it, it waits for the next pass, and the keys after it with it.
+        let tab_after_text = ui.input(|i| {
+            let first = i.events.iter().position(ends)?;
+            let tab = matches!(i.events.get(first)?, egui::Event::Key { key: Tab, .. });
+            let text = i.events.iter().take(first).any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)));
+            (tab && text).then_some(first)
+        });
+        match tab_after_text {
+            Some(first) => app.hold_keys_where(ui.ctx(), |n| n >= first),
+            None => app.hold_keys_after(ui.ctx(), ends),
+        }
+    }
     let EditorKeyOutcome { action, arrow, cancel, to_python } = editor_shortcuts(app, ui, id, &mut ed, mine, has_focus);
     // The text widget.
     let refs = formula_refs(&ed.text);
@@ -722,7 +750,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let resp = output.response.response.clone().accessible_name(accessible_name);
     if synced {
         if ed.request_focus {
-            resp.request_focus();
+            SheetApp::take_keyboard(ui.ctx(), resp.id);
         }
         ed.request_focus = false;
         // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
@@ -805,6 +833,11 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
             app.commit_edit(dr, dc, array, fill);
         }
     }
+    // This pass's keys were the editor's up to the key that ended it: the grid, drawn after the
+    // formula bar, takes the keyboard back this pass and must not act on them again.
+    if cancel || action.is_some() {
+        SheetApp::drop_keys(ui.ctx());
+    }
     EditorInfo { lines, caret }
 }
 
@@ -847,16 +880,24 @@ fn editor_shortcuts(
 /// Enter, Tab, Esc and their variants: the move to make, whether the edit is cancelled, and
 /// whether `=PY` then Tab starts Python mode.
 fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> (Option<EditorAction>, bool, bool) {
-    let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
-        let m = i.modifiers;
+    let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, enter_shift, tab_shift) = ui.input_mut(|i| {
         let alt_enter = i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
         let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
         let cmd_enter = i.consume_key(egui::Modifiers::COMMAND, Key::Enter);
+        // Which way Enter and Tab go is their own Shift, not this pass's: a key held over from an
+        // earlier pass (`SheetApp::hold_keys_after`) comes with the modifiers it was pressed with.
+        let shift_of = |k: Key| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k => Some(modifiers.shift),
+                _ => None,
+            })
+        };
+        let (enter_shift, tab_shift) = (shift_of(Key::Enter).unwrap_or(false), shift_of(Key::Tab).unwrap_or(false));
         let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::SHIFT, Key::Enter);
         let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab) || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
         let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         dismiss_completion(i, &mut ed.completion);
-        (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, m.shift)
+        (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, enter_shift, tab_shift)
     });
     if alt_enter {
         let b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
@@ -866,16 +907,16 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
         ed.sync_caret = true;
     }
     // `=PY` then Tab starts Python mode, as in Excel.
-    let py_trigger = tab && !shift && ed.is_py_trigger();
+    let py_trigger = tab && !tab_shift && ed.is_py_trigger();
     let mut action = if py_trigger {
         None
     } else if !ed.autocomplete.is_empty() && tab {
         ed.accept_autocomplete();
         None
     } else if enter {
-        Some((if shift { -1 } else { 1 }, 0, false, false))
+        Some((if enter_shift { -1 } else { 1 }, 0, false, false))
     } else if tab {
-        Some((0, if shift { -1 } else { 1 }, false, false))
+        Some((0, if tab_shift { -1 } else { 1 }, false, false))
     } else {
         None
     };
@@ -1030,7 +1071,7 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         // Focus left on nothing (a click on the sheet's chrome, a closed message box whose modal
         // layer held it one more pass) comes back to the code.
         if std::mem::take(&mut ed.request_focus) || ui.memory(|m| m.focused()).is_none() {
-            ui.memory_mut(|m| m.request_focus(id));
+            SheetApp::take_keyboard(ui.ctx(), id);
         }
         if std::mem::take(&mut ed.sync_caret) {
             caret = Some(ed.caret);
@@ -1039,6 +1080,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
                 anchor = Some(from);
             }
         }
+    }
+    // Esc ends the edit: the keys typed after it, in the same pass too, go to the grid it gives back.
+    if !blocked {
+        app.hold_keys_after(ui.ctx(), |ev| matches!(python_key(ev), Some(PythonKey::Cancel)));
     }
     let name = app.ui.language.tr("Formula Bar").to_string();
     let stop = |ev: &egui::Event| python_key(ev).is_some();
@@ -1063,7 +1108,10 @@ fn python_editor(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, width: f32
         Some(PythonKey::Commit) => {
             app.commit_python_edit();
         }
-        Some(PythonKey::Cancel) => app.cancel_edit(),
+        Some(PythonKey::Cancel) => {
+            app.cancel_edit();
+            SheetApp::drop_keys(ui.ctx());
+        }
         Some(PythonKey::Leave) => app.toggle_python_mode(),
         None => {}
     }
