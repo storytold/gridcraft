@@ -83,9 +83,10 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     s.doc()?.wb.check_sheet_name(&name, Some(i)).map_err(EngineError::Other)?;
     edit(s, |cx| {
         let old = cx.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
+        let order: Vec<_> = cx.wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
         cx.sheet_mut(i)?.name = name.clone();
         // Every reference the workbook holds follows the sheet.
-        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name));
+        cx.wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet_in(e, &old, &name, &order));
         // A PivotChart follows its PivotTable's sheet. Only a sheet holding such a chart is
         // copied, so the others stay shared with undo snapshots.
         let on_old = |link: Option<&str>| link.and_then(crate::pivot::parse_chart_link).is_some_and(|(sheet, _)| sheet.eq_ignore_ascii_case(&old));
@@ -96,13 +97,13 @@ pub(super) fn rename_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let Some(sh) = cx.wb.sheet_mut(si) else { continue };
             for ch in sh.charts.iter_mut() {
                 if let Some((sheet, pivot)) = ch.pivot.as_deref().and_then(crate::pivot::parse_chart_link)
-                    && sheet.eq_ignore_ascii_case(&old)
+                    && gridcraft_formula::adjust::sheet_position(&order, &sheet) == Some(i)
                 {
                     ch.pivot = Some(crate::pivot::chart_link(&name, &pivot));
                 }
             }
         }
-        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::rename_sheet(e, &old, &name))?;
+        crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|_, e| gridcraft_formula::adjust::rename_sheet_in(e, &old, &name, &order))?;
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -123,6 +124,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // The copy is a sheet of its own, not the one it was copied from.
             sh.uid = gridcraft_model::SheetUid::fresh();
             let base = sh.name.clone();
+            let order: Vec<_> = cx.wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
             // `Name (2)`: the name is shortened so the suffix fits in Excel's 31 characters.
             let name = (2..)
                 .map(|k| {
@@ -157,7 +159,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             sh.tables.clear(); // table names must be unique
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
+            sh.preserved = None; // kept file content (form controls, OLE objectsвЂ¦) stays with the original
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
@@ -182,7 +184,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 .filter(|nm| nm.scope == Some(i))
                 .map(|nm| {
                     let formula = gridcraft_formula::parse_name(&nm.formula)
-                        .map(|e| gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet(e, &base, &sh.name)))
+                        .map(|e| gridcraft_formula::print(&gridcraft_formula::adjust::rename_sheet_in(e, &base, &sh.name, &order)))
                         .unwrap_or_else(|_| nm.formula.clone());
                     gridcraft_model::DefinedName { scope: Some(at), formula, ..nm.clone() }
                 })
