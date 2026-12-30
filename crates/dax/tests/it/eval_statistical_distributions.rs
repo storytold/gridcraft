@@ -31,7 +31,9 @@ mod inner {
     #[test]
     fn beta_inv_recovers_an_underflowed_reflected_coordinate_in_log_space() {
         // w = 0.625^2048 underflows to zero, but w * (hi - lo) is still representable.
-        close(number("BETA.INV(0.375, 1, 0.00048828125, -1e308, 0)"), -9.16801933777e-111);
+        // The expected value sits far below `close`'s 1e-12 absolute floor, where a 1e-9 relative
+        // tolerance would allow any result near zero, so this compares the ratio to 1 instead.
+        close_relative(number("BETA.INV(0.375, 1, 0.00048828125, -1e308, 0)"), -9.16801933777e-111);
     }
 
     fn model() -> DataModel {
@@ -365,6 +367,13 @@ mod inner {
     fn close(actual: f64, expected: f64) {
         let tolerance = 1e-9 * expected.abs().max(1e-12);
         assert!((actual - expected).abs() <= tolerance, "expected {expected}, got {actual}");
+    }
+
+    /// Relative precision without the absolute floor: for an expected value far below `close`'s
+    /// 1e-12 floor, `actual / expected` must stay within 1e-9 of 1, so a collapsed 0.0 fails.
+    fn close_relative(actual: f64, expected: f64) {
+        let ratio = actual / expected;
+        assert!((ratio - 1.0).abs() <= 1e-9, "expected {expected}, got {actual} (ratio {ratio})");
     }
 
     fn cell(table: &TableValue, name: &str) -> f64 {

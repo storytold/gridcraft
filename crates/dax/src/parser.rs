@@ -739,6 +739,8 @@ impl Parser {
             TokenKind::Not => {
                 // A parenthesised row constructor is not a call argument list: `NOT (a, b) IN {...}`
                 // is the prefix `NOT` over tuple membership, which the printer also emits.
+                // Redundant grouping parentheses around the row constructor (`NOT ((a, b)) IN {...}`)
+                // name the same tuple, so the detection looks through them.
                 if matches!(self.peek(), TokenKind::LParen) && !self.paren_is_row_constructor() {
                     // The function form `NOT(<logical>)` is a primary: its result is the operand of
                     // any following binary operator, so `NOT(FALSE()) IN {TRUE()}` negates FALSE
@@ -865,26 +867,80 @@ impl Parser {
 
     /// Whether the parenthesised token group at the current position is a row constructor whose
     /// tuple membership follows: `NOT (a, b) IN {...}` is the prefix `NOT` over tuple membership,
-    /// not the function form `NOT(...)` with a two-element argument list.
+    /// not the function form `NOT(...)` with a two-element argument list. Redundant grouping
+    /// parentheses around the row constructor (`NOT ((a, b)) IN {...}`) name the same tuple.
     fn paren_is_row_constructor(&self) -> bool {
+        // One scan records where each nesting level of the group opens and closes, and whether a
+        // comma sits at that level's own depth.
+        let mut opens: Vec<usize> = Vec::new();
+        let mut closes: Vec<usize> = Vec::new();
+        let mut commas: Vec<bool> = Vec::new();
         let mut depth = 0usize;
-        let mut comma = false;
-        let mut tokens = self.tokens.iter().skip(self.i).peekable();
-        while let Some(token) = tokens.next() {
+        let mut outer_close = None;
+        for (index, token) in self.tokens.iter().enumerate().skip(self.i) {
             match token.kind {
-                TokenKind::LParen | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return comma && matches!(tokens.peek().map(|next| &next.kind), Some(TokenKind::In));
+                TokenKind::LParen | TokenKind::LBrace => {
+                    depth += 1;
+                    if opens.len() < depth {
+                        opens.push(index);
+                        closes.push(usize::MAX);
+                        commas.push(false);
+                    } else {
+                        opens[depth - 1] = index;
+                        closes[depth - 1] = usize::MAX;
+                        commas[depth - 1] = false;
                     }
                 }
-                TokenKind::Comma if depth == 1 => comma = true,
+                TokenKind::RParen | TokenKind::RBrace => {
+                    let Some(level) = depth.checked_sub(1) else {
+                        return false;
+                    };
+                    closes[level] = index;
+                    depth = level;
+                    if level == 0 {
+                        outer_close = Some(index);
+                        break;
+                    }
+                }
+                TokenKind::Comma => {
+                    if let Some(comma) = depth.checked_sub(1).and_then(|level| commas.get_mut(level)) {
+                        *comma = true;
+                    }
+                }
                 TokenKind::Eof => return false,
                 _ => {}
             }
         }
-        false
+        let Some(close) = outer_close else {
+            return false;
+        };
+        // The membership must follow the group: `NOT (a, b) IN {...}`.
+        if !matches!(self.tokens.get(close + 1).map(|next| &next.kind), Some(TokenKind::In)) {
+            return false;
+        }
+        // A row constructor's items are separated by commas at its own depth. Redundant grouping
+        // parentheses around a row constructor name the same tuple, so a level whose whole content
+        // is one nested parenthesis group is looked through.
+        let mut level = 0usize;
+        loop {
+            let Some(&open) = opens.get(level) else {
+                return false;
+            };
+            let Some(&closed) = closes.get(level) else {
+                return false;
+            };
+            if commas[level] && matches!(&self.tokens[open].kind, TokenKind::LParen) {
+                return true;
+            }
+            let inner = level + 1;
+            let (Some(&inner_open), Some(&inner_closed)) = (opens.get(inner), closes.get(inner)) else {
+                return false;
+            };
+            if inner_open != open + 1 || inner_closed.checked_add(1) != Some(closed) || !matches!(&self.tokens[inner_open].kind, TokenKind::LParen) {
+                return false;
+            }
+            level = inner;
+        }
     }
 
     /// `( expr )` is grouping (parentheses are not AST nodes), `( a, b, ... )` is a row
@@ -939,5 +995,40 @@ impl Parser {
         }
         let close_span = self.tokens.get(self.i.saturating_sub(1)).map(|t| t.span).unwrap_or(open);
         Ok(Expr::new(ExprKind::Table(items), open.to(close_span)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{BinaryOp, ExprKind, UnaryOp};
+    use crate::{parse_expression, print_expression};
+
+    #[test]
+    fn prefix_not_over_a_redundantly_grouped_row_constructor_is_tuple_membership() {
+        // `NOT ((1, 2)) IN {(1, 2)}` groups the row constructor once more; the prefix `NOT` still
+        // negates the tuple membership instead of calling the function form `NOT(Tuple)`.
+        let ungrouped = parse_expression("NOT (1, 2) IN {(1, 2)}").expect("parse");
+        for src in ["NOT ((1, 2)) IN {(1, 2)}", "NOT (((1, 2))) IN {(1, 2)}"] {
+            let expr = parse_expression(src).expect("parse");
+            assert!(
+                matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+                    if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::In, left, .. }
+                        if matches!(&left.kind, ExprKind::Tuple(_)))),
+                "{src}: {expr:?}"
+            );
+            assert_eq!(expr, ungrouped, "{src} names the same tuple as the ungrouped form");
+            let printed = print_expression(&expr);
+            assert_eq!(parse_expression(&printed).expect("reparse"), expr, "printed {printed:?}");
+        }
+        // The function forms keep their existing paths: `NOT(...)` stays a call, and the scalar
+        // form negates before the `IN` applies.
+        let grouped_call = parse_expression("NOT((1, 2) IN {(1, 2)})").expect("parse");
+        assert!(matches!(&grouped_call.kind, ExprKind::Call(_)), "{grouped_call:?}");
+        let scalar_call = parse_expression("NOT(FALSE()) IN {TRUE(), FALSE()}").expect("parse");
+        assert!(
+            matches!(&scalar_call.kind, ExprKind::Binary { op: BinaryOp::In, left, .. }
+                if matches!(&left.kind, ExprKind::Call(_))),
+            "{scalar_call:?}"
+        );
     }
 }
