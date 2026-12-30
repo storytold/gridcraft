@@ -81,7 +81,7 @@ pub(crate) mod text;
 pub(crate) mod util;
 
 pub use ets::Timeline;
-pub use image::{FetchError, ImageFetcher, ImagePicture};
+pub use image::{FetchError, ImageFetcher, ImagePicture, MAX_IMAGE_BYTES};
 pub use stat::{aggregate_values, aggregate_values_k};
 
 /// The numbers `SUM` adds from `args`, in order, with its coercion and error rules: numbers in a
@@ -147,7 +147,7 @@ pub trait Ctx {
     }
     /// For IMAGE: the encoded picture at a validated `https` URL. `#BLOCKED!` when the host has no
     /// [`ImageFetcher`] or refuses the URL, `#CONNECT!` when the request fails.
-    fn image_get(&mut self, _url: &str) -> Result<Vec<u8>, CellError> {
+    fn image_get(&mut self, _url: &str) -> Result<std::sync::Arc<Vec<u8>>, CellError> {
         Err(CellError::Blocked)
     }
     /// Receives the picture a successful IMAGE produced, for the cell it is entered in.

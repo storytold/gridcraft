@@ -1275,7 +1275,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
     // `set_picture` gives C1 the cell value `draw_block` needs to reach the picture at all.
     sh.set_picture(
         CellRef::new(0, 2),
-        std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
+        std::sync::Arc::new(CellPicture { data: std::sync::Arc::new(png), mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
     );
     let d = s.doc().unwrap();
     let lays = layouts(&d.wb, &PrintOptions::from_params(&json!({}), "file.exportPdf").unwrap());
@@ -1328,7 +1328,7 @@ fn draft_print_omits_graphics_but_keeps_text_and_page_setup() {
     });
     sh.set_picture(
         CellRef::new(8, 2),
-        std::sync::Arc::new(CellPicture { data: png, mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
+        std::sync::Arc::new(CellPicture { data: std::sync::Arc::new(png), mime: "image/png".into(), alt: String::new(), sizing: Default::default() }),
     );
     for draft in [false, true, false] {
         s.execute("pageLayout.pageSetup", json!({"draft": draft})).unwrap();
@@ -2401,4 +2401,20 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         let shown = crate::display::value_text_as(wb, &v, code);
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+/// A picture partly past its cell prints its visible part at the picture's own scale: a
+/// two-pixel picture, black then white, showing 64% of its width keeps mostly black.
+#[test]
+fn partly_visible_picture_is_cut_not_squeezed() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    let mut img = image::RgbaImage::new(2, 1);
+    img.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+    img.put_pixel(1, 0, image::Rgba([255, 255, 255, 255]));
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let (px, w, h) = super::objects::decode_cell_picture(png.get_ref(), (1.28, 1.0), true, 64, 4, u64::MAX).unwrap();
+    assert_eq!((w, h), (64, 4));
+    let dark = (0..w as usize).filter(|x| px[x * 4] < 128).count();
+    // Black covers 1 of the 1.28 visible pixels: most of the width, not half of it.
+    assert!(dark > w as usize * 2 / 3, "{dark} of {w}");
 }

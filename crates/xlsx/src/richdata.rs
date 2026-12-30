@@ -223,7 +223,7 @@ fn read_value(
         return Ok(None);
     }
     *total += data.len();
-    let picture = Arc::new(CellPicture { data, mime: mime.to_string(), alt, sizing: Default::default() });
+    let picture = Arc::new(CellPicture { data: Arc::new(data), mime: mime.to_string(), alt, sizing: Default::default() });
     cache.insert(key, picture.clone());
     Ok(Some(picture))
 }
@@ -310,7 +310,7 @@ pub fn write(out: &mut Out, workbook_rels: &mut Rels) -> Result<(), IoError> {
             .ok_or_else(|| IoError::Format("cell pictures must be PNG/JPEG with at most 8192 pixels per side and 16 million pixels".into()))?;
         let image_name = format!("cellImage{}.{}", i + 1, ext);
         out.default_type(ext, mime);
-        out.part(&format!("xl/media/{image_name}"), None, picture.data.clone());
+        out.part(&format!("xl/media/{image_name}"), None, picture.data.to_vec());
         let rid = image_rels.add("image", &format!("../media/{image_name}"));
         let _ = write!(rel_list, "<rel r:id=\"{rid}\"/>");
         let _ = write!(data, "<rv s=\"0\"><v>{i}</v><v>5</v><v>{}</v></rv>", esc(&picture.alt));

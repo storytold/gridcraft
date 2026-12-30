@@ -308,7 +308,7 @@ fn dragging_picture_alt_text_leaves_the_display_unselected_and_keeps_grid_focus(
     let mut bytes = Cursor::new(Vec::new());
     image::RgbaImage::new(1, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     let picture = Arc::new(gridcraft_engine::model::CellPicture {
-        data: bytes.into_inner(),
+        data: Arc::new(bytes.into_inner()),
         mime: "image/png".into(),
         alt: alt.into(),
         sizing: Default::default(),
@@ -348,7 +348,7 @@ fn editing_an_image_formula_picture_edits_its_formula() {
     let mut bytes = Cursor::new(Vec::new());
     image::RgbaImage::new(1, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
     let picture = Arc::new(gridcraft_engine::model::CellPicture {
-        data: bytes.into_inner(),
+        data: Arc::new(bytes.into_inner()),
         mime: "image/png".into(),
         alt: "Logo".into(),
         sizing: Default::default(),

@@ -13,8 +13,11 @@ use gridcraft_model::CellPicture;
 const MAX_CACHED_BYTES: usize = 128 * 1024 * 1024;
 /// Fetched picture bytes one recalculation may hand to cells, counting every cell's copy. IMAGE
 /// past it is `#VALUE!`, as a file's stored pictures past the same total are left out. A picture a
-/// cell already shows is not counted again when the cell keeps it.
+/// cell already shows is shared, not counted again; one copy shared by many cells counts once.
 pub(super) const MAX_PASS_BYTES: usize = 128 * 1024 * 1024;
+
+/// What makes two cell pictures the same: their bytes (by copy), alt text, sizing and source URL.
+pub(super) type PictureId = (usize, String, gridcraft_core::PictureSizing, Option<Arc<str>>);
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ImageCache {
@@ -27,8 +30,13 @@ pub(crate) struct ImageCache {
     /// URLs whose fetch failed during this recalculation, so other cells asking for them don't
     /// wait on the same failure. They are asked again on the next recalculation.
     failed: HashMap<Arc<str>, CellError>,
-    /// Fetched picture bytes handed to cells during this recalculation, over all its rounds.
-    pub(super) handed: usize,
+    /// Fetched picture bytes handed to cells during this recalculation, over all its rounds. Each
+    /// copy counts once, however many cells share it.
+    handed: usize,
+    /// The pictures IMAGE put in cells, so a cell showing the same one shares it.
+    made: HashMap<PictureId, Weak<CellPicture>>,
+    /// The copies counted in `handed`, by address.
+    charged: std::collections::HashSet<usize>,
 }
 
 impl ImageCache {
@@ -42,7 +50,34 @@ impl ImageCache {
     pub(super) fn begin_recalc(&mut self) {
         self.failed.clear();
         self.handed = 0;
+        self.charged.clear();
         self.sources.retain(|_, (picture, _)| picture.strong_count() > 0);
+        self.made.retain(|_, picture| picture.strong_count() > 0);
+    }
+
+    /// Counts `bytes` against this recalculation's budget, once per copy: `false` when they don't
+    /// fit. A cell sharing a copy already counted costs nothing more.
+    pub(super) fn charge(&mut self, bytes: &Arc<Vec<u8>>) -> bool {
+        let key = Arc::as_ptr(bytes) as usize;
+        if self.charged.contains(&key) {
+            return true;
+        }
+        if self.handed + bytes.len() > MAX_PASS_BYTES {
+            return false;
+        }
+        self.handed += bytes.len();
+        self.charged.insert(key);
+        true
+    }
+
+    /// The picture already in some cell with `id`, if one still is.
+    pub(super) fn made(&self, id: &PictureId) -> Option<Arc<CellPicture>> {
+        self.made.get(id)?.upgrade()
+    }
+
+    /// Remembers `picture`, just put in a cell, for the next cell showing the same.
+    pub(super) fn remember(&mut self, id: PictureId, picture: &Arc<CellPicture>) {
+        self.made.insert(id, Arc::downgrade(picture));
     }
 
     /// Records that `picture`, just put in a cell, came from `url`.
@@ -57,9 +92,10 @@ impl ImageCache {
     }
 
     /// The bytes at `url` for an IMAGE: from the cache, else from `fetcher`. When
-    /// the fetch fails (or there is no fetcher), the picture the cell already shows is kept if it
-    /// came from this URL or from the file, so opening a workbook without a fetcher keeps its
-    /// pictures. `shown` is that picture. The flag is true for fetched bytes, false for
+    /// the request fails (or there is no fetcher), the picture the cell already shows is kept if
+    /// it came from this URL or from the file, so opening a workbook without a fetcher keeps its
+    /// pictures; a fetcher's refusal is `#BLOCKED!` whatever the cell showed. A response over
+    /// [`gridcraft_functions::MAX_IMAGE_BYTES`] is `#VALUE!`. `shown` is that picture. The flag is true for fetched bytes, false for
     /// the picture the cell already had.
     pub(super) fn get(
         &mut self,
@@ -72,9 +108,15 @@ impl ImageCache {
         }
         let fetched = match (self.failed.get(url), fetcher) {
             (Some(e), _) => Err(*e),
-            (None, Some(f)) => f.get(url).map_err(CellError::from),
+            (None, Some(f)) => f
+                .get(url)
+                .map_err(CellError::from)
+                .and_then(|data| if data.len() > gridcraft_functions::MAX_IMAGE_BYTES { Err(CellError::Value) } else { Ok(data) }),
             (None, None) => Err(CellError::Blocked),
         };
+        // A fetcher that refuses the URL is obeyed: the cell shows `#BLOCKED!`, not the picture it
+        // had. Without a fetcher, or when the request fails, the picture stays.
+        let refused = fetcher.is_some() && fetched == Err(CellError::Blocked);
         match fetched {
             Ok(data) => {
                 let data = Arc::new(data);
@@ -87,7 +129,7 @@ impl ImageCache {
             Err(e) => {
                 self.failed.insert(url.into(), e);
                 match shown {
-                    Some(p) if self.source_of(p).is_none_or(|s| s == url) => Ok((Arc::new(p.data.clone()), false)),
+                    Some(p) if !refused && self.source_of(p).is_none_or(|s| s == url) => Ok((Arc::clone(&p.data), false)),
                     _ => Err(e),
                 }
             }

@@ -68,7 +68,7 @@ fn jpeg() -> Vec<u8> {
 }
 
 fn picture(data: Vec<u8>, mime: &str, alt: &str) -> CellPicture {
-    CellPicture { data, mime: mime.into(), alt: alt.into(), sizing: Default::default() }
+    CellPicture { data: std::sync::Arc::new(data), mime: mime.into(), alt: alt.into(), sizing: Default::default() }
 }
 
 /// A1 vm2 -> block1/type2/v0 -> future0 -> rv1 -> structure1 -> relation1.
@@ -204,7 +204,7 @@ fn pictures_roundtrip_across_sheets_with_and_without_dynamic_arrays() {
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert_eq!(loaded.sheet(0).unwrap().cell_pictures.get(&at("B2")), Some(&first));
         assert_eq!(loaded.sheet(1).unwrap().cell_pictures.get(&at("C7")), Some(&first));
-        assert_eq!(loaded.sheet(0).unwrap().cell_pictures.get(&at("A4")).unwrap().data, jpeg());
+        assert_eq!(loaded.sheet(0).unwrap().cell_pictures.get(&at("A4")).unwrap().data.as_slice(), jpeg().as_slice());
         if dynamic {
             let f = loaded.sheet(0).unwrap().cells.get(at("E1")).unwrap().formula.as_ref().unwrap();
             assert_eq!(f.text, "SEQUENCE(2)");

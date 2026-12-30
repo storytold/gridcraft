@@ -54,7 +54,7 @@ fn image_shows_the_fetched_picture_with_its_alt_text() {
     assert_eq!(value(&s, "A1"), Value::from("Company logo"));
     let sheet = s.doc().unwrap().wb.sheet(0).unwrap();
     let picture = sheet.cell_pictures.get(&CellRef::parse("A1").unwrap()).unwrap();
-    assert_eq!(picture.data, PNG);
+    assert_eq!(picture.data.as_slice(), PNG);
     assert_eq!(picture.mime, "image/png");
     assert_eq!(picture.alt, "Company logo");
 }
@@ -356,4 +356,72 @@ fn picture_formula_keeps_dynamic_mark_and_sizing_rules_through_xlsx() {
     let dynamic = |at| sheet.cell(at).unwrap().formula.as_ref().unwrap().dynamic;
     assert_eq!(dynamic(a1), dynamic(b1));
     assert_eq!(sheet.cell_pictures[&a1].sizing, PictureSizing::Fill);
+}
+
+/// Opening a file offline, the cells showing one stored picture share one copy of its bytes.
+#[test]
+fn cells_keeping_one_stored_picture_share_its_bytes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    for row in 1..=4 {
+        set(&mut s, &format!("A{row}"), "=IMAGE(\"https://img.test/logo.png\",\"Logo\")");
+    }
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_engine::io::open_bytes("logo.xlsx", &bytes).unwrap();
+    let doc = gridcraft_engine::DocState::new(wb, None, "logo".into(), gridcraft_engine::Trust::Local);
+    let sheet = doc.wb.sheet(0).unwrap();
+    let data: Vec<_> = (1..=4).map(|row| Arc::clone(&sheet.cell_pictures[&CellRef::parse(&format!("A{row}")).unwrap()].data)).collect();
+    assert!(data.iter().all(|d| Arc::ptr_eq(d, &data[0])));
+}
+
+/// A stored picture larger than a fetch may return stays when the file opens offline: the limit
+/// is for responses, not for what the cell already holds.
+#[test]
+fn large_stored_picture_stays_without_a_fetcher() {
+    let mut s = Session::new();
+    s.new_workbook();
+    set(&mut s, "A1", "=IMAGE(\"https://img.test/big.png\",\"Big\")");
+    let big = [PNG, &vec![0u8; gridcraft_engine::calc::MAX_IMAGE_BYTES + 1]].concat();
+    let picture =
+        gridcraft_engine::model::CellPicture { data: Arc::new(big), mime: "image/png".into(), alt: "Big".into(), sizing: Default::default() };
+    Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap().cell_pictures.insert(CellRef::parse("A1").unwrap(), Arc::new(picture));
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(value(&s, "A1"), Value::from("Big"));
+    assert!(has_picture(&s, "A1"));
+}
+
+/// Refuses every URL.
+#[derive(Debug)]
+struct Refusing;
+
+impl ImageFetcher for Refusing {
+    fn get(&self, _url: &str) -> Result<Vec<u8>, FetchError> {
+        Err(FetchError::Blocked)
+    }
+}
+
+/// A fetcher's refusal shows as `#BLOCKED!`, even in a cell that showed a picture from the URL.
+#[test]
+fn refusal_replaces_the_picture_with_blocked() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=IMAGE(\"https://img.test/logo.png\",\"Logo\")");
+    s.set_image_fetcher(Some(Arc::new(Refusing)));
+    assert_eq!(value(&s, "A1"), Value::Error(CellError::Blocked));
+    assert!(!has_picture(&s, "A1"));
+}
+
+/// A rejected IMAGE call does not take over the source of the picture the formula kept.
+#[test]
+fn rejected_image_call_leaves_the_kept_picture_its_source() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_image_fetcher(Some(Arc::new(CannedImages)));
+    set(&mut s, "A1", "=LET(p,IMAGE(\"https://img.test/logo.png\",\"a\"),IFERROR(IMAGE(\"https://img.test/vector.svg\",\"b\"),p))");
+    assert_eq!(value(&s, "A1"), Value::from("a"));
+    s.set_image_fetcher(None);
+    assert_eq!(value(&s, "A1"), Value::from("a"));
+    assert!(has_picture(&s, "A1"));
 }

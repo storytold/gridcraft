@@ -913,11 +913,30 @@ impl Calc {
             // IMAGE shows its picture in the cell; the value it returned stays underneath.
             match picture {
                 Some(p) => {
-                    let picture =
-                        std::sync::Arc::new(gridcraft_model::CellPicture { data: p.data, mime: p.mime.to_string(), alt: p.alt, sizing: p.sizing });
-                    if let Some(url) = picture_urls.remove(&key) {
-                        self.image_cache.record(&picture, url);
-                    }
+                    let url = picture_urls.remove(&key);
+                    let same = |c: &gridcraft_model::CellPicture| {
+                        std::sync::Arc::ptr_eq(&c.data, &p.data) && c.alt == p.alt && c.sizing == p.sizing && c.mime == p.mime
+                    };
+                    let id = (std::sync::Arc::as_ptr(&p.data) as usize, p.alt.clone(), p.sizing, url.clone());
+                    let kept = sheet.cell_pictures.get(&key.1).filter(|c| url.is_none() && same(c));
+                    // Cells showing the same picture share one, so a file stores it once and
+                    // history holds it once.
+                    let picture = match kept.cloned().or_else(|| self.image_cache.made(&id)) {
+                        Some(shared) => shared,
+                        None => {
+                            let picture = std::sync::Arc::new(gridcraft_model::CellPicture {
+                                data: p.data,
+                                mime: p.mime.to_string(),
+                                alt: p.alt,
+                                sizing: p.sizing,
+                            });
+                            if let Some(url) = url {
+                                self.image_cache.record(&picture, url);
+                            }
+                            self.image_cache.remember(id, &picture);
+                            picture
+                        }
+                    };
                     sheet.cell_pictures.insert(key.1, picture);
                 }
                 None => {

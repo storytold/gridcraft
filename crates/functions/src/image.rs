@@ -9,8 +9,12 @@ use crate::{Arg, Ctx};
 
 /// Longest URL IMAGE accepts, in characters.
 const MAX_URL: usize = 2048;
-/// Largest picture IMAGE keeps, in bytes. A host's fetcher may return more; the function refuses it.
+/// Largest response IMAGE takes from a fetch, in bytes. The host refuses a larger one with
+/// `#VALUE!`; a picture the cell already holds (from a file) may be larger, up to
+/// [`MAX_PICTURE_BYTES`].
 pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Largest picture IMAGE shows, in bytes: what files store and the screen draws.
+pub const MAX_PICTURE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Why a picture could not be fetched, which decides the error IMAGE shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +50,7 @@ pub trait ImageFetcher: Debug + Send + Sync {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImagePicture {
     /// The encoded picture: PNG or JPEG bytes.
-    pub data: Vec<u8>,
+    pub data: std::sync::Arc<Vec<u8>>,
     /// The media type matching `data`, for example `image/png`.
     pub mime: &'static str,
     /// The text IMAGE returns and screen readers read.
@@ -94,7 +98,7 @@ pub(crate) fn image(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let width = if has(a, 4) { Some(int(a, 4)?) } else { None };
     let sizing = PictureSizing::from_code(code, height, width).ok_or(CellError::Value)?;
     let data = c.image_get(&source)?;
-    if data.len() > MAX_IMAGE_BYTES {
+    if data.len() > MAX_PICTURE_BYTES {
         return Err(CellError::Value);
     }
     let mime = sniff(&data).ok_or(CellError::Value)?;
@@ -123,8 +127,8 @@ mod tests {
         fn random(&mut self) -> f64 {
             0.0
         }
-        fn image_get(&mut self, url: &str) -> Result<Vec<u8>, CellError> {
-            if url == "https://example.com/logo.png" { self.bytes.clone() } else { Err(CellError::Connect) }
+        fn image_get(&mut self, url: &str) -> Result<std::sync::Arc<Vec<u8>>, CellError> {
+            if url == "https://example.com/logo.png" { self.bytes.clone().map(std::sync::Arc::new) } else { Err(CellError::Connect) }
         }
         fn set_image(&mut self, picture: ImagePicture) {
             *self.set.borrow_mut() = Some(picture);
@@ -162,7 +166,7 @@ mod tests {
     fn returns_alt_text_and_hands_the_picture_to_the_host() {
         let (r, set) = run(vec![t("https://example.com/logo.png"), t("Logo")], Ok(png()));
         assert_eq!(r, Ok(Value::from("Logo")));
-        assert_eq!(set, Some(ImagePicture { data: png(), mime: "image/png", alt: "Logo".into(), sizing: PictureSizing::Fit }));
+        assert_eq!(set, Some(ImagePicture { data: std::sync::Arc::new(png()), mime: "image/png", alt: "Logo".into(), sizing: PictureSizing::Fit }));
     }
 
     #[test]
@@ -206,7 +210,7 @@ mod tests {
     #[test]
     fn unsupported_or_oversized_picture_is_value_error() {
         assert_eq!(run(vec![t("https://example.com/logo.png")], Ok(b"<svg/>".to_vec())).0, Err(CellError::Value));
-        let too_big = vec![0u8; MAX_IMAGE_BYTES + 1];
+        let too_big = vec![0u8; MAX_PICTURE_BYTES + 1];
         let (r, _) = run(vec![t("https://example.com/logo.png")], Ok([png(), too_big].concat()));
         assert_eq!(r, Err(CellError::Value));
     }

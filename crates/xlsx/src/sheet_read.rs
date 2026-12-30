@@ -971,6 +971,10 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
         // A picture from a formula (IMAGE) keeps the formula, so it is calculated again; the picture
         // stays until then, as the cell's last result.
         let formula = c.formula.as_ref().and_then(|f| read_craft_formula(cx, st, f, pos, c.cell_metadata.is_some()));
+        // As for any formula: one saved without the dynamic mark reads a range as one value.
+        if formula.as_ref().is_some_and(|f| !f.dynamic && f.array.is_none() && f.expr_arc().is_some()) {
+            cx.legacy_formulas.push(pos);
+        }
         let sizing = formula.as_ref().map(image_sizing).unwrap_or_default();
         if sizing != picture.sizing {
             let key = (Arc::as_ptr(&picture) as usize, sizing);

@@ -6456,7 +6456,7 @@ fn cell_picture_json_save_retains_content_and_pdf_draws_without_error_text() {
     insert_cell_picture(&mut s, "B2", "original pixels");
     let saved = s.execute("file.saveBytes", json!({"format": "json"})).unwrap();
     s.execute("file.open", json!({"name": "pictures.json", "base64": saved["base64"]})).unwrap();
-    assert_eq!(cell_picture(&s, "B2").unwrap().data, original_cell_picture());
+    assert_eq!(cell_picture(&s, "B2").unwrap().data.as_slice(), original_cell_picture().as_slice());
     let pdf = s.execute("file.exportPdf", json!({"range": "A1:C3"})).unwrap();
     let data = crate::io::base64_decode(pdf["base64"].as_str().unwrap()).unwrap();
     let pdf_text = String::from_utf8_lossy(&data);
@@ -10489,6 +10489,29 @@ fn history_charges_a_changed_sheets_comment_text() {
     let newer = (*s.doc().unwrap().wb).clone();
     // The older snapshot owns the comment text now that the sheet changed under it.
     assert!(crate::history_retained_bytes(&older, &newer) >= 30_000);
+}
+
+#[test]
+fn history_charges_cell_picture_bytes_it_alone_keeps_once() {
+    let mut s = s();
+    let at = |c: &str| gridcraft_core::CellRef::parse(c).unwrap();
+    let data = std::sync::Arc::new(vec![0u8; 50_000]);
+    let picture =
+        std::sync::Arc::new(gridcraft_model::CellPicture { data, mime: "image/png".into(), alt: String::new(), sizing: Default::default() });
+    let sheet = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb).sheet_mut(0).unwrap();
+    for c in ["A1", "A2", "A3"] {
+        sheet.cell_pictures.insert(at(c), picture.clone());
+    }
+    let older = (*s.doc().unwrap().wb).clone();
+    let mut newer = older.clone();
+    // Kept by the newer workbook: nothing for history to hold.
+    newer.sheet_mut(0).unwrap().cells.set(at("B1"), gridcraft_model::Cell::default());
+    let kept = crate::history_retained_bytes(&older, &newer);
+    assert!(kept < 50_000);
+    // Gone from the newer workbook: history holds the one copy the three cells shared.
+    newer.sheet_mut(0).unwrap().cell_pictures.clear();
+    let held = crate::history_retained_bytes(&older, &newer);
+    assert!(held >= kept + 50_000 && held < kept + 100_000);
 }
 
 #[test]

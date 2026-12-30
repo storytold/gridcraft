@@ -287,6 +287,9 @@ fn sheet_text_bytes(sheet: &gridcraft_model::Sheet) -> usize {
 fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     let mut bytes = std::mem::size_of::<Workbook>();
     let mut old_notes = HashMap::new();
+    // Cell picture bytes by copy: IMAGE makes new pictures on each calculation, and one copy may
+    // be shared by many cells and by the newer workbook.
+    let mut old_pictures: HashMap<usize, usize> = HashMap::new();
     for (index, sheet) in older.sheets.iter().enumerate() {
         // Moving or inserting sheets must not charge unchanged sheets at a new index.
         if newer.sheets.iter().any(|next| Arc::ptr_eq(sheet, next)) {
@@ -297,6 +300,7 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
         let next = newer.sheets.get(index).map_or(&empty, |next| &next.cells);
         bytes = bytes.saturating_add(sheet.cells.retained_bytes_against(next));
         bytes = bytes.saturating_add(sheet_text_bytes(sheet));
+        old_pictures.extend(sheet.cell_pictures.values().map(|p| (Arc::as_ptr(&p.data) as usize, p.data.len())));
         old_notes.extend(
             sheet.comments.values().filter_map(|comment| comment.preserved_note_text.as_deref()).map(|note| (std::ptr::from_ref(note), note)),
         );
@@ -310,6 +314,15 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
             old_notes.remove(&std::ptr::from_ref(note));
         }
     }
+    for sheet in &newer.sheets {
+        if old_pictures.is_empty() {
+            break;
+        }
+        for p in sheet.cell_pictures.values() {
+            old_pictures.remove(&(Arc::as_ptr(&p.data) as usize));
+        }
+    }
+    bytes = old_pictures.into_values().fold(bytes, usize::saturating_add);
     for note in old_notes.into_values() {
         bytes = bytes
             .saturating_add(std::mem::size_of_val(note))

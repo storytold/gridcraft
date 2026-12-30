@@ -82,9 +82,10 @@ impl From<SavedFormula> for Formula {
 /// A static picture stored as cell content, independent of floating drawing anchors.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CellPicture {
-    /// Encoded PNG/JPEG bytes, base64 in JSON. Sheet entries share the payload through Arc.
-    #[serde(with = "crate::b64")]
-    pub data: Vec<u8>,
+    /// Encoded PNG/JPEG bytes, base64 in JSON. Shared, so cells showing one picture, and the
+    /// pictures IMAGE makes again on each calculation, hold one copy.
+    #[serde(with = "crate::b64::shared")]
+    pub data: std::sync::Arc<Vec<u8>>,
     pub mime: String,
     pub alt: String,
     /// How the picture fills its cell.

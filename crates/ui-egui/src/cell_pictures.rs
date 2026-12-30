@@ -79,7 +79,7 @@ fn dimensions(picture: &CellPicture) -> Option<(image::ImageFormat, (u32, u32))>
     if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
         return None;
     }
-    let dimensions = image::ImageReader::with_format(Cursor::new(&picture.data), format).into_dimensions().ok()?;
+    let dimensions = image::ImageReader::with_format(Cursor::new(picture.data.as_slice()), format).into_dimensions().ok()?;
     if dimensions.0 == 0
         || dimensions.1 == 0
         || dimensions.0 > 8192
@@ -98,7 +98,7 @@ fn decode(picture: &CellPicture) -> Option<egui::ColorImage> {
 }
 
 fn decode_format(picture: &CellPicture, format: image::ImageFormat) -> Option<egui::ColorImage> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(&picture.data), format);
+    let mut reader = image::ImageReader::with_format(Cursor::new(picture.data.as_slice()), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -187,7 +187,12 @@ mod tests {
         let image = image::RgbaImage::from_pixel(4, 2, image::Rgba(color));
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png)?;
-        Ok(Arc::new(CellPicture { data: bytes.into_inner(), mime: "image/png".into(), alt: "Test picture".into(), sizing: Default::default() }))
+        Ok(Arc::new(CellPicture {
+            data: Arc::new(bytes.into_inner()),
+            mime: "image/png".into(),
+            alt: "Test picture".into(),
+            sizing: Default::default(),
+        }))
     }
 
     #[test]
@@ -221,7 +226,7 @@ mod tests {
         }
         assert!(cache.entries.len() <= MAX_CACHE_ITEMS);
         assert!(cache.bytes <= MAX_CACHE_BYTES);
-        assert!(decode(&CellPicture { data: vec![], mime: "image/png".into(), alt: String::new(), sizing: Default::default() }).is_none());
+        assert!(decode(&CellPicture { data: Arc::default(), mime: "image/png".into(), alt: String::new(), sizing: Default::default() }).is_none());
         assert_eq!(decode(&red).ok_or("decode failed")?.pixels.first(), Some(&Color32::RED));
         Ok(())
     }

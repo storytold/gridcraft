@@ -131,16 +131,19 @@ pub(super) fn draw_cell_picture(
     }
     let (tw, th) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
     let room = pg.image_room();
-    let crop_px = (((iw as f32) * crop.0).ceil().clamp(1.0, iw as f32) as u32, ((ih as f32) * crop.1).ceil().clamp(1.0, ih as f32) as u32);
+    // The visible part, in source pixels: possibly a fraction of a pixel past a whole one.
+    let visible = (iw as f32 * crop.0, ih as f32 * crop.1);
     let exact = !matches!(picture.sizing, gridcraft_core::PictureSizing::Fit);
-    let Some(image) = pics.get(PicKey::Cell(at.0, at.1, tw, th), || decode_cell_picture(data, crop_px, exact, tw, th, room)) else { return };
+    let Some(image) = pics.get(PicKey::Cell(at.0, at.1, tw, th), || decode_cell_picture(data, visible, exact, tw, th, room)) else { return };
     let (px, px_w, px_h) = &*image;
     pg.image_rgba(Rect::new(x, y, w, h), px, [*px_w, *px_h]);
 }
 
-/// Decodes the top-left `crop` pixels of a cell picture to RGBA scaled to `tw`×`th` pixels (or
-/// to fit inside them when not `exact`), unless the PDF has no `room` left for it.
-fn decode_cell_picture(data: &[u8], crop: (u32, u32), exact: bool, tw: u32, th: u32, room: u64) -> Option<Decoded> {
+/// Decodes the top-left `visible` source pixels of a cell picture (a fraction of a pixel counts) to
+/// RGBA of `tw`×`th` pixels, or fitted inside them when not `exact`, unless the PDF has no `room`
+/// left for it. A partly visible picture is cropped to whole pixels, scaled at the picture's own
+/// scale, and then cut to `tw`×`th`, so it is not squeezed into the cell.
+pub(super) fn decode_cell_picture(data: &[u8], visible: (f32, f32), exact: bool, tw: u32, th: u32, room: u64) -> Option<Decoded> {
     if !fits(room, tw, th) {
         return None;
     }
@@ -150,11 +153,24 @@ fn decode_cell_picture(data: &[u8], crop: (u32, u32), exact: bool, tw: u32, th: 
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let mut image = reader.decode().ok()?;
-    if crop != (image.width(), image.height()) {
-        image = image.crop_imm(0, 0, crop.0, crop.1);
+    let image = reader.decode().ok()?;
+    let (iw, ih) = (image.width(), image.height());
+    let image = if !exact {
+        image.thumbnail(tw, th)
+    } else if visible.0 >= iw as f32 && visible.1 >= ih as f32 {
+        image.resize_exact(tw, th, image::imageops::FilterType::Triangle)
+    } else {
+        let whole = (visible.0.ceil().clamp(1.0, iw as f32) as u32, visible.1.ceil().clamp(1.0, ih as f32) as u32);
+        // Output pixels per source pixel, from the visible part; the whole pixels cropped scale
+        // the same, a little past `tw`×`th`, and the excess is cut off.
+        let (sx, sy) = (tw as f32 / visible.0.max(f32::MIN_POSITIVE), th as f32 / visible.1.max(f32::MIN_POSITIVE));
+        let (rw, rh) = ((whole.0 as f32 * sx).ceil().clamp(1.0, 8000.0) as u32, (whole.1 as f32 * sy).ceil().clamp(1.0, 8000.0) as u32);
+        if !fits(room, rw, rh) {
+            return None;
+        }
+        image.crop_imm(0, 0, whole.0, whole.1).resize_exact(rw, rh, image::imageops::FilterType::Triangle).crop_imm(0, 0, tw.min(rw), th.min(rh))
     }
-    let image = if exact { image.resize_exact(tw, th, image::imageops::FilterType::Triangle) } else { image.thumbnail(tw, th) }.to_rgba8();
+    .to_rgba8();
     let (pw, ph) = (image.width(), image.height());
     Some((image.into_raw(), pw, ph))
 }

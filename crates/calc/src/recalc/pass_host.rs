@@ -94,6 +94,8 @@ pub(super) struct PassHost<'a> {
     two_pictures: HashSet<Key>,
     /// The URL each cell's IMAGE last read, recorded with its picture after the pass.
     pub(super) picture_urls: HashMap<Key, std::sync::Arc<str>>,
+    /// The URL IMAGE last asked for, until IMAGE accepts the picture it gave.
+    requested: Option<(Key, std::sync::Arc<str>)>,
     /// Fetched pictures, lent by [`super::Calc`] for the pass.
     pub(super) image_cache: super::images::ImageCache,
     /// Sum and count of blocks that hold only constants, for `range_sum`. Keyed by sheet, first
@@ -158,6 +160,7 @@ impl<'a> PassHost<'a> {
             pictures: HashMap::default(),
             two_pictures: HashSet::default(),
             picture_urls: HashMap::default(),
+            requested: None,
             image_cache: super::images::ImageCache::default(),
             sums: HashMap::default(),
             python: HashMap::default(),
@@ -886,20 +889,21 @@ impl Host for PassHost<'_> {
     fn now_serial(&self) -> f64 {
         self.now
     }
-    fn image_get(&mut self, sheet: usize, at: CellRef, url: &str) -> Result<Vec<u8>, CellError> {
+    fn image_get(&mut self, sheet: usize, at: CellRef, url: &str) -> Result<std::sync::Arc<Vec<u8>>, CellError> {
         let shown = self.wb.sheet(sheet).and_then(|s| s.cell_pictures.get(&at));
         let (bytes, fetched) = self.image_cache.get(url, self.images.as_deref(), shown)?;
-        // A picture the cell already had was admitted when it arrived; keeping it costs nothing new.
-        if fetched {
-            if self.image_cache.handed + bytes.len() > super::images::MAX_PASS_BYTES {
-                return Err(CellError::Value);
-            }
-            self.image_cache.handed += bytes.len();
+        // A picture the cell already had is shared, not copied: keeping it costs nothing new.
+        if fetched && !self.image_cache.charge(&bytes) {
+            return Err(CellError::Value);
         }
-        self.picture_urls.insert((sheet, at), url.into());
-        Ok(bytes.to_vec())
+        self.requested = Some(((sheet, at), url.into()));
+        Ok(bytes)
     }
     fn set_image(&mut self, sheet: usize, at: CellRef, picture: gridcraft_functions::ImagePicture) {
+        // The URL goes with the picture only once IMAGE accepted what came from it.
+        if let Some((key, url)) = self.requested.take().filter(|(key, _)| *key == (sheet, at)) {
+            self.picture_urls.insert(key, url);
+        }
         if self.pictures.insert((sheet, at), picture).is_some() {
             self.two_pictures.insert((sheet, at));
         }

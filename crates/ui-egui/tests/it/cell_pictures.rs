@@ -80,7 +80,7 @@ fn picture_file_pickers_preserve_placement_and_isolate_canceled_results() {
     h.state_mut().run("selection.set", json!({"cell": "B2"})).unwrap();
     confirm(&mut h);
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
-    assert_eq!(sheet.cell_pictures.get(&CellRef::new(0, 0)).unwrap().data, bytes);
+    assert_eq!(sheet.cell_pictures.get(&CellRef::new(0, 0)).unwrap().data.as_slice(), bytes.as_slice());
     assert!(sheet.cell(CellRef::new(1, 1)).is_none());
     assert!(sheet.images.is_empty());
     std::fs::remove_file(path).unwrap();
