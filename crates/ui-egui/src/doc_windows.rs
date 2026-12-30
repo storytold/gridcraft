@@ -13,8 +13,7 @@
 //!   it has unsaved changes.
 //! - Quit ([`SheetApp::request_quit`]) asks about each unsaved workbook in its window; Cancel stops.
 //! - When the root's window closes while others are open, another window moves into the root.
-//! - With no window left, the app quits, or (macOS) keeps running with its root hidden and the
-//!   menu bar showing until a workbook is created or opened.
+//! - With no window left, the app quits on every platform (#5580).
 //!
 //! [`Session::windows`]: gridcraft_engine::Session::windows
 
@@ -32,7 +31,7 @@ pub struct DocWindows {
     viewports: Viewports,
     /// The builder new windows start from: the root window's size, icon and frame settings.
     base: egui::ViewportBuilder,
-    /// Quit when the last window closes (Windows, Linux); macOS keeps running without a window.
+    /// Quit when the last window closes.
     quit_with_last_window: bool,
     /// The root viewport is hidden because no window is open.
     root_hidden: bool,
@@ -45,9 +44,12 @@ impl DocWindows {
         DocWindows { list: WindowList::new(), viewports: Viewports::default(), base, quit_with_last_window, root_hidden: false }
     }
 
-    /// The platform default for the last window closing: macOS keeps running, others quit.
+    /// The platform default for the last window closing: quit on every platform (#5580).
+    /// Previously macOS kept running without a window, but the Dock icon then did nothing
+    /// because winit's `NSApplicationDelegate` does not implement
+    /// `applicationShouldHandleReopen:hasVisibleWindows:`.
     pub fn platform_quits_with_last_window() -> bool {
-        !cfg!(target_os = "macos")
+        true
     }
 
     /// The native window showing engine window `window`.
