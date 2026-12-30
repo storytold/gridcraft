@@ -79,7 +79,8 @@ fn shared_formulas_and_value_types() {
     // Rows/cells without r continue from the previous position.
     assert_eq!(s.value(at("A7")), Value::Number(9.0));
     assert_eq!(s.value(at("B7")), Value::Number(10.0));
-    assert!(rep.warnings.iter().any(|w| w.contains("styles")));
+    // The package has no styles part, which is optional: nothing was lost.
+    assert!(!rep.warnings.iter().any(|w| w.contains("styles")), "{:?}", rep.warnings);
 }
 
 #[test]

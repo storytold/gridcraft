@@ -343,9 +343,8 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             cx.palette = palette;
             wb.cell_styles = named;
         }
-    } else {
-        cx.warn("no styles part");
     }
+    // The part is optional: a workbook without one has no formats of its own, so nothing was lost.
     Ok(())
 }
 
