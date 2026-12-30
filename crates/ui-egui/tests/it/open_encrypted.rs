@@ -194,7 +194,11 @@ fn saving_as_json_says_the_password_is_dropped() {
     h.run_steps(2);
     let json_path = path.with_extension("json").to_string_lossy().to_string();
     h.state_mut().run_or_alert("file.saveAs", json!({"path": json_path}));
-    h.run_steps(2);
+    h.run_steps(3);
+    // The window asks first: JSON can't keep the password.
+    assert_eq!(dialog(&h).as_deref(), Some("saveLoss"));
+    h.get_by_label("Save Anyway").click();
+    h.run_steps(3);
     assert!(h.state().notice.as_ref().is_some_and(|n| n.text.contains("without its password")), "the info bar says so");
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
