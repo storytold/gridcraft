@@ -404,9 +404,10 @@ mod tests {
         line_segments: usize,
     }
 
-    fn collect(shape: &egui::Shape, sig: &mut Signature, texts: &mut Vec<String>) {
+    fn collect(shape: &egui::Shape, sig: &mut Signature, texts: &mut Vec<String>, preview: Rect) {
         match shape {
-            egui::Shape::Rect(r) => {
+            // Ignore larger background rectangles painted around this row's preview.
+            egui::Shape::Rect(r) if preview.contains_rect(r.rect) => {
                 if r.corner_radius.nw > 0 {
                     sig.rounded_rect = true;
                 } else {
@@ -419,7 +420,7 @@ mod tests {
             egui::Shape::Text(t) => texts.push(t.galley.text().to_owned()),
             egui::Shape::Vec(shapes) => {
                 for s in shapes {
-                    collect(s, sig, texts);
+                    collect(s, sig, texts, preview);
                 }
             }
             _ => {}
@@ -439,13 +440,14 @@ mod tests {
             rects.borrow_mut().push(response.rect);
         });
         output.textures_delta.clear();
+        let rects = rects.into_inner();
+        assert_eq!(rects.len(), 1, "one row renders exactly one response");
+        let preview = Rect::from_center_size(pos2(rects[0].left() + 18.0, rects[0].center().y), vec2(22.0, 16.0));
         let mut sig = Signature { plain_rect: false, rounded_rect: false, ellipse: false, path: false, line_segments: 0 };
         let mut texts = Vec::new();
         for clipped in &output.shapes {
-            collect(&clipped.shape, &mut sig, &mut texts);
+            collect(&clipped.shape, &mut sig, &mut texts, preview);
         }
-        let rects = rects.into_inner();
-        assert_eq!(rects.len(), 1, "one row renders exactly one response");
         (rects[0], sig, texts)
     }
 
