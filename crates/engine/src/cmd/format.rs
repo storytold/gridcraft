@@ -379,6 +379,7 @@ fn font_name(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(name) = str_param(p, "name").map(str::to_string) else { return Err(bad("home.fontName", "missing `name`")) };
     apply_style(s, p, |st| {
         st.font.name = name.clone();
+        st.font.shortened_minor = false;
         st.font.charset = None;
         st.font.family = None;
     })
@@ -649,13 +650,24 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
+    // The theme's body font as a cell font states it. A link kept from a shortened name belongs
+    // to that name and to no other.
+    let body_name = gridcraft_xlsx::cell_font_name(&s.doc()?.wb.theme.minor_font).to_owned();
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(mut new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
         {
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
                 turned_on.set(true);
+            }
+            // A name chosen on its own is a new face, even if it spells exactly the prefix that
+            // the reader kept. A whole style (Format Cells, a style returned by `cell.get`) brings
+            // the imported link with its name, whatever face the cell had: the link stays only
+            // when the name that comes in is the theme's body font.
+            let keeps_link = patch["font"]["shortened_minor"] == true && now.name == body_name;
+            if patch["font"].get("name").is_some() || patch["font"].get("shortened_minor").is_some() {
+                new.font.shortened_minor = keeps_link;
             }
             *st = new;
         }

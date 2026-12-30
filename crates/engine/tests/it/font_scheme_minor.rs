@@ -13,6 +13,89 @@ fn styles_xml(session: &Session) -> String {
     xml
 }
 
+fn reopen(s: &Session) -> Session {
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut opened = Session::new();
+    opened.add_document(gridcraft_engine::DocState::from_saved(wb, None, "Fonts".into(), gridcraft_engine::Trust::FromFile));
+    opened
+}
+
+/// Both General formats resolve to the same body font. The second still overrides the Text row.
+#[test]
+fn a_blank_cell_keeps_explicit_general_when_the_body_fonts_merge() {
+    use gridcraft_engine::core::CellRef;
+    use gridcraft_engine::io::base64_encode;
+    use gridcraft_engine::model::StyleId;
+
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>
+        <font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font></fonts>
+        <cellXfs count="3"><xf fontId="0"/><xf fontId="1"/><xf fontId="0" numFmtId="49" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData><row r="1" s="2" customFormat="1"><c r="A1" s="1"/></row></sheetData></worksheet>"#;
+    let bytes = super::wrap_row_height::package(styles, sheet);
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "override.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    // Save while A1 is still blank: a value would keep the cell in the sheet by itself.
+    let once = reopen(&s);
+    let twice = reopen(&once);
+    let count = s.doc().unwrap().wb.styles.len();
+    for mut s in [s, once, twice] {
+        let wb = &s.doc().unwrap().wb;
+        let id = wb.active().unwrap().style_id(CellRef::parse("A1").unwrap());
+        assert_ne!(id, StyleId::DEFAULT);
+        assert_eq!(wb.styles.get(id), wb.styles.get(StyleId::DEFAULT));
+        assert_eq!(wb.styles.len(), count);
+        for cell in ["A1", "B1"] {
+            s.execute("cell.set", json!({"cell": cell, "input": "=1+1"})).unwrap();
+        }
+        let a = s.execute("cell.get", json!({"cell": "A1"})).unwrap();
+        let b = s.execute("cell.get", json!({"cell": "B1"})).unwrap();
+        assert_eq!(a["formula"], "=1+1");
+        assert_eq!(a["value"], 2.0);
+        assert_eq!(b["style"]["num_fmt"], "@");
+        assert!(b["formula"].is_null());
+        assert_eq!(b["value"], "=1+1");
+    }
+}
+
+#[test]
+fn choosing_the_prefix_is_not_inheriting_the_body_font() {
+    let prefix = "é".repeat(255);
+    let full = format!("{prefix}x");
+    let linked = |s: &Session, cell: &str| {
+        let font = &reopen(s).execute("cell.get", json!({"cell": cell})).unwrap()["style"]["font"];
+        assert_eq!(font["name"], prefix, "{cell}");
+        font["minor"].as_bool().unwrap()
+    };
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("home.fontName", json!({"range": "A1", "name": prefix})).unwrap();
+    let mut s = reopen(&s);
+    s.execute("pageLayout.theme", json!({"name": "Craft", "minorFont": full})).unwrap();
+    assert!(!linked(&s, "A1"), "changing the theme must not link a previously independent face");
+
+    s.execute("home.fontName", json!({"range": "A1", "name": full})).unwrap();
+    let mut s = reopen(&s);
+    // B1 is in the default face. A1's whole style with only bold changed goes to both cells.
+    s.execute("cell.set", json!({"cell": "B1", "input": "2"})).unwrap();
+    let mut whole = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+    whole["font"]["bold"] = json!(true);
+    s.execute("home.formatCells", json!({"range": "A1:B1", "style": whole})).unwrap();
+    assert!(linked(&s, "A1"), "changing only bold in a whole style keeps the shortened link");
+    assert!(linked(&s, "B1"), "a whole style brings its link to a cell that was in another face");
+    for (cmd, params) in
+        [("home.fontName", json!({"range": "A1", "name": prefix})), ("home.formatCells", json!({"range": "A1", "style": {"font": {"name": prefix}}}))]
+    {
+        s.execute(cmd, params).unwrap();
+        assert!(!linked(&s, "A1"), "{cmd} chose the prefix itself");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(linked(&s, "A1"), "undo {cmd} restores the link");
+    }
+}
+
 #[test]
 fn derived_body_font_keeps_minor_scheme() {
     let mut session = Session::new();

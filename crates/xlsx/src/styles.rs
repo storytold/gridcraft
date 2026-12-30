@@ -23,6 +23,8 @@ pub const MAX_FONT_NAME_CHARS: usize = 255;
 pub struct StylesIn {
     /// Cell formats (`cellXfs`) in file order.
     pub xfs: Vec<Style>,
+    /// The fonts in file order, as the cell formats see them.
+    pub fonts: Vec<Font>,
     /// Differential formats (`dxfs`) in file order.
     pub dxfs: Vec<Style>,
     pub palette: Vec<u32>,
@@ -59,8 +61,9 @@ fn opt_color(e: Option<&El>, palette: &[u32]) -> Color {
 const DEFAULT_FONT_FAMILY: u8 = 2;
 const MAX_FONT_FAMILY: u8 = 14;
 
-pub fn read_font(e: &El, palette: &[u32]) -> Font {
-    model_font(&craft_xlsx::Font::read(&crate::chart::to_craft_el(e)), palette)
+/// Bound the name copied into cell formats, not the name stored in the theme itself.
+pub fn cell_font_name(name: &str) -> &str {
+    name.char_indices().nth(MAX_FONT_NAME_CHARS).map_or(name, |(end, _)| &name[..end])
 }
 
 /// The format reader owns SpreadsheetML spelling and presence; the app owns its font limits,
@@ -74,7 +77,7 @@ fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
         _ => Color::Auto,
     };
     Font {
-        name: f.name.as_ref().map(|n| n.chars().take(MAX_FONT_NAME_CHARS).collect()).unwrap_or(def.name),
+        name: f.name.as_deref().map(|n| cell_font_name(n).to_owned()).unwrap_or(def.name),
         size: f.size.map(|s| s.clamp(1.0, 409.0) as f32).unwrap_or(def.size),
         bold: f.bold == Some(true),
         italic: f.italic == Some(true),
@@ -98,6 +101,7 @@ fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
         charset: f.charset.and_then(|v| u8::try_from(v).ok()),
         family: f.family.and_then(|v| u8::try_from(v).ok()).filter(|v| *v <= MAX_FONT_FAMILY && *v != DEFAULT_FONT_FAMILY),
         minor: f.scheme == Some(craft_xlsx::FontScheme::Minor),
+        shortened_minor: false,
         // Text 1 (dk1) is what automatic font colour means in practice.
         color: if color == Color::Theme(1, 0) { Color::Auto } else { color },
     }
@@ -115,20 +119,32 @@ fn normal_font(root: &El) -> Option<&El> {
 
 /// A cell font. Its size and its name are optional and have no default in the format (ECMA-376
 /// Part 1, 18.8.22 and A.2), and Normal applies by default (18.8.7): what the font leaves out of
-/// them is as in `normal`, the Normal style's font.
-fn read_cell_font(e: &El, palette: &[u32], normal: &Font, minor_font: &str) -> Font {
+/// them is as in `normal`. Normal itself has no parent but can still follow the theme's body font.
+pub fn read_cell_font(e: &El, palette: &[u32], normal: Option<&Font>, minor_font: &str) -> Font {
     let stated = craft_xlsx::Font::read(&crate::chart::to_craft_el(e));
     let mut f = model_font(&stated, palette);
-    if stated.size.is_none() {
+    if stated.size.is_none()
+        && let Some(normal) = normal
+    {
         f.size = normal.size;
     }
     if stated.name.is_none() {
         if f.minor {
             // It states only that it follows the theme's body font.
             f.name = minor_font.to_string();
-        } else {
-            // The family, the character set and the theme link belong to the name.
-            f = Font { name: normal.name.clone(), family: normal.family, charset: normal.charset, minor: normal.minor, ..f };
+        } else if let Some(normal) = normal {
+            f.name.clone_from(&normal.name);
+            // Check presence before conversion: the model has no value for a stated family 2, nor for
+            // a stated scheme other than the body font's.
+            if stated.scheme.is_none() {
+                f.minor = normal.minor;
+            }
+            if stated.family.is_none() {
+                f.family = normal.family;
+            }
+            if stated.charset.is_none() {
+                f.charset = normal.charset;
+            }
         }
     }
     f
@@ -395,14 +411,22 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
         );
     }
     let shared_fmts: HashMap<u32, NumFmt> = fmts.iter().filter(|(id, _)| used.contains(id)).map(|(&id, code)| (id, NumFmt::new(code))).collect();
-    let normal = normal_font(root).map_or_else(Font::default, |e| read_font(e, &palette));
-    // The scheme link only means something on a font in the body face; elsewhere it stays as a new font has it.
+    let body_name = cell_font_name(minor_font);
+    let normal = normal_font(root).map_or_else(Font::default, |e| read_cell_font(e, &palette, None, body_name));
     let body_font = |e: &El| {
-        let mut f = read_cell_font(e, &palette, &normal, minor_font);
-        f.minor |= f.name != minor_font;
+        let mut f = read_cell_font(e, &palette, Some(&normal), body_name);
+        // Record a shortened link before giving other faces the same flag as a new font.
+        f.shortened_minor = f.minor && body_name.len() < minor_font.len() && f.name == body_name;
+        f.minor |= f.name != body_name;
         f
     };
-    let fonts: Vec<Font> = root.child("fonts").map(|f| f.kids("font").map(body_font).collect()).unwrap_or_default();
+    let mut fonts: Vec<Font> = root.child("fonts").map(|f| f.kids("font").map(body_font).collect()).unwrap_or_default();
+    // The default follows the full body name (#805). Set its link before interning styles:
+    // a second font that explicitly opts out can otherwise become identical to the default.
+    let default_id = root.path(&["cellXfs", "xf"]).and_then(|xf| xf.attr_u32("fontId")).unwrap_or(0);
+    if let Some(default) = fonts.get_mut(default_id as usize) {
+        default.minor |= default.name == minor_font;
+    }
     let fills: Vec<Fill> = root.child("fills").map(|f| f.kids("fill").map(|e| read_fill(e, &palette, false)).collect()).unwrap_or_default();
     let borders: Vec<Borders> = root.child("borders").map(|f| f.kids("border").map(|e| read_border(e, &palette)).collect()).unwrap_or_default();
     let xfs = root
@@ -427,7 +451,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
     let mut inline_fmts = HashMap::new();
     let dxfs: Vec<_> =
         root.child("dxfs").map(|d| d.kids("dxf").map(|x| read_dxf(x, &palette, &shared_fmts, &mut inline_fmts)).collect()).unwrap_or_default();
-    StylesIn { xfs, dxfs, palette, named, num_fmts: fmts }
+    StylesIn { xfs, fonts, dxfs, palette, named, num_fmts: fmts }
 }
 
 /// One differential format (`dxf`): the style it sets over a cell's own.
@@ -724,21 +748,25 @@ impl NumFmts {
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); `nf`
 /// holds the ids worksheets already assigned. The returned map gives the id of every custom
-/// format written.
-pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>) {
+/// format written, and the second the id of every font written, for a reference outside the
+/// cell formats (the phonetic runs' `fontId`).
+pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf: NumFmts) -> (String, HashMap<String, u32>, HashMap<Font, u32>) {
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
     let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
     let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
-    // The default style's font is font 0.
-    intern(&mut fonts, &mut font_map, &wb.styles.get(gridcraft_model::StyleId::DEFAULT).font);
+    // The theme may have changed since import. Give the default its link before interning
+    // fonts too, so that its font 0 cannot carry the link to an unlinked cell or named style.
+    let mut default = wb.styles.get(gridcraft_model::StyleId::DEFAULT).font.clone();
+    default.minor |= default.name == wb.theme.minor_font;
 
     let mut xfs = String::new();
     let mut count = 0;
-    for (_, st) in wb.styles.iter() {
-        let font = intern(&mut fonts, &mut font_map, &st.font);
+    for (id, st) in wb.styles.iter() {
+        let face = if id == gridcraft_model::StyleId::DEFAULT { &default } else { &st.font };
+        let font = intern(&mut fonts, &mut font_map, face);
         let fill = intern(&mut fills, &mut fill_map, &st.fill);
         let border = intern(&mut borders, &mut border_map, &st.borders);
         // A checkbox is General plus the feature-property-bag complement (see `feature_bags`).
@@ -825,11 +853,21 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         }
         s.push_str("</numFmts>");
     }
+    // A phonetic run's font can be one that no cell format uses: it belongs to the table too,
+    // so the saved `fontId` finds it.
+    for p in &wb.phonetics {
+        if let Some(font) = p.props.as_ref().and_then(|pr| pr.font.as_ref()) {
+            intern(&mut fonts, &mut font_map, font);
+        }
+    }
+    let imported_name = cell_font_name(&wb.theme.minor_font);
     let _ = write!(s, "<fonts count=\"{}\">", fonts.len());
     for (i, f) in fonts.iter().enumerate() {
         // A Normal font in the theme's body face follows the theme, as Excel writes it (#805); so
         // does every other body-face font that kept the scheme link (#2517).
-        s.push_str(&font_xml(f, None, (i == 0 || f.minor) && f.name == wb.theme.minor_font));
+        let follows = (i == 0 || f.minor) && f.name == wb.theme.minor_font;
+        let shortened = f.minor && f.shortened_minor && f.name == imported_name;
+        s.push_str(&font_xml(f, None, follows || shortened));
     }
     let _ = write!(s, "</fonts><fills count=\"{}\">", fills.len());
     for f in &fills {
@@ -858,7 +896,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>");
     }
     s.push_str("</styleSheet>");
-    (s, nf.map)
+    (s, nf.map, font_map)
 }
 
 /// A differential format element named `tag` (`dxf`, or `x14:dxf` inline in a worksheet rule).
@@ -934,17 +972,26 @@ mod tests {
         }
     }
 
-    /// Cell formats 1 to 3 have a font without a size, one without a name, and one that states only
-    /// that it follows the theme's body font. Font 0, that of cell format 0 (font 1) and that of the
+    #[test]
+    fn normal_without_a_name_or_scheme_keeps_the_default_face() {
+        let xml = br#"<styleSheet><fonts><font/><font><b/></font></fonts><cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs></styleSheet>"#;
+        let styles = read_styles(&crate::xml::parse(xml).unwrap(), &[], "Arial");
+        let faces: Vec<_> = styles.xfs.iter().map(|s| (s.font.name.as_str(), s.font.size)).collect();
+        assert_eq!(faces, [(gridcraft_model::DEFAULT_FONT, gridcraft_model::DEFAULT_FONT_SIZE); 2]);
+    }
+
+    /// Cell formats 1 to 4 omit the size, the name, both with a minor scheme, and both with a stated
+    /// family and character set. Font 0, that of cell format 0 (font 1) and that of the
     /// second style format (font 2) differ; `cell_styles` names the style formats.
     fn read_partial_fonts(cell_styles: &str) -> StylesIn {
         let xml = format!(
             r#"<styleSheet><fonts><font><sz val="20"/><name val="Georgia"/></font>
             <font><sz val="16"/><name val="Calibri"/><scheme val="minor"/></font>
             <font><sz val="10"/><name val="Cambria"/><family val="1"/><charset val="204"/></font>
-            <font><b/><name val="Arial"/></font><font><i/><sz val="14"/></font><font><strike/><scheme val="minor"/></font></fonts>
+            <font><b/><name val="Arial"/></font><font><i/><sz val="14"/></font><font><strike/><scheme val="minor"/></font>
+            <font><family val="2"/><charset val="128"/></font></fonts>
             <cellStyleXfs><xf fontId="0"/><xf fontId="2"/></cellStyleXfs>
-            <cellXfs><xf fontId="1"/><xf fontId="3"/><xf fontId="4"/><xf fontId="5"/></cellXfs>{cell_styles}</styleSheet>"#
+            <cellXfs><xf fontId="1"/><xf fontId="3"/><xf fontId="4"/><xf fontId="5"/><xf fontId="6"/></cellXfs>{cell_styles}</styleSheet>"#
         );
         read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri")
     }
@@ -959,7 +1006,9 @@ mod tests {
         for (cell_styles, name, size) in [(NORMAL_LISTED_LAST, "Cambria", 10.0), ("", "Calibri", 16.0)] {
             let styles = read_partial_fonts(cell_styles);
             let fonts: Vec<_> = styles.xfs[1..].iter().map(|s| (s.font.name.as_str(), s.font.size)).collect();
-            assert_eq!(fonts, [("Arial", size), (name, 14.0), ("Calibri", size)], "{cell_styles}");
+            assert_eq!(fonts, [("Arial", size), (name, 14.0), ("Calibri", size), (name, size)], "{cell_styles}");
+            let explicit = &styles.xfs[4].font;
+            assert_eq!((explicit.family, explicit.charset), (None, Some(128)), "family 2 is the default; {cell_styles}");
         }
     }
 
@@ -967,8 +1016,8 @@ mod tests {
     fn a_save_states_the_size_and_face_that_a_cell_font_left_out() {
         // Of each saved font: size, name, family, character set and scheme.
         for (cell_styles, expected) in [
-            (NORMAL_LISTED_LAST, ["10 Arial 2 - -", "14 Cambria 1 204 -", "10 Calibri 2 - minor"]),
-            ("", ["16 Arial 2 - -", "14 Calibri 2 - minor", "16 Calibri 2 - minor"]),
+            (NORMAL_LISTED_LAST, ["10 Arial 2 - -", "14 Cambria 1 204 -", "10 Calibri 2 - minor", "10 Cambria 2 128 -"]),
+            ("", ["16 Arial 2 - -", "14 Calibri 2 - minor", "16 Calibri 2 - minor", "16 Calibri 2 128 minor"]),
         ] {
             let read = read_partial_fonts(cell_styles);
             let mut wb = Workbook::new();
@@ -976,7 +1025,7 @@ mod tests {
             for style in &read.xfs[1..] {
                 wb.styles.intern(style.clone());
             }
-            let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+            let (xml, _, _) = write_styles(&wb, &[], &[], NumFmts::default());
             let root = crate::xml::parse(xml.as_bytes()).unwrap();
             let parts = |f: &El| ["sz", "name", "family", "charset", "scheme"].map(|c| f.child_val(c).unwrap_or("-").to_string()).join(" ");
             let saved: Vec<_> = root.child("fonts").unwrap().kids("font").skip(1).map(parts).collect();
@@ -997,7 +1046,7 @@ mod tests {
             let mut wb = Workbook::new();
             wb.styles.intern(styles.xfs[1].clone());
             wb.cell_styles = styles.named.clone();
-            let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
+            let (xml, _, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
             let root = crate::xml::parse(xml.as_bytes()).unwrap();
             for section in ["dxfs", "cellXfs", "cellStyleXfs"] {
                 let orders: Vec<_> = root

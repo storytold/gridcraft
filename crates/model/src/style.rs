@@ -197,6 +197,10 @@ pub struct Font {
     /// theme's minor font. Fonts derived from it (bold, a colour, a size) keep the link.
     #[serde(default = "default_minor")]
     pub minor: bool,
+    /// The reader kept a shortened body font name. Choosing that same text as a face is
+    /// different: `minor` alone is also true on new fonts and on other faces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shortened_minor: bool,
     /// Outlined (hollow) letters: an XLSX `<outline/>`. Kept and saved; GridCraft does not
     /// draw it yet (the letters render solid). Always serialized, so a whole style sent back
     /// through `home.formatCells` (the Format Cells dialog) clears it.
@@ -224,7 +228,7 @@ impl Hash for Font {
         self.name.hash(h);
         self.size.to_bits().hash(h);
         (self.bold, self.italic, self.underline, self.strike, self.color, self.vert, self.charset, self.family, self.minor, self.outline).hash(h);
-        (self.shadow, self.condense, self.extend).hash(h);
+        (self.shortened_minor, self.shadow, self.condense, self.extend).hash(h);
     }
 }
 
@@ -242,6 +246,7 @@ impl Default for Font {
             charset: None,
             family: None,
             minor: true,
+            shortened_minor: false,
             outline: false,
             shadow: false,
             condense: false,
@@ -522,31 +527,35 @@ impl NumFmt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StyleTable {
     styles: Vec<Style>,
+    /// Only explicit styles. The implicit default at index zero can have an explicit twin.
     #[serde(skip)]
     index: HashMap<Style, StyleId>,
 }
 
 impl Default for StyleTable {
     fn default() -> Self {
-        let d = Style::default();
-        let mut index = HashMap::new();
-        index.insert(d.clone(), StyleId::DEFAULT);
-        StyleTable { styles: vec![d], index }
+        Self::with_default(Style::default())
     }
 }
 
 impl StyleTable {
     /// A table whose default (Normal) style is `normal`, such as a file's own Normal font.
     pub fn with_default(normal: Style) -> Self {
-        let mut index = HashMap::new();
-        index.insert(normal.clone(), StyleId::DEFAULT);
-        StyleTable { styles: vec![normal], index }
+        StyleTable { styles: vec![normal], index: HashMap::new() }
     }
     pub fn get(&self, id: StyleId) -> &Style {
         self.styles.get(id.0 as usize).or_else(|| self.styles.first()).unwrap_or(&DEFAULT_STYLE)
     }
     pub fn intern(&mut self, s: Style) -> StyleId {
-        if self.index.is_empty() && !self.styles.is_empty() {
+        if self.styles.first() == Some(&s) {
+            return StyleId::DEFAULT;
+        }
+        self.intern_explicit(s)
+    }
+    /// Keep a cell's own format even when it equals Normal. A blank cell with the default
+    /// ID is not stored, so it would inherit its row or column format instead.
+    pub fn intern_explicit(&mut self, s: Style) -> StyleId {
+        if self.index.is_empty() && self.styles.len() > 1 {
             self.rebuild_index();
         }
         if let Some(id) = self.index.get(&s) {
@@ -561,6 +570,10 @@ impl StyleTable {
     pub fn derive(&mut self, id: StyleId, f: impl FnOnce(&mut Style)) -> StyleId {
         let mut s = self.get(id).clone();
         f(&mut s);
+        // Reapplying the same formatting must not turn an explicit Normal into no style.
+        if self.styles.get(id.0 as usize) == Some(&s) {
+            return id;
+        }
         self.intern(s)
     }
     pub fn len(&self) -> usize {
@@ -573,7 +586,7 @@ impl StyleTable {
         self.styles.iter().enumerate().map(|(i, s)| (StyleId(i as u32), s))
     }
     pub fn rebuild_index(&mut self) {
-        self.index = self.styles.iter().enumerate().map(|(i, s)| (s.clone(), StyleId(i as u32))).collect();
+        self.index = self.styles.iter().enumerate().skip(1).map(|(i, s)| (s.clone(), StyleId(i as u32))).collect();
     }
 }
 
@@ -637,6 +650,21 @@ mod tests {
         assert_eq!(t.derive(bold, |s| s.font.bold = false), StyleId::DEFAULT);
         assert_eq!(t.len(), 2);
         assert!(!t.get(StyleId(999)).font.bold);
+    }
+
+    #[test]
+    fn an_explicit_normal_style_keeps_its_own_id_after_reindexing() {
+        let mut normal = Style::default();
+        normal.font.size = 10.0;
+        let mut table = StyleTable::with_default(normal.clone());
+        let explicit = table.intern_explicit(normal.clone());
+        assert_ne!(explicit, StyleId::DEFAULT);
+        assert_eq!(table.intern_explicit(normal.clone()), explicit);
+        table.rebuild_index();
+        assert_eq!(table.intern_explicit(normal.clone()), explicit);
+        assert_eq!(table.derive(explicit, |s| s.font.size = 10.0), explicit);
+        assert_eq!(table.intern(normal), StyleId::DEFAULT);
+        assert_eq!(table.len(), 2);
     }
 
     /// Font effects distinguish interned styles and survive native JSON.

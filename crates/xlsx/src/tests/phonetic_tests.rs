@@ -4,7 +4,7 @@
 //! base text, `sb < eb`, child `<t>`) and §18.4.7 `phoneticPr` (`fontId`, `type`, `alignment`).
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Cell, PhoneticProps, PhoneticRun, PhoneticString, StyleId, Workbook};
+use gridcraft_model::{Cell, Font, PhoneticProps, PhoneticRun, PhoneticString, StyleId, Workbook};
 
 use super::minimal;
 use crate::package::Package;
@@ -17,6 +17,9 @@ const SHEET_BODY: &str = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c
 
 const SST_RELS: &str = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>"#;
 
+const STYLES_REL: &str =
+    r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+
 fn at(a: &str) -> CellRef {
     CellRef::parse(a).unwrap()
 }
@@ -24,6 +27,12 @@ fn at(a: &str) -> CellRef {
 /// A one-sheet package whose shared string table is `sst`.
 fn package(sst: &str) -> Vec<u8> {
     minimal(SHEET_BODY, &[("xl/sharedStrings.xml", sst)], SST_RELS, "")
+}
+
+/// Both font-table cases have just one shared string, referenced by A1.
+fn one_string_with_styles(sst: &str, styles: &str) -> Vec<u8> {
+    let body = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#;
+    minimal(body, &[("xl/sharedStrings.xml", sst), ("xl/styles.xml", styles)], &format!("{SST_RELS}{STYLES_REL}"), "")
 }
 
 /// A part of a written package, as text.
@@ -34,6 +43,16 @@ fn part(bytes: &[u8], name: &str) -> String {
 
 fn text_cell(sheet: &mut gridcraft_model::Sheet, a: &str, text: &str) {
     sheet.cells.set(at(a), Cell { value: Value::text(text), formula: None, style: StyleId::DEFAULT, py: None });
+}
+
+/// Follow the saved `phoneticPr` index into the rebuilt font table.
+fn saved_phonetic_font(bytes: &[u8]) -> (u32, String) {
+    let mut pkg = Package::open(bytes).unwrap();
+    let sst = pkg.read_xml("xl/sharedStrings.xml").unwrap().unwrap();
+    let styles = pkg.read_xml("xl/styles.xml").unwrap().unwrap();
+    let id = sst.path(&["si", "phoneticPr"]).unwrap().attr_u32("fontId").unwrap();
+    let font = styles.path(&["fonts"]).unwrap().kids("font").nth(id as usize).unwrap();
+    (id, font.child_val("name").unwrap().to_owned())
 }
 
 #[test]
@@ -49,7 +68,8 @@ fn phonetic_runs_and_props_survive_open_and_save() {
         vec![PhoneticString {
             text: "東京都".into(),
             runs: vec![PhoneticRun { start: 0, end: 2, text: "トウキョウ".into() }, PhoneticRun { start: 2, end: 3, text: "ト & <x>".into() },],
-            props: Some(PhoneticProps { font_id: 1, kind: Some("noConversion".into()), alignment: Some("center".into()) }),
+            // No style part, so no font for the index to name: the index stands as read.
+            props: Some(PhoneticProps { font_id: 1, font: None, kind: Some("noConversion".into()), alignment: Some("center".into()) }),
         }]
     );
 
@@ -85,26 +105,54 @@ fn property_only_shared_string_survives_open_and_save() {
     // `phoneticPr` without any `rPh` is valid (a shared string item permits it on its own), so
     // open + save must not delete it.
     let sst = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>東京</t><phoneticPr fontId="2" type="Hiragana" alignment="left"/></si></sst>"#;
-    let body = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#;
-    let bytes = minimal(body, &[("xl/sharedStrings.xml", sst)], SST_RELS, "");
+    // The style part lists three fonts; the one cell format uses the first. The saved table is
+    // built from the cell formats, so the font the index names is not at that index in it.
+    let styles = r#"<styleSheet><fonts><font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font><font><sz val="10"/><name val="Yu Gothic"/></font><font><sz val="12"/><name val="MS Mincho"/></font></fonts><cellXfs><xf fontId="0"/></cellXfs></styleSheet>"#;
+    let bytes = one_string_with_styles(sst, styles);
     let (wb, report) = read_xlsx(&bytes).unwrap();
-    assert!(!report.warnings.iter().any(|w| w.contains("phonetic")), "{:?}", report.warnings);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert_eq!(
         wb.phonetics,
         vec![PhoneticString {
             text: "東京".into(),
             runs: vec![],
-            props: Some(PhoneticProps { font_id: 2, kind: Some("Hiragana".into()), alignment: Some("left".into()) }),
+            // The font the index named, as a cell format would have read it.
+            props: Some(PhoneticProps {
+                font_id: 2,
+                font: Some(Font { name: "MS Mincho".into(), size: 12.0, ..Font::default() }),
+                kind: Some("Hiragana".into()),
+                alignment: Some("left".into()),
+            }),
         }]
     );
     let written = write_xlsx(&wb).unwrap();
     let out = part(&written, "xl/sharedStrings.xml");
-    assert!(out.contains(r#"<si><t>東京</t><phoneticPr fontId="2" type="Hiragana" alignment="left"/></si>"#), "{out}");
-    // A second open + save reproduces the same part.
+    let (id, face) = saved_phonetic_font(&written);
+    assert_eq!(face, "MS Mincho", "{out}");
+    assert!(out.contains(&format!(r#"<si><t>東京</t><phoneticPr fontId="{id}" type="Hiragana" alignment="left"/></si>"#)), "{out}");
+    // Only the index changes. Reopen and save again without modifying the workbook.
     let (again, report) = read_xlsx(&written).unwrap();
-    assert_eq!(again.phonetics, wb.phonetics);
+    let mut expected = wb.phonetics;
+    expected[0].props.as_mut().unwrap().font_id = id;
+    assert_eq!(again.phonetics, expected);
     assert!(!report.warnings.iter().any(|w| w.contains("phonetic")), "{:?}", report.warnings);
     assert_eq!(part(&write_xlsx(&again).unwrap(), "xl/sharedStrings.xml"), out);
+}
+
+/// The default takes its link on read, which makes it one font with a cell font that states the
+/// same link: the fonts after them move up one place in the saved table. A phonetic font is
+/// followed to its face, not to the index the file had.
+#[test]
+fn a_phonetic_font_keeps_its_face_when_the_font_table_is_rebuilt() {
+    let styles = r#"<styleSheet><fonts><font><sz val="11"/><name val="Calibri"/></font><font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font><font><sz val="10"/><name val="Yu Gothic"/></font><font><sz val="12"/><name val="Arial"/></font></fonts><cellXfs><xf fontId="0"/><xf fontId="1" numFmtId="4"/><xf fontId="2"/><xf fontId="3"/></cellXfs></styleSheet>"#;
+    let sst = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t>東京都</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="2"/></si></sst>"#;
+    let bytes = one_string_with_styles(sst, styles);
+    let (wb, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let written = write_xlsx(&wb).unwrap();
+    assert_eq!(saved_phonetic_font(&written).1, "Yu Gothic");
+    let (again, _) = read_xlsx(&written).unwrap();
+    assert_eq!(saved_phonetic_font(&write_xlsx(&again).unwrap()).1, "Yu Gothic");
 }
 
 #[test]
@@ -126,10 +174,13 @@ fn hostile_phonetic_runs_lose_only_the_runs() {
     assert!(report.warnings.iter().any(|w| w.contains("phonetic runs were dropped")), "{:?}", report.warnings);
 
     // What is written back is valid: offsets within the text, a fontId on every `<phoneticPr>`.
+    // The file had no font for the index to name; the saved one does, and only that differs.
     let bytes = write_xlsx(&wb).unwrap();
     let out = part(&bytes, "xl/sharedStrings.xml");
     assert!(out.contains(r#"<si><t>課きく</t><rPh sb="0" eb="3"><t>clamped</t></rPh><phoneticPr fontId="0"/></si>"#), "{out}");
-    assert_eq!(read_xlsx(&bytes).unwrap().0.phonetics, wb.phonetics);
+    let mut back = read_xlsx(&bytes).unwrap().0;
+    back.phonetics[0].props.as_mut().unwrap().font = None;
+    assert_eq!(back.phonetics, wb.phonetics);
 }
 
 #[test]

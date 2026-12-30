@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::Formula;
 use crate::sheet::Sheet;
-use crate::style::{StyleTable, Theme};
+use crate::style::{Font, StyleTable, Theme};
 
 #[cfg(test)]
 mod name_parses;
@@ -413,6 +413,11 @@ pub struct PhoneticProps {
     /// gets 0 — the Normal style's font, which an out-of-range index falls back to anyway.
     #[serde(default)]
     pub font_id: u32,
+    /// The font that `font_id` named in the file that was read. A save rebuilds the font table
+    /// from the cell formats, so the index alone can come to name another face; with the font,
+    /// the saved `fontId` is the one the rebuilt table gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<Font>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1187,7 +1192,13 @@ mod tests {
         wb.phonetics.push(PhoneticString {
             text: "東".into(),
             runs: vec![PhoneticRun { start: 0, end: 1, text: "ヒガシ".into() }],
-            props: Some(PhoneticProps { font_id: 3, kind: Some("Hiragana".into()), alignment: None }),
+            // The font the index named travels with it, so a save finds it in a rebuilt table.
+            props: Some(PhoneticProps {
+                font_id: 3,
+                font: Some(Font { name: "Yu Gothic".into(), size: 10.0, ..Font::default() }),
+                kind: Some("Hiragana".into()),
+                alignment: None,
+            }),
         });
         let json = serde_json::to_string(&wb)?;
         assert_eq!(serde_json::from_str::<Workbook>(&json)?.phonetics, wb.phonetics);
