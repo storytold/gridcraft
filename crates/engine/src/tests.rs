@@ -6757,9 +6757,15 @@ fn comments_and_replies_written_here_keep_their_dates_in_the_file() {
     s.new_workbook();
     s.execute("review.newComment", json!({"cell": "B2", "text": "one", "author": "Ann"})).unwrap();
     s.execute("review.replyComment", json!({"cell": "B2", "text": "two", "author": "Bob"})).unwrap();
-    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "a.xlsx").unwrap();
-    let (wb, _) = crate::io::open_bytes("a.xlsx", &bytes).unwrap();
-    let c = wb.sheets[0].comments[&CellRef::parse("B2").unwrap()].clone();
+    s.execute("review.newNote", json!({"cell": "C3", "text": "note", "author": "Ann"})).unwrap();
+    s.execute("review.replyComment", json!({"cell": "C3", "text": "reply", "author": "Bob"})).unwrap();
+    let dates = |wb: &gridcraft_model::Workbook, at: &str| wb.sheets[0].comments[&CellRef::parse(at).unwrap()].dates.clone();
+    let wb = &s.doc().unwrap().wb;
+    let bytes = crate::io::save_bytes(wb, "a.xlsx").unwrap();
+    let (read, _) = crate::io::open_bytes("a.xlsx", &bytes).unwrap();
+    assert_eq!(dates(&read, "B2"), dates(wb, "B2"));
+    assert_eq!(dates(&read, "C3"), dates(wb, "C3"), "a note has no dates in the file");
+    let c = &read.sheets[0].comments[&CellRef::parse("B2").unwrap()];
     assert_eq!(c.dates.len(), 2);
     let year = |d: &String| d.split('-').next().and_then(|y| y.parse::<i32>().ok());
     assert!(c.dates.iter().all(|d| year(d) >= Some(2026) && d.len() == 22 && d.contains('T')), "{:?}", c.dates);

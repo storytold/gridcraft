@@ -156,9 +156,12 @@ pub(super) fn reply_comment(s: &mut Session, p: &Json) -> Result<Json> {
     check_notes_unlocked(s, sheet)?;
     edit(s, |cx| {
         let c = cx.sheet_mut(sheet)?.comments.get_mut(&at).ok_or_else(|| EngineError::Other("There's no comment in this cell.".into()))?;
-        // Dates are the comment's and then each reply's, blank when unknown.
-        c.dates.resize(c.replies.len() + 1, String::new());
-        c.dates.push(now_iso());
+        // Dates are the comment's and then each reply's, blank when unknown. Files keep none for a
+        // note.
+        if c.threaded {
+            c.dates.resize(c.replies.len() + 1, String::new());
+            c.dates.push(now_iso());
+        }
         c.replies.push((author.clone(), text.clone()));
         c.preserved_note_text = None;
         Ok(Json::Null)
