@@ -1122,6 +1122,14 @@ fn add_step_search_releases_focus_on_tab_announces_highlight_and_pickers_are_nam
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::ComboBox, "Comparison").is_some(), "If step comparison picker exposes 'Comparison'");
 
+    h.get_by_role_and_label(Role::ComboBox, "Comparison").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "equals").is_focused());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role(Role::ListBox).is_none());
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Comparison").is_focused());
+
     // Enter on radio buttons inside the macro editor selects them (outside dialog confirm scope).
     click(&mut h, "Inputs");
     h.run_steps(4);
@@ -1147,4 +1155,34 @@ fn add_step_search_releases_focus_on_tab_announces_highlight_and_pickers_are_nam
         h.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Column type:"))),
         "Inputs tab column type picker exposes a descriptive Column type accessible name"
     );
+}
+
+#[test]
+fn down_moves_the_note_caret_while_add_step_is_open() {
+    let mut h = harness();
+    click(&mut h, "New Macro");
+    let ed = h.state_mut().macros.editor.as_mut().unwrap();
+    ed.draft.steps.push(Step {
+        kind: StepKind::Stop { message: "Done".into(), rollback: false },
+        enabled: true,
+        breakpoint: false,
+        note: "first\nsecond".into(),
+    });
+    ed.selected = Some("1".into());
+    h.run_steps(3);
+    click(&mut h, "Add Step");
+    h.get_by(|n| n.value().as_deref() == Some("first\nsecond")).click();
+    h.run_steps(2);
+    assert!(h.get_by(|n| n.value().as_deref() == Some("first\nsecond")).is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    for key in [Key::ArrowLeft, Key::ArrowDown] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(2);
+    let ed = h.state().macros.editor.as_ref().unwrap();
+    assert_eq!(ed.draft.steps[0].note, "first\n!second");
+    assert_eq!(ed.picker.as_ref().unwrap().index, 0);
 }

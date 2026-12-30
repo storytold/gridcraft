@@ -1317,10 +1317,10 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         if let Some(p) = resolved {
             ui.horizontal(|ui| {
                 ui.caption(egui::RichText::new("Runs with:").color(t.text_dim));
-                ui.add(crate::controls::Caption::new(egui::RichText::new(p).monospace().color(t.text)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(p).monospace().color(t.text)).truncate().selectable(true));
             });
         } else if let Some(e) = cur["paramsError"].as_str() {
-            ui.caption(egui::RichText::new(e).color(t.danger));
+            ui.add(egui::Label::new(egui::RichText::new(e).color(t.danger)).selectable(true));
         }
         let changed: Vec<&str> = st["changed"].as_array().into_iter().flatten().filter_map(Json::as_str).take(6).collect();
         ui.caption(
@@ -1329,7 +1329,7 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         );
     } else if let Some(text) = &ed.outcome {
         let bad = !ed.errors.is_empty() || ed.check.as_ref().is_some_and(|c| c["ok"] == false);
-        ui.add(crate::controls::Caption::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap().selectable(true));
     } else {
         ui.caption(
             egui::RichText::new("Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint.")
@@ -1598,13 +1598,21 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
         ed.picker = None;
         return;
     }
-    let (down, up) =
-        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)));
+    let search = ui.make_persistent_id("me_pick");
+    // Read the keys before the single-line editor can use them or release focus on Enter.
+    let (down, up, enter) = if ui.memory(|m| m.focused().is_none_or(|id| id == search)) {
+        ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::Enter),
+            )
+        })
+    } else {
+        (false, false, false)
+    };
     let r = ui.add(
-        egui::TextEdit::singleline(&mut pk.search)
-            .hint_text("Search commands, e.g. bold, sort, set…")
-            .desired_width(f32::INFINITY)
-            .id_salt("me_pick"),
+        egui::TextEdit::singleline(&mut pk.search).hint_text("Search commands, e.g. bold, sort, set…").desired_width(f32::INFINITY).id(search),
     );
     if !pk.focus_initialized {
         r.request_focus();
@@ -1633,8 +1641,7 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
         }
         pk.announced = current_text;
     }
-    let field_owns_enter = r.has_focus() || r.lost_focus() || ui.ctx().memory(|m| m.focused()).is_none();
-    let mut chosen = (field_owns_enter && ui.input(|i| i.key_pressed(egui::Key::Enter))).then_some(pk.index);
+    let mut chosen = enter.then_some(pk.index);
     egui::ScrollArea::vertical().id_salt("me_pick_list").auto_shrink([false, false]).show(ui, |ui| {
         let width = ui.available_width();
         for (i, (id, label, menu)) in items.iter().enumerate() {
@@ -1807,8 +1814,11 @@ fn ref_field(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor, (
         if !current.trim().is_empty() && resolve::is_token(&current, &env) && !current.starts_with("Row") && !current.starts_with("Output") {
             let t = Tokens::get(ui.ctx());
             match resolve::resolve_ref(&current, &env) {
-                Ok(p) => ui.caption(egui::RichText::new(format!("= {} on the example", resolve::a1(p, &env))).small().color(t.text_dim)),
-                Err(e) => ui.caption(egui::RichText::new(e.message()).small().color(t.danger)),
+                Ok(p) => {
+                    let text = egui::RichText::new(format!("= {} on the example", resolve::a1(p, &env))).small().color(t.text_dim);
+                    ui.add(egui::Label::new(text).selectable(true))
+                }
+                Err(e) => ui.add(egui::Label::new(egui::RichText::new(e.message()).small().color(t.danger)).selectable(true)),
             };
         }
     }
@@ -1843,7 +1853,7 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         };
         ui.caption(egui::RichText::new(format!("Step {path} · {title}")).strong());
         if let StepKind::Command { id, .. } = &st.kind {
-            ui.caption(egui::RichText::new(id).monospace().color(t.text_dim));
+            ui.add(egui::Label::new(egui::RichText::new(id).monospace().color(t.text_dim)).selectable(true));
             if ui.compact_action("Change…").clicked() {
                 ed.picker = Some(Picker { replace: Some(path.clone()), ..Default::default() });
             }
@@ -1863,7 +1873,7 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
         }
     });
     if let Some(e) = ed.errors.get(&path).cloned().or_else(|| static_error(&ed.draft, &st)) {
-        ui.caption(egui::RichText::new(e).color(t.danger));
+        ui.add(egui::Label::new(egui::RichText::new(e).color(t.danger)).selectable(true));
     }
     ui.add_space(4.0);
     match st.kind.clone() {
@@ -2075,7 +2085,7 @@ fn command_fields(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Edit
         && !spec.params.is_empty()
     {
         ui.add_space(4.0);
-        ui.add(crate::controls::Caption::new(egui::RichText::new(spec.params).small().color(t.text_dim)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(spec.params).small().color(t.text_dim)).wrap().selectable(true));
     }
 }
 

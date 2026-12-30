@@ -4,7 +4,7 @@ use crate::controls::EditorUi as _;
 pub(super) fn spelling(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, open: &mut bool) {
     let r = d.result.clone().unwrap_or(Json::Null);
     if let Some(e) = r.get("error").and_then(Json::as_str) {
-        ui.caption(app.ui.language.tr_error(e));
+        ui.add(egui::Label::new(app.ui.language.tr_error(e)).selectable(true));
         return;
     }
     let issues = r["issues"].as_array().cloned().unwrap_or_default();
@@ -18,7 +18,7 @@ pub(super) fn spelling(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, op
     let word = it["word"].as_str().unwrap_or("").to_string();
     let cell = it["cell"].as_str().unwrap_or("").to_string();
     ui.caption(format!("Not in Dictionary ({cell}):"));
-    ui.caption(egui::RichText::new(&word).strong().color(crate::theme::Tokens::get(ui.ctx()).danger));
+    ui.add(egui::Label::new(egui::RichText::new(&word).strong().color(crate::theme::Tokens::get(ui.ctx()).danger)).selectable(true));
     let sugg: Vec<String> =
         it["suggestions"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     ui.caption("Suggestions:");

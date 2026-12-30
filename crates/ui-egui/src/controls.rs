@@ -1087,7 +1087,8 @@ impl Picker {
             if closed_by_escape {
                 crate::framework::consume_escape(ui.ctx());
             }
-            if (closed_by_escape || closed_by_key) && (had_focus || in_close_on_escape_scope(ui.ctx())) {
+            // Both modal dialogs and the nonmodal macro editor track their own Tab stops.
+            if (closed_by_escape || closed_by_key) && (had_focus || current_key_scope(ui.ctx()).track_stops) {
                 craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
                 ui.ctx().request_repaint();
             } else if let Some(focus) = ui.memory(|m| m.focused()).and_then(|focused| ui.ctx().read_response(focused))

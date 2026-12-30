@@ -130,6 +130,46 @@ fn arrow_keys_choose_the_name_and_leave_the_active_cell() {
 }
 
 #[test]
+fn tab_down_and_enter_insert_a_name_beyond_the_first_visible_rows() {
+    use egui::accesskit::Role;
+    let mut h = harness(false);
+    for i in 1..=15 {
+        h.state_mut().session.execute("formulas.defineName", json!({"name": format!("Name{i:02}"), "refersTo": "=1"})).unwrap();
+    }
+    press(&mut h, Key::F3);
+    assert!(h.query_by_label("Name15").is_none());
+    press(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Name01").is_focused());
+    for _ in 1..15 {
+        press(&mut h, Key::ArrowDown);
+    }
+    let list = h.get_by_role_and_label(Role::ListBox, "Paste name").rect();
+    let last = h.get_by_role_and_label(Role::ListBoxOption, "Name15");
+    assert!(last.is_focused());
+    assert!(list.contains(last.rect().center()));
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Name15"));
+}
+
+#[test]
+fn paste_name_buttons_lend_arrows_to_the_list_and_keep_focus() {
+    use egui::accesskit::Role;
+    let mut h = harness(true);
+    press(&mut h, Key::F3);
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::Button, "Paste List").is_focused());
+    for (button, key, name) in [("Paste List", Key::ArrowDown, "Sales"), ("   OK   ", Key::ArrowUp, "Rate"), (" Cancel ", Key::ArrowDown, "Sales")] {
+        h.get_by_role_and_label(Role::Button, button).focus();
+        h.run_steps(2);
+        press(&mut h, key);
+        assert!(h.get_by_role_and_label(Role::Button, button).is_focused());
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!(name));
+    }
+}
+
+#[test]
 fn while_editing_the_name_goes_in_at_the_caret_and_the_edit_goes_on() {
     let mut h = harness(true);
     h.state_mut().begin_edit(Some("=SUM(".into()), false);

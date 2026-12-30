@@ -441,19 +441,12 @@ fn format_control_name_and_solver_goal_group_match_their_visible_labels() {
 }
 
 #[test]
-fn command_journal_copy_tooltip_uses_translation_lookup() {
-    let mut session = blank_session();
-    session.execute("cell.set", json!({"cell": "A1", "input": "123"})).unwrap();
-    let mut h = harness(session, 4);
-    h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
-    h.state_mut().run("app.language.set", json!({"language": Language::Fr.code()})).unwrap();
-    h.state_mut().open_dialog("journal", json!({}));
+fn the_formula_result_in_function_arguments_can_be_copied() {
+    let mut h = blank_harness(4);
+    h.state_mut().open_dialog("functionArguments", json!({"name": "SUM"}));
+    h.state_mut().dialog.as_mut().unwrap().values.insert("args".into(), json!(["40", "2"]));
     h.run_steps(4);
-    let copy_label = Language::Fr.tr("Copy");
-    assert_ne!(copy_label, "Copy");
-    let pos = h.get_by_role_and_label(Role::Button, copy_label).rect().center();
-    h.input_mut().events.push(Event::PointerMoved(pos));
-    h.run_steps(6);
-    let expected_tip = Language::Fr.tr("Copy full entry");
-    assert!(h.query_all_by_value(expected_tip).next().is_some(), "journal Copy tooltip shows {expected_tip:?}");
+    let result = "Formula result = 42";
+    let rect = h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(result)).rect();
+    assert_eq!(drag_copy_text(&mut h, rect).as_deref(), Some(result));
 }

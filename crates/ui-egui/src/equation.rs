@@ -230,7 +230,7 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     match &pv.result {
         Err(e) if !text.trim().is_empty() => {
             let msg = parse_error_text(app.ui.language, e.char_pos(&text), &e.message);
-            ui.caption(egui::RichText::new(msg).color(t.danger));
+            ui.add(egui::Label::new(egui::RichText::new(msg).color(t.danger)).selectable(true));
         }
         _ => {
             ui.caption(egui::RichText::new("Preview").color(t.text_dim));

@@ -287,10 +287,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
             Action::Run(id, params) => app.run_or_alert(id, params),
             Action::Dialog(name, params) => app.open_dialog(name, params),
         }
-    } else if outside_click
-        || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        || (keyboard_in_popup && !just_opened && toggle_key_pressed(&ctx))
-    {
+    } else if outside_click || crate::framework::consume_escape(&ctx) || (keyboard_in_popup && !just_opened && toggle_key_pressed(&ctx)) {
         app.grid.quick_analysis.open = None;
     }
 }

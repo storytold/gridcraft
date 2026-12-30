@@ -279,7 +279,7 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
                 }
                 let v = value.trim().to_string();
                 let result = if v.is_empty() { None } else { preview(app, ui.ctx(), &format!("={v}")) };
-                ui.caption(result.map(|r| format!("= {r}")).unwrap_or_default());
+                ui.add(egui::Label::new(result.map(|r| format!("= {r}")).unwrap_or_default()).selectable(true));
                 ui.end_row();
             }
         });
@@ -292,7 +292,7 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     let result = preview(app, ui.ctx(), &format!("={call}"));
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.caption(result.as_ref().map(|r| format!("= {r}")).unwrap_or_default());
+            ui.add(egui::Label::new(result.as_ref().map(|r| format!("= {r}")).unwrap_or_default()).selectable(true));
         });
     });
     ui.rule();
@@ -308,7 +308,7 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     }
     ui.add_space(4.0);
     let total = preview(app, ui.ctx(), &full);
-    ui.caption(format!("{} {}", language.tr("Formula result ="), total.unwrap_or_default()));
+    ui.add(egui::Label::new(format!("{} {}", language.tr("Formula result ="), total.unwrap_or_default())).selectable(true));
     ok_cancel(ui, confirm, open);
     if !*open {
         cancel(app, d);

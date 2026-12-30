@@ -1051,3 +1051,42 @@ fn page_order_preview(ui: &mut egui::Ui, order: PageOrder) {
     let n = vec2(-d.y, d.x);
     p.add(egui::Shape::convex_polygon(vec![to, to - d * 6.0 + n * 3.5, to - d * 6.0 - n * 3.5], t.accent, egui::Stroke::NONE));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_journal_copy_button_shows_the_catalog_tooltip() {
+        use crate::i18n::{Language, set_test_catalog};
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable as _;
+
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("cell.set", json!({"cell": "A1", "input": "123"})).unwrap();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = Language::Fr;
+        let copy = app.ui.language.tr("Copy");
+        assert_ne!(copy, "Copy");
+        let d = Dialog::custom("journal", "Action Journal", json!({}));
+        let mut h = egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(
+            |ui, (app, d): &mut (SheetApp, Dialog)| journal_dialog(app, ui, d),
+            (app, d),
+        );
+        h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        h.run_steps(3);
+        let pos = h.get_all_by_role_and_label(Role::Button, copy).next().expect("journal Copy button").rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(6);
+        let tip = h.get_by_role(Role::Tooltip).get_by_role(Role::Label).value();
+        assert_eq!(tip.as_deref(), Some(Language::Fr.tr("Copy full entry")));
+
+        // Use the catalog's short French text for the missing entry in this test only.
+        set_test_catalog(&[("Copy full entry", copy)]);
+        h.run_steps(2);
+        let tip = h.get_by_role(Role::Tooltip).get_by_role(Role::Label).value();
+        set_test_catalog(&[]);
+        assert_eq!(tip.as_deref(), Some(copy));
+    }
+}

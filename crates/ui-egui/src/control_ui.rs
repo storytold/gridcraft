@@ -412,7 +412,7 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     }
     let problem = assign_params(d).err();
     if let Some(p) = &problem {
-        ui.caption(egui::RichText::new(p).color(t.danger));
+        ui.add(egui::Label::new(egui::RichText::new(p).color(t.danger)).selectable(true));
     }
     let (ok, cancel) = ok_cancel(ui, problem.is_none());
     if cancel || (ok && assign(app, d)) {
@@ -573,7 +573,7 @@ pub fn format_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     }
     let params = format_params(app, d);
     if let Err(p) = &params {
-        ui.caption(egui::RichText::new(p).color(t.danger));
+        ui.add(egui::Label::new(egui::RichText::new(p).color(t.danger)).selectable(true));
     }
     let (ok, cancel) = ok_cancel(ui, params.is_ok());
     if cancel {
