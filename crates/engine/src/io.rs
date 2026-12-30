@@ -1248,17 +1248,13 @@ fn atomic_write(
         } else {
             // Atomic create-only publication: a hard link fails when the destination appeared
             // after the check, instead of replacing an unrelated file. Filesystems without hard
-            // links claim the destination exclusively and write into it: the claim stays ours
-            // until the write commits, so a file another writer publishes meanwhile is never
-            // replaced by this save.
+            // links publish by a no-replace rename of the completed temporary file: the
+            // destination is never claimed or written in place, so a file another writer
+            // publishes meanwhile is never replaced or deleted by this save.
             match dir.hard_link(&tmp, dir, name) {
                 Ok(()) => dir.remove_file(&tmp),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-                Err(_) => {
-                    let published = publish_claim(dir, name, bytes, &|| {});
-                    let _ = dir.remove_file(&tmp);
-                    published
-                }
+                Err(_) => publish_new(dir, std::ffi::OsStr::new(&tmp), name),
             }
         }
     });
@@ -1275,54 +1271,31 @@ fn atomic_write(
     result
 }
 
-/// Publishes `bytes` at `name` on a file system without hard links: the destination is claimed
-/// exclusively and the bytes are written into it, so a file another writer publishes meanwhile
-/// is never replaced by this save. `after_claim` runs once the claim exists (a test hook).
-#[cfg(not(target_arch = "wasm32"))]
-fn publish_claim(dir: &cap_std::fs::Dir, name: &std::ffi::OsStr, bytes: &[u8], after_claim: &dyn Fn()) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut opts = cap_std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt;
-        opts.mode(0o644);
-    }
-    let mut claim = dir.open_with(name, &opts)?;
-    #[cfg(unix)]
-    let claimed = claim.metadata().ok();
-    #[cfg(not(unix))]
-    let claimed = ();
-    after_claim();
-    let written = claim
-        .write_all(bytes)
-        .and_then(|()| claim.flush())
-        .and_then(|()| claim.sync_all().or_else(|e| if full_sync_unsupported(&e) { Ok(()) } else { Err(e) }));
-    drop(claim);
-    #[cfg(unix)]
-    let still_ours = |m: &cap_std::fs::Metadata| -> bool {
-        use cap_std::fs::MetadataExt as _;
-        claimed.is_some_and(|c| c.dev() == m.dev() && c.ino() == m.ino())
-    };
-    #[cfg(not(unix))]
-    let still_ours = |_: &cap_std::fs::Metadata| -> bool { true };
-    match written {
-        Ok(()) => {
-            // If another writer replaced the destination after our claim, our bytes went to the
-            // unlinked claim: their file survives, and the save reports the collision.
-            let replaced = dir.metadata(name).is_ok_and(|m| !still_ours(&m));
-            if replaced {
-                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the save target appeared while saving"));
-            }
-            Ok(())
+/// Publishes the completed temporary file `tmp` at `name` on a file system without hard links:
+/// an atomic rename that fails when the destination exists, so a file another writer publishes
+/// meanwhile is never replaced. Only Linux/Android, Apple platforms and Redox have a safe
+/// no-replace rename (rustix's `renameat_with`); elsewhere saving a new file on such a file
+/// system fails with a clear unsupported error rather than risking another writer's file.
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox")))]
+fn publish_new(dir: &cap_std::fs::Dir, tmp: &std::ffi::OsStr, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::fd::AsFd as _;
+    rustix::fs::renameat_with(dir.as_fd(), tmp, dir.as_fd(), name, rustix::fs::RenameFlags::NOREPLACE).map_err(|errno| {
+        let e: std::io::Error = errno.into();
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            e
+        } else {
+            std::io::Error::new(e.kind(), format!("cannot publish the save without replacing an existing file on this file system: {e}"))
         }
-        Err(e) => {
-            if dir.metadata(name).is_ok_and(|m| still_ours(&m)) {
-                let _ = dir.remove_file(name);
-            }
-            Err(e)
-        }
-    }
+    })
+}
+
+/// No safe no-replace rename here: refuse rather than write into the destination by name.
+#[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))))]
+fn publish_new(_dir: &cap_std::fs::Dir, _tmp: &std::ffi::OsStr, _name: &std::ffi::OsStr) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this file system can't create a file without replacing an existing one; save over the existing file or choose another location",
+    ))
 }
 
 /// True when a flush failed only because the file system cannot do it: on Unix ENOTTY (25, what

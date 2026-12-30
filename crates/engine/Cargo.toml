@@ -36,6 +36,11 @@ unicode-segmentation = "=1.13.3"
 cap-std = "4.0.3"
 getrandom = "0.4"
 
+# `renameat_with(RENAME_NOREPLACE)` / `renameatx_np(RENAME_EXCL)`: atomic create-only
+# publication on filesystems without hard links (FAT, network shares).
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox"))'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [dev-dependencies]
 # The fake craft-live room in `live` tests holds a plain Yjs document, as the server does.
 yrs = "0.28"

@@ -1275,21 +1275,24 @@ fn json_without_sheets_keeps_its_text_defaults() -> std::result::Result<(), Box<
     Ok(())
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
+#[cfg(all(not(target_arch = "wasm32"), any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "redox")))]
 #[test]
-fn a_create_only_fallback_never_replaces_a_file_published_after_its_claim() {
+fn a_create_only_publication_never_replaces_a_file_published_meanwhile() {
     let fixture = save_fixture("claim-race");
     let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority()).unwrap();
+    // With no destination yet the publication renames the completed temporary file into place.
+    let tmp = fixture.path().join(".tmp-save");
+    std::fs::write(&tmp, b"our bytes").unwrap();
+    publish_new(&dir, std::ffi::OsStr::new(".tmp-save"), std::ffi::OsStr::new("clean.xlsx")).unwrap();
+    assert_eq!(std::fs::read(fixture.path().join("clean.xlsx")).unwrap(), b"our bytes");
+    assert!(!tmp.exists(), "the temporary file became the destination");
+    // A destination published meanwhile is never replaced, and the publication fails.
+    let tmp2 = fixture.path().join(".tmp-save2");
+    std::fs::write(&tmp2, b"our bytes").unwrap();
     let target = fixture.path().join("book.xlsx");
-    // Another writer publishes through replacement mode once our claim exists, before we wrote.
-    let result = publish_claim(&dir, std::ffi::OsStr::new("book.xlsx"), b"our bytes", &|| {
-        write_file(target.to_str().unwrap(), b"published meanwhile").unwrap();
-    });
-    assert_eq!(std::fs::read(&target).unwrap(), b"published meanwhile", "the file published after the claim survives");
-    assert!(result.is_err(), "the save reports the collision instead of claiming its bytes landed");
-    // With no contention the claim publishes its bytes.
-    let clean = fixture.path().join("clean.xlsx");
-    let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority()).unwrap();
-    publish_claim(&dir, std::ffi::OsStr::new("clean.xlsx"), b"our bytes", &|| {}).unwrap();
-    assert_eq!(std::fs::read(&clean).unwrap(), b"our bytes");
+    std::fs::write(&target, b"published meanwhile").unwrap();
+    let e = publish_new(&dir, std::ffi::OsStr::new(".tmp-save2"), std::ffi::OsStr::new("book.xlsx")).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&target).unwrap(), b"published meanwhile", "the file published meanwhile survives");
+    assert!(tmp2.exists(), "the temporary file is left for the caller's cleanup");
 }
