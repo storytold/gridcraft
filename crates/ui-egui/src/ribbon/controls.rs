@@ -206,6 +206,7 @@ fn combo_rows(
         let idx = filtered[sel.clamp(0, filtered.len() as i32 - 1) as usize];
         picked = Some(items[idx].0.to_string());
     }
+    let pointer_moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
     let should_focus_sel = focus_highlight && !ui.is_sizing_pass() && (*needs_focus || down || up);
     if should_focus_sel {
         *needs_focus = false;
@@ -228,8 +229,11 @@ fn combo_rows(
         if row.clicked() {
             picked = Some(value.to_string());
         }
-        if row.hovered() {
+        if pointer_moved && !down && !up && row.hovered() {
             sel = pos as i32;
+            if focus_highlight {
+                row.request_focus();
+            }
         }
     }
     if picked.is_some() {
