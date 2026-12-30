@@ -38,8 +38,17 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let mut close = false;
     let area = egui::Area::new(egui::Id::unique("filter_menu")).fixed_pos(at + vec2(-180.0, 10.0)).order(egui::Order::Foreground);
     let response = area.show(ui.ctx(), |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_width(230.0);
+        let frame = egui::Frame::popup(ui.style());
+        let room = (ui.ctx().content_rect().size() - frame.total_margin().sum()).max(egui::Vec2::ZERO);
+        frame.show(ui, |ui| {
+            // Remember the inner width and list height in UI points, independently of sheet zoom.
+            let size_id = ui.scope_id().with("filter_size");
+            let size = ui.ctx().data(|d| d.get_temp::<egui::Vec2>(size_id));
+            let default_size = vec2(230.0, 220.0);
+            let desired = size.unwrap_or(default_size);
+            ui.set_width(desired.x.min(room.x));
+            // The area starts with its previous size. Let the list grow beyond that frame.
+            ui.set_max_height(room.y);
             let ascending = ui.button("↑  Sort Ascending");
             if ascending.clicked() {
                 let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
@@ -93,13 +102,21 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             }
             // Full width: shrunk to the longest value, the scroll bar sat mid-menu and the wheel only
             // worked over the values themselves (#432).
-            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+            // Leave room for the separator and action row even when the viewport shrinks.
+            let header = ui.available_rect_before_wrap().top() - ui.min_rect().top();
+            let separator_height = 6.0;
+            let footer = ui.spacing().interact_size.y + separator_height + 2.0 * ui.spacing().item_spacing.y;
+            let max_height = (room.y - header - footer).max(0.0);
+            let height = desired.y.min(max_height);
+            egui::ScrollArea::vertical().min_scrolled_height(0.0).max_height(height).auto_shrink([false, size.is_none()]).show(ui, |ui| {
                 for c in checks.iter_mut().filter(|c| matches(&c.label)) {
                     if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
                         edited = true;
                     }
                 }
             });
+            // ScrollAreaOutput::inner_rect describes the viewport before auto-shrink.
+            let list_height = ui.min_rect().height() - header;
             if edited && app.grid.filter_narrow_search {
                 if needle.is_empty() {
                     app.grid.filter_narrow_search = false;
@@ -125,8 +142,8 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
             } else {
                 checks.clone()
             };
-            ui.separator();
-            ui.horizontal(|ui| {
+            ui.add(egui::Separator::default().spacing(separator_height));
+            let actions = ui.horizontal(|ui| {
                 let clear = ui.button(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
                 if clear.clicked() {
                     let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
@@ -148,7 +165,42 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     let _ = app.run("data.filterBy", p);
                     close = true;
                 }
+                apply.rect.right()
             });
+            // Keep the grip in the footer, outside both the scroll area and the action buttons.
+            let side = actions.response.rect.height().min((ui.min_rect().right() - actions.inner).max(0.0));
+            let corner = pos2(ui.min_rect().right(), actions.response.rect.bottom());
+            let grip = Rect::from_min_max(corner - vec2(side, side), corner);
+            let drag = ui.interact(grip, size_id, Sense::click_and_drag());
+            app.grid.filter_buttons.push(drag.id);
+            let name = if size.is_some() { "Reset filter menu size" } else { "Enlarge filter menu" };
+            let language = crate::i18n::current(ui.ctx());
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, language.tr(name)));
+            if drag.hovered() || drag.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+            }
+            let stroke = ui.style().interact(&drag).fg_stroke;
+            for fraction in [0.35, 0.6, 0.85] {
+                let d = side * fraction;
+                ui.painter().line_segment([corner - vec2(d, 0.0), corner - vec2(0.0, d)], stroke);
+            }
+            if drag.clicked() {
+                ui.ctx().data_mut(|d| {
+                    if size.is_some() {
+                        d.remove::<egui::Vec2>(size_id);
+                    } else {
+                        d.insert_temp(size_id, default_size * 1.5);
+                    }
+                });
+                ui.ctx().request_repaint();
+            } else if drag.dragged() {
+                let current = vec2(ui.min_rect().width(), list_height);
+                let next = current + drag.drag_delta();
+                // An auto-sized list can already be shorter than the usual drag minimum.
+                let bounded = vec2(next.x.max(default_size.x).min(room.x), next.y.max(current.y.min(80.0)).min(max_height));
+                ui.ctx().data_mut(|d| d.insert_temp(size_id, bounded));
+                ui.ctx().request_repaint();
+            }
         });
     });
     if close || popup_dismissed(&response.response, was_open) {
