@@ -100,3 +100,57 @@ fn the_font_colour_menu_has_them_too_and_shares_the_recent_colours() {
     h.get_by_label("Recent Colors");
     h.get_by_label("More Colors…");
 }
+
+#[test]
+fn more_colors_tabs_from_hex_to_ok_and_applies_on_enter() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    open_fill_palette(&mut h);
+    h.get_by_label("More Colors…").click();
+    h.run_steps(3);
+    type_hex(&mut h, "#336699");
+
+    // Tab moves focus out of the Hex field to OK inside the popup without getting trapped.
+    let mut reached_ok = false;
+    for _ in 0..8 {
+        press(&mut h, Key::Tab, Modifiers::NONE);
+        if h.query_by_role_and_label(Role::Button, "  OK  ").is_some_and(|n| n.is_focused()) {
+            reached_ok = true;
+            break;
+        }
+    }
+    assert!(reached_ok, "Tab moves from the Hex input to OK inside More Colors");
+
+    press(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(3);
+    assert_eq!(h.state().grid.last_fill, "#336699", "Enter on focused OK applies the typed hex colour");
+    assert!(h.query_by_label("Hex").is_none(), "applying the colour closes the popup");
+}
+
+#[test]
+fn themes_menu_moves_with_arrows_and_applies_on_enter() {
+    let mut h = harness();
+    h.state_mut().ui.ribbon_tab = "Page Layout".into();
+    h.run_steps(3);
+    h.get_by_label("Themes").click();
+    h.run_steps(3);
+    let themes: Vec<&str> = gridcraft_engine::cmd::view::themes().iter().map(|(name, _)| *name).collect();
+    assert!(themes.len() >= 3);
+
+    // Move through the Themes popup with ArrowDown until the second theme has keyboard focus.
+    let mut focused_second = false;
+    for _ in 0..4 {
+        press(&mut h, Key::ArrowDown, Modifiers::NONE);
+        if h.query_by_label(themes[1]).is_some_and(|n| n.is_focused()) {
+            focused_second = true;
+            break;
+        }
+    }
+    assert!(focused_second, "ArrowDown moves keyboard focus to {:?} in the Themes menu", themes[1]);
+
+    press(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(3);
+    assert!(h.query_by_label(themes[2]).is_none(), "Enter closes the Themes popup");
+    let applied = h.state().session.journal.iter().any(|(id, p)| id == "pageLayout.theme" && p["name"] == themes[1]);
+    assert!(applied, "Enter applied theme {:?}, journal: {:?}", themes[1], h.state().session.journal);
+}

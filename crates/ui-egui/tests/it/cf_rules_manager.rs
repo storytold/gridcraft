@@ -177,3 +177,90 @@ fn a_rule_with_a_long_label_is_reached_by_scrolling_sideways() {
     click(&mut h, delete);
     assert_eq!(rule_ranges(&h), ["B1", "A1"], "the long rule was deleted");
 }
+
+#[test]
+fn color_scale_stop_clamps_on_type_change_and_accepts_scientific_notation() {
+    use egui::{Key, accesskit::Role};
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    h.state_mut().open_dialog("newFormattingRule", json!({}));
+    h.run_steps(4);
+
+    // Set stop 0 to Number with 250, then change stop 0 to Percent: the draft value clamps to 100
+    // immediately so the displayed field matches what OK saves.
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        let stops = d.values.get_mut("stops").and_then(|v| v.as_array_mut()).unwrap();
+        stops[0]["type"] = json!("num");
+        stops[0]["value"] = json!(250.0);
+    }
+    h.run_steps(4);
+    let stop_inputs = |h: &Harness| h.query_all_by_role(Role::TextInput).filter_map(|n| n.value()).collect::<Vec<_>>();
+    assert!(stop_inputs(&h).iter().any(|v| v == "250"), "Number stop starts at 250: {:?}", stop_inputs(&h));
+
+    // Switch stop 0 from Number to Percent through the first stop type picker.
+    h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Number")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Percent").click();
+    h.run_steps(4);
+    let stored = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64();
+    assert_eq!(stored, Some(100.0), "switching Number 250 to Percent clamps stored stop value immediately");
+    assert!(stop_inputs(&h).iter().any(|v| v == "100"), "displayed stop value immediately shows 100: {:?}", stop_inputs(&h));
+    assert!(!stop_inputs(&h).iter().any(|v| v == "250"), "stale 250 no longer shown: {:?}", stop_inputs(&h));
+
+    // Switch back to Number and type scientific notation `1e-6`: accepted without rounding to 0.
+    h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Percent")).unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("Number").click();
+    h.run_steps(3);
+    let field = h.query_all_by_role(Role::TextInput).find(|n| n.value().as_deref() == Some("100")).unwrap();
+    field.focus();
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text("1e-6".into()),
+    ]);
+    h.run_steps(2);
+    // Commit the number field by moving focus to the next control.
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    let sci = h.state().dialog.as_ref().unwrap().values["stops"][0]["value"].as_f64().expect("scientific stop value");
+    assert!((sci - 1e-6).abs() < 1e-12, "scientific notation 1e-6 is accepted accurately, got {sci}");
+}
+
+#[test]
+fn new_formatting_rule_wraps_long_french_choice_inside_narrow_window() {
+    use gridcraft_ui_egui::i18n::Language;
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut app = crate::common::app(session);
+    app.ui.language = Language::Fr;
+    let mut h = crate::common::builder().with_size(vec2(480.0, 560.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.state_mut().open_dialog("newFormattingRule", json!({}));
+    h.run_steps(6);
+
+    let window = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("newFormattingRule"))).expect("newFormattingRule rect");
+    assert!(window.width() <= 480.0, "French New Formatting Rule fits within 480pt window, got {:?}", window);
+    assert!(window.left() >= -1.0 && window.right() <= 481.0, "dialog stays inside window bounds: {:?}", window);
+
+    let formula_label = Language::Fr.tr("Use a formula to determine which cells to format");
+    let formula_rect = h.get_by_label(formula_label).rect();
+    assert!(formula_rect.right() <= window.right() + 1.0, "long French choice stays within dialog: {formula_rect:?} vs {window:?}");
+    assert!(formula_rect.height() > 28.0, "long French choice wraps onto multiple lines instead of widening dialog: {formula_rect:?}");
+}

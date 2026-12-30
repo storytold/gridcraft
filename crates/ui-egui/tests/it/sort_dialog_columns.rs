@@ -417,3 +417,38 @@ fn picking_a_column_and_sorting_with_the_keyboard_only() {
         .collect();
     assert_eq!(months, vec!["Feb", "Jan", "Mar"], "rows were sorted alphabetically by Month, not Revenue");
 }
+
+#[test]
+fn long_column_header_keeps_sort_columns_aligned_and_shows_tooltip() {
+    use egui::accesskit::Role;
+    let long = "Very Long Quarterly Regional Financial Performance Column Header That Must Elide Inside The Sort Column Box";
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[long, "Revenue"], ["Mar", 30], ["Jan", 10]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A2"})).unwrap();
+    let mut h = harness(s);
+    h.ctx.all_styles_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.state_mut().open_dialog("sort", json!({}));
+    h.run_steps(6);
+
+    let sort_on_heading = h.get_by_role_and_label(Role::Label, "Sort On").rect();
+    let order_heading = h.get_by_role_and_label(Role::Label, "Order").rect();
+    let col_picker = h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some(long)).expect("column picker").rect();
+    let sort_on_picker = h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("Cell Values")).expect("Sort On picker").rect();
+    let order_picker = h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some("A to Z")).expect("Order picker").rect();
+
+    assert!(
+        (sort_on_picker.left() - sort_on_heading.left()).abs() < 6.0,
+        "Sort On picker stays aligned under its heading: picker={sort_on_picker:?} heading={sort_on_heading:?}"
+    );
+    assert!(
+        (order_picker.left() - order_heading.left()).abs() < 6.0,
+        "Order picker stays aligned under its heading: picker={order_picker:?} heading={order_heading:?}"
+    );
+    assert!(col_picker.right() <= sort_on_picker.left() + 1.0, "column picker does not push into Sort On: {col_picker:?} vs {sort_on_picker:?}");
+
+    // Hovering the elided column picker reveals the full header text in a tooltip.
+    h.input_mut().events.push(egui::Event::PointerMoved(col_picker.center()));
+    h.run_steps(6);
+    assert!(h.query_all_by_value(long).next().is_some(), "hovering the elided column picker shows the full header in a tooltip");
+}

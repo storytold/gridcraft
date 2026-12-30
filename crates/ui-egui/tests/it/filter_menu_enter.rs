@@ -100,3 +100,31 @@ fn enter_while_select_all_checkbox_has_focus_applies_without_toggling() {
     assert!(h.state().grid.filter_menu.is_none(), "Enter applies and closes the filter menu");
     assert_eq!(hidden(&h), [true, false, false], "Enter did not toggle Select All back on");
 }
+
+#[test]
+fn select_all_checkbox_shows_mixed_state_when_partially_checked() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut h = filter_menu_open();
+
+    let toggled = |h: &Harness| h.get_by_role_and_label(Role::CheckBox, "(Select All)").accesskit_node().toggled();
+    assert_eq!(toggled(&h), Some(Toggled::True), "starts fully checked");
+
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::Mixed), "unchecking one value shows mixed state");
+
+    h.get_by_label("Banana").click();
+    h.run_steps(2);
+    h.get_by_label("Cherry").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::False), "unchecking every value shows unchecked state");
+
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::Mixed), "re-checking one value returns to mixed state");
+
+    h.get_by_role_and_label(Role::CheckBox, "(Select All)").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::True), "clicking mixed Select All checks every value");
+}

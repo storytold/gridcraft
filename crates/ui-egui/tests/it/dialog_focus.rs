@@ -458,7 +458,9 @@ fn held_enter_key_repeat_does_not_dismiss_error_message() {
 }
 
 #[test]
-fn command_search_arrows_keep_working_after_tab() {
+fn command_search_allows_tab_to_leave_and_announces_highlighted_row() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
     let mut h = harness();
     h.state_mut().open_dialog("commandSearch", json!({}));
     h.run_steps(6);
@@ -466,20 +468,28 @@ fn command_search_arrows_keep_working_after_tab() {
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(0));
 
-    // Pressing Tab must keep keyboard focus in the search field so Down/Up still move the highlight.
-    for _ in 0..3 {
-        h.key_press(Key::Tab);
-        h.run_steps(2);
-    }
-    assert!(h.ctx.text_edit_focused(), "Tab keeps focus in the command search input");
-    h.key_press(Key::ArrowDown);
+    // Pressing Tab leaves the search field instead of trapping keyboard navigation.
+    assert!(h.ctx.text_edit_focused(), "command search starts focused");
+    h.key_press(Key::Tab);
     h.run_steps(2);
-    h.key_press(Key::ArrowDown);
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(2), "ArrowDown still moves the highlight after Tab");
+    assert!(!h.ctx.text_edit_focused(), "Tab can leave the command search input");
+
+    // ArrowDown moves the highlight and announces the newly highlighted command through the live status node.
+    let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+    h.input_mut().events.push(Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.step();
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(1), "ArrowDown moves the highlight");
+    let announced = h.state().dialog.as_ref().and_then(|d| d.values.get("_announced")).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    assert!(!announced.is_empty(), "highlighted command is recorded for announcement");
+    let announcements = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+    assert_eq!(announcements, [announced.as_str()], "runtime announces the newly highlighted command");
+    let status_text: String =
+        h.query_all_by_role(Role::Status).filter_map(|n| n.accesskit_node().label().or_else(|| n.value())).collect::<Vec<_>>().join(" ");
+    assert!(status_text.contains(&announced), "live status region announces highlighted command {announced:?}, got {status_text:?}");
+
     h.key_press(Key::ArrowUp);
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(1), "ArrowUp still moves the highlight after Tab");
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.list_index), Some(0), "ArrowUp moves the highlight back");
 }
 
 #[test]
@@ -498,7 +508,7 @@ fn format_cells_font_size_slider_snaps_to_half_point_step_and_number_tab_control
     assert_eq!(fmt, "0.00%", "Number tab preset compact action sets the format code");
 
     // Font tab: dragging the Size slider to an arbitrary track fraction snaps to a 0.5pt step.
-    h.get_by_label("Font").click();
+    h.get_by_role_and_label(Role::Button, "Font").click();
     h.run_steps(4);
     let slider = h.get_by_role_and_label(Role::Slider, "Size").rect();
     let target = egui::pos2(slider.left() + slider.width() * 0.37, slider.center().y);
@@ -555,4 +565,274 @@ fn journal_dialog_truncates_large_entries_and_copies_full_command() {
     });
     let copied = copied.expect("clicking Copy places the full journal entry on the clipboard");
     assert!(copied.starts_with("file.open ") && copied.contains(&payload), "copied entry contains the full untruncated payload");
+}
+
+#[test]
+fn escape_closes_message_box_and_journal_after_clicking_selectable_text() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+
+    // Message box: clicking selectable message text then pressing Escape closes the message box.
+    h.state_mut().message = Some(("Notice".into(), "Selectable alert details".into()));
+    h.run_steps(4);
+    let msg_pos = h.query_all_by_value("Selectable alert details").next().expect("message text shown").rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(msg_pos),
+            Event::PointerButton { pos: msg_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().message.is_none(), "Escape closes the message box after clicking selectable text");
+
+    // Journal dialog: clicking a selectable mono line then pressing Escape closes the dialog.
+    h.state_mut().session.journal.push(("cell.set".into(), json!({"cell": "A1", "input": "42"})));
+    h.state_mut().open_dialog("journal", json!({}));
+    h.run_steps(4);
+    let row_pos =
+        h.get_all_by_role(Role::Label).find(|n| n.value().is_some_and(|v| v.starts_with("cell.set "))).expect("journal entry row").rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(row_pos),
+            Event::PointerButton { pos: row_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "Escape closes the journal dialog after clicking selectable text");
+}
+
+#[test]
+fn single_escape_closes_dialog_from_text_and_number_fields() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+
+    // Dialog Number field (Zoom Custom): one Escape closes the dialog immediately.
+    h.state_mut().open_dialog("zoom", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::SpinButton, "Custom").focus();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("150".into()));
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "one Escape closes Zoom from its Custom Number field");
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().zoom, 100, "Escape cancelled without changing zoom");
+
+    // Dialog TextField (Format Cells Number tab Type field): one Escape closes the dialog immediately.
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::TextInput, "Type (custom format code):").focus();
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "one Escape closes Format Cells from its Type text field");
+}
+
+#[test]
+fn enter_toggles_checkboxes_outside_dialogs() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+
+    // View ribbon Gridlines checkbox toggles on Enter.
+    h.state_mut().ui.ribbon_tab = "View".into();
+    h.run_steps(4);
+    let was = h.state().session.active().unwrap().wb.active().unwrap().show_gridlines;
+    h.get_by_role_and_label(Role::CheckBox, "Gridlines").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().session.active().unwrap().wb.active().unwrap().show_gridlines, was, "Enter toggles View › Gridlines checkbox");
+
+    // File › Options checkbox toggles on Enter.
+    h.get_by_role_and_label(Role::Button, "File").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run_steps(3);
+    let was_bar = h.state().session.prefs.formula_bar;
+    h.get_by_role_and_label(Role::CheckBox, "Show formula bar").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().session.prefs.formula_bar, was_bar, "Enter toggles File › Options › Formula bar checkbox");
+}
+
+#[test]
+fn long_picker_scrolls_selected_and_wrapped_rows_into_view() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    let families = gridcraft_ui_egui::fonts::families();
+    let first_font = families.first().expect("font catalog non-empty").clone();
+    let last_font = families.last().expect("font catalog non-empty").clone();
+    assert_ne!(first_font, last_font);
+
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Font").click();
+    h.run_steps(4);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values["style"]["font"]["name"] = json!(last_font);
+    }
+    h.run_steps(4);
+
+    // Open the Font picker with keyboard Enter: focus lands on the last font and scrolls it into the popup.
+    let picker = h.get_all_by_role(Role::ComboBox).find(|n| n.value().as_deref() == Some(last_font.as_str())).expect("Font picker");
+    picker.focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(5);
+    let listbox_rect = h.get_by_role(Role::ListBox).rect();
+    let last_row = h.get_by_role_and_label(Role::Button, &last_font);
+    assert!(last_row.is_focused(), "opening Font picker focuses selected last font {last_font:?}");
+    assert!(
+        listbox_rect.contains(last_row.rect().center()),
+        "selected last font is scrolled inside the popup clip: row={:?} list={listbox_rect:?}",
+        last_row.rect()
+    );
+
+    // ArrowDown wraps from the last font to the first font and scrolls it back into view.
+    h.key_press(Key::ArrowDown);
+    h.run_steps(5);
+    let listbox_rect = h.get_by_role(Role::ListBox).rect();
+    let first_row = h.get_by_role_and_label(Role::Button, &first_font);
+    assert!(first_row.is_focused(), "ArrowDown wraps to first font {first_font:?}");
+    assert!(
+        listbox_rect.contains(first_row.rect().center()),
+        "wrapped first font is scrolled inside the popup clip: row={:?} list={listbox_rect:?}",
+        first_row.rect()
+    );
+}
+
+#[test]
+fn shift_tab_focuses_last_dialog_control_and_wraps_create_from_selection_and_macro_editor() {
+    use egui::{Modifiers, accesskit::Role};
+    let mut h = harness();
+
+    // Shift+Tab into Zoom lands on the last control (Cancel), not the first (200%).
+    h.state_mut().open_dialog("zoom", json!({}));
+    h.run_steps(4);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, " Cancel ").is_focused(), "Shift+Tab focuses Cancel (last stop) in Zoom");
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+
+    // Create from Selection modal: Tab goes to first stop, Shift+Tab goes to last stop (Cancel).
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1:B2", "values": [["", "North"], ["Sales", 10]]})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    h.state_mut().open_dialog("createFromSelection", json!({}));
+    h.run_steps(4);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, " Cancel ").is_focused(), "Shift+Tab lands on Cancel inside Create from Selection");
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+
+    // Macro editor: Tab and Shift+Tab keep focus inside the macro editor window.
+    h.state_mut().open_dialog("macroEditor", json!({}));
+    h.run_steps(4);
+    let win_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("gridcraft.macro_editor"))).expect("macro editor rect");
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    let first_focus = h.query_all_by(|n| n.is_focused()).next().expect("Tab focuses a control in macro editor").rect();
+    assert!(win_rect.contains(first_focus.center()), "Tab lands inside macro editor: {first_focus:?} vs {win_rect:?}");
+
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    let last_focus = h.query_all_by(|n| n.is_focused()).next().expect("Shift+Tab focuses a control in macro editor").rect();
+    assert!(win_rect.contains(last_focus.center()), "Shift+Tab lands inside macro editor: {last_focus:?} vs {win_rect:?}");
+    assert_ne!(first_focus, last_focus, "Shift+Tab focuses the last stop rather than the first in macro editor");
+}
+
+#[test]
+fn goal_seek_grid_labels_stay_on_one_line() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().open_dialog("goalSeek", json!({}));
+    h.run_steps(6);
+
+    let set_cell = h.get_by_role_and_label(Role::Label, "Set cell:").rect();
+    let changing = h.get_by_role_and_label(Role::Label, "By changing cell:").rect();
+    assert!(
+        changing.height() < set_cell.height() * 1.5 && changing.height() <= 24.0,
+        "By changing cell: stays on a single line instead of wrapping: changing={changing:?} set_cell={set_cell:?}"
+    );
+}
+
+#[test]
+fn long_font_name_does_not_widen_format_cells_dialog() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Font").click();
+    h.run_steps(4);
+    let baseline = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("formatCells"))).expect("Format Cells rect").width();
+
+    let long_font = "Extraordinarily Long Custom Typeface Family Name With Extended Styles That Must Elide Instead Of Widening Format Cells";
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values["style"]["font"]["name"] = json!(long_font);
+    }
+    h.run_steps(4);
+    let after = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("formatCells"))).expect("Format Cells rect");
+    assert!(after.width() <= baseline + 2.0, "long font name must not widen Format Cells: baseline={baseline} after={}", after.width());
+    let font_label = h.get_by_role_and_label(Role::Label, "Font").rect();
+    assert!(after.contains_rect(font_label), "Font label stays inside Format Cells: label={font_label:?} dialog={after:?}");
+}
+
+#[test]
+fn format_cells_number_tab_keeps_ok_and_cancel_reachable_in_420pt_window() {
+    use egui::accesskit::Role;
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut h = crate::common::builder().with_size(vec2(640.0, 420.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    h.state_mut().open_dialog("formatCells", json!({}));
+    h.run_steps(6);
+
+    let ok_rect = h.get_by_role_and_label(Role::Button, "   OK   ").rect();
+    let cancel_rect = h.get_by_role_and_label(Role::Button, " Cancel ").rect();
+    assert!(ok_rect.top() >= 0.0 && ok_rect.bottom() <= 420.0, "OK stays reachable in 420pt window: {ok_rect:?}");
+    assert!(cancel_rect.top() >= 0.0 && cancel_rect.bottom() <= 420.0, "Cancel stays reachable in 420pt window: {cancel_rect:?}");
+
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "OK works in the 420pt-tall window");
 }

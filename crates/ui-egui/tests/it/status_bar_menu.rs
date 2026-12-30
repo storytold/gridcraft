@@ -39,19 +39,19 @@ fn right_click(h: &mut Harness, pos: Pos2) {
 #[test]
 fn right_clicking_the_status_bar_turns_on_minimum() {
     let mut h = harness();
-    assert!(h.query_by_label("Sum: 12").is_some(), "Sum is on by default");
-    assert!(h.query_by_label("Minimum: -1").is_none(), "Minimum is off by default");
+    assert!(h.query_by_label("Copy Sum: 12").is_some(), "Sum is on by default");
+    assert!(h.query_by_label("Copy Minimum: -1").is_none(), "Minimum is off by default");
     // An empty stretch of the 26-point status bar, between the mode text and the statistics.
     right_click(&mut h, pos2(300.0, 787.0));
     h.get_by_label("Minimum").click();
     h.run_steps(4);
     assert!(h.state().session.prefs.status_bar.minimum);
-    assert!(h.query_by_label("Minimum: -1").is_some(), "the status bar shows the minimum of the selection");
+    assert!(h.query_by_label("Copy Minimum: -1").is_some(), "the status bar shows the minimum of the selection");
 }
 
 #[test]
 fn right_clicking_the_status_bar_text_opens_the_menu() {
-    for text in ["Sum: 12", "Ready"] {
+    for text in ["Copy Sum: 12", "Ready"] {
         let mut h = harness();
         let pos = h.get_by_label(text).rect().center();
         right_click(&mut h, pos);
@@ -78,7 +78,7 @@ fn statistics_that_do_not_fit_stay_clear_of_the_mode_text() {
     );
     h.run_steps(4);
     let ready = h.get_by_label("Ready").rect();
-    for text in ["Average: 4", "Count: 3", "Sum: 12"] {
+    for text in ["Copy Average: 4", "Copy Count: 3", "Copy Sum: 12"] {
         if let Some(label) = h.query_by_label(text) {
             assert!(!label.rect().intersects(ready), "{text:?} overlaps the mode text: {:?} vs {ready:?}", label.rect());
         }
@@ -90,7 +90,7 @@ fn statistics_that_do_not_fit_stay_clear_of_the_mode_text() {
 /// one more label would only just fit (#4187).
 #[test]
 fn all_six_statistics_clear_the_mode_text_at_boundary_widths() {
-    let all = ["Average: 4", "Count: 3", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"];
+    let all = ["Copy Average: 4", "Copy Count: 3", "Copy Numerical Count: 3", "Copy Minimum: -1", "Copy Maximum: 9", "Copy Sum: 12"];
     let mut drawn_total = 0;
     for width in (800..=920).step_by(4).chain([1200]) {
         let mut session = Session::new();
@@ -122,4 +122,43 @@ fn all_six_statistics_clear_the_mode_text_at_boundary_widths() {
         drawn_total += drawn;
     }
     assert!(drawn_total > 0, "the sweep drew statistics at some width");
+}
+
+#[test]
+fn status_bar_zoom_and_statistics_are_focusable_and_menu_checkboxes_work_with_keyboard() {
+    use egui::{Key, accesskit::Role};
+    let mut h = harness();
+
+    // Status bar zoom and statistics expose descriptive button names and accept keyboard focus.
+    let sum = h.get_by_role_and_label(Role::Button, "Copy Sum: 12");
+    sum.focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Copy Sum: 12").is_focused(), "status bar statistic can take keyboard focus");
+
+    let zoom = h.get_by_role_and_label(Role::Button, "Zoom, 100%");
+    zoom.focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Zoom, 100%").is_focused(), "status bar zoom percentage can take keyboard focus");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"), "Enter on focused Zoom button opens Zoom dialog");
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+
+    // Status bar context menu checkboxes are navigable with arrows and toggled with Space/Enter.
+    right_click(&mut h, pos2(300.0, 787.0));
+    assert!(!h.state().session.prefs.status_bar.minimum);
+    let mut reached_min = false;
+    for _ in 0..8 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        if h.query_by_label("Minimum").is_some_and(|n| n.is_focused()) {
+            reached_min = true;
+            break;
+        }
+    }
+    assert!(reached_min, "ArrowDown reaches the Minimum checkbox in the status bar menu");
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert!(h.state().session.prefs.status_bar.minimum, "Space toggles Minimum inside the status bar menu");
 }

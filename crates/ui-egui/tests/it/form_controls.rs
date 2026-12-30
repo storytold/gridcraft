@@ -728,3 +728,71 @@ fn assign_action_and_format_control_dialogs() {
     h.run_steps(2);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.title.as_str()), Some("Edit Text"));
 }
+
+#[test]
+fn enter_confirms_assign_action_and_format_control_without_breaking_space_or_multiline() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let (mut h, ids) = fixture();
+
+    // Assign Action: Enter on a focused "Run it on" radio confirms when valid without selecting an
+    // unfocused choice.
+    h.state_mut().open_dialog("assignAction", json!({"id": ids.button}));
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::RadioButton, "The selection when the button is pressed").focus();
+    h.run_steps(2);
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Always this range:").is_focused(), "ArrowDown focuses Always this range");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.values["input"].clone()), Some(json!("selection")));
+    key(&mut h, Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter on focused Run it on radio confirms Assign Action");
+    assert!(matches!(
+        control(&h, ids.button).action,
+        Some(gridcraft_engine::model::ControlAction::Macro { input: gridcraft_engine::model::MacroInput::Selection, .. })
+    ));
+
+    // Multiline Parameters (JSON) in Assign Action still accepts Enter for newlines.
+    h.state_mut().open_dialog("assignAction", json!({"id": ids.button}));
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::RadioButton, "Run a command").click();
+    h.run_steps(3);
+    {
+        let d = h.state_mut().dialog.as_mut().unwrap();
+        d.values.insert("command".into(), json!("cell.set"));
+        d.values.insert("params".into(), json!("{\"cell\":\"H2\"}"));
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Parameters (JSON):").focus();
+    h.run_steps(2);
+    key(&mut h, Key::Enter);
+    assert!(h.state().dialog.is_some(), "Enter inside multiline Parameters (JSON) keeps Assign Action open");
+    assert!(
+        h.state().dialog.as_ref().unwrap().values["params"].as_str().is_some_and(|s| s.contains('\n')),
+        "Enter inserts a newline in multiline Parameters (JSON)"
+    );
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+
+    // Format Control: Space toggles radios and checkboxes without closing, and Enter confirms OK.
+    h.state_mut().open_dialog("formatControl", json!({"id": ids.slider}));
+    h.run_steps(6);
+    let was_print = control(&h, ids.slider).print;
+    h.get_by_role_and_label(Role::RadioButton, "Horizontal").focus();
+    h.run_steps(2);
+    key(&mut h, Key::ArrowRight);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Vertical").is_focused());
+    space(&mut h);
+    assert!(h.state().dialog.is_some(), "Space selects Vertical without closing Format Control");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["horizontal"], json!(false));
+
+    h.get_by_role_and_label(Role::CheckBox, "Print object").focus();
+    h.run_steps(2);
+    space(&mut h);
+    assert!(h.state().dialog.is_some(), "Space toggles Print object without closing Format Control");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["print"], json!(!was_print));
+
+    key(&mut h, Key::Enter);
+    assert!(h.state().dialog.is_none(), "Enter on focused Print object checkbox confirms Format Control");
+    let updated = control(&h, ids.slider);
+    assert!(!updated.horizontal && updated.print == !was_print, "confirmed Format Control kept Space choices: {updated:?}");
+}

@@ -228,7 +228,10 @@ fn tab_to_magnification_option_and_enter_confirms_zoom() {
         tap(&mut h, egui::Key::Tab);
     }
     assert!(h.get_by_role_and_label(Role::RadioButton, "75%").is_focused());
+    tap(&mut h, egui::Key::ArrowDown);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "50%").is_focused(), "ArrowDown moves focus to 50%");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["preset"], json!("75"), "ArrowDown alone keeps 75% selected");
     tap(&mut h, egui::Key::Enter);
-    assert!(h.state().dialog.is_none(), "Enter confirms Zoom directly from a Tab-focused radio");
+    assert!(h.state().dialog.is_none(), "Enter confirms Zoom directly from a focused radio");
     assert_eq!(zoom(&h), 75);
 }
