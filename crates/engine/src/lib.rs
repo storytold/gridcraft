@@ -1796,14 +1796,13 @@ impl Session {
 
     /// Journals a cancelled cut once the outermost command has settled: the record clears the
     /// clipboard only (the format painter stays), so a replay drops the cut the live session
-    /// dropped. Nothing is recorded when the clipboard came back (a failed compound command puts
-    /// the cut it saved back) or while a preview runs (a dry run journals nothing).
+    /// dropped. Nothing is recorded when the clipboard is filled again (a failed compound command
+    /// puts the cut it saved back, a later copy or cut replaces it) or while a preview runs (a dry
+    /// run journals nothing): the replay's own copy of the cancelling command already dropped the
+    /// old cut, and a clear after the replacement would wipe the clipboard the live session kept.
     fn flush_cut_cancellation(&mut self) {
         let Some(doc) = self.cut_cancelled.take() else { return };
-        if self.clipboard.as_ref().is_some_and(|c| c.cut && c.doc_uid == doc) {
-            return;
-        }
-        if self.journal_paused > 0 {
+        if self.clipboard.is_some() || self.journal_paused > 0 {
             return;
         }
         let params = json!({"keepFormatPainter": true});

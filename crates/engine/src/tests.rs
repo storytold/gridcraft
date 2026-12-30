@@ -1540,6 +1540,31 @@ fn undoing_keeps_an_ordinary_copy_pending() {
     assert_eq!(v(&s, "C1"), Value::from("two"));
 }
 
+/// A script that undoes a cut and then copies something else keeps the copy: the undo's deferred
+/// cut cancellation is dropped when the clipboard is filled again, so the replay pastes the copy.
+#[test]
+fn an_undo_then_copy_in_a_script_keeps_the_copy_on_replay() {
+    let mut s = s();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "UndoCopy", "commands": [
+            {"command": "edit.undo", "params": {}},
+            {"command": "edit.copy", "params": {"range": "A1"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "keep"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "x"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "UndoCopy"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from("keep"), "the undo restores the cut cell");
+    assert!(s.clipboard.as_ref().is_some_and(|c| !c.cut), "the script's copy is the live clipboard");
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!([v(&s, "A1"), v(&s, "C1")], [Value::from("keep"), Value::from("keep")], "live pastes the copy");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "C1"), Value::from("keep"), "the replay keeps the copy and pastes it");
+}
+
 /// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no
 /// target writes the cell the live command selected on replay too.
 #[test]
