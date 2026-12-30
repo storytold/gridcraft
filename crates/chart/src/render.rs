@@ -974,6 +974,10 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
     let cx = |v: f32| v.clamp(0.0, w);
     let cy = |v: f32| v.clamp(0.0, h);
     let pts_ok = |pts: &[[f32; 2]]| pts.iter().all(|p| fin(p[0]) && fin(p[1]));
+    // Picture tiles share one clip `Arc`; finalizing each tile's copy into a fresh `Arc` would
+    // split that identity again and make the print mask cache scan the same polygon per tile.
+    // Finalize each input clip once and hand every tile the same output `Arc`.
+    let mut clips: std::collections::HashMap<usize, Option<std::sync::Arc<Vec<[f32; 2]>>>> = std::collections::HashMap::new();
     prims
         .into_iter()
         .enumerate()
@@ -1075,15 +1079,25 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                     }
                     // A clip polygon only ever hides pixels, so a degenerate one is dropped rather
                     // than dropping the picture.
-                    let clip = clip.and_then(|pts| {
-                        if !pts_ok(&pts) {
-                            return None;
+                    let clip = clip.and_then(|arc| {
+                        let key = std::sync::Arc::as_ptr(&arc) as usize;
+                        if let Some(done) = clips.get(&key) {
+                            return done.clone();
                         }
-                        let mut pts: Vec<[f32; 2]> = pts.iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
-                        if pts.first() == pts.last() {
-                            pts.pop();
-                        }
-                        (pts.len() >= 3).then_some(std::sync::Arc::new(pts))
+                        let done = {
+                            let pts = &*arc;
+                            if !pts_ok(pts) {
+                                None
+                            } else {
+                                let mut pts: Vec<[f32; 2]> = pts.iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                                if pts.first() == pts.last() {
+                                    pts.pop();
+                                }
+                                (pts.len() >= 3).then_some(std::sync::Arc::new(pts))
+                            }
+                        };
+                        clips.insert(key, done.clone());
+                        done
                     });
                     Some(Prim::Image {
                         x: x0,

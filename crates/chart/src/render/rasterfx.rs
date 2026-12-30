@@ -131,40 +131,75 @@ impl Mask {
     }
 
     /// A sharp inner ring: the covered pixels within `thickness` chart points of the mask's
-    /// boundary. At the raster's one-pixel-per-point scale, a pixel is on the ring when any of
-    /// its eight neighbours at that radius is uncovered. Used when a self-crossing outline (an
-    /// area series crossing its baseline) cannot be inset as one simple polygon.
+    /// boundary. At the raster's one-pixel-per-point scale, the distance to the nearest pixel
+    /// that is not fully covered (or to the mask edge) is measured across every intervening
+    /// pixel, so a narrow uncovered notch cannot hide a boundary from the ring. Used when a
+    /// self-crossing outline (an area series crossing its baseline) cannot be inset as one
+    /// simple polygon.
     pub(super) fn inner_ring(&self, thickness: f32) -> Mask {
         let (w, h) = (self.w, self.h);
-        let mut alpha = vec![0.0f32; w * h];
-        let reach = thickness.max(1.0).round() as i64;
-        let diagonal = (thickness.max(1.0) / std::f32::consts::SQRT_2).round().max(1.0) as i64;
-        let dirs = [
-            (reach, 0),
-            (-reach, 0),
-            (0, reach),
-            (0, -reach),
-            (diagonal, diagonal),
-            (diagonal, -diagonal),
-            (-diagonal, diagonal),
-            (-diagonal, -diagonal),
-        ];
+        // Distance to the nearest pixel that is not fully covered, or to the area outside the
+        // mask; two chamfer passes (one axis step, one diagonal) give a bounded erosion.
+        let mut dist = vec![f32::INFINITY; w * h];
         for row in 0..h {
             for col in 0..w {
-                let cov = self.alpha[row * w + col];
-                if cov <= 0.0 {
-                    continue;
+                if self.alpha[row * w + col] < 1.0 {
+                    dist[row * w + col] = 0.0;
+                } else if col == 0 || row == 0 || col + 1 == w || row + 1 == h {
+                    // The out-of-mask margin is uncovered, one step from a border pixel.
+                    dist[row * w + col] = 1.0;
                 }
-                let mut inside = 1.0f32;
-                for (dx, dy) in dirs {
-                    let nx = col as i64 + dx;
-                    let ny = row as i64 + dy;
-                    let neighbour =
-                        if nx >= 0 && nx < w as i64 && ny >= 0 && ny < h as i64 { self.alpha[ny as usize * w + nx as usize] } else { 0.0 };
-                    inside = inside.min(neighbour);
-                }
-                alpha[row * w + col] = cov * (1.0 - inside);
             }
+        }
+        let diagonal_step = std::f32::consts::SQRT_2;
+        for row in 0..h {
+            for col in 0..w {
+                let i = row * w + col;
+                let mut d = dist[i];
+                if col > 0 {
+                    d = d.min(dist[i - 1] + 1.0);
+                }
+                if row > 0 {
+                    d = d.min(dist[i - w] + 1.0);
+                    if col > 0 {
+                        d = d.min(dist[i - w - 1] + diagonal_step);
+                    }
+                    if col + 1 < w {
+                        d = d.min(dist[i - w + 1] + diagonal_step);
+                    }
+                }
+                dist[i] = d;
+            }
+        }
+        for row in (0..h).rev() {
+            for col in (0..w).rev() {
+                let i = row * w + col;
+                let mut d = dist[i];
+                if col + 1 < w {
+                    d = d.min(dist[i + 1] + 1.0);
+                }
+                if row + 1 < h {
+                    d = d.min(dist[i + w] + 1.0);
+                    if col > 0 {
+                        d = d.min(dist[i + w - 1] + diagonal_step);
+                    }
+                    if col + 1 < w {
+                        d = d.min(dist[i + w + 1] + diagonal_step);
+                    }
+                }
+                dist[i] = d;
+            }
+        }
+        let thickness = thickness.max(1.0);
+        let mut alpha = vec![0.0f32; w * h];
+        for i in 0..w * h {
+            let cov = self.alpha[i];
+            if cov <= 0.0 {
+                continue;
+            }
+            // A covered pixel stays on the ring while its distance is within `thickness`, fading
+            // over the last partial pixel so a fractional thickness keeps a soft outer edge.
+            alpha[i] = cov * (thickness + 1.0 - dist[i]).clamp(0.0, 1.0);
         }
         Mask { x: self.x, y: self.y, w, h, alpha, shape_bottom: self.shape_bottom }
     }
@@ -558,6 +593,40 @@ mod tests {
         assert!(!budget.spend(MAX_DRAWING_WORK + 1), "an oversized cost is refused");
         assert!(blur_cost(&points, 3000.0, 6.0).is_none(), "geometry outside the mask limits has no cost");
         assert!(!try_spend(&points, 3000.0, 6.0, &mut budget), "out-of-limit geometry is refused");
+    }
+
+    #[test]
+    fn inner_ring_keeps_shadow_across_a_narrow_uncovered_notch() {
+        // 41×41 opaque mask with a one-pixel uncovered notch (column 13, rows 10..16). Sampling
+        // only eight directions at the ring radius jumps over the notch and returns no shadow for
+        // the pixels beside it; the distance to the nearest uncovered pixel keeps them shaded.
+        let (w, h) = (41, 41);
+        let mut alpha = vec![1.0f32; w * h];
+        for row in 10..16 {
+            alpha[row * w + 13] = 0.0;
+        }
+        let mask = Mask { x: 0.0, y: 0.0, w, h, alpha, shape_bottom: h as f32 };
+        let ring = mask.inner_ring(4.0);
+        let at = |col: usize, row: usize| ring.alpha[row * w + col];
+        assert!(at(11, 12) > 0.99, "a pixel two points from the notch is on the ring: {}", at(11, 12));
+        assert!(at(11, 10) > 0.99, "a pixel beside the notch's end is on the ring: {}", at(11, 10));
+        assert_eq!(at(8, 12), 0.0, "five points from the notch is outside the thickness");
+        assert_eq!(at(30, 20), 0.0, "the deep interior stays clear");
+    }
+
+    #[test]
+    fn inner_ring_shades_beside_a_partially_covered_notch() {
+        // An anti-aliased boundary (coverage below 1) still counts as a boundary: the notch is
+        // half covered along its edge, and the pixels next to it take the shadow.
+        let (w, h) = (41, 41);
+        let mut alpha = vec![1.0f32; w * h];
+        for row in 10..16 {
+            alpha[row * w + 13] = 0.5;
+        }
+        let mask = Mask { x: 0.0, y: 0.0, w, h, alpha, shape_bottom: h as f32 };
+        let ring = mask.inner_ring(2.0);
+        assert!(ring.alpha[12 * w + 11] > 0.99, "the pixel next to the notch is shaded: {}", ring.alpha[12 * w + 11]);
+        assert_eq!(ring.alpha[12 * w + 13], 0.5, "the notch pixel keeps its own coverage");
     }
 
     #[test]

@@ -666,6 +666,32 @@ mod tests {
     }
 
     #[test]
+    fn finalized_tiled_picture_tiles_keep_one_clip_identity() {
+        // PDF output consumes the finalized primitives: finalizing must not allocate a fresh
+        // clip per tile, or the print mask cache scans the same polygon for every tile again.
+        let picture = gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            tile: Some(gridcraft_model::ChartTile { scale_x: Some(25.0), scale_y: Some(25.0), ..Default::default() }),
+            ..Default::default()
+        };
+        let clip = vec![[0.0, 0.0], [100.0, 0.0], [0.0, 100.0]];
+        let mut tiles_left = MAX_DRAWING_IMAGE_TILES;
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, &picture, Some(&clip), &mut tiles_left).expect("tiled prims");
+        let finalized = super::super::finalize(prims, 100.0, 100.0);
+        let clips: Vec<&std::sync::Arc<Vec<[f32; 2]>>> = finalized
+            .iter()
+            .filter_map(|prim| match prim {
+                Prim::Image { clip: Some(clip), .. } => Some(clip),
+                _ => None,
+            })
+            .collect();
+        assert!(clips.len() > 1, "several finalized tiles carry a clip: {finalized:?}");
+        assert!(clips.iter().all(|shared| std::sync::Arc::ptr_eq(shared, clips[0])), "every finalized tile shares one clip identity");
+        assert_eq!(clips[0].as_slice(), clip.as_slice(), "the shared clip is still the tile's polygon");
+    }
+
+    #[test]
     fn area_bands_are_clipped_to_the_strip() {
         let g = ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
         let top = vec![[0.0, 10.0], [50.0, 20.0], [100.0, 10.0]];

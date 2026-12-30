@@ -1464,6 +1464,28 @@ mod tests {
     }
 
     #[test]
+    fn sharp_inner_shadow_shades_pixels_beside_a_narrow_notch() {
+        // Top edge at 0 with a narrow V notch down to 30 at category 20, baseline at 40: no
+        // single inset polygon fits, so the raster ring handles the contour. A thickness of 4
+        // samples only beyond the notch, so pixel (18, 15) beside it used to stay blank.
+        let mut pts: Vec<[f32; 2]> = (0..100).map(|i| [i as f32, if i == 20 { 30.0 } else { 0.0 }]).collect();
+        pts.extend((0..100).rev().map(|i| [i as f32, 40.0]));
+        let mut out = Vec::new();
+        let mut budget = rasterfx::Budget::default();
+        let shadow = ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(60), distance: Some(4.0), ..Default::default() };
+        inner_shadow(&Shape::Polygon(&pts), &shadow, &mut budget, &mut out);
+        let [prim] = out.as_slice() else { panic!("one raster inner shadow: {out:?}") };
+        let Prim::Image { x, y, data, .. } = prim else { panic!("an image layer: {prim:?}") };
+        let decoded = image::load_from_memory(data).expect("PNG").to_rgba8();
+        let alpha_at = |cx: f32, cy: f32| {
+            let (px, py) = ((cx - x) as u32, (cy - y) as u32);
+            decoded.get_pixel(px, py)[3]
+        };
+        assert!(alpha_at(18.5, 15.5) > 100, "the shadow reaches the pixel beside the notch: {}", alpha_at(18.5, 15.5));
+        assert_eq!(alpha_at(60.5, 60.5), 0, "a pixel far from the outline stays clear");
+    }
+
+    #[test]
     fn inner_shadow_blur_is_a_raster_layer() {
         let effects = ChartEffects {
             inner_shadow: Some(ChartShadow { color: Some([0, 0, 0, 255]), alpha: Some(60), blur: Some(3.0), ..Default::default() }),

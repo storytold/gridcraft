@@ -83,7 +83,7 @@ pub(crate) fn set_element_scope(ctx: &egui::Context, scope: (u64, u64)) {
 
 /// The lifetime generation of chart `id` in workbook `wb`. Replacing a chart bumps it, so every
 /// window drops the element it had selected on the old chart without sharing selections between
-/// windows that still show the same chart, and a pending picture pick can reject a replacement.
+/// windows that still show the same chart.
 pub(crate) fn chart_generation(ctx: &egui::Context, wb: u64, id: u32) -> u64 {
     ctx.data_mut(|d| d.get_temp(egui::Id::unique(("chart_element_generation", wb, id)))).unwrap_or(0)
 }
@@ -225,6 +225,29 @@ fn invalidate_series_selections(ctx: &egui::Context, wb: u64, id: u32, generatio
         }
         d.insert_temp(key, selections);
     });
+}
+
+/// Clears the element selection of every chart that began a new lifetime since the last sync:
+/// a chart replaced by a command, a macro or Recommended Charts, or restored by undo/redo, may
+/// reuse an id and must not inherit the old chart's selection in any window. `doc` is the active
+/// workbook, whose uid is the element scope's workbook.
+pub(crate) fn sync_chart_lifetimes(ctx: &egui::Context, doc: &mut gridcraft_engine::DocState) {
+    let wb = doc.uid;
+    let charts: Vec<(usize, u32)> =
+        doc.wb.sheets.iter().enumerate().flat_map(|(sheet, sh)| sh.charts.iter().map(move |chart| (sheet, chart.id))).collect();
+    for (sheet, id) in charts {
+        let generation = doc.chart_lifetime(sheet, id).generation;
+        let key = egui::Id::unique(("chart_seen_generation", wb, id));
+        let seen: Option<u64> = ctx.data_mut(|d| d.get_temp(key));
+        if seen == Some(generation) {
+            continue;
+        }
+        ctx.data_mut(|d| d.insert_temp(key, generation));
+        // A chart seen for the first time has no stale selection to drop.
+        if seen.is_some() {
+            clear_element(ctx, id);
+        }
+    }
 }
 
 /// Records every chart's series identity in `wb`. With `invalidate`, a chart whose series list

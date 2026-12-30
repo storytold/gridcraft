@@ -567,3 +567,39 @@ fn insert_shape_preset_sets_the_preset_and_keeps_a_fallback_kind() {
 
     assert!(s.execute("insert.shape", json!({"preset": "notAShape"})).is_err(), "an unknown preset name is refused");
 }
+
+#[test]
+fn chart_lifetime_advances_on_replacement_and_series_rebuild() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let life = s.doc_mut().unwrap().chart_lifetime(0, id);
+    // Editing the chart's format keeps it the same chart.
+    s.execute("chart.set", json!({"chart": id, "title": "Sales"})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), life, "a format edit keeps the chart lifetime");
+    // Deleting a series is a new series list, without replacing the chart.
+    s.execute("chart.selectData", json!({"chart": id, "removeSeries": [0]})).unwrap();
+    let after_delete = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(after_delete.generation, life.generation, "deleting a series keeps the chart's generation");
+    assert_ne!(after_delete.series, life.series, "deleting a series advances the series lifetime");
+    // Recommended Charts reusing the deleted chart's id is a new chart.
+    s.execute("object.delete", json!({"kind": "chart", "id": id})).unwrap();
+    let inserted = id_of(&s.execute("insert.recommendedCharts", json!({"type": "column", "range": "A1:C4", "at": "E3"})).unwrap(), "chart");
+    assert_eq!(inserted, id, "the replacement reuses the deleted chart's id");
+    let replaced = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(replaced.generation, life.generation, "a replacement reusing the id is a new chart");
+    // A macro that deletes and re-inserts the chart is also a new chart.
+    s.execute(
+        "macro.save",
+        json!({"name": "Swap", "steps": [
+            {"command": "chart.delete", "params": {"chart": id}},
+            {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+        ]}),
+    )
+    .unwrap();
+    s.execute("macro.run", json!({"name": "Swap"})).unwrap();
+    let swapped = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(swapped.generation, replaced.generation, "a macro replacing the chart advances the lifetime");
+}

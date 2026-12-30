@@ -233,6 +233,68 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// Chart lifetimes for pending asynchronous work (a picture pick): see [`ChartLifetime`].
+    chart_lifetimes: ChartLifetimes,
+}
+
+/// A chart's lifetime for pending asynchronous work. The UI captures it when the work starts and
+/// compares it before applying the result, so a picture picked for one chart cannot land on a
+/// different chart that reused the id, nor on a series rebuilt at the same index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChartLifetime {
+    /// Advances when a chart is created at a slot: inserted, replaced by a command or macro, or
+    /// restored by undo/redo.
+    pub generation: u64,
+    /// Advances when the chart's series list changes: series added, deleted or rebuilt.
+    pub series: u64,
+}
+
+/// Every chart lifetime of one open workbook, keyed by `(sheet index, chart id)`, advanced across
+/// workbook changes (insertion, deletion, macros, undo/redo) by [`Session::execute`].
+#[derive(Clone, Debug, Default)]
+struct ChartLifetimes {
+    entries: std::collections::HashMap<(usize, u32), ChartLifetime>,
+    next_generation: u64,
+    next_series: u64,
+}
+
+impl ChartLifetimes {
+    fn get(&mut self, sheet: usize, id: u32) -> ChartLifetime {
+        if let Some(&life) = self.entries.get(&(sheet, id)) {
+            return life;
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        let life = ChartLifetime { generation: self.next_generation, series: 0 };
+        self.entries.insert((sheet, id), life);
+        life
+    }
+
+    /// Advances the lifetimes across a workbook change `before` → `after`: a chart at a slot that
+    /// held one before keeps its generation (a fresh one otherwise), and a chart whose series list
+    /// changed gets a fresh series lifetime. Charts no longer present are dropped.
+    fn sync(&mut self, before: &Workbook, after: &Workbook) {
+        let mut entries = std::collections::HashMap::with_capacity(self.entries.len());
+        for (si, sheet) in after.sheets.iter().enumerate() {
+            let previous = before.sheet(si);
+            for chart in &sheet.charts {
+                let key = (si, chart.id);
+                let old_chart = previous.and_then(|sh| sh.charts.iter().find(|c| c.id == chart.id));
+                let mut life = match (self.entries.get(&key).copied(), old_chart) {
+                    (Some(life), Some(_)) => life,
+                    _ => {
+                        self.next_generation = self.next_generation.wrapping_add(1);
+                        ChartLifetime { generation: self.next_generation, series: 0 }
+                    }
+                };
+                if old_chart.is_some_and(|old_chart| old_chart.series != chart.series) {
+                    self.next_series = self.next_series.wrapping_add(1);
+                    life.series = self.next_series;
+                }
+                entries.insert(key, life);
+            }
+        }
+        self.entries = entries;
+    }
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -376,7 +438,13 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            chart_lifetimes: ChartLifetimes::default(),
         }
+    }
+    /// The lifetime of chart `id` on sheet `sheet`, recorded on first read: a pending picture pick
+    /// captures it and compares it later to reject a replaced chart or a rebuilt series.
+    pub fn chart_lifetime(&mut self, sheet: usize, id: u32) -> ChartLifetime {
+        self.chart_lifetimes.get(sheet, id)
     }
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
@@ -738,6 +806,14 @@ impl Session {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
         }
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
+        // The document and workbook before the command, kept for the chart-lifetime sync after
+        // `before` itself is consumed by the undo step.
+        let before_charts = before.as_ref().map(|(uid, wb, _)| (*uid, wb.clone()));
+        // The chart lifetimes a top-level command starts with: a command that leaves the
+        // workbook as it found it (a dry run, a rejected edit) puts them back, while a command
+        // that changed it advances them for every chart replaced or series list rebuilt.
+        let lifetimes_before =
+            if self.depth == 0 { self.active().map(|d| d.chart_lifetimes.clone()).filter(|l| !l.entries.is_empty()) } else { None };
         // A dry run inside this command that a panic cuts short leaves journaling paused and its
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
@@ -797,6 +873,9 @@ impl Session {
                     if let Some((undo, redo)) = history_before {
                         d.undo = undo;
                         d.redo = redo;
+                    }
+                    if let Some(saved) = lifetimes_before {
+                        d.chart_lifetimes = saved;
                     }
                     // A group open before the command and ended or rolled back inside it stays
                     // ended (its token went with the command), and keeps a step from its start to
@@ -932,6 +1011,19 @@ impl Session {
             self.group_step = None;
         } else if let Some(uid) = doc_uid {
             self.bound_tail(uid);
+        }
+        // Chart lifetimes follow the workbook the command produced, so a pending picture pick
+        // tied to a replaced chart or a rebuilt series is rejected whatever made the change: a
+        // command, a macro step or undo/redo. A command that left the workbook as it was restores
+        // the lifetimes it started with.
+        if let Some((uid, wb)) = &before_charts
+            && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
+        {
+            if result.is_ok() && !Arc::ptr_eq(&d.wb, wb) {
+                d.chart_lifetimes.sync(wb, &d.wb);
+            } else if let Some(saved) = lifetimes_before {
+                d.chart_lifetimes = saved;
+            }
         }
         result
     }

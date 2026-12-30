@@ -762,6 +762,76 @@ fn the_browser_picture_picker_rejects_a_replaced_chart_reusing_the_id() {
     assert_eq!(chart_set_count(&h), sets, "a picker result for the replaced chart is rejected");
 }
 
+#[test]
+fn the_browser_picture_picker_rejects_a_replacement_inserted_by_recommended_charts() {
+    let (mut h, id, requests) = browser_picture_harness("column");
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Picture Fill");
+    click_pane_button(&mut h, "Choose Image…");
+    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
+    let sets = chart_set_count(&h);
+    // No frame runs between the delete and the insert, so the pending pick is still waiting when
+    // the replacement arrives.
+    h.state_mut().run("object.delete", json!({"kind": "chart", "id": id})).unwrap();
+    let inserted = h.state_mut().run("insert.recommendedCharts", json!({"type": "column", "range": "A1:C4", "at": "E3"})).unwrap();
+    let new_id = inserted["chart"].as_u64().unwrap() as u32;
+    assert_eq!(new_id, id, "the replacement reuses the deleted chart's id");
+    h.run_steps(2);
+    inbox.lock().unwrap().push(("browser.png".into(), png_bytes()));
+    h.run_steps(3);
+    assert!(chart_format(&h, new_id).chart_area.picture.is_none(), "the Recommended Charts replacement keeps its own fill");
+    assert_eq!(chart_set_count(&h), sets, "a picker result for the replaced chart is rejected");
+}
+
+#[test]
+fn the_browser_picture_picker_rejects_a_chart_replaced_by_a_macro() {
+    let (mut h, id, requests) = browser_picture_harness("column");
+    open_fill_section(&mut h);
+    click_fill_radio(&mut h, "Picture Fill");
+    click_pane_button(&mut h, "Choose Image…");
+    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
+    let sets = chart_set_count(&h);
+    // One macro command deletes the chart and inserts a replacement that reuses its id, so the
+    // pick never sees the chart missing between two frames.
+    h.state_mut()
+        .run(
+            "macro.save",
+            json!({"name": "Swap", "steps": [
+                {"command": "chart.delete", "params": {"chart": id}},
+                {"command": "insert.chart", "params": {"range": "A1:C4", "type": "column", "at": "E3"}},
+            ]}),
+        )
+        .unwrap();
+    h.state_mut().run("macro.run", json!({"name": "Swap"})).unwrap();
+    h.run_steps(2);
+    let charts = &h.state().session.active().unwrap().wb.sheet(0).unwrap().charts;
+    assert_eq!(charts.len(), 1, "the macro leaves one chart");
+    assert_eq!(charts[0].id, id, "the macro's replacement reuses the deleted chart's id");
+    inbox.lock().unwrap().push(("browser.png".into(), png_bytes()));
+    h.run_steps(3);
+    assert!(chart_format(&h, id).chart_area.picture.is_none(), "the macro's replacement chart keeps its own fill");
+    assert_eq!(chart_set_count(&h), sets, "a picker result for the replaced chart is rejected");
+}
+
+#[test]
+fn the_browser_picture_picker_rejects_a_rebuilt_series() {
+    let (mut h, id, requests) = browser_picture_harness("column");
+    select_element(&mut h, "Chart Area", "Series 1 — North");
+    click_fill_radio(&mut h, "Picture Fill");
+    click_pane_button(&mut h, "Choose Image…");
+    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
+    let sets = chart_set_count(&h);
+    // Deleting the picked series and rebuilding the same range recreates a series with the same
+    // name and value range at the same index, but it is a different series.
+    h.state_mut().run("chart.selectData", json!({"chart": id, "removeSeries": [0]})).unwrap();
+    h.state_mut().run("chart.selectData", json!({"chart": id, "range": "A1:C4"})).unwrap();
+    h.run_steps(2);
+    inbox.lock().unwrap().push(("browser.png".into(), png_bytes()));
+    h.run_steps(3);
+    assert!(chart_format(&h, id).series.get(&0).and_then(|series| series.picture.as_ref()).is_none(), "the rebuilt series keeps its own fill");
+    assert_eq!(chart_set_count(&h), sets, "a picker result for the rebuilt series is rejected");
+}
+
 /// A two-pixel PNG on disk and a pane harness whose picture picker returns it.
 fn picture_harness(tag: &str, kind: &str) -> (Harness, u32, std::path::PathBuf, Vec<u8>) {
     let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x11, 0x22, 0x33, 0xFF]));

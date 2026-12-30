@@ -3,6 +3,7 @@
 use egui::{Color32, ComboBox, Ui, vec2};
 use serde_json::{Value as Json, json};
 
+use gridcraft_engine::ChartLifetime;
 use gridcraft_engine::model::{
     ChartBlur, ChartEffects, ChartGlow, ChartGradient, ChartGradientPath, ChartGradientStop, ChartPattern, ChartPictureFill, ChartReflection,
     ChartShadow, ChartSoftEdge, ChartTile, ObjKind, ObjRef, PATTERN_PRESETS,
@@ -2308,8 +2309,10 @@ struct PendingPicture {
     sheet: usize,
     window: u64,
     chart: u32,
-    /// The chart lifetime when the pick started: a replacement reusing the id rejects the result.
-    chart_generation: u64,
+    /// The chart's lifetime when the pick started: a replacement reusing the id (inserted by a
+    /// command, a macro or Recommended Charts) rejects the result, and a series target also
+    /// rejects a rebuilt series list.
+    chart_lifetime: ChartLifetime,
     target: PictureTarget,
     /// The chart's series identity when a series target started: any structural change rejects
     /// the result instead of applying it to whichever series moved into the index.
@@ -2402,13 +2405,14 @@ fn picture_target_format(
 }
 
 /// Whether a pending pick still belongs to the chart and series it started on: the chart's
-/// lifetime generation must match, and a series target's series must be unchanged.
-fn picture_pick_still_valid(pick: &PendingPicture, current: &[crate::chartview::ChartSeriesIdentity], generation: u64) -> bool {
-    if generation != pick.chart_generation {
+/// lifetime generation must match, and a series target's series list must be both unchanged and
+/// the same series lifetime (a delete followed by a rebuild restores the same name and range).
+fn picture_pick_still_valid(pick: &PendingPicture, current: &[crate::chartview::ChartSeriesIdentity], lifetime: ChartLifetime) -> bool {
+    if lifetime.generation != pick.chart_lifetime.generation {
         return false;
     }
     match (&pick.series_identity, &pick.target) {
-        (Some(expected), PictureTarget::Series(_)) => current == expected,
+        (Some(expected), PictureTarget::Series(_)) => current == expected && lifetime.series == pick.chart_lifetime.series,
         _ => true,
     }
 }
@@ -2441,12 +2445,12 @@ fn poll_picture_picks(app: &mut SheetApp, ctx: &egui::Context) {
             keep.push(pick);
             continue;
         }
-        let generation = crate::chartview::chart_generation(ctx, pick.wb, pick.chart);
+        let lifetime = app.session.active_mut().map(|d| d.chart_lifetime(pick.sheet, pick.chart)).unwrap_or_default();
         let Some(chart) = app.session.active().and_then(|d| d.wb.sheet(pick.sheet)).and_then(|sh| sh.charts.iter().find(|c| c.id == pick.chart))
         else {
             continue;
         };
-        if !picture_pick_still_valid(&pick, &crate::chartview::series_identity(chart), generation) {
+        if !picture_pick_still_valid(&pick, &crate::chartview::series_identity(chart), lifetime) {
             continue;
         }
         let identity = fill.data.clone();
@@ -2559,7 +2563,7 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, slot: &PictureSlot, f
             let inbox = crate::Inbox::default();
             start(inbox.clone());
             let sheet = app.session.active().map(|d| d.wb.active_sheet()).unwrap_or(0);
-            let chart_generation = crate::chartview::chart_generation(ui.ctx(), wb, slot.chart);
+            let chart_lifetime = app.session.active_mut().map(|d| d.chart_lifetime(sheet, slot.chart)).unwrap_or_default();
             let series_identity = matches!(slot.target, PictureTarget::Series(_))
                 .then(|| {
                     app.session
@@ -2576,7 +2580,7 @@ fn chart_picture_controls(app: &mut SheetApp, ui: &mut Ui, slot: &PictureSlot, f
                 sheet,
                 window,
                 chart: slot.chart,
-                chart_generation,
+                chart_lifetime,
                 target: slot.target.clone(),
                 series_identity,
                 inbox,
@@ -3256,13 +3260,13 @@ mod chart_picture_tests {
         crate::chartview::ChartSeriesIdentity { name: Some(name.to_string()), values: format!("Sheet1!${name}$1:${name}$3"), categories: None }
     }
 
-    fn pick(target: PictureTarget, series: Option<Vec<crate::chartview::ChartSeriesIdentity>>, generation: u64) -> PendingPicture {
+    fn pick(target: PictureTarget, series: Option<Vec<crate::chartview::ChartSeriesIdentity>>, lifetime: ChartLifetime) -> PendingPicture {
         PendingPicture {
             wb: 1,
             sheet: 0,
             window: 2,
             chart: 7,
-            chart_generation: generation,
+            chart_lifetime: lifetime,
             target,
             series_identity: series,
             inbox: crate::Inbox::default(),
@@ -3274,16 +3278,28 @@ mod chart_picture_tests {
     fn a_picture_pick_is_rejected_once_its_series_shifted() {
         let before = vec![identity("A"), identity("B")];
         let after = vec![identity("B"), identity("C")];
-        let pending = pick(PictureTarget::Series(1), Some(before.clone()), 3);
-        assert!(!picture_pick_still_valid(&pending, &after, 3), "a series that moved into the index rejects the result");
-        assert!(picture_pick_still_valid(&pending, &before, 3), "an unchanged series list keeps the result");
+        let life = ChartLifetime { generation: 3, series: 0 };
+        let pending = pick(PictureTarget::Series(1), Some(before.clone()), life);
+        assert!(!picture_pick_still_valid(&pending, &after, life), "a series that moved into the index rejects the result");
+        assert!(picture_pick_still_valid(&pending, &before, life), "an unchanged series list keeps the result");
+    }
+
+    #[test]
+    fn a_picture_pick_is_rejected_once_its_series_was_rebuilt() {
+        let before = vec![identity("A"), identity("B")];
+        let pending = pick(PictureTarget::Series(1), Some(before.clone()), ChartLifetime { generation: 3, series: 0 });
+        let rebuilt = ChartLifetime { generation: 3, series: 2 };
+        assert!(!picture_pick_still_valid(&pending, &before, rebuilt), "a rebuilt series with the same name and range rejects the result");
     }
 
     #[test]
     fn a_picture_pick_is_rejected_once_its_chart_was_replaced() {
-        let pending = pick(PictureTarget::ChartArea, None, 3);
-        assert!(!picture_pick_still_valid(&pending, &[], 4), "a replacement reusing the chart id rejects the result");
-        assert!(picture_pick_still_valid(&pending, &[], 3), "the same chart lifetime keeps the result");
+        let pending = pick(PictureTarget::ChartArea, None, ChartLifetime { generation: 3, series: 0 });
+        assert!(
+            !picture_pick_still_valid(&pending, &[], ChartLifetime { generation: 4, series: 0 }),
+            "a replacement reusing the chart id rejects the result"
+        );
+        assert!(picture_pick_still_valid(&pending, &[], ChartLifetime { generation: 3, series: 0 }), "the same chart lifetime keeps the result");
     }
 
     #[test]
