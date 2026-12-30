@@ -168,3 +168,42 @@ fn page_setup_orientation_rejects_control_confirmation_after_workbook_change() {
     assert!(app.dialog.is_some());
     assert_eq!(before(app), saved, "neither workbook changes or gains an undo step");
 }
+
+#[test]
+fn page_setup_draft_quality_shows_and_updates_only_the_active_sheet() {
+    let mut h = crate::support::blank_harness(4);
+    let app = h.state_mut();
+    app.run("home.insertSheet", json!({"before": 1})).unwrap();
+    app.run("sheet.activate", json!({"sheet": 1})).unwrap();
+    app.run("pageLayout.pageSetup", json!({"draft": true, "left": 1.25})).unwrap();
+    let before = print_settings(&h).clone();
+    let other = h.state().session.active().unwrap().wb.sheet(0).unwrap().print.clone();
+
+    h.state_mut().open_dialog("pageSetup", json!({}));
+    h.run_steps(3);
+    let draft = h.get_by_role_and_label(Role::CheckBox, "Draft quality");
+    assert_eq!(draft.accesskit_node().toggled(), Some(Toggled::True));
+    draft.click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Draft quality").accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(print_settings(&h), &before, "the checkbox edits the dialog until OK");
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    let cleared = PrintSettings { draft: false, ..before.clone() };
+    assert_eq!(print_settings(&h), &cleared, "clearing Draft keeps other print settings");
+    assert_eq!(h.state().session.active().unwrap().wb.sheet(0).unwrap().print, other);
+
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(print_settings(&h), &before, "one Undo restores Draft");
+    h.state_mut().run("sheet.activate", json!({"sheet": 0})).unwrap();
+    h.state_mut().open_dialog("pageSetup", json!({"tab": "Sheet"}));
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Draft quality").accesskit_node().toggled(), Some(Toggled::False));
+    h.get_by_role_and_label(Role::CheckBox, "Draft quality").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(3);
+    assert_eq!(print_settings(&h), &PrintSettings { draft: true, ..other });
+    assert_eq!(h.state().session.active().unwrap().wb.sheet(1).unwrap().print, before);
+}

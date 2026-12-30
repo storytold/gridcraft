@@ -331,7 +331,7 @@ fn edited_workbooks_keep_consistent_relationships() {
 
     // Deleting the sheet drops its content; workbook-level content stays.
     wb.sheets.remove(1);
-    wb.names.clear();
+    wb.names_mut().clear();
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
     for d in [PRINTER, OLE, EMF, QUERY_TABLE.as_bytes(), CTRL_PROP.as_bytes()] {
@@ -847,8 +847,12 @@ fn worksheet_xml(value: &str) -> String {
 /// Sheets in file order: Data, Chart1 (a chart sheet on Data), More, Spare, Last (a hidden chart
 /// sheet on More, last in the list). "More" has a print area; the active tab is "More".
 fn chartsheet_package() -> Vec<u8> {
+    chartsheet_package_with_active(2)
+}
+
+fn chartsheet_package_with_active(active: usize) -> Vec<u8> {
     let workbook = format!(
-        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><bookViews><workbookView activeTab="2"/></bookViews><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/><sheet name="More" sheetId="3" r:id="rId3"/><sheet name="Spare" sheetId="4" r:id="rId4"/><sheet name="Last" sheetId="9" state="hidden" r:id="rId5"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="2">More!$A$1:$B$2</definedName></definedNames></workbook>"#
+        r#"<?xml version="1.0"?><workbook xmlns="{NS_MAIN}" xmlns:r="{NS_R}"><bookViews><workbookView activeTab="{active}"/></bookViews><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/><sheet name="More" sheetId="3" r:id="rId3"/><sheet name="Spare" sheetId="4" r:id="rId4"/><sheet name="Last" sheetId="9" state="hidden" r:id="rId5"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="2">More!$A$1:$B$2</definedName></definedNames></workbook>"#
     );
     let content_types = format!(
         r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="bin" ContentType="{CT_PREFIX}.spreadsheetml.printerSettings"/><Override PartName="/xl/workbook.xml" ContentType="{CT_PREFIX}.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="{CT_PREFIX}.spreadsheetml.worksheet+xml"/><Override PartName="/xl/chartsheets/sheet1.xml" ContentType="{CT_PREFIX}.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/chartsheets/sheet2.xml" ContentType="{CT_PREFIX}.spreadsheetml.chartsheet+xml"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="{CT_PREFIX}.drawing+xml"/><Override PartName="/xl/drawings/drawing2.xml" ContentType="{CT_PREFIX}.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="{CT_PREFIX}.drawingml.chart+xml"/><Override PartName="/xl/charts/chart2.xml" ContentType="{CT_PREFIX}.drawingml.chart+xml"/></Types>"#
@@ -981,6 +985,70 @@ fn chart_sheets_survive_a_round_trip_in_place() {
     let again = Unpacked::new(&write_xlsx(&wb2).unwrap());
     again.assert_valid();
     assert_eq!(written_sheets(&again), written_sheets(&u));
+}
+
+/// The native codec used by both .json and .scjson must retain chart-sheet graphs.
+/// Original generated package/inputs; inspection follows the written package relationships.
+#[test]
+fn chart_sheets_survive_the_native_json_and_scjson_workbook_format() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::Workbook;
+
+    for active in [2, 1] {
+        let (mut wb, _) = read_xlsx(&chartsheet_package_with_active(active)).unwrap();
+        // Both charts' series refer to actual numeric cells, independently of the opaque parts.
+        for (row, number) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            wb.sheet_mut(0).unwrap().set_value(CellRef::new(row as u32, 0), Value::Number(number));
+        }
+        wb.sheet_mut(1).unwrap().set_value(CellRef::new(0, 0), Value::Number(9.0));
+        wb.source_dir = Some("/original-folder".into());
+        wb.source_path = Some("/original-folder/book.xlsx".into());
+
+        let direct_bytes = write_xlsx(&wb).unwrap();
+        let direct = Unpacked::new(&direct_bytes);
+        direct.assert_valid();
+        let (direct_book, _) = read_xlsx(&direct_bytes).unwrap();
+        let native = craft_gridcraft_format::write(&wb).unwrap();
+        let native_text = std::str::from_utf8(&native).unwrap();
+        assert!(!native_text.contains("original-folder"), "runtime source paths stay out of the native file");
+        let back: Workbook = craft_gridcraft_format::read(&native).unwrap();
+        let bytes = write_xlsx(&back).unwrap();
+        let output = Unpacked::new(&bytes);
+        output.assert_valid();
+        assert_eq!(written_sheets(&output), written_sheets(&direct), "source activeTab {active}");
+        let saved_active = attr_of(&output.text("xl/workbook.xml"), "workbookView", "activeTab");
+        let direct_active = attr_of(&direct.text("xl/workbook.xml"), "workbookView", "activeTab");
+        // The native format stores the modeled worksheet index, while XLSX also preserves
+        // the imported chart-tab view until a worksheet is selected.
+        assert_eq!(direct_active, if active == 1 { "1" } else { "2" });
+        assert_eq!(saved_active, if active == 1 { "0" } else { "2" });
+        assert_eq!(back.active_sheet(), direct_book.active_sheet());
+        // More remains active as the ordinary worksheet selection; a chart-active source uses
+        // worksheet zero after native JSON serialization without losing either chart sheet.
+        assert_eq!(back.active_sheet(), if active == 2 { 1 } else { 0 });
+        for name in ["Chart1", "Last"] {
+            let original = chart_sheet_chain(&direct, name);
+            let saved = chart_sheet_chain(&output, name);
+            for (a, b) in [(&original.0, &saved.0), (&original.1, &saved.1), (&original.2, &saved.2)] {
+                assert_eq!(output.parts.get(b), direct.parts.get(a), "{name}");
+            }
+        }
+        let (reopened, _) = read_xlsx(&bytes).unwrap();
+        for (si, cell) in [(0, "A1"), (0, "A2"), (0, "A3"), (1, "A1")] {
+            let cell = CellRef::parse(cell).unwrap();
+            assert_eq!(reopened.sheet(si).unwrap().value(cell), direct_book.sheet(si).unwrap().value(cell));
+        }
+        let (part, _, _) = chart_sheet_chain(&output, "Chart1");
+        let printer = output.target(&part, &attr_of(&output.text(&part), "pageSetup", "r:id"));
+        assert_eq!(output.parts.get(&printer.1).unwrap(), PRINTER);
+        // Older native JSON has no chart-sheet field and remains readable as worksheets only.
+        let mut older = serde_json::to_value(&wb).unwrap();
+        older.as_object_mut().unwrap().remove("chart_sheets");
+        let old: Workbook = craft_gridcraft_format::read(&serde_json::to_vec(&older).unwrap()).unwrap();
+        assert!(old.preserved.is_none());
+        let output = Unpacked::new(&write_xlsx(&old).unwrap());
+        assert_eq!(written_sheets(&output).iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["Data", "More", "Spare"]);
+    }
 }
 
 #[test]
@@ -1502,10 +1570,19 @@ struct ConnPkg {
     model_connection: u32,
     /// The PivotTables have relationships to their caches (otherwise they name them by `cacheId`).
     table_rels: bool,
+    /// The Data Model part is `xl/model/custom.data` instead of `xl/model/item.data`.
+    custom_model: bool,
 }
 
-const CONN_PKG: ConnPkg =
-    ConnPkg { model_part: true, big_model: false, connections: true, connections_blocked: false, model_connection: 1, table_rels: true };
+const CONN_PKG: ConnPkg = ConnPkg {
+    model_part: true,
+    big_model: false,
+    connections: true,
+    connections_blocked: false,
+    model_connection: 1,
+    table_rels: true,
+    custom_model: false,
+};
 
 /// Sheet "Report" with a PivotTable on the Data Model (cache 3) and sheet "More" with one on the
 /// plain connection (cache 4, with records), plus the hidden name a worksheet connection uses.
@@ -1546,7 +1623,8 @@ fn conn_pivot_package(o: ConnPkg) -> Vec<u8> {
         wb_rels.push(("rId5", "connections", "connections.xml"));
     }
     if o.model_part {
-        wb_rels.push(("rId6", "powerPivotData", "model/item.data"));
+        let target = if o.custom_model { "model/custom.data" } else { "model/item.data" };
+        wb_rels.push(("rId6", "powerPivotData", target));
     }
     let wb_rels = rels(&wb_rels);
     let t1_rels = rels(&[("rId1", "pivotCacheDefinition", "../pivotCache/pivotCacheDefinition1.xml")]);
@@ -1584,7 +1662,8 @@ fn conn_pivot_package(o: ConnPkg) -> Vec<u8> {
         parts.push(("xl/_rels/connections.xml.rels", conn_rels.as_bytes()));
     }
     if o.model_part {
-        parts.push(("xl/model/item.data", if o.big_model { &BIG_MODEL[..] } else { MODEL_DATA }));
+        let name = if o.custom_model { "xl/model/custom.data" } else { "xl/model/item.data" };
+        parts.push((name, if o.big_model { &BIG_MODEL[..] } else { MODEL_DATA }));
     }
     make_zip(&parts)
 }
@@ -1661,39 +1740,60 @@ fn the_data_model_is_kept_without_pivot_tables() {
 }
 
 #[test]
-fn data_model_pivot_tables_without_the_model_are_kept_as_plain_cells() {
-    // No model part, or no room left to keep it: the PivotTable on the model couldn't be
-    // refreshed and is dropped (its cells stay); the one on a plain connection is kept.
-    for too_large in [false, true] {
-        let pkg = ConnPkg { model_part: too_large, big_model: too_large, ..CONN_PKG };
-        let src = conn_pivot_package(pkg);
-        let (wb, rep) = if too_large {
-            // Room for everything but the model: the caches are kept after it.
-            let all = kept_bytes(&read_xlsx(&src).unwrap().0);
-            crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
-            let read = read_xlsx(&src);
-            crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
-            let r = read.unwrap();
-            assert!(r.1.warnings.iter().any(|w| w.contains("Data Model was dropped") && w.contains("too large")), "{:?}", r.1.warnings);
-            r
-        } else {
-            read_xlsx(&src).unwrap()
-        };
-        let w = &rep.warnings;
-        assert!(
-            w.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
-            "{w:?}"
-        );
-        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
-        u.assert_valid();
-        assert!(!u.parts.contains_key("xl/model/item.data"));
-        assert!(written_pivot_tables(&u, "Report").is_empty());
-        assert!(u.find(model_cache(1).as_bytes()).is_empty());
-        assert!(u.text(&sheet_part(&u, "Report")).contains("<v>5</v>"), "the report cells stay");
-        let caches = written_pivot_caches(&u);
-        assert_eq!(caches.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["4"], "{caches:?}");
-        assert_eq!(written_pivot_tables(&u, "More").len(), 1);
-    }
+fn data_model_pivot_tables_without_their_model_keep_their_report_cells() {
+    // No model part in the package at all: nothing was lost, so the PivotTable and its cache are
+    // kept (Excel shows the report cells; the pivot can't refresh). A model the keep budget refused
+    // is different: it is recorded as dropped, so saving refuses rather than write the workbook
+    // without its data model.
+    let src = conn_pivot_package(ConnPkg { model_part: false, ..CONN_PKG });
+    let (wb, rep) = read_xlsx(&src).unwrap();
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    assert!(!u.parts.contains_key("xl/model/item.data"));
+    assert_eq!(written_pivot_tables(&u, "Report").len(), 1, "{:?}", rep.warnings);
+    assert!(u.text(&sheet_part(&u, "Report")).contains("<v>5</v>"), "the report cells stay");
+    let caches = written_pivot_caches(&u);
+    assert_eq!(caches.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["3", "4"], "{caches:?}");
+    assert!(u.text(&caches[0].1).contains("connectionId=\"1\""), "{caches:?}");
+    assert_eq!(written_pivot_tables(&u, "More").len(), 1);
+
+    // Room for everything but the model: the Data Model cache goes with it and the save refuses.
+    let src = conn_pivot_package(ConnPkg { model_part: true, big_model: true, ..CONN_PKG });
+    let all = kept_bytes(&read_xlsx(&src).unwrap().0);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
+    let read = read_xlsx(&src);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let (wb, rep) = read.unwrap();
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
+        "{:?}",
+        rep.warnings
+    );
+    let err = write_xlsx(&wb).expect_err("a model the budget dropped must refuse the save");
+    assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/item.data"), "{err:?}");
+}
+
+#[test]
+fn a_dropped_model_under_another_name_takes_its_cache_with_it() {
+    // The keep budget refuses `xl/model/custom.data`. The cache guard looked for
+    // `xl/model/item.data` only, so the model cache stayed and the reader exposed a pivot whose
+    // model is gone: the recorded drop must decide, whatever the part is called.
+    let src = conn_pivot_package(ConnPkg { custom_model: true, big_model: true, ..CONN_PKG });
+    let all = kept_bytes(&read_xlsx(&src).unwrap().0);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(all - BIG_MODEL.len()));
+    let read = read_xlsx(&src);
+    crate::passthrough::KEPT_TOTAL_FOR_TEST.with(|c| c.set(crate::passthrough::MAX_KEPT_TOTAL));
+    let (wb, rep) = read.unwrap();
+    assert!(
+        rep.warnings.iter().any(|w| w.contains("1 PivotTable cache(s) on the workbook's Data Model were dropped") && w.contains("plain cells")),
+        "{:?}",
+        rep.warnings
+    );
+    let (kept, kept_rep) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert!(!kept.iter().any(|p| p.spec.name == "OnModel"), "the pivot of a dropped model is not exposed: {:?}", kept_rep.warnings);
+    assert!(kept.iter().any(|p| p.spec.name == "OnConnection"), "{:?}", kept_rep.warnings);
+    let err = write_xlsx(&wb).expect_err("a model the budget dropped must refuse the save");
+    assert!(matches!(&err, crate::IoError::DroppedPart { part, .. } if part == "xl/model/custom.data"), "{err:?}");
 }
 
 #[test]
@@ -1729,9 +1829,11 @@ fn connection_pivot_tables_need_their_connections() {
     // A cache naming a connection id the part doesn't have; the other cache is unaffected.
     let (missing, rep) = read_xlsx(&conn_pivot_package(ConnPkg { model_connection: 9, ..CONN_PKG })).unwrap();
     assert!(rep.warnings.iter().any(|w| w.contains("data connection is not in the workbook")), "{:?}", rep.warnings);
-    // A connections part that can't be kept: the model and every connection cache go with it.
+    // A connections part that can't be kept: every connection cache goes with it, but the model
+    // part itself is still kept byte for byte, so its warning must not claim it was dropped.
     let (blocked, rep) = read_xlsx(&conn_pivot_package(ConnPkg { connections_blocked: true, ..CONN_PKG })).unwrap();
-    assert!(rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("Data Model is kept")), "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("Data Model was dropped")), "{:?}", rep.warnings);
     assert!(rep.warnings.iter().any(|w| w.contains("2 PivotTable cache(s)") && w.contains("connections were not kept")), "{:?}", rep.warnings);
     for (wb, all_gone) in [(none, true), (blocked, true), (missing, false)] {
         let u = Unpacked::new(&write_xlsx(&wb).unwrap());
@@ -1741,7 +1843,9 @@ fn connection_pivot_tables_need_their_connections() {
         if all_gone {
             assert!(written_pivot_tables(&u, "More").is_empty());
             assert!(written_pivot_caches(&u).is_empty());
-            assert!(!u.parts.contains_key("xl/model/item.data"));
+            // The model part itself is kept nevertheless: it is carried through as it is, so a save
+            // never loses it, even when the connections its caches name are gone.
+            assert!(u.parts.contains_key("xl/model/item.data"));
         } else {
             assert_eq!(written_pivot_tables(&u, "More").len(), 1);
         }

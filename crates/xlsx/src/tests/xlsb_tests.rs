@@ -414,6 +414,8 @@ fn xlsb_formulas_defined_names_and_external_links_delegate_to_craft_xlsx() {
     let (wb, report) = read_xlsb(&bytes).unwrap();
     assert_eq!(wb.names.len(), 1);
     assert_eq!((wb.names[0].name.as_str(), wb.names[0].formula.as_str(), wb.names[0].scope), ("Rate", "Hidden!$A$1", None));
+    let fresh = gridcraft_formula::parse_name(&wb.names[0].formula).ok();
+    assert!(fresh.is_some() && wb.names.parsed(0).map(|e| &**e) == fresh.as_ref(), "the name's tree is a fresh parse of its text");
     assert_eq!(wb.sheets[0].cell(CellRef::new(0, 0)).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("Hidden!$A$1"));
     assert_eq!(wb.sheets[0].cell(CellRef::new(0, 1)).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("Rate"));
     assert!(wb.sheets[0].cell(CellRef::new(0, 2)).is_some_and(|c| c.formula.is_none() && c.value == Value::Number(99.0)));

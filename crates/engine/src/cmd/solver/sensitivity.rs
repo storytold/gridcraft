@@ -200,14 +200,14 @@ fn simplex_body(ev: &mut Evaluator, at: &At) -> Result<Body> {
         Err("nonlinear" | "error") if start != inp.solution => simplex_program(ev, m.goal, &inp.solution),
         other => other,
     };
-    let SimplexProgram { cf, c, rows, mut work, .. } = built.map_err(|e| {
+    let SimplexProgram { cf, c, rows, cell_size, mut work, .. } = built.map_err(|e| {
         if e == "budget" {
             out_of_evaluations()
         } else {
             EngineError::Other("The model isn't linear in the variable cells, so Simplex LP can't report its sensitivity.".into())
         }
     })?;
-    let (outcome, tab) = solve_lp_tableau(&c, &rows, &inp.prob.lo, &inp.prob.hi, &mut work);
+    let (outcome, tab) = solve_lp_tableau(&c, &rows, &cell_size, &inp.prob.lo, &inp.prob.hi, &mut work);
     let (Outcome::Solved(vertex, best, _), Some(tab)) = (outcome, tab) else {
         return Err(EngineError::Other("Solver could not find an optimal basis for the Sensitivity report.".into()));
     };

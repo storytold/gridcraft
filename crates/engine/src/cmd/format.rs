@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, protection?}} (partial Style JSON merged in; null clears reading_order)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
             has_doc,
             format_cells
         ),
@@ -142,7 +142,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             number_format
         ),
-        cmd!("home.accounting", "Accounting Number Format", ["Home", "Number"], None, "{range?, symbol?: \"$\"}", has_doc, accounting),
+        cmd!(
+            "home.accounting",
+            "Accounting Number Format",
+            ["Home", "Number"],
+            None,
+            "{range?, symbol?: string (defaults to preferred currency)}",
+            has_doc,
+            accounting
+        ),
         cmd!("home.percent", "Percent Style", ["Home", "Number"], Some("Ctrl+Shift+%"), "{range?}", has_doc, |s, p| set_fmt(s, p, "0%")),
         cmd!("home.comma", "Comma Style", ["Home", "Number"], None, "{range?}", has_doc, |s, p| set_fmt(s, p, COMMA)),
         cmd!("home.increaseDecimal", "Increase Decimal", ["Home", "Number"], None, "{range?}", has_doc, |s, p| decimals(s, p, 1)),
@@ -217,19 +225,46 @@ const COMMA: &str = "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)";
 
 /// Accounting Number Format with the currency symbol to use (Excel's own button takes the system
 /// currency; `symbol` is how the control channel picks another one, e.g. `"L"` for lempiras).
+/// Without `symbol` the saved default currency and position apply (Options › General); an
+/// explicit `symbol` always goes before the number.
 fn accounting(s: &mut Session, p: &Json) -> Result<Json> {
-    let symbol = str_param(p, "symbol").unwrap_or("$");
-    // The symbol goes into a quoted literal: a quote or a backslash would end it, and a control
-    // character would reach the format's text as-is.
-    if symbol.contains(['"', '\\']) || symbol.chars().any(char::is_control) {
-        return Err(bad("home.accounting", "the symbol can't contain a quote, a backslash or a control character"));
-    }
-    set_fmt(s, p, &accounting_format(symbol))
+    let code = match str_param(p, "symbol") {
+        Some(symbol) => {
+            // Explicit symbols keep their historical prefix behavior.
+            if symbol.contains(['"', '\\']) || symbol.chars().any(char::is_control) {
+                return Err(bad("home.accounting", "the symbol can't contain a quote, a backslash or a control character"));
+            }
+            accounting_format(symbol)
+        }
+        None => preferred_accounting_format(&s.prefs),
+    };
+    set_fmt(s, p, &code)
 }
 
 fn accounting_format(symbol: &str) -> String {
     let symbol = format!("\"{symbol}\"");
     format!("_({symbol}* #,##0.00_);_({symbol}* \\(#,##0.00\\);_({symbol}* \"-\"??_);_(@_)")
+}
+
+/// Accounting format with the currency written after the amount.
+fn accounting_format_suffix(symbol: &str) -> String {
+    format!(r#"_-* #,##0.00\ "{symbol}"_-;\-* #,##0.00\ "{symbol}"_-;_-* "-"??\ "{symbol}"_-;_-@_-"#)
+}
+
+/// The format used by the Accounting button and Number Format dropdown.
+pub fn preferred_accounting_format(prefs: &crate::Prefs) -> String {
+    let (symbol, auto_suffix) = match prefs.default_accounting_currency.as_str() {
+        "EUR" => ("€", true),
+        "GBP" => ("£", false),
+        "CHF" => ("CHF", false),
+        _ => ("$", false),
+    };
+    let suffix = match prefs.accounting_symbol_position.as_str() {
+        "before" => false,
+        "after" => true,
+        _ => auto_suffix,
+    };
+    if suffix { accounting_format_suffix(symbol) } else { accounting_format(symbol) }
 }
 
 fn with(p: &Json, key: &str, v: Json) -> Json {
@@ -411,8 +446,39 @@ fn border_style(name: &str) -> BorderStyle {
     }
 }
 
+/// The presets `home.borders` applies; any other name is rejected. The catalog text of the
+/// command lists the same names.
+pub(crate) const BORDER_PRESETS: [&str; 18] = [
+    "bottom",
+    "top",
+    "left",
+    "right",
+    "none",
+    "all",
+    "outside",
+    "thickOutside",
+    "thickBottom",
+    "doubleBottom",
+    "topBottom",
+    "topThickBottom",
+    "topDoubleBottom",
+    "insideHorizontal",
+    "insideVertical",
+    "inside",
+    "diagonalDown",
+    "diagonalUp",
+];
+
+/// Applies a preset cell border layout across the target ranges, rejecting invalid or unknown presets.
 fn borders(s: &mut Session, p: &Json) -> Result<Json> {
-    let preset = str_param(p, "preset").unwrap_or("bottom").to_string();
+    // A missing or null preset means the default, like the other optional parameters.
+    let preset = match p.get("preset").filter(|v| !v.is_null()) {
+        None => "bottom".to_string(),
+        Some(v) => v.as_str().ok_or_else(|| bad("home.borders", "expected a string border preset"))?.to_string(),
+    };
+    if !BORDER_PRESETS.contains(&preset.as_str()) {
+        return Err(bad("home.borders", format!("unknown border preset `{preset}`")));
+    }
     let color = color_param(p.get("color")).unwrap_or(Color::Auto);
     let base = border_style(str_param(p, "style").unwrap_or("thin"));
     let sheet = target_sheet(s, p)?;
@@ -549,11 +615,34 @@ pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(patch) = p.get("style").map(snake_case_keys) else {
+    let Some(mut patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
+    if let Some(fields) = patch.as_object_mut() {
+        if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
+            if !id
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .is_some_and(|id| NumFmt::default().with_xlsx_builtin_id(id).xlsx_builtin_id().is_some())
+            {
+                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (27–36 or 50–58) or null"));
+            }
+            match fields.get("num_fmt").and_then(Json::as_str) {
+                Some("General") => {}
+                // A whole style returned by cell.get carries the old ID even when the
+                // caller changes its code. Keep that round trip independent of selection.
+                Some(_) if serde_json::from_value::<Style>(Json::Object(fields.clone())).is_ok() => {
+                    fields.insert("xlsx_builtin_num_fmt".into(), Json::Null);
+                }
+                _ => return Err(bad("home.formatCells", "A partial style can set xlsxBuiltinNumFmt only together with numFmt set to General")),
+            }
+        } else if fields.contains_key("num_fmt") {
+            // A code-only edit replaces the retained ID, including when choosing General.
+            fields.entry("xlsx_builtin_num_fmt").or_insert(Json::Null);
+        }
+    }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
@@ -756,10 +845,15 @@ pub fn format_code_for(name: &str) -> &str {
     }
 }
 
+/// Applies a named number format or an explicit format code.
+/// The Accounting preset follows the saved currency preferences unless an explicit code is supplied.
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
     let code = str_param(p, "code")
         .map(str::to_string)
-        .or_else(|| str_param(p, "format").map(|f| format_code_for(f).to_string()))
+        .or_else(|| {
+            str_param(p, "format")
+                .map(|format| if format == "Accounting" { preferred_accounting_format(&s.prefs) } else { format_code_for(format).to_string() })
+        })
         .ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?;
     set_fmt(s, p, &code)
 }

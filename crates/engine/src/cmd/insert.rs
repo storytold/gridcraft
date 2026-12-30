@@ -338,6 +338,30 @@ mod tests {
     }
 
     #[test]
+    fn chart_set_preserves_requested_legacy_style_ids() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:B2", "values": [["Q", "Sales"], ["Q1", 10]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+        let style = |s: &Session| s.active().unwrap().wb.active().unwrap().charts[0].style;
+
+        s.execute("chart.set", json!({"style": 48})).unwrap();
+        assert_eq!(style(&s), 48);
+        // An unrelated update leaves the explicitly selected style intact.
+        s.execute("chart.set", json!({"title": "Sales"})).unwrap();
+        assert_eq!(style(&s), 48);
+        let workbook = s.active().unwrap().wb.clone();
+        let bytes = gridcraft_xlsx::write_xlsx(&workbook).unwrap();
+        let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(reopened.active().unwrap().charts[0].style, 48);
+        // Keep the command's existing lower/upper normalization for out-of-range values.
+        s.execute("chart.set", json!({"style": 49})).unwrap();
+        assert_eq!(style(&s), 48);
+        s.execute("chart.set", json!({"style": 0})).unwrap();
+        assert_eq!(style(&s), 1);
+    }
+
+    #[test]
     fn chart_type_change_drops_series_kinds_it_does_not_draw() {
         let mut s = Session::new();
         s.new_workbook();
