@@ -2450,7 +2450,7 @@ fn poll_picture_picks(app: &mut SheetApp, ctx: &egui::Context) {
             continue;
         }
         let identity = fill.data.clone();
-        let Some(mut format) = picture_target_format(&chart.format, &pick.target, fill) else {
+        let Some(format) = picture_target_format(&chart.format, &pick.target, fill) else {
             continue;
         };
         ctx.data_mut(|d| {
