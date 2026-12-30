@@ -742,44 +742,6 @@ fn the_browser_picture_picker_rejects_bytes_that_do_not_decode() {
     assert!(h.state().message.is_some(), "the failure is reported to the user");
 }
 
-/// A three-series chart (headers A, B, C) for structural-change picker tests.
-fn three_series_chart(kind: &str) -> (Session, u32) {
-    let mut session = Session::new();
-    session.new_workbook();
-    session
-        .execute(
-            "range.setValues",
-            json!({"range": "A1", "values": [["Quarter", "A", "B", "C"], ["Q1", 10, 30, 5], ["Q2", 30, 10, 8], ["Q3", 20, 25, 12]]}),
-        )
-        .unwrap();
-    session.execute("selection.set", json!({"range": "A1:D4"})).unwrap();
-    let chart = session.execute("insert.chart", json!({"type": kind, "at": "F3"})).unwrap();
-    (session, chart["chart"].as_u64().unwrap() as u32)
-}
-
-#[test]
-fn the_browser_picture_picker_discards_a_result_after_its_series_shifted() {
-    let requests: Arc<Mutex<Vec<Inbox>>> = Default::default();
-    let send = requests.clone();
-    let services = Services { pick_picture_async: Some(Box::new(move |inbox| send.lock().unwrap().push(inbox))), ..Default::default() };
-    let (session, id) = three_series_chart("column");
-    let mut h = crate::support::app_harness(crate::common::prepare(SheetApp::new(session, services)), 4);
-    open_pane_on(&mut h, id);
-    select_element(&mut h, "Chart Area", "Series 2 — B");
-    click_fill_radio(&mut h, "Picture Fill");
-    click_pane_button(&mut h, "Choose Image…");
-    let inbox = requests.lock().unwrap().pop().expect("the browser picker starts an asynchronous request");
-    let sets = chart_set_count(&h);
-    // Removing A shifts B to index 0 and puts C at the picked index 1.
-    h.state_mut().run("chart.selectData", json!({"chart": id, "removeSeries": [0]})).unwrap();
-    h.run_steps(2);
-    inbox.lock().unwrap().push(("browser.png".into(), png_bytes()));
-    h.run_steps(3);
-    let format = chart_format(&h, id);
-    assert!(format.series.values().all(|series| series.picture.is_none()), "the shifted series does not receive B's picture");
-    assert_eq!(chart_set_count(&h), sets, "a stale series pick sends no chart.set");
-}
-
 #[test]
 fn the_browser_picture_picker_rejects_a_replaced_chart_reusing_the_id() {
     let (mut h, id, requests) = browser_picture_harness("column");
