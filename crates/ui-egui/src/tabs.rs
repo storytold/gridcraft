@@ -664,11 +664,15 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
             });
         },
     );
-    if open_menu_at.is_none()
-        && let Some(rect) = focused_rect
+    let keyboard_key = menu_id.with("keyboard_opener");
+    let mut keyboard = ui.data_mut(|d| d.remove_temp::<Option<(egui::Id, bool)>>(keyboard_key)).flatten();
+    if open_menu_at.is_some() {
+        keyboard = None;
+    } else if let Some(rect) = focused_rect
         && status_bar_context_key_pressed(ui.ctx())
     {
         open_menu_at = Some(rect);
+        keyboard = ui.memory(|m| m.focused()).map(|id| (id, true));
     }
     let open_cmd = open_menu_at.map(|rect| {
         ui.ctx().data_mut(|d| d.insert_temp(menu_anchor_key, rect));
@@ -676,14 +680,34 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     });
     if open_cmd.is_some() || egui::Popup::is_id_open(ui.ctx(), menu_id) {
         let anchor = ui.ctx().data(|d| d.get_temp::<Rect>(menu_anchor_key)).unwrap_or(bar_rect);
+        let escape = open_cmd.is_none() && keyboard.is_some() && crate::framework::consume_escape(ui.ctx());
         egui::Popup::new(menu_id, ui.ctx().clone(), anchor, bar_layer)
             .kind(egui::PopupKind::Menu)
             .align(egui::RectAlign::TOP_START)
             .align_alternatives(&[egui::RectAlign::TOP_END, egui::RectAlign::BOTTOM_START, egui::RectAlign::BOTTOM_END])
             .style(egui::containers::menu::menu_style)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-            .open_memory(open_cmd)
-            .show(|ui| status_bar_menu(app, ui));
+            .open_memory(if escape { Some(egui::SetOpenCommand::Bool(false)) } else { open_cmd })
+            .show(|ui| {
+                let first = keyboard.as_mut().is_some_and(|(_, pending)| {
+                    if *pending && ui.is_sizing_pass() {
+                        ui.ctx().request_repaint();
+                        false
+                    } else {
+                        std::mem::take(pending)
+                    }
+                });
+                status_bar_menu(app, ui, first);
+            });
+        if let Some((opener, pending)) = keyboard {
+            if escape {
+                ui.memory_mut(|m| m.request_focus(opener));
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(opener));
+                ui.ctx().request_repaint();
+            } else if egui::Popup::is_id_open(ui.ctx(), menu_id) {
+                ui.data_mut(|d| d.insert_temp(keyboard_key, Some((opener, pending))));
+            }
+        }
     }
 }
 
@@ -732,7 +756,7 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
 }
 
 /// The status bar's context menu: a check item for each statistic, each one running `view.statusBar`.
-fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
+fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui, focus_first: bool) {
     ui.set_min_width(180.0);
     let st = app.session.prefs.status_bar;
     for (key, label, mut on) in [
@@ -743,7 +767,12 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
         ("maximum", "Maximum", st.maximum),
         ("sum", "Sum", st.sum),
     ] {
-        if ui.check(&mut on, app.ui.language.tr(label)).changed() {
+        let check = ui.check(&mut on, app.ui.language.tr(label));
+        if focus_first && key == "average" {
+            check.request_focus();
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        if check.changed() {
             app.run_or_alert("view.statusBar", json!({ key: on }));
         }
     }

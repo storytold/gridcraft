@@ -199,3 +199,26 @@ fn status_bar_context_menu_opens_from_keyboard_and_view_buttons_expose_names_and
     h.run_steps(3);
     assert_eq!(toggled(&h, "Page Break Preview"), Some(Toggled::True), "Page Break Preview activates via keyboard");
 }
+
+#[test]
+fn the_keyboard_status_menu_owns_space_and_returns_focus_on_escape() {
+    use egui::{Key, accesskit::Role};
+    for (opener, key) in [("100%, Zoom", Key::Space), ("Page Layout", Key::Escape)] {
+        let mut h = harness();
+        h.get_by_role_and_label(Role::Button, opener).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+        h.run_steps(3);
+        assert!(h.get_by_label("Average").is_focused());
+        let average = h.state().session.prefs.status_bar.average;
+        h.key_press(key);
+        h.run_steps(3);
+        if key == Key::Space {
+            assert_eq!(h.state().session.prefs.status_bar.average, !average);
+            assert!(h.state().dialog.is_none());
+        } else {
+            assert!(h.query_by_label("Numerical Count").is_none());
+            assert!(h.get_by_role_and_label(Role::Button, opener).is_focused());
+        }
+    }
+}
