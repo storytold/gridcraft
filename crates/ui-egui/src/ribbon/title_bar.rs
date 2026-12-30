@@ -160,12 +160,31 @@ pub fn title_bar(app: &mut SheetApp, ui: &mut Ui) {
                 ui.min_rect().left()
             });
             // Centred title, cut with "…" so it never runs under the controls on either side.
-            let title = app.session.active().map(|d| d.display_title()).unwrap_or_default();
+            // Only a saved workbook (one with a file path) has a filename extension to omit;
+            // an unsaved caption is shown exactly as given, dots and all.
+            let (title, saved) = match app.session.active() {
+                Some(d) => (d.display_title(), d.path.is_some()),
+                None => (String::new(), false),
+            };
+            let title = ribbon_title(&title, saved);
             let dirty = app.session.active().is_some_and(|d| d.is_dirty());
             let max_w = title_max_width(rect.center().x, left_end, right.inner);
             paint_title(ui, rect.center(), &title, dirty, max_w, t.text);
         });
     });
+}
+
+/// The ribbon caption for a workbook title: for a saved workbook, omit only the last
+/// filename extension (`Budget.v2.xlsx` becomes `Budget.v2`); unsaved captions and
+/// extensionless or dotfile names are returned unchanged.
+fn ribbon_title(title: &str, saved: bool) -> String {
+    if !saved {
+        return title.to_owned();
+    }
+    match title.rfind('.') {
+        Some(idx) if idx > 0 && idx + 1 < title.len() && !title[..idx].chars().all(|c| c == '.') => title[..idx].to_owned(),
+        _ => title.to_owned(),
+    }
 }
 
 /// Lay out the title truncated to fit `max_w` together with the unsaved marker (when `dirty`).
@@ -176,7 +195,7 @@ fn title_galleys(
     max_w: f32,
     color: Color32,
 ) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>) {
-    let font = theme::ui_bold(13.0);
+    let font = theme::ui_font(13.0);
     let dot = dirty.then(|| painter.layout_no_wrap(" •".to_string(), font.clone(), color));
     let dot_w = dot.as_ref().map_or(0.0, |g| g.size().x);
     let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), font, color);
@@ -345,12 +364,18 @@ mod title_bar_tests {
     }
 
     /// Lay out a title in a real egui frame, checking baselines and returning (text, width, dot width).
-    fn layout_title(title: &str, dirty: bool, max_w: f32) -> (String, f32, f32) {
+    fn layout_title(title: &str, dirty: bool, max_w: f32, saved: bool) -> (String, f32, f32) {
         let ctx = egui::Context::default();
         ctx.set_fonts(theme::font_definitions());
         let mut out = (String::new(), 0.0, 0.0);
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let (galley, dot) = title_galleys(ui.painter(), title, dirty, max_w, Color32::WHITE);
+            let title = ribbon_title(title, saved);
+            let (galley, dot) = title_galleys(ui.painter(), &title, dirty, max_w, Color32::WHITE);
+            assert_eq!(
+                galley.job.sections.first().map(|s| s.format.font_id.clone()).unwrap_or_default(),
+                theme::ui_font(13.0),
+                "the ribbon title uses the regular UI family at the existing size"
+            );
             for row in &galley.rows {
                 if let Some(first) = row.glyphs.first() {
                     assert!(row.glyphs.iter().all(|glyph| (glyph.pos.y - first.pos.y).abs() < 0.01), "title glyphs share a baseline: {title:?}");
@@ -365,9 +390,25 @@ mod title_bar_tests {
     }
 
     #[test]
+    fn ribbon_title_omits_only_the_last_saved_extension() {
+        assert_eq!(ribbon_title("Budget.v2.xlsx", true), "Budget.v2");
+        assert_eq!(ribbon_title("Quarterly.v2.xlsx", true), "Quarterly.v2");
+        assert_eq!(ribbon_title(".hidden.xlsx", true), ".hidden");
+        assert_eq!(ribbon_title(".hidden", true), ".hidden");
+        assert_eq!(ribbon_title("Book1", true), "Book1");
+        assert_eq!(ribbon_title("My Budget (final).xlsx", true), "My Budget (final)");
+        assert_eq!(ribbon_title("资产清单.xlsx", true), "资产清单");
+        assert_eq!(ribbon_title("trailing.", true), "trailing.");
+        // Unsaved captions are never stripped by guessing at an extension.
+        assert_eq!(ribbon_title("Book1.xlsx", false), "Book1.xlsx");
+        assert_eq!(ribbon_title("My.Workbook", false), "My.Workbook");
+        assert_eq!(ribbon_title(".hidden.xlsx", false), ".hidden.xlsx");
+    }
+
+    #[test]
     fn long_title_is_truncated_with_an_ellipsis() {
         let long = format!("资产清单2026第4季度-{}-中文 (1).xlsx", "3FMyNTYg2gDaANiAAACq20AAAAQMBqug".repeat(4));
-        let (text, w, _) = layout_title(&long, false, 300.0);
+        let (text, w, _) = layout_title(&long, false, 300.0, true);
         assert!(text.ends_with('…'), "truncated title ends with an ellipsis: {text:?}");
         assert!(text.chars().count() < long.chars().count());
         assert!(w <= 300.0, "title stays within its room: {w}");
@@ -375,14 +416,26 @@ mod title_bar_tests {
 
     #[test]
     fn short_title_is_left_whole() {
-        let (text, _, _) = layout_title("Book1.xlsx", false, 300.0);
+        let (text, _, _) = layout_title("Book1.xlsx", false, 300.0, true);
+        assert_eq!(text, "Book1");
+    }
+
+    #[test]
+    fn saved_title_shows_only_the_stem_and_unsaved_keeps_its_dots() {
+        let (text, _, _) = layout_title("Budget.v2.xlsx", false, 300.0, true);
+        assert_eq!(text, "Budget.v2");
+        let (text, _, _) = layout_title(".hidden.xlsx", false, 300.0, true);
+        assert_eq!(text, ".hidden");
+        let (text, _, _) = layout_title("Book1.xlsx", false, 300.0, false);
         assert_eq!(text, "Book1.xlsx");
+        let (text, _, _) = layout_title("My.Workbook", false, 300.0, false);
+        assert_eq!(text, "My.Workbook");
     }
 
     #[test]
     fn unsaved_dot_survives_truncation() {
         let long = "a very long workbook name ".repeat(20);
-        let (text, w, dot_w) = layout_title(&long, true, 200.0);
+        let (text, w, dot_w) = layout_title(&long, true, 200.0, false);
         assert!(dot_w > 0.0, "the unsaved marker is laid out");
         assert!(text.ends_with('…'));
         assert!(w + dot_w <= 200.0, "title and marker fit together: {}", w + dot_w);
@@ -390,7 +443,7 @@ mod title_bar_tests {
 
     #[test]
     fn no_room_draws_nothing_but_does_not_crash() {
-        let (_, w, _) = layout_title("Book1.xlsx", true, 0.0);
+        let (_, w, _) = layout_title("Book1.xlsx", true, 0.0, false);
         assert!(w <= 20.0, "a zero-width slot leaves at most the ellipsis: {w}");
     }
 }
