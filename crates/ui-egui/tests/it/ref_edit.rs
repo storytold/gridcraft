@@ -2821,7 +2821,7 @@ fn create_sparklines_names_the_sheet_its_data_is_picked_on() {
 }
 
 #[test]
-fn create_sparklines_takes_a_merged_cell_as_its_location() {
+fn create_sparklines_takes_the_first_cell_picked_as_its_location() {
     let mut s = workbook();
     s.execute("home.mergeCells", json!({"range": "F2:G3"})).unwrap();
     let mut h = harness(s);
@@ -2831,7 +2831,12 @@ fn create_sparklines_takes_a_merged_cell_as_its_location() {
     drag(&mut h, "F2", "F2");
     assert_eq!(field(&h, "location"), "$F$2");
     drag(&mut h, "D8", "E8");
-    assert_eq!(field(&h, "location"), "$D$8:$E$8", "a range that isn't a merged cell stays as picked");
+    assert_eq!(field(&h, "location"), "$D$8");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(sparklines(&h).into_iter().map(|(cell, _)| cell).collect::<Vec<_>>(), ["D8"]);
 }
 
 /// The sparklines of the sheet shown, as (cell, data range).

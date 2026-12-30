@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use gridcraft_formula::{Expr, SheetSel, adjust};
-use gridcraft_model::{Sheet, Sparkline};
+use gridcraft_model::{Sheet, Sparkline, SparklineGroup};
 
 use super::paste_special::PasteMode;
 use super::{CellRef, Clipboard, EngineError, RangeRef, Result};
@@ -81,13 +81,23 @@ fn replace_sparklines(cx: &mut Ctx<'_>, sheet: usize, replaced: impl Fn(CellRef)
     Ok(())
 }
 
-/// What each cell's sparklines show, whatever group they are in.
+/// What each cell's sparklines show: their data range however it is spelled, and their group's
+/// settings whatever its number.
 fn looks_by_cell<'a>(sparklines: impl Iterator<Item = &'a Sparkline>) -> BTreeMap<CellRef, Vec<Sparkline>> {
     let mut by_cell: BTreeMap<CellRef, Vec<Sparkline>> = BTreeMap::new();
     for sp in sparklines {
-        by_cell.entry(sp.cell).or_default().push(Sparkline { group: None, ..sp.clone() });
+        by_cell.entry(sp.cell).or_default().push(Sparkline {
+            source: respelled(&sp.source),
+            group: sp.group.map(|g| SparklineGroup { id: 0, ..g }),
+            ..sp.clone()
+        });
     }
     by_cell
+}
+
+/// A data range as a copy spells it: `a1:c1` is `A1:C1`.
+fn respelled(source: &str) -> String {
+    gridcraft_formula::parse(source.trim_start_matches('=')).map_or_else(|_| source.to_string(), |e| gridcraft_formula::print(&e))
 }
 
 /// Repeats the sparklines of `src` over the `filled` cells of `target`, as Fill repeats its cells. A
@@ -157,11 +167,13 @@ fn is_blank(sh: &Sheet, at: CellRef) -> bool {
     sh.value(at).is_empty() && !sh.cell_pictures.contains_key(&at) && sh.cell(at).is_none_or(|x| x.formula.is_none() && x.py.is_none())
 }
 
-/// The sparklines in the copied cells, each with its row and column inside the block `src`.
+/// The sparklines in the copied cells, each with its row and column inside the block `src`. Whole
+/// columns can hold more in rows that a filter hides, which weren't copied.
 fn copied_sparklines<'a>(clip: &Clipboard, sh: &'a Sheet, src: RangeRef) -> Vec<((u32, u32), &'a Sparkline)> {
     let areas = if clip.areas.is_empty() { std::slice::from_ref(&src) } else { clip.areas.as_slice() };
     let place = place_in_packed_areas(areas);
-    sh.sparklines.iter().filter_map(|sp| Some((place(sp.cell)?, sp))).collect()
+    let copied = |sp: &&Sparkline| !clip.areas.is_empty() || clip.range.contains(sp.cell);
+    sh.sparklines.iter().filter(copied).filter_map(|sp| Some((place(sp.cell)?, sp))).collect()
 }
 
 /// Where a cell of the copied areas lies in the block they were packed into. The copy's sheet still

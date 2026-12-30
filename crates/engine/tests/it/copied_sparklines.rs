@@ -176,6 +176,23 @@ fn copying_a_filtered_list_leaves_the_hidden_rows_sparklines_behind() {
 }
 
 #[test]
+fn whole_columns_leave_the_sparklines_of_rows_hidden_below_behind() {
+    for copied in ["A:D", "D:D", "1:4"] {
+        let mut s = workbook();
+        for row in 2..=4 {
+            insert(&mut s, &format!("$A${row}:$C${row}"), &format!("D{row}"));
+        }
+        run(&mut s, "data.filter", json!({"range": "A1:C4"}));
+        run(&mut s, "data.filterBy", json!({"column": "A", "values": ["4"]}));
+        run(&mut s, "edit.copy", json!({"range": copied}));
+        run(&mut s, "home.insertSheet", json!({"name": "Sheet2"}));
+        run(&mut s, "edit.paste", json!({"at": "A1"}));
+        let column = if copied == "D:D" { "A" } else { "D" };
+        assert_eq!(sparklines(&s, "Sheet2"), format!("{column}2=$A$2:$C$2"), "{copied}");
+    }
+}
+
+#[test]
 fn pasted_sparklines_form_their_own_group_and_filled_ones_join_theirs() {
     let mut s = workbook();
     insert(&mut s, "A1:C1", "D1");
@@ -240,6 +257,38 @@ fn a_locked_cell_may_be_given_the_sparkline_it_has() {
         run(&mut s, command, params);
         assert_eq!(sparklines(&s, "Sheet1"), "D1=A1:C1 D2=A2:C2");
     }
+}
+
+#[test]
+fn a_locked_cell_may_be_given_its_own_sparkline_spelled_differently() {
+    let mut s = workbook();
+    insert(&mut s, "a1:c1", "D1");
+    run(&mut s, "edit.copy", json!({"range": "D1"}));
+    run(&mut s, "home.lockCell", json!({"range": "A1:C4", "on": false}));
+    run(&mut s, "review.protectSheet", json!({}));
+    run(&mut s, "edit.fillDown", json!({"range": "A1:D1"}));
+    run(&mut s, "edit.paste", json!({"at": "D1"}));
+}
+
+#[test]
+fn a_locked_cell_keeps_the_settings_of_its_sparklines_group() {
+    let mut s = workbook();
+    insert(&mut s, "$A$1:$C$1", "D1");
+    insert(&mut s, "$A$1:$C$1", "D2");
+    let scaled_to =
+        |id, max| SparklineGroup { id, minimum: None, maximum: Some(SparklineAxis::Custom(Some(max))), empty: None, display_hidden: None };
+    let set_groups = |s: &mut Session, groups: [SparklineGroup; 2]| {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        for (sp, group) in wb.sheet_mut(0).unwrap().sparklines.iter_mut().zip(groups) {
+            sp.group = Some(group);
+        }
+    };
+    run(&mut s, "home.lockCell", json!({"range": "A1:C4", "on": false}));
+    run(&mut s, "review.protectSheet", json!({}));
+    set_groups(&mut s, [scaled_to(1, 10.0), scaled_to(2, 20.0)]);
+    assert!(s.execute("edit.fillDown", json!({"range": "A1:D2"})).is_err(), "another maximum");
+    set_groups(&mut s, [scaled_to(1, 10.0), scaled_to(2, 10.0)]);
+    run(&mut s, "edit.fillDown", json!({"range": "A1:D2"}));
 }
 
 #[test]

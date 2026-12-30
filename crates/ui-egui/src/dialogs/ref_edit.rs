@@ -157,9 +157,9 @@ fn writes_relative(dialog: &str, key: &str) -> bool {
     dialog == "sparkline" && key == "range"
 }
 
-/// Whether the reference box `key` of dialog `dialog` takes a cell, so that picking a merged cell
-/// writes its first cell rather than the whole area.
-fn takes_merged_as_cell(dialog: &str, key: &str) -> bool {
+/// Whether the reference box `key` of dialog `dialog` takes one cell, so that picking a range or a
+/// merged cell writes its first cell.
+fn takes_one_cell(dialog: &str, key: &str) -> bool {
     dialog == "sparkline" && key == "location"
 }
 
@@ -170,7 +170,7 @@ fn selection_ref(app: &SheetApp, d: &Dialog, key: &str) -> String {
     let Some(doc) = app.session.active() else { return String::new() };
     let Some(sheet) = doc.wb.active() else { return String::new() };
     let mut current = [doc.selection.current()];
-    if takes_merged_as_cell(&d.name, key) && doc.selection.is_one_merged_cell(sheet) {
+    if takes_one_cell(&d.name, key) {
         current = [RangeRef::cell(current[0].start)];
     }
     let several = takes_several_areas(&d.name, key);
