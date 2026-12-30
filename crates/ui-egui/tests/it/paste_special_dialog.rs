@@ -55,6 +55,31 @@ fn paste_link_pastes_references_at_once() {
     assert!(c1["formula"].as_str().is_some_and(|f| f.contains("A1")), "{c1}");
 }
 
+#[test]
+fn another_language_shows_the_dialog_translated_and_its_own_none() {
+    use gridcraft_ui_egui::i18n::Language;
+    let mut h = harness();
+    h.state_mut().run("app.language.set", json!({"language": "it"})).unwrap();
+    h.run_steps(3);
+    let dialog = h.get_by_label(Language::It.tr("Paste Special"));
+    for key in ["Paste Special|None", "Paste Special|Add", "Subtract", "Skip blanks", "Paste Link"] {
+        let shown = Language::It.tr(key);
+        assert_ne!(shown, key.rsplit('|').next().unwrap(), "{key} has no Italian");
+        assert!(dialog.query_all_by_label(shown).next().is_some(), "no {shown}");
+    }
+    assert!(dialog.query_by_label("None").is_none());
+}
+
+#[test]
+fn english_shows_none_without_the_context_prefix() {
+    let mut h = harness();
+    h.state_mut().run("app.language.set", json!({"language": "en"})).unwrap();
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(egui::accesskit::Role::Window, "Paste Special");
+    assert!(dialog.query_by_label("None").is_some(), "no None in the dialog");
+    assert!(h.query_all_by_label_contains("Paste Special|").next().is_none(), "the context prefix shows");
+}
+
 fn press(h: &mut Harness, key: egui::Key) {
     for pressed in [true, false] {
         h.input_mut().events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
