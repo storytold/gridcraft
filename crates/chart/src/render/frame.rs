@@ -235,13 +235,20 @@ fn minor_ticks(ctx: &mut Ctx, scale: Scale, axis: &gridcraft_model::ChartAxis, p
     };
     let mut values = Vec::new();
     if scale.logarithmic {
-        let start = scale.min.max(f64::MIN_POSITIVE).log10().floor() as i32;
-        let end = (scale.max.log10().ceil() as i32).min(start.saturating_add(40));
-        for exponent in start..=end {
-            for multiplier in 2..10 {
-                let v = 10f64.powi(exponent) * multiplier as f64;
-                if v > scale.min && v < scale.max {
-                    values.push(v);
+        // Decade generation starts at the actual positive minimum: clamping a subnormal minimum up
+        // to the smallest normal skips every decade below it and drops all minor ticks.
+        if scale.min > 0.0 && scale.max > scale.min {
+            let start = scale.min.log10().floor() as i32;
+            let end = (scale.max.log10().ceil() as i32).min(start.saturating_add(40));
+            for exponent in start..=end {
+                // `powi` overflows when its positive power exceeds f64's range, which would turn
+                // subnormal decades below 1e-308 into zero; `powf` keeps them representable.
+                let decade = if exponent < -308 { 10f64.powf(exponent as f64) } else { 10f64.powi(exponent) };
+                for multiplier in 2..10 {
+                    let v = decade * multiplier as f64;
+                    if v > scale.min && v < scale.max {
+                        values.push(v);
+                    }
                 }
             }
         }
@@ -540,4 +547,41 @@ pub(super) fn value_range(it: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
         None => Some((v, v)),
         Some((a, b)) => Some((a.min(v), b.max(v))),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApproxMeasure;
+
+    #[test]
+    fn subnormal_logarithmic_ranges_generate_minor_ticks() {
+        let format = gridcraft_model::ChartFormat::default();
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &ApproxMeasure,
+            format: &format,
+            size: [0.0, 0.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
+            raster: Default::default(),
+            image_tiles: super::fill::MAX_DRAWING_IMAGE_TILES,
+            pattern_left: super::pattern::MAX_DRAWING_PATTERN_PRIMS,
+        };
+        let scale = Scale { min: 1e-310, max: 1e-309, step: 1.0, logarithmic: true, reversed: false };
+        let axis = gridcraft_model::ChartAxis { minor_tick: Some("out".into()), ..Default::default() };
+        let plot = Bx { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
+        minor_ticks(&mut ctx, scale, &axis, plot, false, 0.0);
+        assert_eq!(ctx.out.len(), 8, "one minor tick per multiplier 2..9 of 1e-310: {:?}", ctx.out);
+        for (primitive, multiplier) in ctx.out.iter().zip(2..10) {
+            let Prim::Line { pts, .. } = primitive else { panic!("minor tick is a line: {primitive:?}") };
+            let f = (plot.bottom() - pts[0][1]) / plot.h;
+            let expected = (multiplier as f64).log10() as f32;
+            assert!((f - expected).abs() < 1e-3, "tick {multiplier}e-310 at fraction {f}, expected {expected}");
+        }
+    }
 }

@@ -59,7 +59,7 @@ impl Scale {
         let stride = (intervals / 50.0).ceil().max(1.0);
         // At most 50 intervals: rounding can otherwise produce a 51st tick that clamps onto max.
         let n = (intervals / stride).ceil().clamp(0.0, 50.0) as u64;
-        (0..=n)
+        let mut ticks: Vec<f64> = (0..=n)
             .map(|i| {
                 let tick = (i as f64 * stride).min(intervals);
                 let v = self.min + tick * self.step;
@@ -69,7 +69,11 @@ impl Scale {
                 let v = if (snapped - v).abs() < self.step * 1e-9 { snapped } else { v };
                 if v.abs() < self.step * 1e-9 { 0.0 } else { v }
             })
-            .collect()
+            .collect();
+        // Samples closer together than one representable step at `min` round to the same value;
+        // drop the repeats so gridlines and labels are not painted on top of each other.
+        ticks.dedup();
+        ticks
     }
     /// Position of `v` along the axis, 0 at `min`, 1 at `max` (clamped to a sane band).
     pub fn frac(&self, v: f64) -> f32 {
@@ -317,6 +321,17 @@ mod override_tests {
         let ticks = scale.ticks();
         assert!(ticks.len() <= 51, "tick thinning keeps the cap: {}", ticks.len());
         assert_eq!(ticks.last().copied(), Some(1e25), "the final tick reaches the configured maximum");
+    }
+
+    #[test]
+    fn thinned_ticks_do_not_repeat_below_the_minimums_precision() {
+        let options = ChartAxis { minimum: Some(1e16), maximum: Some(1e16 + 8.0), major_unit: Some(0.1), ..Default::default() };
+        let scale = configured_scale(1.0, 2.0, false, &options);
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "tick thinning keeps the cap: {ticks:?}");
+        assert!(ticks.windows(2).all(|pair| pair[1] > pair[0]), "repeated or reversed ticks: {ticks:?}");
+        assert_eq!(ticks.first().copied(), Some(1e16));
+        assert_eq!(ticks.last().copied(), Some(1e16 + 8.0));
     }
 
     #[test]

@@ -161,8 +161,10 @@ pub(super) fn filtered_fill(
                 .map(|mask| mask.blurred(blur.radius).multiply(&mask.blurred(soft.radius)))
                 .and_then(|mask| mask.image(fill, 1.0, Some(fill)))
         {
-            if let Prim::Image { clip, fallback_clip, .. } = &mut prim {
-                *clip = Some(std::sync::Arc::new(points.clone()));
+            // The blur spreads past the original boundary: leave the image unclipped so its padded
+            // Gaussian falloff survives, and keep the original outline only for the crisp PDF
+            // fallback.
+            if let Prim::Image { fallback_clip, .. } = &mut prim {
                 *fallback_clip = Some(points.clone());
             }
             *soft_edge_applied = true;
@@ -287,26 +289,93 @@ fn inflate(pts: &[[f32; 2]], grow: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Pushes the shape's points `inset` points towards its centroid (the inverse of [`inflate`]).
-fn deflate(pts: &[[f32; 2]], inset: f32) -> Vec<[f32; 2]> {
-    if inset <= 0.0 || pts.is_empty() {
-        return pts.to_vec();
+/// Twice the signed area of `pts` (positive is counter-clockwise in the polygon's coordinate space).
+fn outline_signed_area(pts: &[[f32; 2]]) -> f32 {
+    let Some(&origin) = pts.first() else { return 0.0 };
+    let (ox, oy) = (origin[0], origin[1]);
+    let mut sum = 0.0;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        sum += (a[0] - ox) * (b[1] - oy) - (b[0] - ox) * (a[1] - oy);
     }
-    let n = pts.len() as f32;
-    let cx = pts.iter().map(|p| p[0]).sum::<f32>() / n;
-    let cy = pts.iter().map(|p| p[1]).sum::<f32>() / n;
-    pts.iter()
-        .map(|p| {
-            let (vx, vy) = (p[0] - cx, p[1] - cy);
-            let len = (vx * vx + vy * vy).sqrt();
-            if len > 1e-3 {
-                let step = inset.min(len);
-                [p[0] - vx / len * step, p[1] - vy / len * step]
-            } else {
-                *p
-            }
-        })
-        .collect()
+    sum * 0.5
+}
+
+/// Even-odd membership of `p` in the closed polygon `pts`.
+fn inside_outline(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    for i in 0..pts.len() {
+        let a = pts[i];
+        let b = pts[(i + 1) % pts.len()];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Offsets a simple polygon inward by `inset` points along its inward edge miters.
+///
+/// Returns `None` when an offset vertex or edge would leave the original fill — a concave notch
+/// narrower than the inset, a retraced zero-width contour, or a collapsed polygon — so callers
+/// keep the crisp geometry instead of painting outside it.
+fn inset_polygon(pts: &[[f32; 2]], inset: f32) -> Option<Vec<[f32; 2]>> {
+    let n = pts.len();
+    if n < 3 {
+        return None;
+    }
+    if inset <= 0.0 {
+        return Some(pts.to_vec());
+    }
+    let area = outline_signed_area(pts);
+    if !area.is_finite() || area == 0.0 {
+        return None;
+    }
+    let sign = area.signum();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let cur = pts[i];
+        let next = pts[(i + 1) % n];
+        let e0 = [cur[0] - prev[0], cur[1] - prev[1]];
+        let e1 = [next[0] - cur[0], next[1] - cur[1]];
+        let l0 = e0[0].hypot(e0[1]);
+        let l1 = e1[0].hypot(e1[1]);
+        if !l0.is_finite() || !l1.is_finite() || l0 <= 0.0 || l1 <= 0.0 {
+            return None;
+        }
+        // For a positive (counter-clockwise) outline the interior lies to the left of each edge.
+        let n0 = [-e0[1] / l0 * sign, e0[0] / l0 * sign];
+        let n1 = [-e1[1] / l1 * sign, e1[0] / l1 * sign];
+        let mut bis = [n0[0] + n1[0], n0[1] + n1[1]];
+        let blen = bis[0].hypot(bis[1]);
+        if !blen.is_finite() || blen <= 1e-6 {
+            return None;
+        }
+        bis = [bis[0] / blen, bis[1] / blen];
+        let cos = bis[0] * n0[0] + bis[1] * n0[1];
+        if !cos.is_finite() || cos <= 1e-3 {
+            return None;
+        }
+        let q = [cur[0] + bis[0] * inset / cos, cur[1] + bis[1] * inset / cos];
+        if !q[0].is_finite() || !q[1].is_finite() || !inside_outline(q, pts) {
+            return None;
+        }
+        out.push(q);
+    }
+    let inner_area = outline_signed_area(&out);
+    if !inner_area.is_finite() || inner_area * sign <= 0.0 {
+        return None;
+    }
+    for i in 0..n {
+        let a = out[i];
+        let b = out[(i + 1) % n];
+        if !inside_outline([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], pts) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// The offset and blur of an outer shadow, in chart points.
@@ -666,7 +735,7 @@ fn inset_outline(shape: &Shape<'_>, inset: f32) -> Option<Vec<[f32; 2]>> {
                 return None;
             }
             let pts = bounded_outline(pts)?;
-            Some(deflate(pts.as_ref(), inset))
+            inset_polygon(pts.as_ref(), inset)
         }
         Shape::Wedge { .. } => None,
     }
@@ -714,7 +783,9 @@ fn inner_shadow(shape: &Shape<'_>, shadow: &ChartShadow, budget: &mut rasterfx::
             let Some(pts) = bounded_outline(pts) else {
                 return;
             };
-            let inner = deflate(pts.as_ref(), thickness);
+            let Some(inner) = inset_polygon(pts.as_ref(), thickness) else {
+                return;
+            };
             edge_quads(pts.as_ref(), &inner, color, out);
         }
         Shape::Wedge { .. } => {}
@@ -1221,11 +1292,33 @@ mod tests {
         let mut work = OUTLINE_FILL_WORK;
         assert_eq!(outline_has_fill(&bounded, &mut work), Some(true), "the sampled outline still renders a fill");
         let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 1.0 }), ..Default::default() };
-        let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("nonempty area keeps its soft-edge fallback");
-        match &out[0] {
-            Prim::Polygon { pts, .. } => assert_eq!(outline_has_fill(pts, &mut work), Some(true), "the fallback interior keeps visible fill"),
-            other => panic!("expected the interior polygon first, got {other:?}"),
+        assert!(
+            fallback_fill(&Shape::Polygon(&pts), FILL, &soft).is_none(),
+            "a zero-width retraced tail has no containment-preserving inset, so the caller keeps the crisp fill"
+        );
+    }
+
+    #[test]
+    fn concave_area_insets_stay_inside_the_original_fill() {
+        // A wide area strip whose top boundary dips into a reflex notch: a centroid contraction
+        // moves the notch apex upward, outside the fill.
+        let pts = [[0.0, 0.0], [2500.0, 100.0], [5000.0, 0.0], [5000.0, 110.0], [0.0, 110.0]];
+        let soft = ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() };
+        let out = fallback_fill(&Shape::Polygon(&pts), FILL, &soft).expect("the concave strip still has a valid inset");
+        let top = |x: f32| if x <= 2500.0 { x / 25.0 } else { (5000.0 - x) / 25.0 };
+        for prim in &out {
+            let Prim::Polygon { pts: poly, .. } = prim else { panic!("area fallback polygon: {prim:?}") };
+            assert!(
+                poly.iter().all(|&[x, y]| (0.0..=5000.0).contains(&x) && y >= top(x) - 1e-3 && y <= 110.0 + 1e-3),
+                "fallback vertex outside the original fill: {poly:?}"
+            );
         }
+        let Prim::Polygon { pts: inner, .. } = &out[0] else { panic!("interior fill first") };
+        assert!(inner.iter().any(|&[x, y]| (x - 2500.0).abs() < 1.0 && y >= 100.0), "the notch apex moves inward, never outward: {inner:?}");
+
+        // A notch narrower than the inset cannot be offset safely: the caller keeps crisp geometry.
+        let thin = [[0.0, 0.0], [50.0, 10.0], [100.0, 0.0], [100.0, 12.0], [0.0, 12.0]];
+        assert!(fallback_fill(&Shape::Polygon(&thin), FILL, &soft).is_none(), "an inset that would cross the original boundary returns None");
     }
 
     #[test]
@@ -1415,6 +1508,11 @@ mod tests {
         let out = prims(&effects);
         assert_eq!(out.iter().filter(|p| image_size(p).is_some()).count(), 1, "one composed mask: {out:?}");
         assert!(!out.iter().any(|p| rect_prim(p).is_some()), "no sharp soft-edge bands over the blur: {out:?}");
+        let image = out.iter().find(|p| image_size(p).is_some()).expect("composed image");
+        assert!(
+            matches!(image, Prim::Image { clip: None, fallback_clip: Some(_), .. }),
+            "the padded blur is unclipped while the crisp fallback keeps the original outline: {image:?}"
+        );
     }
 
     #[test]

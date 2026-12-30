@@ -321,59 +321,68 @@ fn chevron(w: f32, h: f32) -> Vec<Path> {
 
 fn circular_arrow(w: f32, h: f32, start: f32, end: f32) -> Vec<Path> {
     let m = w.min(h);
-    radial_arrow(w / 2.0, h / 2.0, 0.4 * m, 0.24 * m, start, end)
+    radial_arrow(w / 2.0, h / 2.0, 0.4 * w, 0.4 * h, 0.16 * m, start, end)
 }
 
 fn left_right_circular_arrow(w: f32, h: f32) -> Vec<Path> {
     let m = w.min(h);
-    left_right_circular_band(w / 2.0, h / 2.0, 0.36 * m, 0.22 * m, 19.0 * PI / 18.0, 19.0 * PI / 18.0 + PI)
+    left_right_circular_band(w / 2.0, h / 2.0, 0.36 * w, 0.36 * h, 0.14 * m, 19.0 * PI / 18.0, 19.0 * PI / 18.0 + PI)
 }
 
 /// One annular band with an arrowhead at each end, as the native `leftRightCircularArrow` draws.
-fn left_right_circular_band(cx: f32, cy: f32, r_out: f32, r_in: f32, start: f32, end: f32) -> Vec<Path> {
+/// The outer arc follows the anchor's two axes; the band thickness and arrowheads stay based on
+/// the short side.
+fn left_right_circular_band(cx: f32, cy: f32, rx_out: f32, ry_out: f32, thickness: f32, start: f32, end: f32) -> Vec<Path> {
     const SEGMENTS: usize = 64;
-    let band = (r_out - r_in).max(f32::EPSILON);
+    let band = thickness.max(f32::EPSILON);
     let head_extra = 0.25 * band;
     let head_len = 0.9 * band;
-    let r_mid = 0.5 * (r_out + r_in);
+    let rx_in = (rx_out - band).max(0.0);
+    let ry_in = (ry_out - band).max(0.0);
+    let (rx_mid, ry_mid) = (0.5 * (rx_out + rx_in), 0.5 * (ry_out + ry_in));
     let head = |angle: f32, forward: bool| {
         let (sin, cos) = angle.sin_cos();
         let dir = if forward { 1.0 } else { -1.0 };
-        let tangent = [-sin * dir, cos * dir];
+        let (tx, ty) = (-rx_mid * sin * dir, ry_mid * cos * dir);
+        let len = tx.hypot(ty).max(f32::EPSILON);
+        let tangent = [tx / len, ty / len];
         [
-            [cx + (r_out + head_extra) * cos, cy + (r_out + head_extra) * sin],
-            [cx + r_mid * cos + tangent[0] * head_len, cy + r_mid * sin + tangent[1] * head_len],
-            [cx + (r_in - head_extra).max(0.0) * cos, cy + (r_in - head_extra).max(0.0) * sin],
+            [cx + (rx_out + head_extra) * cos, cy + (ry_out + head_extra) * sin],
+            [cx + rx_mid * cos + tangent[0] * head_len, cy + ry_mid * sin + tangent[1] * head_len],
+            [cx + (rx_in - head_extra).max(0.0) * cos, cy + (ry_in - head_extra).max(0.0) * sin],
         ]
     };
     let start_head = head(start, false);
     let end_head = head(end, true);
     let mut points = vec![start_head[0], start_head[1], start_head[2]];
-    points.extend(arc_points(cx, cy, r_in, start, end, SEGMENTS));
+    points.extend(ellipse_arc(cx, cy, rx_in, ry_in, start, end, SEGMENTS));
     points.extend([end_head[2], end_head[1], end_head[0]]);
-    points.extend(arc_points(cx, cy, r_out, end, start, SEGMENTS));
+    points.extend(ellipse_arc(cx, cy, rx_out, ry_out, end, start, SEGMENTS));
     polygon(points)
 }
 
 /// A thick annular arc with an arrowhead at `end`; the head points along the sweep direction.
-fn radial_arrow(cx: f32, cy: f32, r_out: f32, r_in: f32, start: f32, end: f32) -> Vec<Path> {
+fn radial_arrow(cx: f32, cy: f32, rx_out: f32, ry_out: f32, thickness: f32, start: f32, end: f32) -> Vec<Path> {
     const SEGMENTS: usize = 64;
-    let band = (r_out - r_in).max(f32::EPSILON);
+    let band = thickness.max(f32::EPSILON);
     let head_extra = 0.25 * band;
     let head_len = 0.9 * band;
     let dir = if end >= start { 1.0 } else { -1.0 };
+    let rx_in = (rx_out - band).max(0.0);
+    let ry_in = (ry_out - band).max(0.0);
+    let (rx_mid, ry_mid) = (0.5 * (rx_out + rx_in), 0.5 * (ry_out + ry_in));
     let (sin, cos) = end.sin_cos();
-    let tangent = [-sin * dir, cos * dir];
-    let r_mid = 0.5 * (r_out + r_in);
-    let tip = [cx + r_mid * cos + tangent[0] * head_len, cy + r_mid * sin + tangent[1] * head_len];
-    let base_out = [cx + (r_out + head_extra) * cos, cy + (r_out + head_extra) * sin];
-    let r_base_in = (r_in - head_extra).max(0.0);
-    let base_in = [cx + r_base_in * cos, cy + r_base_in * sin];
-    let mut points = arc_points(cx, cy, r_out, start, end, SEGMENTS);
+    let (tx, ty) = (-rx_mid * sin * dir, ry_mid * cos * dir);
+    let len = tx.hypot(ty).max(f32::EPSILON);
+    let tangent = [tx / len, ty / len];
+    let tip = [cx + rx_mid * cos + tangent[0] * head_len, cy + ry_mid * sin + tangent[1] * head_len];
+    let base_out = [cx + (rx_out + head_extra) * cos, cy + (ry_out + head_extra) * sin];
+    let base_in = [cx + (rx_in - head_extra).max(0.0) * cos, cy + (ry_in - head_extra).max(0.0) * sin];
+    let mut points = ellipse_arc(cx, cy, rx_out, ry_out, start, end, SEGMENTS);
     points.push(base_out);
     points.push(tip);
     points.push(base_in);
-    points.extend(arc_points(cx, cy, r_in, end, start, SEGMENTS));
+    points.extend(ellipse_arc(cx, cy, rx_in, ry_in, end, start, SEGMENTS));
     polygon(points)
 }
 
@@ -438,10 +447,6 @@ fn curved_arrow(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], half_thickness: f32, h
 fn quadratic(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], t: f32) -> [f32; 2] {
     let u = 1.0 - t;
     [u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0], u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1]]
-}
-
-fn arc_points(cx: f32, cy: f32, radius: f32, start: f32, end: f32, segments: usize) -> Vec<[f32; 2]> {
-    ellipse_arc(cx, cy, radius, radius, start, end, segments)
 }
 
 fn ellipse_arc(cx: f32, cy: f32, rx: f32, ry: f32, start: f32, end: f32, segments: usize) -> Vec<[f32; 2]> {
@@ -528,6 +533,29 @@ mod tests {
         let points = &geometry(ShapePreset::QuadArrow, 100.0, 100.0)[0].points;
         for apex in [[50.0, 0.0], [100.0, 50.0], [50.0, 100.0], [0.0, 50.0]] {
             assert!(points.contains(&apex), "{apex:?} missing from {points:?}");
+        }
+    }
+
+    #[test]
+    fn circular_arrows_stretch_with_wide_anchors() {
+        for (w, h) in [(200.0, 60.0), (400.0, 60.0)] {
+            for preset in [ShapePreset::CircularArrow, ShapePreset::LeftCircularArrow, ShapePreset::LeftRightCircularArrow] {
+                let paths = geometry(preset, w, h);
+                assert_eq!(paths.len(), 1, "{} at {w}x{h}: one path", preset.xml_name());
+                let (mut min_x, mut max_x, mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                for &[x, y] in &paths[0].points {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                assert!(
+                    min_x >= -0.01 && max_x <= w + 0.01 && min_y >= -0.01 && max_y <= h + 0.01,
+                    "{} at {w}x{h}: {min_x}..{max_x}, {min_y}..{max_y}",
+                    preset.xml_name()
+                );
+                assert!(max_x - min_x > 0.5 * w, "{} at {w}x{h}: horizontal span {} follows the anchor", preset.xml_name(), max_x - min_x);
+            }
         }
     }
 

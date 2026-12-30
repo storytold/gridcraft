@@ -261,7 +261,7 @@ fn clean(points: &[[f32; 2]]) -> Option<(Vec<usize>, f32)> {
         min = [min[0].min(x), min[1].min(y)];
         max = [max[0].max(x), max[1].max(y)];
     }
-    let scale = (max[0] - min[0]).max(max[1] - min[1]).max(1.0);
+    let scale = (max[0] - min[0]).max(max[1] - min[1]);
     let dist_eps = 1e-6 * scale;
     let area_eps = 1e-6 * scale * scale;
 
@@ -418,6 +418,21 @@ mod tests {
             }
         }
         inside
+    }
+
+    #[test]
+    fn a_tiny_concave_outline_still_ear_clips() {
+        let paths = geometry(ShapePreset::Corner, 0.001, 0.001);
+        let polygon = &paths[0].points;
+        let tris = triangles(polygon);
+        assert!(!tris.is_empty(), "the tiny corner is triangulated");
+        let filled: f32 = tris.iter().map(|t| cross(t[0], t[1], t[2]).abs() / 2.0).sum();
+        let whole = ring_area(polygon);
+        assert!((filled - whole).abs() <= whole * 1e-3, "concave ears tile the polygon area: {filled} vs {whole}");
+        for tri in &tris {
+            let centroid = [(tri[0][0] + tri[1][0] + tri[2][0]) / 3.0, (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0];
+            assert!(point_in_polygon(centroid, polygon), "triangle {tri:?} bridges the missing corner");
+        }
     }
 
     #[test]

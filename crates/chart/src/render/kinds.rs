@@ -382,14 +382,14 @@ fn wedge(
     } else {
         gradient.and_then(|g| fill::wedge_bands(cx, cy, outer, inner, start, sweep, g))
     };
+    // Backdrop effects need the gradient's midpoint even when its bands paint: picture and pattern
+    // precedence still win, then the gradient, then the solid fill.
     let fill = if picture_prims.is_some() {
         fill
     } else if let Some(p) = pattern {
         pattern::mid_color(p).unwrap_or(fill)
-    } else if bands.is_none() {
-        gradient.map_or(fill, fill::mid_color)
     } else {
-        fill
+        gradient.map_or(fill, fill::mid_color)
     };
     let shape = effects::Shape::Wedge { cx, cy, r_outer: outer, r_inner: inner, a0: start, a1 };
     if let Some(fx) = fx {
@@ -1175,6 +1175,42 @@ mod quartile_tests {
         assert_eq!(quantile(&values, 0.25, QuartileMethod::default()), 1.75);
         assert_eq!(quantile(&values, 0.5, QuartileMethod::default()), 3.5);
         assert_eq!(quantile(&values, 0.75, QuartileMethod::default()), 5.25);
+    }
+
+    #[test]
+    fn gradient_wedge_effects_use_the_midpoint_colour() {
+        let format = gridcraft_model::ChartFormat::default();
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &crate::ApproxMeasure,
+            format: &format,
+            size: [0.0, 0.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
+            raster: Default::default(),
+            image_tiles: super::fill::MAX_DRAWING_IMAGE_TILES,
+            pattern_left: super::pattern::MAX_DRAWING_PATTERN_PRIMS,
+        };
+        let ring = Ring { cx: 100.0, cy: 100.0, outer: 80.0, inner: 0.0, stroke: None };
+        let gradient = gridcraft_model::ChartGradient::two_stop([255, 0, 0, 255], [255, 0, 0, 255]);
+        let fx = gridcraft_model::ChartEffects {
+            reflection: Some(gridcraft_model::ChartReflection {
+                start_alpha: Some(100),
+                end_alpha: Some(100),
+                distance: Some(2.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        wedge(&mut ctx, &ring, 0.0, std::f32::consts::PI, [0, 0, 255, 255], None, Some(&gradient), None, Some(&fx));
+        let first = ctx.out.first().expect("reflection strips precede the gradient bands");
+        let Prim::Polygon { fill, .. } = first else { panic!("reflection strip is a polygon: {first:?}") };
+        assert_eq!(&fill[..3], &[255, 0, 0], "automatic reflection colour follows the gradient midpoint: {fill:?}");
+        assert!(ctx.out.len() > 1, "the gradient bands still paint");
     }
 
     #[test]

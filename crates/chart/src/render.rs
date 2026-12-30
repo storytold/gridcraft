@@ -392,7 +392,11 @@ impl Ctx<'_> {
     /// label style. Without options this is exactly the previous value-only text primitive.
     #[allow(clippy::too_many_arguments)]
     fn data_label(&mut self, x: f32, y: f32, s: &str, size: f32, color: Rgba, align: HAlign, valign: VAlign) {
+        let start = self.out.len();
         self.data_label_over(x, y, s, size, color, align, valign, None);
+        if self.out.len() > start {
+            self.label_ranges.push((start, self.out.len()));
+        }
     }
 
     /// Draws a resolved point label: first the legend-key swatch when enabled (moving the text
@@ -805,10 +809,10 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
-        let size = ctx.font_size("title", TITLE_SIZE.min(h * 0.12)).max(4.0);
-        // Fit the title as text_role will draw it: capitalized and at the role's weight, so a
-        // bold run wider than its regular measurement still clips to the layout budget.
+        // Fit the title at the exact size text_role will paint it: the four-point minimum applies
+        // only to the automatic size, never to a configured smaller title.
         let style = ctx.format.text_style("title");
+        let size = style.size.unwrap_or(TITLE_SIZE.min(h * 0.12).max(4.0));
         let t = if style.caps.unwrap_or(false) { t.to_uppercase() } else { t };
         let t = ctx.fit_weight_font(&t, size, area.w, style.bold.unwrap_or(false), style.name.as_deref());
         ctx.text_role("title", w / 2.0, area.y, &t, size, TEXT, HAlign::Center, VAlign::Top);
@@ -1197,5 +1201,92 @@ fn place_group(ctx: &mut Ctx, start: usize, position: [f32; 2], plot: Bx) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ApproxMeasure;
+    use gridcraft_model::Anchor;
+
+    fn chart(kind: ChartKind) -> Chart {
+        Chart {
+            id: 1,
+            kind,
+            anchor: Anchor::default(),
+            title: Some("Quarterly Sales".into()),
+            series: vec![],
+            legend: LegendPos::Bottom,
+            data_labels: false,
+            data_table: None,
+            gridlines: true,
+            style: 0,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            format: Default::default(),
+        }
+    }
+
+    fn sample(kind: ChartKind) -> ChartData {
+        ChartData {
+            categories: vec!["A".into(), "B".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "S".into(),
+                values: vec![Some(10.0), Some(20.0)],
+                color: [20, 96, 130, 255],
+                kind,
+                ..Default::default()
+            }],
+        }
+    }
+
+    #[test]
+    fn default_histogram_labels_record_their_primitive_range() {
+        let c = Chart { data_labels: true, ..chart(ChartKind::Histogram) };
+        let data = ChartData {
+            categories: vec![],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "S".into(),
+                values: vec![Some(1.0), Some(2.0), Some(2.5), Some(3.0)],
+                color: [20, 96, 130, 255],
+                kind: ChartKind::Histogram,
+                ..Default::default()
+            }],
+        };
+        let drawing = render_drawing(&c, &data, 480.0, 320.0, &ApproxMeasure);
+        let labels: Vec<usize> = drawing
+            .prims
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| matches!(p, Prim::Text { role, .. } if role == "data_labels").then_some(i))
+            .collect();
+        assert!(!labels.is_empty(), "the histogram counts are labelled");
+        for i in labels {
+            assert!(drawing.is_data_label(i), "default label primitive {i} is inside the recorded range: {:?}", drawing.labels);
+        }
+    }
+
+    #[test]
+    fn a_configured_small_title_is_fitted_at_its_painted_size() {
+        let mut c = chart(ChartKind::ColumnClustered);
+        let title = "A".repeat(50);
+        c.title = Some(title.clone());
+        c.format.text.insert("title".into(), ChartTextFormat { size: Some(1.0), ..Default::default() });
+        let prims = render(&c, &sample(ChartKind::ColumnClustered), 100.0, 100.0, &ApproxMeasure);
+        let Prim::Text { text, size, .. } = prims.iter().find(|p| matches!(p, Prim::Text { role, .. } if role == "title")).expect("title") else {
+            panic!("title is text");
+        };
+        assert_eq!(*size, 1.0, "the configured size is painted");
+        assert_eq!(text, &title, "the title fits at one point instead of truncating at four");
     }
 }
