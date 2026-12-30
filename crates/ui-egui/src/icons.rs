@@ -978,42 +978,6 @@ pub fn from_name(name: &str) -> Option<Icon> {
     LIBRARY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, i)| *i)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn added_names_resolve_case_insensitively() {
-        for (name, icon) in [
-            ("CaLeNdAr", Icon::Calendar),
-            ("CLOCK", Icon::Clock),
-            ("Info", Icon::Info),
-            ("PRINT", Icon::Print),
-            ("Play", Icon::Play),
-            ("STOP", Icon::StopSquare),
-            ("CuT", Icon::Cut),
-            ("COPY", Icon::Copy),
-            ("Paste", Icon::Paste),
-            ("ERASER", Icon::Eraser),
-            ("Undo", Icon::Undo),
-            ("rEdO", Icon::Redo),
-        ] {
-            assert_eq!(from_name(name), Some(icon));
-        }
-        assert_eq!(from_name("CHECK"), Some(Icon::Check));
-        assert_eq!(from_name("not-an-icon"), None);
-    }
-
-    #[test]
-    fn library_roundtrips_with_unique_names_and_glyphs() {
-        for (i, (name, icon)) in LIBRARY.iter().enumerate() {
-            assert_eq!(from_name(name), Some(*icon));
-            assert!(!LIBRARY[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)));
-            assert!(!LIBRARY[..i].iter().any(|(_, other)| other == icon));
-        }
-    }
-}
-
 fn paint_alignment(g: &G<'_>, icon: Icon, c: Color32, light: Color32, blue: Color32) {
     if matches!(icon, Icon::AlignTop | Icon::AlignMiddle | Icon::AlignBottom) {
         let ys: [f32; 3] = match icon {
@@ -1049,6 +1013,42 @@ fn paint_alignment(g: &G<'_>, icon: Icon, c: Color32, light: Color32, blue: Colo
         }
         if icon == Icon::IndentDec {
             g.poly(&[(5.0, 6.0), (2.0, 8.0), (5.0, 10.0)], blue);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn added_names_resolve_case_insensitively() {
+        for (name, icon) in [
+            ("CaLeNdAr", Icon::Calendar),
+            ("CLOCK", Icon::Clock),
+            ("Info", Icon::Info),
+            ("PRINT", Icon::Print),
+            ("Play", Icon::Play),
+            ("STOP", Icon::StopSquare),
+            ("CuT", Icon::Cut),
+            ("COPY", Icon::Copy),
+            ("Paste", Icon::Paste),
+            ("ERASER", Icon::Eraser),
+            ("Undo", Icon::Undo),
+            ("rEdO", Icon::Redo),
+        ] {
+            assert_eq!(from_name(name), Some(icon));
+        }
+        assert_eq!(from_name("CHECK"), Some(Icon::Check));
+        assert_eq!(from_name("not-an-icon"), None);
+    }
+
+    #[test]
+    fn library_roundtrips_with_unique_names_and_glyphs() {
+        for (i, (name, icon)) in LIBRARY.iter().enumerate() {
+            assert_eq!(from_name(name), Some(*icon));
+            assert!(!LIBRARY[..i].iter().any(|(other, _)| other.eq_ignore_ascii_case(name)));
+            assert!(!LIBRARY[..i].iter().any(|(_, other)| other == icon));
         }
     }
 }
