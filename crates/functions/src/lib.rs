@@ -143,6 +143,21 @@ pub trait Ctx {
     fn call_lambda(&mut self, _arg: Value) -> Option<Value> {
         None
     }
+    /// For criteria aggregates (`SUMIF`, `AVERAGEIF`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`,
+    /// `COUNTIFS`): the `(rows, cols)` shape of a single-area range argument deferred by the host
+    /// so unmatched cells are not evaluated.
+    fn lazy_range_shape(&self, _arg_index: usize) -> Option<(usize, usize)> {
+        None
+    }
+    /// Reads the cell at (`row`, `col`) of a deferred range argument `arg_index`.
+    fn lazy_cell(&mut self, _arg_index: usize, _row: usize, _col: usize) -> Option<Value> {
+        None
+    }
+    /// Whether the host suspended the current formula evaluation (for example at the nesting
+    /// depth limit) and is unwinding to collect remaining pending formulas in one pass.
+    fn is_suspended(&self) -> bool {
+        false
+    }
 }
 
 pub type FnImpl = fn(&[Arg], &mut dyn Ctx) -> Value;

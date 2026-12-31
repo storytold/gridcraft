@@ -1,7 +1,7 @@
 use super::array::{Acc, Agg, zip2, zip3};
 use super::format::same_kind;
 use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
-use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
+use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, MAX_CELLS, Pipe, RangeRef, Value, compare, err};
 use std::sync::Arc;
 
 /// What a call of a function can evaluate to, by [`Evaluator::call`]'s dispatch (see
@@ -38,6 +38,18 @@ pub fn call_gives(name: &str) -> CallGives {
         _ if super::special::is_special(name) => CallGives::MayBeReference,
         _ if gridcraft_functions::lookup(name).is_some() => CallGives::Value,
         _ => CallGives::ByName,
+    }
+}
+
+/// Whether argument `i` of a criteria aggregate can be read lazily by the function (only at cells
+/// that pass earlier criteria): the target range of `SUMIF`/`AVERAGEIF` (when given) and `*IFS`,
+/// plus the second and later criteria ranges of `*IFS` and `COUNTIFS`.
+fn is_lazy_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
+    match name {
+        "SUMIF" | "AVERAGEIF" => argc == 3 && i == 2,
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 0 || (i >= 3 && i % 2 == 1),
+        "COUNTIFS" => i >= 2 && i.is_multiple_of(2),
+        _ => false,
     }
 }
 
@@ -259,7 +271,7 @@ impl<'h> Evaluator<'h> {
             for argument in &args[1..] {
                 evaluated.push(Arg::val(self.value(argument)));
             }
-            let mut context = FnCtx { ev: self, criteria: None, lambda: None };
+            let mut context = FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new() };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
         }
         let index = match index.to_number() {
@@ -360,6 +372,8 @@ impl<'h> Evaluator<'h> {
         let mut criteria = None;
         // GROUPBY/PIVOTBY: the LAMBDA given as their function.
         let mut lambda = None;
+        // Criteria aggregates: single-area range arguments read lazily so unmatched cells are skipped.
+        let mut lazy_ranges: Vec<Option<(usize, RangeRef)>> = Vec::new();
         let lambda_at = match name {
             "GROUPBY" => Some(2),
             "PIVOTBY" => Some(3),
@@ -390,6 +404,28 @@ impl<'h> Evaluator<'h> {
                     ev = Ev::R(vec![Area { sheet: area.sheet, range: resized_sum_range(area.range, h, w) }]);
                 }
             }
+            if is_lazy_criteria_arg(spec.name, args.len(), i)
+                && let Ev::R(areas) = &ev
+                && let [area] = areas.as_slice()
+            {
+                let range = if area.range.is_single() { area.range } else { self.read_range(area) };
+                let cells = u64::from(range.height()) * u64::from(range.width());
+                if !area.range.is_single() && cells > MAX_CELLS {
+                    evaluated.push(Arg { value: Value::Error(CellError::Num), from_ref: true, blank_value: false });
+                    continue;
+                }
+                if !area.range.is_single() && !self.spend(cells) {
+                    return err(CellError::Calc);
+                }
+                if lazy_ranges.len() <= i {
+                    lazy_ranges.resize(i + 1, None);
+                }
+                if let Some(slot) = lazy_ranges.get_mut(i) {
+                    *slot = Some((area.sheet, range));
+                }
+                evaluated.push(Arg { value: Value::Empty, from_ref: true, blank_value: false });
+                continue;
+            }
             let from_ref = matches!(ev, Ev::R(_));
             let value = match ev {
                 Ev::R(areas) if areas.len() > 1 => {
@@ -411,12 +447,24 @@ impl<'h> Evaluator<'h> {
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
-        let values = evaluated.iter().fold(0u64, |n, a| n.saturating_add(if let Value::Array(x) = &a.value { x.data.len() as u64 } else { 1 }));
+        let values = evaluated.iter().enumerate().fold(0u64, |n, (i, a)| {
+            let count = if let Some((_, range)) = lazy_ranges.get(i).and_then(|r| *r) {
+                u64::from(range.height()) * u64::from(range.width())
+            } else if let Value::Array(x) = &a.value {
+                x.data.len() as u64
+            } else {
+                1
+            };
+            n.saturating_add(count)
+        });
         if !self.spend(values) {
             return err(CellError::Calc);
         }
+        if !lazy_ranges.is_empty() && self.host.is_suspended() {
+            return err(CellError::Calc);
+        }
         let database = criteria.is_some();
-        let mut ctx = FnCtx { ev: self, criteria, lambda };
+        let mut ctx = FnCtx { ev: self, criteria, lambda, lazy_ranges };
         let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
         // A computed criterion that ran out of work counted as not met: the result leaves
         // records out.
@@ -501,7 +549,7 @@ impl<'h> Evaluator<'h> {
             }
         }
         if kind != Agg::Sum {
-            match gridcraft_functions::call(count, &args, &mut FnCtx { ev: self, criteria: None, lambda: None }) {
+            match gridcraft_functions::call(count, &args, &mut FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new() }) {
                 Value::Number(n) => acc.count = acc.count.saturating_add(n as u64),
                 other => return Err(Ev::V(other)),
             }

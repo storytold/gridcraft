@@ -294,6 +294,16 @@ pub trait Host {
     }
     /// Called when a formula's evaluation runs past the stack budget.
     fn stack_exhausted(&mut self) {}
+    /// Reads `c` for a deferred range access inside `within`, ensuring any pending cell in
+    /// `within` that could spill onto `c` is calculated first.
+    fn cell_value_in_range(&mut self, sheet: usize, _within: RangeRef, c: CellRef) -> Value {
+        self.cell_value(sheet, c)
+    }
+    /// Whether the host has suspended the current formula evaluation (e.g. at `MAX_NESTED`) and is
+    /// unwinding to collect remaining pending formulas.
+    fn is_suspended(&self) -> bool {
+        false
+    }
 }
 
 pub struct Evaluator<'h> {
@@ -331,6 +341,8 @@ struct FnCtx<'a, 'h> {
     criteria: Option<Area>,
     /// The LAMBDA given as the function argument of GROUPBY/PIVOTBY.
     lambda: Option<Arc<Lambda>>,
+    /// Single-area range arguments deferred for criteria aggregates so unmatched cells are not read.
+    lazy_ranges: Vec<Option<(usize, RangeRef)>>,
 }
 
 impl Ctx for FnCtx<'_, '_> {
@@ -412,6 +424,22 @@ impl Ctx for FnCtx<'_, '_> {
             Value::Array(a) if a.data.len() != 1 => Value::Error(CellError::Calc),
             v => v.scalar(),
         })
+    }
+    fn lazy_range_shape(&self, arg_index: usize) -> Option<(usize, usize)> {
+        let (_, range) = (*self.lazy_ranges.get(arg_index)?)?;
+        Some((range.height() as usize, range.width() as usize))
+    }
+    fn lazy_cell(&mut self, arg_index: usize, row: usize, col: usize) -> Option<Value> {
+        let (sheet, range) = (*self.lazy_ranges.get(arg_index)?)?;
+        if row >= range.height() as usize || col >= range.width() as usize {
+            return None;
+        }
+        let r = range.start.row.checked_add(u32::try_from(row).ok()?)?;
+        let c = range.start.col.checked_add(u32::try_from(col).ok()?)?;
+        Some(self.ev.host.cell_value_in_range(sheet, range, CellRef::new(r, c)))
+    }
+    fn is_suspended(&self) -> bool {
+        self.ev.host.is_suspended()
     }
 }
 

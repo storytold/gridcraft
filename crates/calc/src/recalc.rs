@@ -1589,6 +1589,130 @@ pub(crate) mod tests {
         assert!(host.suspensions <= 3, "{} suspensions", host.suspensions);
     }
 
+    /// Criteria aggregates at the nesting limit collect all matched pending formulas in one
+    /// suspension rather than suspending once per matched cell.
+    #[test]
+    fn wide_criteria_read_at_the_nesting_limit_suspends_once() {
+        const WIDTH: u32 = 300;
+        let expected_sum = (WIDTH * (WIDTH + 1)) as f64 + 63.0;
+        let expected_count = WIDTH as f64 + 63.0;
+        for (formula, expected) in [
+            (format!("=SUMIF($B$1:$B${WIDTH},\"ok\",$C$1:$C${WIDTH})"), expected_sum),
+            (format!("=SUMIFS($C$1:$C${WIDTH},$B$1:$B${WIDTH},\"ok\")"), expected_sum),
+            (format!("=COUNTIFS($B$1:$B${WIDTH},\"ok\",$C$1:$C${WIDTH},\">0\")"), expected_count),
+        ] {
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: String, text: String| {
+                let at = CellRef::parse(&at).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(&text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            for r in 1..64 {
+                put_formula(&mut wb, format!("A{r}"), format!("=A{}+1", r + 1));
+            }
+            put_formula(&mut wb, "A64".to_string(), formula.clone());
+            for r in 1..=WIDTH {
+                let b = CellRef::parse(&format!("B{r}")).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(b, Cell::value(Value::from("ok")));
+                put_formula(&mut wb, format!("C{r}"), format!("={r}*2"));
+            }
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, CellRef::parse("A1").unwrap()));
+            assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(expected)), "{formula}");
+            assert!(host.cycles.is_empty(), "{formula}");
+            assert!(host.suspensions <= 3, "{formula}: {} suspensions", host.suspensions);
+        }
+    }
+
+    /// Suspending at the nesting limit while reading an eager or lazy criteria range with an
+    /// inequality (`<>`) criterion must not match placeholder `#CALC!` values and enqueue
+    /// unmatched target cells into `PassHost::also` (which would falsely `#CIRC!` them).
+    #[test]
+    fn inequality_criteria_suspension_at_nesting_limit_does_not_poison_unmatched_target() {
+        // Scenario A: lazy criteria pair 2 (`C1:C2`) suspends in `SUMIFS` with `<>skip`.
+        {
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: &str, text: &str| {
+                let at = CellRef::parse(at).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            for r in 1..64 {
+                put_formula(&mut wb, &format!("A{r}"), &format!("=A{}+1", r + 1));
+            }
+            put_formula(&mut wb, "A64", "=SUMIFS($D$1:$D$2,$B$1:$B$2,\"ok\",$C$1:$C$2,\"<>skip\")");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("B1").unwrap(), Cell::value(Value::from("ok")));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("B2").unwrap(), Cell::value(Value::from("ok")));
+            put_formula(&mut wb, "C1", "=\"ok\"");
+            put_formula(&mut wb, "C2", "=\"skip\"");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D1").unwrap(), Cell::value(Value::Number(10.0)));
+            put_formula(&mut wb, "D2", "=A1");
+
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, CellRef::parse("A1").unwrap()));
+            host.calculate((0, CellRef::parse("D2").unwrap()));
+            assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(73.0)));
+            assert_eq!(host.results.get(&(0, CellRef::parse("D2").unwrap())), Some(&Value::Number(73.0)));
+            assert!(host.cycles.is_empty(), "unexpected cycles: {:?}", host.cycles);
+        }
+
+        // Scenario B: eager criteria range (`B1:B2`) suspends in `SUMIF` with `<>skip`.
+        {
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: &str, text: &str| {
+                let at = CellRef::parse(at).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            for r in 1..64 {
+                put_formula(&mut wb, &format!("A{r}"), &format!("=A{}+1", r + 1));
+            }
+            put_formula(&mut wb, "A64", "=SUMIF($B$1:$B$2,\"<>skip\",$C$1:$C$2)");
+            put_formula(&mut wb, "B1", "=\"ok\"");
+            put_formula(&mut wb, "B2", "=\"skip\"");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("C1").unwrap(), Cell::value(Value::Number(10.0)));
+            put_formula(&mut wb, "C2", "=A1");
+
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, CellRef::parse("A1").unwrap()));
+            host.calculate((0, CellRef::parse("C2").unwrap()));
+            assert_eq!(host.results.get(&(0, CellRef::parse("A1").unwrap())), Some(&Value::Number(73.0)));
+            assert_eq!(host.results.get(&(0, CellRef::parse("C2").unwrap())), Some(&Value::Number(73.0)));
+            assert!(host.cycles.is_empty(), "unexpected cycles: {:?}", host.cycles);
+        }
+    }
+
+    /// Blank matched cells in a large deferred SUMIF range skip scalar pending formulas via the
+    /// per-sheet pending-spiller index instead of rescanning pending formulas per matched cell.
+    #[test]
+    fn deferred_blank_reads_index_zero_spillers_when_only_scalar_formulas_are_pending() {
+        const ROWS: u32 = 10_000;
+        let mut wb = Workbook::new();
+        let mut exprs = HashMap::default();
+        let mut put_formula = |wb: &mut Workbook, at: CellRef, text: &str| {
+            wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+            exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+        };
+        let e1 = CellRef::parse("E1").unwrap();
+        put_formula(&mut wb, e1, &format!("=SUMIF(C1:C{ROWS},\"ok\",D1:D{ROWS})"));
+        for r in 0..ROWS {
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, 2), Cell::value(Value::from("ok")));
+            put_formula(&mut wb, CellRef::new(r, 0), "=1");
+        }
+        let mut rng = 1u64;
+        let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+        host.calculate((0, e1));
+        assert_eq!(host.results.get(&(0, e1)), Some(&Value::Number(0.0)));
+        assert!(host.cycles.is_empty());
+        assert!(host.pending_spillers.as_ref().is_some_and(|m| m.is_empty()), "scalar pending formulas must not populate pending_spillers");
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

@@ -3,7 +3,7 @@ use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_p
 use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{BinOp, Expr, RefKind, SheetSel, UnOp};
 
 /// Formulas a formula may calculate on demand one inside the other (each needing one another's
 /// value before it is done). Each level takes stack, so a chain deeper than this is suspended and
@@ -94,6 +94,9 @@ pub(super) struct PassHost<'a> {
     python: HashMap<Key, Value>,
     /// Finds the workbook's names for the round (see [`NameLookup`]); built again in each round.
     name_lookup: NameLookup,
+    /// Pending cells that may spill (or hold a stored/legacy/Python spill), indexed once per sheet
+    /// on the first unoccupied deferred range read and sorted row-major.
+    pub(super) pending_spillers: Option<HashMap<usize, Vec<CellRef>>>,
     /// Set for a one-shot evaluation by `evaluate_expr_at` (behind `evaluate_expr` and
     /// `evaluate_inner_expr`: a conditional format per painted cell, a validation, a filter
     /// criterion per row) and by `evaluate_bounded` (a validation list's search source), which get a
@@ -145,6 +148,7 @@ impl<'a> PassHost<'a> {
             sums: HashMap::default(),
             python: HashMap::default(),
             name_lookup: NameLookup::default(),
+            pending_spillers: None,
             one_shot: false,
         }
     }
@@ -560,6 +564,7 @@ impl PassHost<'_> {
         while passes < max_iterations.min(max_passes) && !self.converged(max_change) {
             self.prev = again.iter().filter_map(|k| self.results.remove(k).map(|v| (*k, v))).collect();
             self.pending = set.clone();
+            self.pending_spillers = None;
             let gone: Vec<Key> = self.spills.keys().filter(|a| set.contains(a)).copied().collect();
             for a in gone {
                 self.spills.remove(&a);
@@ -622,6 +627,91 @@ impl Host for PassHost<'_> {
     }
     fn stack_exhausted(&mut self) {
         self.out_of_stack = true;
+    }
+    fn is_suspended(&self) -> bool {
+        self.suspend.is_some()
+    }
+    fn cell_value_in_range(&mut self, sheet: usize, within: RangeRef, c: CellRef) -> Value {
+        let k = (sheet, c);
+        if self.pending.contains(&k) || self.results.contains_key(&k) {
+            return self.compute(k);
+        }
+        if !self.pending.is_empty()
+            && let Some(sh) = self.wb.sheet(sheet)
+        {
+            let occupied = sh.cells.get(c).is_some_and(|cell| cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty());
+            if !occupied {
+                // Build a per-sheet sorted index of pending spill-capable anchors once per pass so
+                // sheets without spills (or blank matched cells outside spill rows) stay O(1)/O(log S).
+                if self.pending_spillers.is_none() {
+                    let mut by_sheet: HashMap<usize, Vec<CellRef>> = HashMap::default();
+                    for &(s, anchor) in &self.pending {
+                        let Some(sheet_ref) = self.wb.sheet(s) else { continue };
+                        let ak = (s, anchor);
+                        let stored = sheet_ref.spill_ranges.contains_key(&anchor);
+                        let legacy = sheet_ref.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array).is_some();
+                        let py_arr = matches!(self.python.get(&ak), Some(Value::Array(_)));
+                        let may_spill = stored || legacy || py_arr || self.exprs.get(&ak).is_some_and(|e| expr_may_spill(e));
+                        if may_spill {
+                            by_sheet.entry(s).or_default().push(anchor);
+                        }
+                    }
+                    for anchors in by_sheet.values_mut() {
+                        anchors.sort_by_key(|a| (a.row, a.col));
+                    }
+                    self.pending_spillers = Some(by_sheet);
+                }
+                let mut candidates: Vec<(Key, bool)> = Vec::new();
+                if let Some(anchors) = self.pending_spillers.as_ref().and_then(|m| m.get(&sheet)) {
+                    let lo = anchors.partition_point(|a| a.row < within.start.row);
+                    let hi = anchors.partition_point(|a| a.row <= c.row);
+                    for &anchor in anchors.get(lo..hi).unwrap_or(&[]) {
+                        if anchor == c || anchor.col < within.start.col || anchor.col > c.col {
+                            continue;
+                        }
+                        let ak = (sheet, anchor);
+                        if !self.pending.contains(&ak) {
+                            continue;
+                        }
+                        let stored_covers = sh.spill_ranges.get(&anchor).is_some_and(|r| r.contains(c));
+                        let legacy_covers = sh.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array).map(|r| r.contains(c));
+                        let (may_reach, certain_cover) = if let Some(covers) = legacy_covers {
+                            (covers, covers)
+                        } else if stored_covers {
+                            (true, false)
+                        } else if let Some(py_val) = self.python.get(&ak) {
+                            let covers = matches!(py_val, Value::Array(arr) if spill_covers(anchor, arr, c));
+                            (covers, covers)
+                        } else if self.exprs.get(&ak).is_some_and(|e| expr_may_spill(e)) {
+                            (!spill_path_blocked(sh, anchor, c), false)
+                        } else {
+                            (false, false)
+                        };
+                        if may_reach {
+                            candidates.push((ak, certain_cover));
+                        }
+                    }
+                }
+                let mut cycle_err = false;
+                for (ak, certain_cover) in candidates {
+                    let active = self.in_progress.contains(&ak) || self.waiting.contains(&ak);
+                    let v = self.compute(ak);
+                    if self.suspend.is_some() {
+                        continue;
+                    }
+                    if certain_cover && active && !self.iterate && v == Value::Error(CellError::Circ) {
+                        cycle_err = true;
+                    }
+                }
+                if self.suspend.is_some() {
+                    return Value::Error(CellError::Calc);
+                }
+                if cycle_err {
+                    return Value::Error(CellError::Circ);
+                }
+            }
+        }
+        self.cell_value(sheet, c)
     }
     /// Found through `name_lookup`, which scans the workbook's names for the round's first lookups
     /// and then indexes them once, as they don't change while it runs (the index is built again in
@@ -873,4 +963,76 @@ impl Host for PassHost<'_> {
         *self.rng = x;
         (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// Whether `expr` can evaluate to a dynamic-array spill (conservative: returns `false` only when
+/// every sub-expression is guaranteed to produce a scalar value).
+fn expr_may_spill(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(e) = stack.pop() {
+        match e {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+            Expr::Ref(r) if matches!(r.kind, RefKind::Cell(_)) && !matches!(r.sheet, SheetSel::Span(_, _)) => {}
+            Expr::Paren(inner) => stack.push(inner),
+            Expr::Unary(UnOp::At, _) => {}
+            Expr::Unary(UnOp::Neg | UnOp::Plus | UnOp::Percent, inner) => stack.push(inner),
+            Expr::Binary(op, l, r) if !matches!(op, BinOp::Range | BinOp::Union | BinOp::Intersect) => {
+                stack.push(l);
+                stack.push(r);
+            }
+            Expr::Call(name, args) => match name.as_str() {
+                "IF" | "IFS" | "IFERROR" | "IFNA" | "CHOOSE" | "SWITCH" | "TEXT" => {
+                    stack.extend(args.iter());
+                }
+                "N" => {
+                    if let Some(arg) = args.first() {
+                        stack.push(arg);
+                    }
+                }
+                "SUM" | "AVERAGE" | "AVERAGEA" | "COUNT" | "COUNTA" | "COUNTBLANK" | "MIN" | "MINA" | "MAX" | "MAXA" | "PRODUCT" | "MEDIAN"
+                | "SUMPRODUCT" | "SUMSQ" | "AND" | "OR" | "XOR" | "SUBTOTAL" | "AGGREGATE" | "ROWS" | "COLUMNS" | "AREAS" | "ISREF" | "ISFORMULA"
+                | "FORMULATEXT" | "SHEET" | "SHEETS" | "ISOMITTED" | "NOW" | "TODAY" | "RAND" | "NA" | "TRUE" | "FALSE" => {}
+                other => {
+                    let Some(spec) = gridcraft_functions::lookup(other) else {
+                        return true;
+                    };
+                    if matches!(spec.category, gridcraft_functions::Category::Lookup)
+                        || spec.scalar_args.is_empty()
+                        || matches!(
+                            spec.name,
+                            "SEQUENCE"
+                                | "RANDARRAY"
+                                | "MUNIT"
+                                | "MMULT"
+                                | "MINVERSE"
+                                | "FREQUENCY"
+                                | "LINEST"
+                                | "LOGEST"
+                                | "TREND"
+                                | "GROWTH"
+                                | "MODE.MULT"
+                                | "TEXTSPLIT"
+                                | "REGEXEXTRACT"
+                        )
+                    {
+                        return true;
+                    }
+                    for (i, arg) in args.iter().enumerate() {
+                        if spec.is_scalar_arg(i) {
+                            stack.push(arg);
+                        }
+                    }
+                }
+            },
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether a spill anchored at `anchor` would necessarily be blocked before reaching `target`.
+fn spill_path_blocked(sh: &gridcraft_model::Sheet, anchor: CellRef, target: CellRef) -> bool {
+    let rect = RangeRef::new(anchor, target);
+    sh.cells.iter_range(rect).any(|(pos, cell)| pos != anchor && (cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty()))
+        || sh.merges.iter().any(|m| m.intersects(&rect))
 }
