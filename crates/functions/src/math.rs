@@ -204,7 +204,10 @@ fn trunc(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     num_val(round_dir(num(a, 0)?, digits_arg(a, 1)?, false))
 }
 fn int_fn(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    unary(a, |x| Ok(x.floor()))
+    let x = num(a, 0)?;
+    // From 1e15 upwards, 15 significant digits no longer reach the units place (#4291).
+    let x = if x.abs() < 1e15 { clean(x) } else { x };
+    num_val(x.floor())
 }
 
 fn mround(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
