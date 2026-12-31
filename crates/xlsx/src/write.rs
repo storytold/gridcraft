@@ -117,6 +117,7 @@ pub struct Out {
     /// Excel 2010 conditional format rules written so far (each needs a unique id).
     pub x14_cf_rules: u32,
     pub sst: Sst,
+    pub quote_prefixes: crate::quote_prefix::QuotePrefixes,
     pub images: u32,
     /// Media parts written so far, by extension and SHA-256 of their bytes: a picture used again
     /// is found here instead of being compared byte by byte with every earlier one.
@@ -319,6 +320,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         num_fmts: Default::default(),
         x14_cf_rules: 0,
         sst: Sst::default(),
+        quote_prefixes: Default::default(),
         images: 0,
         media: HashMap::new(),
         charts: 0,
@@ -366,7 +368,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
             extra_fmts.push(code);
         }
     }
-    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &extra_fmts, std::mem::take(&mut out.num_fmts));
+    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.quote_prefixes.styles, &out.dxfs, &extra_fmts, std::mem::take(&mut out.num_fmts));
     let fmt_id = |code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied());
     pivots.finish(wb, &mut out, &fmt_id);
     crate::passthrough::finish_style_ids(&mut out, &fmt_id);

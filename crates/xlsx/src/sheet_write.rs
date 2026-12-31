@@ -361,6 +361,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
 }
 
 struct CellWriteInput<'a> {
+    workbook: &'a Workbook,
     reference: CellRef,
     cell: Option<&'a Cell>,
     picture: Option<&'a std::sync::Arc<gridcraft_model::CellPicture>>,
@@ -824,6 +825,7 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             }
             craft_cells.push(build_craft_cell(
                 CellWriteInput {
+                    workbook,
                     reference: cell_ref,
                     cell,
                     picture: sheet.cell_pictures.get(&cell_ref),
@@ -851,8 +853,8 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
 }
 
 fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> CraftCell {
-    let CellWriteInput { reference: c, cell, picture, header_override: ov, spill_value: extra, dynamic_range: dynamic } = input;
-    let style = cell.map(|x| sid(x.style)).unwrap_or(0);
+    let CellWriteInput { workbook, reference: c, cell, picture, header_override: ov, spill_value: extra, dynamic_range: dynamic } = input;
+    let mut style = cell.map(|x| sid(x.style)).unwrap_or(0);
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
         let vm = out.cell_pictures.index(picture);
@@ -922,7 +924,14 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Empty | Value::Array(_) => CraftValue::Empty,
         Value::Number(n) => CraftValue::Number(*n),
         Value::Text(t) if extra.is_some() => CraftValue::Text(t.as_ref().into()),
-        Value::Text(t) => CraftValue::Shared(out.sst.index(t)),
+        Value::Text(t) => {
+            let index = out.sst.index(t);
+            // A header a table names is text already.
+            if ov.is_none() {
+                style = out.quote_prefixes.format(workbook, style, index, t);
+            }
+            CraftValue::Shared(index)
+        }
         Value::Bool(b) => CraftValue::Bool(*b),
         Value::Error(e) => CraftValue::Error(to_craft_error(*e)),
     };
