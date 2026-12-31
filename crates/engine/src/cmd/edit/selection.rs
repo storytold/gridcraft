@@ -5,8 +5,13 @@ use super::{
 
 // ---------------------------------------------------------------- selection
 
+/// The standard refusal returned when protected-sheet selection is disabled.
+pub(in crate::cmd) fn selection_protection_error() -> EngineError {
+    EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into())
+}
+
 /// Whether the cell may be selected: a protected sheet can forbid selecting locked and/or unlocked cells.
-fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Sheet, c: CellRef) -> bool {
+pub(in crate::cmd) fn cell_selectable(wb: &gridcraft_model::Workbook, sheet: &gridcraft_model::Sheet, c: CellRef) -> bool {
     let Some(p) = sheet.protection.as_ref() else { return true };
     if wb.styles.get(sheet.style_id(c)).protection.locked { p.select_locked } else { p.select_unlocked }
 }
@@ -24,9 +29,16 @@ pub(super) fn selection_set(s: &mut Session, p: &Json) -> Result<Json> {
     let mut sel = crate::Selection { active, anchor: ranges.last().map(|r| r.start).unwrap_or(active), ranges };
     if let Some(sh) = d.wb.sheet(sheet) {
         sel.expand_merges(sh);
-        if !cell_selectable(&d.wb, sh, sel.active) {
-            return Err(EngineError::Other("The cell you are trying to change is on a protected sheet that does not allow selecting it.".into()));
-        }
+    }
+    install_selection(s, sheet, targets_sheet, sel)
+}
+
+/// Commit a selection whose ranges have already been normalized by the caller.
+pub(in crate::cmd) fn install_selection(s: &mut Session, sheet: usize, targets_sheet: bool, sel: crate::Selection) -> Result<Json> {
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if !cell_selectable(&d.wb, sh, sel.active) {
+        return Err(selection_protection_error());
     }
     // Only a valid selection switches the visible worksheet or clears a retained chart tab.
     let d = s.doc_mut()?;

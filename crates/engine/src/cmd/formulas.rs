@@ -1,5 +1,7 @@
 //! Formulas tab: AutoSum, Insert Function, names, auditing, calculation.
 
+mod trace_selection;
+
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
@@ -931,15 +933,22 @@ fn first_showing(wb: &Workbook, a: &gridcraft_calc::Area, error: CellError) -> O
     stored.into_iter().chain(spilled).min().map(|c| (a.sheet, c))
 }
 
-/// Excel's Ctrl+[ / Ctrl+]: select the precedent (or dependent) cells. When they all live on
-/// another sheet, jump there. `all` walks every level (Ctrl+Shift+[ / Ctrl+Shift+]).
-fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Json> {
+/// How dependency tracing formats and commits its result for its caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TraceSelectionMode {
+    LegacyShortcuts,
+    GoToSpecial,
+}
+
+/// Select precedent or dependent cells with the caller's established range and commit behavior.
+/// Formula shortcuts jump sheets when all results live elsewhere; `all` walks every level.
+pub(super) fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool, mode: TraceSelectionMode) -> Result<Json> {
     use std::collections::BTreeSet;
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let sheet = d.wb.active_sheet();
     let all = bool_param(p, "all").unwrap_or(false);
-    // (sheet, a1) pairs to select; direct level keeps whole precedent ranges, transitive cells.
+    // (sheet, a1) pairs to select; both modes keep precedent ranges compact.
     let mut found: BTreeSet<(usize, String)> = BTreeSet::new();
     let mut seen: BTreeSet<(usize, CellRef)> = BTreeSet::new();
     let mut frontier = vec![(sheet, at)];
@@ -947,11 +956,45 @@ fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Jso
     while let Some((ks, kc)) = frontier.pop() {
         if precedents {
             for a in d.calc.graph.precedents_of((ks, kc)) {
-                if all {
-                    // Walk only the stored cells inside the precedent area (sparse
-                    // range iterator, not the whole sheet): blanks are never selected
-                    // and only formula cells extend the frontier, so a formula late in
-                    // a large range is not skipped.
+                if all && mode == TraceSelectionMode::GoToSpecial {
+                    // Keep the referenced area, including blanks, without visiting every
+                    // coordinate. Only stored formula cells need further traversal.
+                    let Some(sh) = d.wb.sheet(a.sheet) else { continue };
+                    let mut areas = vec![a.range];
+                    if a.sheet == sheet && a.range.contains(at) {
+                        areas.clear();
+                        let r = a.range;
+                        if r.start.row < at.row {
+                            areas.push(RangeRef::new(r.start, CellRef::new(at.row - 1, r.end.col)));
+                        }
+                        if at.row < r.end.row {
+                            areas.push(RangeRef::new(CellRef::new(at.row + 1, r.start.col), r.end));
+                        }
+                        if r.start.col < at.col {
+                            areas.push(RangeRef::new(CellRef::new(at.row, r.start.col), CellRef::new(at.row, at.col - 1)));
+                        }
+                        if at.col < r.end.col {
+                            areas.push(RangeRef::new(CellRef::new(at.row, at.col + 1), CellRef::new(at.row, r.end.col)));
+                        }
+                    }
+                    for area in areas {
+                        found.insert((a.sheet, area.a1()));
+                    }
+                    for (c, cell) in sh.cells.iter_range(a.range) {
+                        if cell.formula.is_some() && seen.insert((a.sheet, c)) {
+                            frontier.push((a.sheet, c));
+                        }
+                    }
+                    // A referenced spill output depends on its anchor even when the
+                    // anchor itself lies outside the referenced area.
+                    for (&anchor, spill) in &sh.spill_ranges {
+                        if spill.intersects(&a.range) && seen.insert((a.sheet, anchor)) {
+                            found.insert((a.sheet, anchor.a1()));
+                            frontier.push((a.sheet, anchor));
+                        }
+                    }
+                } else if all {
+                    // Legacy Ctrl-bracket keeps its established stored-cell selection shape.
                     let Some(sh) = d.wb.sheet(a.sheet) else { continue };
                     for (c, cell) in sh.cells.iter_range(a.range) {
                         if matches!(cell.value, Value::Empty) {
@@ -988,26 +1031,143 @@ fn select_trace_cells(s: &mut Session, p: &Json, precedents: bool) -> Result<Jso
     }
     found.remove(&(sheet, at.a1()));
     let name = if precedents { "precedent" } else { "dependent" };
-    let Some(si) = found.iter().find(|(si, _)| *si == sheet).or_else(|| found.first()).map(|(si, _)| *si) else {
+    if found.is_empty() {
         if precedents && bool_param(p, "allowEmpty").unwrap_or(false) {
             return Ok(Json::Null);
         }
         return Err(bad("cell", format!("No {name} cells.")));
-    };
-    let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
-    let mut params = json!({ "range": list.join(",") });
-    if si != sheet {
-        params["sheet"] = json!(si);
     }
-    s.execute("selection.set", params)
+    if mode == TraceSelectionMode::LegacyShortcuts {
+        let si = found
+            .iter()
+            .find(|(si, _)| *si == sheet)
+            .or_else(|| found.first())
+            .map(|(si, _)| *si)
+            .ok_or_else(|| bad("cell", format!("No {name} cells.")))?;
+        let list: Vec<String> = found.iter().filter(|(s, _)| *s == si).map(|(_, a)| a.clone()).collect();
+        let mut params = json!({"range": list.join(",")});
+        if si != sheet {
+            params["sheet"] = json!(si);
+        }
+        return s.execute("selection.set", params);
+    }
+    let sheets: std::collections::BTreeSet<_> = found.iter().map(|(si, _)| *si).collect();
+    let mut rejected_by_protection = false;
+    for si in std::iter::once(sheet).filter(|si| sheets.contains(si)).chain(sheets.iter().copied().filter(|si| *si != sheet)) {
+        let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+        let ranges: Vec<_> = found.iter().filter(|(s, _)| *s == si).filter_map(|(_, a)| RangeRef::parse(a)).collect();
+        let normalized =
+            trace_selection::normalize(sh, &ranges, (si == sheet).then_some(at)).ok_or_else(|| bad("cell", "Overlapping merged cells."))?;
+        if normalized.is_empty() {
+            continue;
+        }
+        let probe = |(i, (r, merged)): (usize, &(RangeRef, bool))| trace_selectable_cell(&d.wb, sh, *r, *merged).map(|c| (i, c));
+        let candidate = normalized
+            .iter()
+            .enumerate()
+            .next_back()
+            .and_then(probe)
+            .or_else(|| normalized.iter().enumerate().take(normalized.len().saturating_sub(1)).find_map(probe));
+        let Some((i, active)) = candidate else {
+            rejected_by_protection = true;
+            continue;
+        };
+        let mut ranges: Vec<_> = normalized.into_iter().map(|(r, _)| r).collect();
+        let last = ranges.remove(i);
+        ranges.push(last);
+        let sel = crate::Selection { active, anchor: last.start, ranges };
+        return super::edit::install_selection(s, si, si != sheet, sel);
+    }
+    if rejected_by_protection {
+        return Err(super::edit::selection_protection_error());
+    }
+    Err(bad("cell", format!("No selectable {name} cells.")))
+}
+
+/// Find a permitted active cell without crossing row and column style boundaries.
+fn trace_selectable_cell(wb: &Workbook, sheet: &gridcraft_model::Sheet, range: RangeRef, merged: bool) -> Option<CellRef> {
+    let selectable = |c| super::edit::cell_selectable(wb, sheet, c);
+    if selectable(range.start) {
+        return Some(range.start);
+    }
+    // Whole merges can only be selected at their top-left cell.
+    if merged {
+        return None;
+    }
+    let protection = sheet.protection.as_ref()?;
+    // Stored cells override both row and column styles. Their following rows
+    // also represent gaps after rows whose eligible cells are all occupied.
+    let mut rows = std::collections::BTreeSet::from([range.start.row]);
+    for (c, _) in sheet.cells.iter_range(range) {
+        if selectable(c) {
+            return Some(c);
+        }
+        if c.row < range.end.row {
+            rows.insert(c.row + 1);
+        }
+    }
+    let allowed_style = |style| {
+        if wb.styles.get(style).protection.locked { protection.select_locked } else { protection.select_unlocked }
+    };
+    // Column styles apply only where no row style exists. Represent each constant
+    // interval by its endpoints, then retain the intervals that can be selected.
+    let mut columns = Vec::new();
+    let mut start = range.start.col;
+    for (&col, info) in sheet.cols.range(range.start.col..=range.end.col) {
+        if let Some(style) = info.style {
+            if start < col && allowed_style(Default::default()) {
+                columns.push((start, col - 1));
+            }
+            if allowed_style(style) {
+                columns.push((col, col));
+            }
+            start = col.saturating_add(1);
+        }
+    }
+    if start <= range.end.col && allowed_style(Default::default()) {
+        columns.push((start, range.end.col));
+    }
+    // Row styles override columns. A gap after each styled row represents the
+    // unstyled rows until the next boundary.
+
+    for (&row, info) in sheet.rows.range(range.start.row..=range.end.row) {
+        if info.style.is_some() {
+            rows.insert(row);
+            if row < range.end.row {
+                rows.insert(row + 1);
+            }
+        }
+    }
+    for row in rows {
+        let whole = [(range.start.col, range.end.col)];
+        let eligible = match sheet.rows.get(&row).and_then(|r| r.style) {
+            Some(style) if allowed_style(style) => &whole[..],
+            Some(_) => continue,
+            None => &columns[..],
+        };
+        for &(start, end) in eligible {
+            let mut col = start;
+            loop {
+                let c = CellRef::new(row, col);
+                if sheet.cells.get(c).is_none() {
+                    return Some(c);
+                }
+                if col == end {
+                    break;
+                }
+                col += 1;
+            }
+        }
+    }
+    None
 }
 
 fn select_precedents(s: &mut Session, p: &Json) -> Result<Json> {
-    select_trace_cells(s, p, true)
+    select_trace_cells(s, p, true, TraceSelectionMode::LegacyShortcuts)
 }
 
 fn select_dependents(s: &mut Session, p: &Json) -> Result<Json> {
-    select_trace_cells(s, p, false)
+    select_trace_cells(s, p, false, TraceSelectionMode::LegacyShortcuts)
 }
 
 fn show_formulas(s: &mut Session, p: &Json) -> Result<Json> {

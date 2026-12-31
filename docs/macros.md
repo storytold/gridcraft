@@ -375,3 +375,13 @@ recorded. A workbook can hold a script and a macro with the same name.
 
 A VBA project in an `.xlsm` or `.xltm` file is preserved on save and never run. GridCraft macros
 are stored apart from it.
+
+### Go To Special dependencies
+
+Use `edit.goToSpecial` with `kind: "precedents"` or `kind: "dependents"` to
+select cells related to the active cell. The optional boolean `all` selects
+all levels when true and direct relations when false (the default). These
+options use the same selection handling as `formulas.selectPrecedents` and
+`formulas.selectDependents`. They select on the active sheet when possible,
+otherwise on the first matching sheet. The non-mutating `formulas.tracePrecedents`
+and `formulas.traceDependents` commands return information without selecting.

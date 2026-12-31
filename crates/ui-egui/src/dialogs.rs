@@ -1095,6 +1095,8 @@ impl Dialog {
                         ("blanks", "Blanks"),
                         ("constants", "Constants"),
                         ("formulas", "Formulas"),
+                        ("precedents", "Precedents"),
+                        ("dependents", "Dependents"),
                         ("notes", "Notes"),
                         ("errors", "Errors"),
                         ("numbers", "Numbers"),
