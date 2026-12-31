@@ -372,8 +372,8 @@ impl PassHost<'_> {
         let saved = self.saved_formulas.and_then(|formulas| formulas.get(&k));
         let v = {
             let mut ev = Evaluator::new(self, k.0, k.1);
-            if saved.is_some() {
-                ev.track_unavailable();
+            if let Some(saved) = saved {
+                ev.track_unavailable(saved.inputs);
             }
             ev.value_root(&expr)
         };

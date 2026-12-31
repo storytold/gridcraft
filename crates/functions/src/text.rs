@@ -484,6 +484,44 @@ fn dollar(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     text_val(out)
 }
 
+/// Korean NUMBERSTRING(amount, 1). Follow the explicit ones in the published amount
+/// examples at <https://codeup.kr/problem.php?id=2024>. For zero and the group range see
+/// <https://moamoang.co.kr/excel/numberstring/>. Other regions can use different scripts.
+fn numberstring(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
+    // An input error takes precedence over a saved result, even for an unavailable variant.
+    if let Some(error) = a.iter().find_map(|arg| scalar(arg).as_error()) {
+        return Err(error);
+    }
+    if c.region().tag != "ko-KR" || num(a, 1)? != 1.0 {
+        return Err(c.unavailable_function());
+    }
+    let amount = num(a, 0)?;
+    if !(0.0..1_000_000_000_000.0).contains(&amount) || amount.fract() != 0.0 {
+        return Err(c.unavailable_function());
+    }
+    if amount == 0.0 {
+        return text_val("영");
+    }
+
+    const DIGITS: [&str; 10] = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+    let mut out = String::new();
+    for (scale, unit) in [(100_000_000, "억"), (10_000, "만"), (1, "")] {
+        let group = amount as u64 / scale % 10_000;
+        if group == 0 {
+            continue;
+        }
+        for (place, suffix) in [(1000, "천"), (100, "백"), (10, "십"), (1, "")] {
+            let digit = (group / place % 10) as usize;
+            if digit != 0 {
+                out.push_str(DIGITS.get(digit).ok_or(CellError::Num)?);
+                out.push_str(suffix);
+            }
+        }
+        out.push_str(unit);
+    }
+    text_val(out)
+}
+
 // ---------------------------------------------------------------------------------------------
 // BAHTTEXT
 
@@ -1066,6 +1104,16 @@ pub(crate) fn specs() -> Vec<FnSpec> {
             "Rounds a number and formats it as text with fixed decimals and optional thousands separators.",
             fixed
         ),
+        f!(
+            "NUMBERSTRING",
+            2,
+            2,
+            Text,
+            S,
+            "NUMBERSTRING(number, style)",
+            "Spells out whole amounts from 0 to 999,999,999,999 in Hangul (Korean region, style 1 only).",
+            numberstring
+        ),
         f!("DOLLAR", 1, 2, Text, S, "DOLLAR(number, [decimals])", "Formats a number as currency text.", dollar),
         f!("USDOLLAR", 1, 2, Compatibility, S, "USDOLLAR(number, [decimals])", "Formats a number as currency text, like DOLLAR.", dollar),
         f!("BAHTTEXT", 1, 1, Text, S, "BAHTTEXT(number)", "Spells out a number in Thai words with Baht.", bahttext),
@@ -1194,6 +1242,23 @@ mod tests {
         close(ev("NUMBERVALUE", vec![t("123"), t("."), t(",")]), 123.0);
         close(ev("NUMBERVALUE", vec![t("1%"), t("."), t(",")]), 0.01);
         is_err(ev("NUMBERVALUE", vec![t("$123"), t("."), t(",")]), CellError::Value);
+    }
+
+    #[test]
+    fn numberstring_korean_amounts() {
+        let spec = crate::lookup("NUMBERSTRING").unwrap();
+        let mut ctx = TestCtx { region: gridcraft_core::region::lookup("ko-KR"), ..TestCtx::default() };
+        let mut spell = |amount| crate::call(spec, &[amount, n(1.0)], &mut ctx);
+        is_text(spell(n(0.0)), "영");
+        is_text(spell(n(1_200_000_014.0)), "일십이억일십사");
+        is_text(spell(t("500300")), "오십만삼백");
+        is_err(spell(t("abc")), CellError::Value);
+        is_err(spell(e(CellError::Div0)), CellError::Div0);
+        // The default (US) region cannot render the amount, but errors still take precedence.
+        is_err(ev("NUMBERSTRING", vec![e(CellError::Div0), n(1.0)]), CellError::Div0);
+        for unsupported in [-1.0, 0.5, 1e12, f64::MAX] {
+            is_err(spell(n(unsupported)), CellError::Name);
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use gridcraft_formula::{Expr, same_name, workbook_reference_ordinals};
 use gridcraft_model::{Cell, Formula, Workbook};
 
 use super::Key;
+use crate::eval::SavedInputs;
 use crate::is_known_function;
 
 /// Why calculation is using a cell's saved scalar result.
@@ -20,11 +21,13 @@ pub enum SavedFormulaReason {
 pub(super) struct SavedFormula {
     formula: Arc<Formula>,
     value: Value,
+    pub(super) inputs: SavedInputs,
+    preserve_spill: bool,
     pub(super) unparsed_external: bool,
 }
 
 impl SavedFormula {
-    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell) -> Option<Self> {
+    pub(super) fn capture(wb: &Workbook, sheet: usize, at: CellRef, cell: &Cell, regional_names: bool) -> Option<Self> {
         let formula = cell.formula.as_ref()?;
         if formula.array.is_some()
             || wb.sheet(sheet)?.spill_ranges.contains_key(&at)
@@ -33,20 +36,34 @@ impl SavedFormula {
             return None;
         }
         let external = workbook_reference_ordinals(&formula.text).any(|(_, ordinal)| ordinal > 0);
-        let has_candidate = formula.with_expr(|e| external || contains_unknown_call(wb, sheet, e));
-        if !external && has_candidate != Some(true) {
-            return None;
-        }
-        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), unparsed_external: has_candidate.is_none() })
+        let parsed = formula.with_expr(|e| if external { Some((SavedInputs::All, false)) } else { saved_inputs(wb, sheet, e, regional_names) });
+        let (inputs, preserve_spill) = parsed.unwrap_or(external.then_some((SavedInputs::All, false)))?;
+        Some(Self { formula: Arc::clone(formula), value: cell.value.clone(), inputs, preserve_spill, unparsed_external: parsed.is_none() })
     }
 
     pub(super) fn same_formula(&self, wb: &Workbook, (sheet, at): Key) -> bool {
         wb.sheet(sheet).and_then(|sh| sh.cell(at)).and_then(|cell| cell.formula.as_ref()).is_some_and(|f| Arc::ptr_eq(f, &self.formula))
     }
 
-    pub(super) fn resolve(&self, value: Value) -> (Value, Option<SavedFormulaReason>) {
-        let reason = unavailable_error(&value);
-        if reason.is_some() { (self.value.clone(), reason) } else { (value, None) }
+    pub(super) fn resolve(&self, mut value: Value) -> (Value, Option<SavedFormulaReason>) {
+        let Some(reason) = unavailable_error(&value) else { return (value, None) };
+        // A saved scalar cannot replace a regional spill: other elements may be
+        // calculated values or genuine errors. A one-cell result can still use it.
+        if self.preserve_spill && matches!(&value, Value::Array(a) if a.data.len() > 1) {
+            restore_spill_errors(&mut value);
+            return (value, None);
+        }
+        (self.value.clone(), Some(reason))
+    }
+}
+
+/// Evaluation-only errors must not escape into the sheet or its dependents.
+fn restore_spill_errors(value: &mut Value) {
+    match value {
+        Value::Error(CellError::UnavailableFunction) => *value = Value::Error(CellError::Name),
+        Value::Error(CellError::UnavailableWorkbook) => *value = Value::Error(CellError::Ref),
+        Value::Array(a) => Arc::make_mut(a).data.iter_mut().for_each(restore_spill_errors),
+        _ => {}
     }
 }
 
@@ -59,9 +76,29 @@ fn unavailable_error(value: &Value) -> Option<SavedFormulaReason> {
     }
 }
 
+/// Check once per load. Only inspect the stored parse of a matching definition:
+/// a quoted mention alone shouldn't keep a copy of every name reader's result.
+/// Evaluation resolves the actual names on the LAMBDA's calling sheet.
+pub(super) fn has_regional_names(wb: &Workbook) -> bool {
+    const FUNCTION: &[u8] = b"NUMBERSTRING";
+    wb.names.iter().enumerate().any(|(i, def)| {
+        if !def.formula.as_bytes().windows(FUNCTION.len()).any(|s| s.eq_ignore_ascii_case(FUNCTION)) {
+            return false;
+        }
+        let Some(body) = wb.names.parsed(i) else { return false };
+        let mut found = false;
+        body.walk(&mut |expr| {
+            if let Expr::Call(name, _) | Expr::Name(name) = expr {
+                found |= gridcraft_functions::lookup(name).is_some_and(|f| f.name == "NUMBERSTRING");
+            }
+        });
+        found
+    })
+}
+
 /// Walk in evaluation scope order. A LET value can use only earlier bindings; a LAMBDA's
 /// parameters apply only to its body. An explicit stack handles long flat operator chains.
-fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
+fn saved_inputs(wb: &Workbook, sheet: usize, root: &Expr, regional_names: bool) -> Option<(SavedInputs, bool)> {
     enum Visit<'a> {
         Expr(&'a Expr),
         Bind(&'a str),
@@ -69,6 +106,8 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
     }
     let mut locals = Vec::<&str>::new();
     let mut pending = vec![Visit::Expr(root)];
+    let mut regional = false;
+    let mut unbound_numberstring = false;
     while let Some(visit) = pending.pop() {
         let expr = match visit {
             Visit::Expr(expr) => expr,
@@ -81,7 +120,12 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                 continue;
             }
         };
+        let local = |name: &str| gridcraft_formula::may_be_bound(name) && locals.iter().any(|bound| same_name(bound, name));
         match expr {
+            // Higher-order functions can take a named LAMBDA or a bare built-in.
+            Expr::Name(name) if !local(name) => {
+                regional |= regional_names || gridcraft_functions::lookup(name).is_some_and(|f| f.name == "NUMBERSTRING");
+            }
             Expr::Call(name, args) if name == "LET" => {
                 let Some((body, pairs)) = args.split_last() else { continue };
                 let (pairs, remainder) = pairs.as_chunks::<2>();
@@ -122,10 +166,22 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
                     }
                     continue;
                 }
-                if !is_known_function(name) && !locals.iter().any(|local| same_name(local, name)) {
+                // Preserve the pre-registration test for an unknown call. A previously
+                // bound NUMBERSTRING adds eligibility only for the regional function.
+                let spec = gridcraft_functions::lookup(name);
+                let numberstring = spec.is_some_and(|f| f.name == "NUMBERSTRING");
+                regional |= numberstring;
+                if (numberstring || (spec.is_none() && !is_known_function(name))) && !local(name) {
                     let visible_name = wb.parsed_name_reference(sheet, name).and_then(|(_, _, definition)| definition);
-                    if visible_name.is_none() {
-                        return true;
+                    if visible_name.is_some() {
+                        regional |= regional_names;
+                    } else if numberstring {
+                        // Keep tracking missing add-ins as before registration, but a
+                        // direct regional call can itself lift over an array of styles.
+                        // Keep looking for an independent unknown call.
+                        unbound_numberstring = true;
+                    } else {
+                        return Some((SavedInputs::All, false));
                     }
                 }
                 pending.extend(args.iter().rev().map(Visit::Expr));
@@ -143,5 +199,33 @@ fn contains_unknown_call(wb: &Workbook, sheet: usize, root: &Expr) -> bool {
             _ => {}
         }
     }
-    false
+    let inputs = if unbound_numberstring { SavedInputs::All } else { SavedInputs::RegionalOnly };
+    regional.then_some((inputs, true))
+}
+
+#[test]
+fn direct_numberstring_keeps_calculated_spill_elements_beside_an_unavailable_style() {
+    use self::SavedFormulaReason::{ExternalWorkbook, UnknownFunction};
+    use super::Calc;
+
+    let mut wb = Workbook::new();
+    wb.region = gridcraft_core::region::lookup("ko-KR");
+    let sheet = wb.sheet_mut(0).unwrap();
+    let at = |s: &str| CellRef::parse(s).unwrap();
+    for (address, formula) in [
+        ("A1", "=NUMBERSTRING(30000,{2,1})"),
+        ("A2", "=NUMBERSTRING(30000,2)"),
+        ("A3", "=IF({TRUE,FALSE},NUMBERSTRING(30000,1),AddInFunction())"),
+        ("A4", "=IF({TRUE,FALSE},NUMBERSTRING(30000,1),'[2]Output'!A1)"),
+    ] {
+        sheet.cells.set(at(address), Cell { value: Value::text("saved"), ..Cell::formula(Formula::new(formula)) });
+    }
+    let retained = Calc::new().recalc_all_with_saved_unavailable(&mut wb);
+    assert_eq!(retained, [((0, at("A2")), UnknownFunction), ((0, at("A3")), UnknownFunction), ((0, at("A4")), ExternalWorkbook)]);
+    let sheet = wb.sheet(0).unwrap();
+    assert_eq!(sheet.value(at("A1")), Value::Error(CellError::Name));
+    assert_eq!(sheet.value(at("B1")), Value::from("삼만"));
+    for address in ["A2", "A3", "A4"] {
+        assert_eq!(sheet.value(at(address)), Value::from("saved"), "{address}");
+    }
 }
