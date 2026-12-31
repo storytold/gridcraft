@@ -1159,6 +1159,7 @@ fn add_step_search_releases_focus_on_tab_announces_highlight_and_pickers_are_nam
 
 #[test]
 fn down_moves_the_note_caret_while_add_step_is_open() {
+    use egui::accesskit::Role;
     let mut h = harness();
     click(&mut h, "New Macro");
     let ed = h.state_mut().macros.editor.as_mut().unwrap();
@@ -1171,9 +1172,9 @@ fn down_moves_the_note_caret_while_add_step_is_open() {
     ed.selected = Some("1".into());
     h.run_steps(3);
     click(&mut h, "Add Step");
-    h.get_by(|n| n.value().as_deref() == Some("first\nsecond")).click();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Note:").click();
     h.run_steps(2);
-    assert!(h.get_by(|n| n.value().as_deref() == Some("first\nsecond")).is_focused());
+    assert!(h.get_by_role_and_label(Role::MultilineTextInput, "Note:").is_focused());
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(2);
     for key in [Key::ArrowLeft, Key::ArrowDown] {

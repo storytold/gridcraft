@@ -360,12 +360,8 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         ui.add_space(4.0);
         let mut input = val(d, "input");
         ui.caption("Run it on:");
-        use craft_ui::{
-            choice::RadioGroup,
-            contract::{Bind, ShowContainer},
-        };
         let mut fixed = input == "fixed";
-        RadioGroup::new("Run it on", Bind::bound(&mut fixed)).show(ui, |ui, _| {
+        crate::controls::radio_group(ui, "Run it on", &mut fixed, |ui| {
             crate::controls::radio(ui, false, "The selection when the button is pressed");
             ui.horizontal(|ui| {
                 let label = app.ui.language.tr("Always this range:");
@@ -402,7 +398,7 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
         d.values.insert("search".into(), json!(search));
         let doc = gridcraft_engine::find_command(val(d, "command").trim()).map(|c| c.params).unwrap_or("");
         if !doc.is_empty() {
-            ui.caption(egui::RichText::new(doc).small().color(t.text_dim));
+            ui.add(egui::Label::new(egui::RichText::new(doc).small().color(t.text_dim)).selectable(true));
         }
         ui.caption("Parameters (JSON):");
         let mut params = val(d, "params");

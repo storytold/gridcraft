@@ -283,32 +283,29 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
     let mut to = d.values.get("outputTo").and_then(Json::as_str).unwrap_or("newSheet").to_string();
     let prev_to = to.clone();
     let mut auto_select: Option<String> = None;
-    {
-        use craft_ui::contract::ShowContainer as _;
-        craft_ui::choice::RadioGroup::new("Output options", craft_ui::contract::Bind::bound(&mut to)).show(ui, |ui, _| {
-            for (key, choice, text_label) in [("output", "range", "Output Range:"), ("newSheet", "newSheet", "New Worksheet Ply:")] {
-                ui.horizontal(|ui| {
-                    let _r = crate::controls::radio(ui, choice.to_owned(), text_label);
-                    if key == "output" {
-                        let before = d.values.get(key).cloned();
-                        let was_target = d.refs.target.as_deref() == Some(key);
-                        ref_edit(app, ui, d, key, RefLabel::Named("Output Range"), 190.0);
-                        // Clicking into the box, typing or picking an output range chooses it; only a
-                        // change does, so an option chosen later stays chosen.
-                        if d.refs.target.as_deref() == Some(key) && (!was_target || d.values.get(key) != before.as_ref()) {
-                            auto_select = Some(choice.to_owned());
-                        }
-                    } else {
-                        let mut t = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                        if ui.add(egui::TextEdit::singleline(&mut t).desired_width(160.0)).accessible_name("New Worksheet Ply").changed() {
-                            d.values.insert(key.into(), json!(t));
-                            auto_select = Some(choice.to_owned());
-                        }
+    crate::controls::radio_group(ui, "Output options", &mut to, |ui| {
+        for (key, choice, text_label) in [("output", "range", "Output Range:"), ("newSheet", "newSheet", "New Worksheet Ply:")] {
+            ui.horizontal(|ui| {
+                let _r = crate::controls::radio(ui, choice.to_owned(), text_label);
+                if key == "output" {
+                    let before = d.values.get(key).cloned();
+                    let was_target = d.refs.target.as_deref() == Some(key);
+                    ref_edit(app, ui, d, key, RefLabel::Named("Output Range"), 190.0);
+                    // Clicking into the box, typing or picking an output range chooses it; only a
+                    // change does, so an option chosen later stays chosen.
+                    if d.refs.target.as_deref() == Some(key) && (!was_target || d.values.get(key) != before.as_ref()) {
+                        auto_select = Some(choice.to_owned());
                     }
-                });
-            }
-        });
-    }
+                } else {
+                    let mut t = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
+                    if ui.add(egui::TextEdit::singleline(&mut t).desired_width(160.0)).accessible_name("New Worksheet Ply").changed() {
+                        d.values.insert(key.into(), json!(t));
+                        auto_select = Some(choice.to_owned());
+                    }
+                }
+            });
+        }
+    });
     if let Some(choice) = auto_select {
         to = choice;
     }

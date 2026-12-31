@@ -1,9 +1,5 @@
 use super::{Dialog, Field, Json, Key, SheetApp, Stroke, json, theme, vec2};
 use crate::controls::EditorUi as _;
-use craft_ui::{
-    choice::RadioGroup,
-    contract::{Bind, ShowContainer},
-};
 
 /// Paste Special as Excel lays it out: Paste and Operation each in two columns of options, Skip
 /// blanks and Transpose side by side, and Paste Link as a button that pastes at once. The options
@@ -31,7 +27,7 @@ pub(super) fn paste_special(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialo
             // Column by column, as Excel fills them.
             let rows = options.len().div_ceil(2);
             let mut selected = cur.clone();
-            RadioGroup::new(lang.tr(label), Bind::bound(&mut selected)).show(ui, |ui, _| {
+            crate::controls::radio_group(ui, lang.tr(label), &mut selected, |ui| {
                 egui::Grid::new(("paste_special", key)).num_columns(2).min_col_width(200.0).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
                     for r in 0..rows {
                         for c in 0..2 {

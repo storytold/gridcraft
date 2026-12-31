@@ -553,7 +553,7 @@ fn options(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog) {
         (false, Some(_), None) => None,
     };
     if let Some(c) = &conflict {
-        ui.caption(egui::RichText::new(c).color(Tokens::get(ui.ctx()).danger));
+        ui.add(egui::Label::new(egui::RichText::new(c).color(Tokens::get(ui.ctx()).danger)).selectable(true));
     }
     ui.add_space(4.0);
     let label = ui.caption("Description:");
@@ -659,7 +659,7 @@ pub fn record_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     ui.check(&mut app.macros.relative, "Use Relative References");
     let problem = record_problem(app, &name, &key);
     if let Some(p) = &problem {
-        ui.caption(egui::RichText::new(p).color(Tokens::get(ui.ctx()).danger));
+        ui.add(egui::Label::new(egui::RichText::new(p).color(Tokens::get(ui.ctx()).danger)).selectable(true));
     }
     ui.add_space(6.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

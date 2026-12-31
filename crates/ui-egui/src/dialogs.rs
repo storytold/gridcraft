@@ -40,7 +40,7 @@ pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
 pub use show::show;
-pub(crate) use show::{build_params, focus_dialog_on_tab};
+pub(crate) use show::{DialogTabStops, build_params, focus_dialog_on_tab};
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
 

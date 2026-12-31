@@ -300,28 +300,43 @@ fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
 }
 
-pub(crate) fn focus_dialog_on_tab(
-    ctx: &egui::Context,
-    stops: craft_ui::runtime::focus::RegionStops,
-    last: Option<craft_ui::runtime::focus::FocusTarget>,
-    active: bool,
-) {
-    if !active || stops.focused || egui::Popup::is_any_open(ctx) {
-        return;
-    }
-    let tab_dir = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
-        egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
-            if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
-        {
-            Some(modifiers.shift)
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DialogTabStops {
+    pub first: Option<craft_ui::runtime::focus::FocusTarget>,
+    pub focused: bool,
+    pub last: Option<craft_ui::runtime::focus::FocusTarget>,
+    pub close: Option<craft_ui::runtime::focus::FocusTarget>,
+}
+
+pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: DialogTabStops, active: bool) {
+    let key = id.with("focus_in_body");
+    let pass = ctx.cumulative_pass_nr();
+    let was_in_body = ctx.data(|d| d.get_temp::<(u64, bool)>(key)).is_some_and(|(prev, held)| held && prev + 1 == pass);
+    let mut in_body = stops.focused;
+    if active && !stops.focused && !egui::Popup::is_any_open(ctx) {
+        let tab_dir = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
+            egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+                if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
+            {
+                Some(modifiers.shift)
+            }
+            _ => None,
+        });
+        if let Some(back) = tab_dir {
+            let target = if was_in_body {
+                stops.close.or(if back { stops.last.or(stops.first) } else { stops.first })
+            } else if back {
+                stops.last.or(stops.first)
+            } else {
+                stops.first
+            };
+            if let Some(target) = target {
+                craft_ui::runtime::focus::request(ctx, target);
+                in_body = Some(target) != stops.close;
+            }
         }
-        _ => None,
-    });
-    if let Some(back) = tab_dir
-        && let Some(target) = if back { last.or(stops.first) } else { stops.first }
-    {
-        craft_ui::runtime::focus::request(ctx, target);
     }
+    ctx.data_mut(|d| d.insert_temp(key, (pass, in_body)));
 }
 
 fn dialog_width(name: &str, ctx: &egui::Context) -> f32 {
@@ -391,10 +406,15 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     };
     let window = super::sort_dialog::window(window, &d.name, ctx, app.ui.language);
     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
-    let ((shown, last_stop), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+    let mut body_stops = craft_ui::runtime::focus::RegionStops::default();
+    let mut tracked_stops = crate::controls::DialogStops::default();
+    let (shown, outer_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
         crate::controls::with_dialog_scope(ctx, || {
-            crate::controls::with_dialog_stops(ctx, || {
-                window.show(ctx, |ui| {
+            window.show(ctx, |ui| {
+                // Track body stops separately from egui::Window's title bar so initial Tab enters
+                // the first control, while Tab past the last control can still reach Close window.
+                let ((), inner_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+                    let ((), tracked) = crate::controls::with_dialog_stops(ctx, || {
             if let Some(key) = &collapsed {
                 let title = d.title.clone();
                 ref_edit(app, ui, &mut d, key, RefLabel::Named(&title), (width - 40.0).min(380.0));
@@ -620,11 +640,20 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 _ => form(app, ui, &mut d, &mut confirm, &mut open),
             }
-        })
+                    });
+                    tracked_stops = tracked;
+                });
+                body_stops = inner_stops;
             })
         })
     });
-    focus_dialog_on_tab(ctx, stops, last_stop, collapsed.is_none() && app.message.is_none());
+    let tab_stops = DialogTabStops {
+        first: tracked_stops.resolve_first(body_stops.first),
+        focused: body_stops.focused,
+        last: tracked_stops.last,
+        close: outer_stops.first.filter(|&first| Some(first) != body_stops.first),
+    };
+    focus_dialog_on_tab(ctx, window_id, tab_stops, collapsed.is_none() && app.message.is_none());
     window_shown(app, ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
     // Hyperlinks inside dialogs (About ▸ Contributors) open through the host's `open_url`, since
     // the native shell has no browser integration of its own.
@@ -818,10 +847,11 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
     let home = app.ui_window();
     let mut open = true;
     let mut confirm = false;
-    let ((_, last_stop), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
+    let modal_id = egui::Id::unique("gridcraft.create_from_selection");
+    let ((_, tracked_stops), stops) = craft_ui::runtime::focus::stops_in(ctx, || {
         crate::controls::with_dialog_scope(ctx, || {
             crate::controls::with_dialog_stops(ctx, || {
-                egui::Modal::new(egui::Id::unique("gridcraft.create_from_selection")).show(ctx, |ui| {
+                egui::Modal::new(modal_id).show(ctx, |ui| {
                     ui.set_width(250.0);
                     ui.caption(egui::RichText::new(app.ui.language.tr(&d.title)).heading());
                     form_fields(app, ui, &mut d);
@@ -830,7 +860,12 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
             })
         })
     });
-    focus_dialog_on_tab(ctx, stops, last_stop, app.message.is_none());
+    focus_dialog_on_tab(
+        ctx,
+        modal_id,
+        DialogTabStops { first: tracked_stops.resolve_first(stops.first), focused: stops.focused, last: tracked_stops.last, close: None },
+        app.message.is_none(),
+    );
     if !open || crate::framework::escape_pressed(ctx) {
         return;
     }
@@ -979,13 +1014,9 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                         } else {
                             let mut selected = cur.clone();
                             let radios = |ui: &mut egui::Ui, selected: &mut String| {
-                                use craft_ui::{
-                                    choice::RadioGroup,
-                                    contract::{Bind, ShowContainer},
-                                };
                                 // Radio group: one Tab stop, arrows move between options, Space
                                 // selects the focused choice, and Enter confirms the dialog.
-                                RadioGroup::new(lang.tr(label), Bind::bound(selected)).show(ui, |ui, _| {
+                                crate::controls::radio_group(ui, lang.tr(label), selected, |ui| {
                                     for (val, text) in &options {
                                         crate::controls::radio(ui, (*val).to_owned(), lang.tr(text));
                                     }

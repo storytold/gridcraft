@@ -60,11 +60,42 @@ struct KeyScope {
     picker_popup: bool,
 }
 
-/// Last focusable Craft control recorded within the active `with_dialog_stops` scope, paired with
-/// the `Memory::focus_candidates()` length when it was recorded so trailing plain egui controls
-/// are still found after it.
+/// Tracked Tab endpoints recorded within the active `with_dialog_stops` scope: the last focusable
+/// Craft control (paired with `Memory::focus_candidates()` length so trailing plain egui controls
+/// are still found after it) and, when a radio group is drawn, its first-radio-to-selected-radio
+/// arrival mapping so initial Tab into the dialog lands on the selected radio option.
 #[derive(Clone, Copy, Default)]
-struct TrackedDialogStop(Option<(usize, craft_ui::runtime::focus::FocusTarget)>);
+struct TrackedDialogStop {
+    last: Option<(usize, craft_ui::runtime::focus::FocusTarget)>,
+    first_radio: Option<(egui::Id, egui::Id)>,
+}
+
+/// First and selected radio button ids observed inside the active [`radio_group`] call.
+#[derive(Clone, Copy, Default)]
+struct ActiveRadioGroup {
+    first: Option<egui::Id>,
+    selected: Option<egui::Id>,
+}
+
+/// Dialog Tab-stop hints returned by [`with_dialog_stops`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DialogStops {
+    pub last: Option<craft_ui::runtime::focus::FocusTarget>,
+    first_radio: Option<(egui::Id, egui::Id)>,
+}
+
+impl DialogStops {
+    /// Replaces a radio group's first radio with its selected radio when that group is the
+    /// dialog's first Tab stop, matching Craft's roving-group arrival rule.
+    pub(crate) fn resolve_first(&self, first: Option<craft_ui::runtime::focus::FocusTarget>) -> Option<craft_ui::runtime::focus::FocusTarget> {
+        match (first, self.first_radio) {
+            (Some(craft_ui::runtime::focus::FocusTarget::Id(id)), Some((radio_first, selected))) if id == radio_first => {
+                Some(craft_ui::runtime::focus::FocusTarget::Id(selected))
+            }
+            _ => first,
+        }
+    }
+}
 
 /// Whether `ui` sits inside an egui popup or menu that owns its own keyboard focus and navigation.
 pub(super) fn in_egui_popup(ui: &Ui) -> bool {
@@ -99,31 +130,32 @@ pub(crate) fn with_confirm_enter_scope<R>(ctx: &egui::Context, f: impl FnOnce() 
 }
 
 /// Runs `f` while tracking the last focusable control drawn in the dialog (Craft or plain egui)
-/// so Shift+Tab can land on the last stop instead of always jumping to the first.
-pub(crate) fn with_dialog_stops<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> (R, Option<craft_ui::runtime::focus::FocusTarget>) {
+/// so Shift+Tab can land on the last stop instead of always jumping to the first, and recording
+/// radio-group selection arrival for the first stop.
+pub(crate) fn with_dialog_stops<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> (R, DialogStops) {
     let prev_scope = current_key_scope(ctx);
     let prev_stop = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default();
     let before_candidates = ctx.memory(|m| m.focus_candidates().len());
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::NULL, KeyScope { track_stops: true, ..prev_scope });
-        data.insert_temp(egui::Id::NULL, TrackedDialogStop(None));
+        data.insert_temp(egui::Id::NULL, TrackedDialogStop::default());
     });
     let out = f();
-    let tracked = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default().0;
+    let tracked = ctx.data(|data| data.get_temp::<TrackedDialogStop>(egui::Id::NULL)).unwrap_or_default();
     let last = ctx.memory(|m| {
         let candidates = m.focus_candidates();
-        let trailing_egui = match tracked {
+        let trailing_egui = match tracked.last {
             Some((at, _)) if candidates.len() > at => candidates.last().map(|c| craft_ui::runtime::focus::FocusTarget::Id(c.id)),
             None if candidates.len() > before_candidates => candidates.last().map(|c| craft_ui::runtime::focus::FocusTarget::Id(c.id)),
             _ => None,
         };
-        trailing_egui.or_else(|| tracked.map(|(_, target)| target))
+        trailing_egui.or_else(|| tracked.last.map(|(_, target)| target))
     });
     ctx.data_mut(|data| {
         data.insert_temp(egui::Id::NULL, prev_scope);
         data.insert_temp(egui::Id::NULL, prev_stop);
     });
-    (out, last)
+    (out, DialogStops { last, first_radio: tracked.first_radio })
 }
 
 pub(super) fn record_dialog_stop(ui: &Ui, id: egui::Id) {
@@ -133,7 +165,8 @@ pub(super) fn record_dialog_stop(ui: &Ui, id: egui::Id) {
     if current_key_scope(ui.ctx()).track_stops {
         let len = ui.ctx().memory(|m| m.focus_candidates().len());
         ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::NULL, TrackedDialogStop(Some((len, craft_ui::runtime::focus::FocusTarget::Id(id)))));
+            let state = data.get_temp_mut_or_default::<TrackedDialogStop>(egui::Id::NULL);
+            state.last = Some((len, craft_ui::runtime::focus::FocusTarget::Id(id)));
         });
     }
 }
@@ -318,12 +351,47 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
     }
 }
 
+/// A radio group whose selected option is recorded as the group's Tab entry point inside
+/// [`with_dialog_stops`]. Returns whether an option was committed this pass.
+pub fn radio_group<V: craft_behavior::Value>(ui: &mut Ui, label: impl Into<String>, current: &mut V, mut body: impl FnMut(&mut Ui)) -> bool {
+    let ctx = ui.ctx().clone();
+    let prev = ctx.data(|data| data.get_temp::<Option<ActiveRadioGroup>>(egui::Id::NULL)).flatten();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, Some(ActiveRadioGroup::default())));
+    let group = RadioGroup::new(label.into(), Bind::bound(current)).show(ui, |ui, _| body(ui));
+    let tracked = ctx.data(|data| data.get_temp::<Option<ActiveRadioGroup>>(egui::Id::NULL)).flatten().unwrap_or_default();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::NULL, prev));
+    if current_key_scope(&ctx).track_stops
+        && let (Some(first), Some(selected)) = (tracked.first, tracked.selected)
+    {
+        ctx.data_mut(|data| {
+            let state = data.get_temp_mut_or_default::<TrackedDialogStop>(egui::Id::NULL);
+            if state.first_radio.is_none() {
+                state.first_radio = Some((first, selected));
+            }
+        });
+    }
+    group.output.events.committed().is_some()
+}
+
 /// One radio option inside a [`RadioGroup`]: Space selects it, arrow keys move within the group,
 /// and Enter passes through to confirm an enclosing dialog (or selects the option outside dialogs).
 pub fn radio<V: craft_behavior::Value>(ui: &mut Ui, value: V, label: impl Into<String>) -> Response {
+    let selected = craft_ui::runtime::env::Env::of(ui).get::<craft_ui::contract::GroupHandle<craft_ui::choice::RadioKind<V>>>().is(&value);
     let response = Radio::new(value).label(label.into()).show(ui);
     if current_key_scope(ui.ctx()).confirm_enter {
         pass_enter_to_dialog(ui.ctx(), response.id);
+    }
+    if ui.is_enabled() && !craft_ui::runtime::measure::active(ui.ctx()) && current_key_scope(ui.ctx()).track_stops {
+        ui.ctx().data_mut(|data| {
+            if let Some(group) = data.get_temp_mut_or_default::<Option<ActiveRadioGroup>>(egui::Id::NULL) {
+                if group.first.is_none() {
+                    group.first = Some(response.id);
+                }
+                if selected {
+                    group.selected = Some(response.id);
+                }
+            }
+        });
     }
     record_dialog_stop(ui, response.id);
     response
@@ -540,14 +608,13 @@ impl EditorUi for Ui {
         // A radio group starts a vertical body by default. Retain the host's
         // row direction and wrapping so a labelled field can sit beside it.
         let layout = *self.layout();
-        let group = RadioGroup::new(label.to_owned(), Bind::bound(current)).show(self, |ui, _| {
+        radio_group(self, label.to_owned(), current, |ui| {
             ui.with_layout(layout, |ui| {
                 for (value, name) in &entries {
                     radio(ui, value.clone(), *name);
                 }
             });
-        });
-        group.output.events.committed().is_some()
+        })
     }
     fn link_action(&mut self, text: impl Into<WidgetText>) -> Response {
         let text = text.into();
