@@ -1,9 +1,9 @@
-use super::graph::{HashMap, HashSet, Key};
-use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
+use super::graph::{HashMap, HashSet, Key, RuntimeRecord};
+use super::{Area, Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
 use crate::eval::NameLookup;
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
-use gridcraft_formula::Expr;
+use gridcraft_formula::{Expr, RefKind, SheetSel};
 
 /// Formulas a formula may calculate on demand one inside the other (each needing one another's
 /// value before it is done). Each level takes stack, so a chain deeper than this is suspended and
@@ -11,11 +11,83 @@ use gridcraft_formula::Expr;
 /// whatever order they come in, with bounded stack.
 const MAX_NESTED: usize = 64;
 
+/// Areas one dynamic formula's runtime record keeps from a single evaluation. A formula that
+/// reads more distinct areas than this is reading a sheet wholesale; the record then folds
+/// the rest into one bound per sheet, drawn from the areas actually read past the cap, which
+/// overstates its reads rather than dropping some — the settling freeze must never lose an
+/// edge, only gain one. The bounds are kept apart from the record's own areas (see
+/// `RuntimeRecord::wide`): they schedule dependents like the areas do, but they are not
+/// evidence that the formula read any one cell inside them. A read past the bound that
+/// lands on a spill the sheet already shows is the one exception: the spill's own range
+/// is kept exact too (see `PassHost::note_read`), one area per anchor, so the settling
+/// freeze can follow a feed through it. A read that lands on a plain scalar copy of a
+/// spill cell counts the same: the copy's value is the spill cell's, so the feed runs
+/// through the spill (see `PassHost::spill_behind_scalar`).
+const MAX_RUNTIME_READS: usize = 4096;
+
 /// Formula evaluations iterative calculation may spend on one recalculation (passes × formulas
 /// evaluated again), however high Maximum Iterations is.
 const MAX_ITERATION_WORK: usize = 10_000_000;
 /// A block's results by last row: its sum and count, or `None` when it can't be summed from constants.
 type BlockSums = std::collections::BTreeMap<u32, Option<(f64, u64)>>;
+
+#[cfg(test)]
+thread_local! {
+    /// The largest dedup set (read_seen) any one evaluation's runtime
+    /// record has held since the last reset, for the bound test in the
+    /// calc tests: the record the graph keeps is capped at
+    /// MAX_RUNTIME_READS areas, and the set behind it is held to the
+    /// same cap.
+    static READ_SEEN_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the runtime-record dedup probe (test builds only).
+#[cfg(test)]
+pub(crate) fn read_seen_peak_reset() {
+    READ_SEEN_PEAK.with(|p| p.set(0));
+}
+
+/// The runtime-record dedup probe: the largest read_seen held since the
+/// reset (test builds only).
+#[cfg(test)]
+pub(crate) fn read_seen_peak() -> usize {
+    READ_SEEN_PEAK.with(|p| p.get())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a read past the record's bound went looking for the
+    /// spills it landed on, and how many published spill ranges those
+    /// looks examined between them, since the last reset (test builds
+    /// only): the owner-discovery bound test in the calc tests reads it.
+    static SPILL_OWNER_SCAN: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Resets the spill owner-discovery probe (test builds only).
+#[cfg(test)]
+pub(crate) fn spill_owner_scan_reset() {
+    SPILL_OWNER_SCAN.with(|p| p.set((0, 0)));
+}
+
+/// The spill owner-discovery probe: (looks, ranges examined) since the
+/// reset (test builds only).
+#[cfg(test)]
+pub(crate) fn spill_owner_scan() -> (usize, usize) {
+    SPILL_OWNER_SCAN.with(|p| p.get())
+}
+
+#[cfg(test)]
+fn note_spill_owner_scan(examined: usize) {
+    SPILL_OWNER_SCAN.with(|p| {
+        let (looks, total) = p.get();
+        p.set((looks + 1, total + examined));
+    });
+}
+
+#[cfg(test)]
+fn note_read_seen_peak(len: usize) {
+    READ_SEEN_PEAK.with(|p| p.set(p.get().max(len)));
+}
 
 pub(super) struct PassHost<'a> {
     wb: &'a Workbook,
@@ -29,6 +101,13 @@ pub(super) struct PassHost<'a> {
     pub(super) spills: HashMap<Key, std::sync::Arc<Array>>,
     /// Where the areas in `spills` are, so a read finds the ones it meets without scanning them all.
     spill_index: SpillIndex,
+    /// Where the spills the workbook already shows are, indexed the same way and built
+    /// lazily, sheet by sheet, the first time a read past the runtime record's bound
+    /// lands on one (see `note_read`): finding which published spill a read met must
+    /// not scan every spill on the sheet for every such read.
+    stored_spill_index: SpillIndex,
+    /// The sheets `stored_spill_index` already covers.
+    stored_indexed: HashSet<usize>,
     /// Used range per sheet: the workbook doesn't change during a pass, and working it out walks
     /// every row, so once per sheet rather than once per range read.
     used: HashMap<usize, Option<RangeRef>>,
@@ -77,6 +156,23 @@ pub(super) struct PassHost<'a> {
     pub(super) tainted: HashSet<Key>,
     /// Whether the formula being evaluated has read a previous value.
     taint: bool,
+    /// The formulas whose reads this pass records (the graph's dynamic formulas), when the
+    /// pass is a recalculation pass; a one-shot evaluation records nothing.
+    tracked: Option<&'a HashSet<Key>>,
+    /// What each dynamic formula read in its latest completed evaluation of this pass,
+    /// handed to the graph at the end of the round (see `Graph::set_runtime`).
+    pub(super) reads: HashMap<Key, RuntimeRecord>,
+    /// The dynamic formula being evaluated whose reads are being recorded, and what it has
+    /// read so far in this evaluation: the distinct areas in `read_buf` (`read_seen` holds
+    /// the areas the record holds, so a repeat costs a lookup, not a place in the record),
+    /// in `read_wide` one bound per sheet for the reads past the record's bound, and in
+    /// `read_spill_seen` the anchors whose spill range a read past the bound landed on,
+    /// kept exact in `read_buf` for the settling freeze (see `note_read`).
+    tracking: Option<Key>,
+    read_buf: Vec<Area>,
+    read_seen: HashSet<Area>,
+    read_wide: Vec<Area>,
+    read_spill_seen: HashSet<(usize, CellRef)>,
     /// "Set precision as displayed" is on: results are rounded to their cells' formats before
     /// they are stored or read by other formulas.
     precision: Option<crate::DisplayedPrecision>,
@@ -103,6 +199,16 @@ pub(super) struct PassHost<'a> {
     pub(super) one_shot: bool,
 }
 
+/// A runtime record displaced while a formula is calculated on demand inside the formula it
+/// belongs to (see [`PassHost::begin_record`]).
+struct OuterRecord {
+    tracking: Option<Key>,
+    buf: Vec<Area>,
+    seen: HashSet<Area>,
+    wide: Vec<Area>,
+    spill_seen: HashSet<(usize, CellRef)>,
+}
+
 impl<'a> PassHost<'a> {
     pub(super) fn new(wb: &'a Workbook, exprs: &'a HashMap<Key, std::sync::Arc<Expr>>, rng: &'a mut u64, now: f64) -> Self {
         PassHost {
@@ -115,6 +221,8 @@ impl<'a> PassHost<'a> {
             in_progress: HashSet::default(),
             spills: HashMap::default(),
             spill_index: SpillIndex::default(),
+            stored_spill_index: SpillIndex::default(),
+            stored_indexed: HashSet::default(),
             used: HashMap::default(),
             rng,
             standing: None,
@@ -139,6 +247,13 @@ impl<'a> PassHost<'a> {
             members: HashSet::default(),
             tainted: HashSet::default(),
             taint: false,
+            tracked: None,
+            reads: HashMap::default(),
+            tracking: None,
+            read_buf: Vec::new(),
+            read_seen: HashSet::default(),
+            read_wide: Vec::new(),
+            read_spill_seen: HashSet::default(),
             precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
             out_of_stack: false,
@@ -154,6 +269,13 @@ impl<'a> PassHost<'a> {
     pub(super) fn with_python(mut self, python: HashMap<Key, Value>) -> Self {
         self.pending.extend(python.keys().copied());
         self.python = python;
+        self
+    }
+
+    /// Records the reads of the graph's dynamic formulas as they are evaluated, for the
+    /// recalculation to hand to the graph at the end of each round (see [`PassHost::reads`]).
+    pub(super) fn with_tracked(mut self, tracked: &'a HashSet<Key>) -> Self {
+        self.tracked = Some(tracked);
         self
     }
 }
@@ -277,6 +399,191 @@ impl PassHost<'_> {
         stored
     }
 
+    /// Starts the runtime record of `k`, displacing the record of the formula that calculated
+    /// it on demand (whose own record resumes when `k` ends). Only a dynamic formula records:
+    /// any other starts an empty record that collects nothing.
+    fn begin_record(&mut self, k: Key) -> OuterRecord {
+        OuterRecord {
+            tracking: std::mem::replace(&mut self.tracking, if self.tracked.is_some_and(|t| t.contains(&k)) { Some(k) } else { None }),
+            buf: std::mem::take(&mut self.read_buf),
+            seen: std::mem::take(&mut self.read_seen),
+            wide: std::mem::take(&mut self.read_wide),
+            spill_seen: std::mem::take(&mut self.read_spill_seen),
+        }
+    }
+
+    /// Restores the record `begin_record` displaced, dropping the one in progress: an
+    /// evaluation abandoned for the stack limit records nothing — it is calculated again to
+    /// completion, and only that record counts.
+    fn drop_record(&mut self, outer: OuterRecord) {
+        self.tracking = outer.tracking;
+        self.read_buf = outer.buf;
+        self.read_seen = outer.seen;
+        self.read_wide = outer.wide;
+        self.read_spill_seen = outer.spill_seen;
+    }
+
+    /// Ends a completed evaluation's record: the areas it read replace the formula's previous
+    /// record (see [`PassHost::reads`]), and the displaced record resumes.
+    fn finish_record(&mut self, outer: OuterRecord) {
+        if let Some(key) = self.tracking {
+            let mut areas = std::mem::take(&mut self.read_buf);
+            areas.sort_by_key(|a| (a.sheet, a.range.start.row, a.range.start.col, a.range.end.row, a.range.end.col));
+            areas.dedup();
+            let mut wide = std::mem::take(&mut self.read_wide);
+            wide.sort_by_key(|a| (a.sheet, a.range.start.row, a.range.start.col, a.range.end.row, a.range.end.col));
+            wide.dedup();
+            self.reads.insert(key, RuntimeRecord { areas, wide });
+        }
+        self.drop_record(outer);
+    }
+
+    /// Notes that the dynamic formula being evaluated read `range` of `sheet`, when this pass
+    /// records reads. Not recording — a static formula, or a one-shot evaluation — costs the
+    /// one check. A read inside the area recorded just before (a range read serving its cells
+    /// one by one) adds nothing, and neither does a repeat of an area read before: the
+    /// record's bound counts distinct areas, not raw reads.
+    fn note_read(&mut self, sheet: usize, range: RangeRef) {
+        if self.tracking.is_none() {
+            return;
+        }
+        if self.read_buf.last().is_some_and(|last| last.sheet == sheet && last.range.contains(range.start) && last.range.contains(range.end)) {
+            return;
+        }
+        let area = Area { sheet, range };
+        if self.read_buf.len() < MAX_RUNTIME_READS {
+            if !self.read_seen.insert(area) {
+                return;
+            }
+            #[cfg(test)]
+            note_read_seen_peak(self.read_seen.len());
+            self.read_buf.push(area);
+        } else {
+            // Past the bound the area is not remembered for dedup either:
+            // the set exists to keep a repeat read out of the record, and
+            // past the bound a repeat folds into the bound again, which
+            // the union makes a no-op — so the set holds no more than
+            // the record does. A repeat of an area the record holds
+            // still adds nothing.
+            if self.read_seen.contains(&area) {
+                return;
+            }
+            // Fold the read into its sheet's bound, drawn from the
+            // coordinates of the reads that overflowed — a cell actually
+            // read is inside it, even one outside the used range, which
+            // the used-range record this replaces used to lose.
+            match self.read_wide.iter_mut().find(|w| w.sheet == sheet) {
+                Some(w) => w.range = w.range.union(&range),
+                None => self.read_wide.push(area),
+            }
+            // A read that lands on a spill the sheet already shows is the
+            // settling freeze's evidence, though: the bound cannot say
+            // which anchor's spill was read, and the freeze takes only
+            // exact areas as evidence, so a feed through a spill read past
+            // the bound would count as a head and freeze one roll behind
+            // its anchor. Keep the spill's own range exact — one area
+            // per anchor per evaluation, so the record grows by the
+            // anchors read, not by the reads. A spill laid out in this
+            // same pass is not the sheet's yet; the record is replaced
+            // every evaluation, so the next round records it.
+            let kept = self.read_buf.len();
+            if self.wb.sheet(sheet).is_some_and(|sh| sh.spill.range(range.start..=range.end).next().is_some()) {
+                let mut owners = Vec::new();
+                self.stored_spill_owners(sheet, range, &mut owners);
+                #[cfg(test)]
+                note_spill_owner_scan(owners.len());
+                if !owners.is_empty()
+                    && let Some(sh) = self.wb.sheet(sheet)
+                {
+                    for anchor in owners {
+                        if self.read_spill_seen.insert((sheet, anchor)) {
+                            self.read_buf.push(Area { sheet, range: sh.spill_ranges[&anchor] });
+                        }
+                    }
+                }
+            }
+            // The same evidence through a scalar copy: a read past the
+            // bound that lands on a plain copy of a spill cell (`G1` is
+            // `=H2`) is a feed through that spill, though the copy is not
+            // itself a spill and the check above misses it — the freeze
+            // would take the reader for a head and freeze it in the same
+            // pass as the anchor, one roll behind, exactly as for a
+            // direct landing the bound cannot name. Keep the spill's
+            // range exact, as for a direct landing.
+            if range.start == range.end
+                && self.read_buf.len() == kept
+                && let Some((spill_sheet, anchor, spill_range)) = self.spill_behind_scalar(sheet, range.start)
+                && self.read_spill_seen.insert((spill_sheet, anchor))
+            {
+                self.read_buf.push(Area { sheet: spill_sheet, range: spill_range });
+            }
+        }
+    }
+
+    /// The anchors of the spills the workbook already shows on `sheet` that
+    /// meet `range`, from an index built once per sheet on first use (the
+    /// workbook does not change during a pass, so the index stays true):
+    /// the alternative — testing every published spill's range against
+    /// every read past the record's bound — costs reads x spills.
+    fn stored_spill_owners(&mut self, sheet: usize, range: RangeRef, out: &mut Vec<CellRef>) {
+        if self.stored_indexed.insert(sheet) {
+            let wb = self.wb;
+            if let Some(sh) = wb.sheet(sheet) {
+                let areas: Vec<(CellRef, RangeRef)> = sh.spill_ranges.iter().map(|(a, r)| (*a, *r)).collect();
+                for (anchor, r) in areas {
+                    self.stored_spill_index.insert_rect((sheet, anchor), r, false);
+                }
+            }
+        }
+        self.stored_spill_index.meeting(sheet, range, out);
+    }
+
+    /// Follows a chain of plain scalar copies from the single cell a read
+    /// landed on — `G1` is `=H2`, `G2` is `=G1`, and so on — and returns
+    /// the (sheet, anchor, range) of the published spill the chain ends
+    /// in, if it ends in one. A copy's value is the spill cell's value, so
+    /// a feed through copies is a feed through the spill itself. The chain
+    /// stops at the first formula that is not a plain reference to one
+    /// cell: a computed scalar's feed is the graph's business, and the
+    /// freeze's walk already follows it through the scalar's own exact
+    /// edges. It also stops at a cell with no formula and at a cycle of
+    /// copies (a circular reference), and never revisits a cell.
+    fn spill_behind_scalar(&self, sheet: usize, cell: CellRef) -> Option<(usize, CellRef, RangeRef)> {
+        let mut seen: HashSet<Key> = HashSet::default();
+        let mut at = (sheet, cell);
+        while seen.insert(at) {
+            let sh = self.wb.sheet(at.0)?;
+            if let Some((anchor, range)) = sh.spill_ranges.iter().find(|(_, r)| r.contains(at.1)) {
+                return Some((at.0, *anchor, *range));
+            }
+            let formula = sh.cell(at.1).and_then(|c| c.formula.as_ref())?;
+            let next = formula
+                .with_expr(|e| {
+                    let mut e = e;
+                    while let Expr::Paren(inner) = e {
+                        e = inner;
+                    }
+                    match e {
+                        Expr::Ref(r) => match &r.kind {
+                            RefKind::Cell(a) => {
+                                let target_sheet = match &r.sheet {
+                                    SheetSel::Current => Some(at.0),
+                                    SheetSel::Named(n) => self.wb.sheet_index(n),
+                                    SheetSel::Span(..) => None,
+                                };
+                                target_sheet.map(|s| (s, a.cell()))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                })
+                .flatten()?;
+            at = next;
+        }
+        None
+    }
+
     /// Calculates `k` (and the formulas it reads) with bounded stack: when [`Self::compute`] would
     /// go deeper than [`MAX_NESTED`], it suspends what is in progress, the formula it needed is
     /// calculated from here, then the suspended ones again (reading the results kept so far).
@@ -364,6 +671,8 @@ impl PassHost<'_> {
         self.in_progress.insert(k);
         self.depth += 1;
         let outer_taint = std::mem::replace(&mut self.taint, false);
+        // Reads are recorded for a dynamic formula, and only its own (see `begin_record`).
+        let outer_record = self.begin_record(k);
         if self.iterate {
             self.stack.push(k);
         }
@@ -388,6 +697,7 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
+            self.drop_record(outer_record);
             return Value::Error(CellError::Calc);
         }
         if self.suspend.is_some() {
@@ -399,8 +709,10 @@ impl PassHost<'_> {
                 self.stack.pop();
             }
             self.taint = outer_taint;
+            self.drop_record(outer_record);
             return Value::Error(CellError::Calc);
         }
+        self.finish_record(outer_record);
         // Resolve the fallback before storing the value or letting dependents read it.
         let v = if let Some(saved) = saved {
             let (value, reason) = saved.resolve(v);
@@ -642,25 +954,32 @@ impl Host for PassHost<'_> {
     }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
         let k = (sheet, anchor);
-        if !(self.pending.contains(&k) || self.results.contains_key(&k)) {
-            return self.wb.sheet(sheet)?.spill_ranges.get(&anchor).copied();
+        let range = if !(self.pending.contains(&k) || self.results.contains_key(&k)) {
+            self.wb.sheet(sheet)?.spill_ranges.get(&anchor).copied()
+        } else {
+            // Recalculated in this pass: its new array, unless something blocks it (#SPILL!).
+            self.compute(k);
+            let arr = self.spills.get(&k)?;
+            let end = CellRef::new(
+                anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
+                anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
+            );
+            let range = RangeRef::new(anchor, end);
+            let sh = self.wb.sheet(sheet)?;
+            let blocked = end.row >= gridcraft_core::MAX_ROWS
+                || end.col >= gridcraft_core::MAX_COLS
+                || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (cell.formula.is_some() || !cell.value.is_empty()))
+                || sh.merges.iter().any(|m| m.intersects(&range));
+            (!blocked).then_some(range)
+        };
+        // A formula reading a spill through `A1#` reads the area the spill covers.
+        if let Some(r) = range {
+            self.note_read(sheet, r);
         }
-        // Recalculated in this pass: its new array, unless something blocks it (#SPILL!).
-        self.compute(k);
-        let arr = self.spills.get(&k)?;
-        let end = CellRef::new(
-            anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
-            anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
-        );
-        let range = RangeRef::new(anchor, end);
-        let sh = self.wb.sheet(sheet)?;
-        let blocked = end.row >= gridcraft_core::MAX_ROWS
-            || end.col >= gridcraft_core::MAX_COLS
-            || sh.cells.iter_range(range).any(|(c, cell)| c != anchor && (cell.formula.is_some() || !cell.value.is_empty()))
-            || sh.merges.iter().any(|m| m.intersects(&range));
-        (!blocked).then_some(range)
+        range
     }
     fn cell_value(&mut self, sheet: usize, c: CellRef) -> Value {
+        self.note_read(sheet, RangeRef::cell(c));
         let k = (sheet, c);
         if self.pending.contains(&k) || self.results.contains_key(&k) {
             return self.compute(k);
@@ -682,6 +1001,7 @@ impl Host for PassHost<'_> {
         self.wb.sheet(sheet).map(|s| s.value(c)).unwrap_or_default()
     }
     fn range_values(&mut self, sheet: usize, range: RangeRef) -> Vec<Value> {
+        self.note_read(sheet, range);
         let (h, w) = (range.height() as usize, range.width() as usize);
         #[cfg(test)]
         {
@@ -764,6 +1084,7 @@ impl Host for PassHost<'_> {
         out
     }
     fn visit_range(&mut self, sheet: usize, range: RangeRef, f: &mut dyn FnMut(&Value) -> bool) -> bool {
+        self.note_read(sheet, range);
         let wb = self.wb;
         let Some(sh) = wb.sheet(sheet) else { return false };
         // Formula and Python cells first, in row-major order like `range_values`: reading one
@@ -788,6 +1109,7 @@ impl Host for PassHost<'_> {
         true
     }
     fn range_nonempty_bounds(&mut self, sheet: usize, range: RangeRef) -> Option<Option<RangeRef>> {
+        self.note_read(sheet, range);
         if self.iterate || self.range_has_spill(sheet, range) {
             return None;
         }
@@ -814,6 +1136,7 @@ impl Host for PassHost<'_> {
         Some(bounds)
     }
     fn range_sum(&mut self, sheet: usize, range: RangeRef) -> Option<(f64, u64)> {
+        self.note_read(sheet, range);
         // Constants can't change during a pass, so a block's result stays valid for it. Spills
         // found in this pass (and iteration, which tracks what a read depends on) go the long way.
         if self.iterate || self.spills.keys().any(|a| a.0 == sheet) {

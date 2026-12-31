@@ -38,6 +38,7 @@ mod region_dates;
 mod region_loading;
 mod row_autofit;
 mod saved_formula_values;
+mod self_reading_spill;
 mod sheet_copy_spill;
 mod sheet_name_quoting;
 mod sparse_clear_invalidation;

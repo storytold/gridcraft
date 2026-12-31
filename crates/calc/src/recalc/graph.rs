@@ -38,6 +38,27 @@ pub type Key = (usize, CellRef);
 pub(super) struct Node {
     pub(super) areas: Vec<Area>,
     pub(super) dynamic: bool,
+    /// Areas the formula read at runtime in its most recent evaluation, recorded for a dynamic
+    /// formula, whose reads are only known while evaluating (INDIRECT, OFFSET, ...). They index
+    /// dependents like the static `areas`, so the settling freeze in `run` can tell an anchor
+    /// fed through a runtime read from a head. The record is replaced at every evaluation, so
+    /// a formula whose target moved leaves no stale edge behind.
+    pub(super) runtime: Vec<Area>,
+    /// Bounds of the reads one evaluation made past the runtime record's bound, one per
+    /// sheet, drawn from the coordinates of those reads (see `RuntimeRecord::wide`). They
+    /// index dependents like `runtime` does — a change inside a bound still schedules the
+    /// formula — but a bound overstates what the formula read, so the settling freeze's
+    /// reachability never takes one as evidence for an edge (see `Graph::edge_is_exact`).
+    pub(super) runtime_wide: Vec<Area>,
+}
+
+/// One dynamic formula's runtime record from its latest evaluation (see `Node::runtime`
+/// and `Node::runtime_wide`): the areas it read, up to the record's bound, and the
+/// per-sheet bounds of the reads past it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RuntimeRecord {
+    pub(super) areas: Vec<Area>,
+    pub(super) wide: Vec<Area>,
 }
 
 /// Ranges wider than this many columns go to the per-sheet wide index instead of per-column ones.
@@ -154,9 +175,10 @@ impl<T: Copy + Ord> Intervals<T> {
     /// [`Intervals::query`] that skips entries an earlier call with the same `taken` already
     /// took (and whole subtrees of them), so that a series of queries lists each interval once in
     /// all. `f` answers whether it took the entry; one it declines is offered again later.
-    /// `taken` belongs to this index as it is now; start it empty. Pending insertions (a few at
+    /// `taken` belongs to this index as it is now and holds the generation stamps of one
+    /// [`Taken`]; a slot not stamped `generation` is untaken. Pending insertions (a few at
     /// most after [`Intervals::settle`]) are offered every time.
-    pub(super) fn query_untaken(&self, a: u32, b: u32, taken: &mut Vec<bool>, f: &mut dyn FnMut(&T) -> bool) {
+    pub(super) fn query_untaken(&self, a: u32, b: u32, taken: &mut Vec<u32>, generation: u32, f: &mut dyn FnMut(&T) -> bool) {
         for it in &self.pending {
             if it.0 <= b && it.1 >= a {
                 f(&it.2);
@@ -167,15 +189,25 @@ impl<T: Copy + Ord> Intervals<T> {
             return;
         }
         if taken.len() != self.max_end.len() {
-            *taken = vec![false; self.max_end.len()];
+            *taken = vec![0; self.max_end.len()];
         }
-        self.walk_untaken(1, 0, self.max_end.len() / 2, p, a, taken, f);
+        self.walk_untaken(1, 0, self.max_end.len() / 2, p, a, taken, generation, f);
     }
 
     /// Returns whether everything under `node` has now been reported (or is dead).
     #[allow(clippy::too_many_arguments)]
-    fn walk_untaken(&self, node: usize, lo: usize, hi: usize, p: usize, a: u32, taken: &mut [bool], f: &mut dyn FnMut(&T) -> bool) -> bool {
-        if taken.get(node).copied().unwrap_or(true) {
+    fn walk_untaken(
+        &self,
+        node: usize,
+        lo: usize,
+        hi: usize,
+        p: usize,
+        a: u32,
+        taken: &mut [u32],
+        generation: u32,
+        f: &mut dyn FnMut(&T) -> bool,
+    ) -> bool {
+        if taken.get(node).is_none_or(|s| *s == generation) {
             return true;
         }
         if lo >= p || self.max_end.get(node).is_none_or(|m| *m < a) {
@@ -189,12 +221,12 @@ impl<T: Copy + Ord> Intervals<T> {
             }
         } else {
             let mid = lo + (hi - lo) / 2;
-            let left = self.walk_untaken(2 * node, lo, mid, p, a, taken, f);
-            let right = self.walk_untaken(2 * node + 1, mid, hi, p, a, taken, f);
+            let left = self.walk_untaken(2 * node, lo, mid, p, a, taken, generation, f);
+            let right = self.walk_untaken(2 * node + 1, mid, hi, p, a, taken, generation, f);
             left && right
         };
         if done && let Some(slot) = taken.get_mut(node) {
-            *slot = true;
+            *slot = generation;
         }
         done
     }
@@ -217,10 +249,49 @@ impl<T: Copy + Ord> Intervals<T> {
 }
 
 /// Range-index entries one dependency walk has already listed (see [`Graph::dependents_untaken`]).
-#[derive(Default)]
+///
+/// The flags are generation stamps, not booleans: a slot holds the generation of the
+/// walk that took it, and a slot stamped by an older generation reads as untaken.
+/// [`Taken::reset`] therefore starts a new generation instead of clearing every flag
+/// in every buffer — the buffers are sized by the largest range index a walk has met,
+/// so clearing them per walk made the reset's cost grow with the square of the
+/// range-reading formulas on the sheet (see the range-reader scaling test). The
+/// buffers keep their sizes for reuse; the stamps cost four bytes a slot where the
+/// booleans cost one.
 pub(super) struct Taken {
-    cols: HashMap<(usize, u32), Vec<bool>>,
-    wide: HashMap<usize, Vec<bool>>,
+    cols: HashMap<(usize, u32), Vec<u32>>,
+    wide: HashMap<usize, Vec<u32>>,
+    generation: u32,
+}
+
+impl Default for Taken {
+    fn default() -> Self {
+        // Generation 0 is no generation: fresh buffers are zeroed, so the first
+        // generation is 1.
+        Taken { cols: HashMap::default(), wide: HashMap::default(), generation: 1 }
+    }
+}
+
+impl Taken {
+    /// Forgets what earlier calls listed, keeping the flag buffers sized for
+    /// reuse. As for the calls themselves, the graph must be the one the
+    /// flags were taken against.
+    pub(super) fn reset(&mut self) {
+        self.generation += 1;
+        if self.generation == u32::MAX {
+            // The stamps have run out (four billion walks on one scratch): clear the
+            // buffers and start the generations over, so a stamp can never alias the
+            // live generation.
+            for flags in self.cols.values_mut().chain(self.wide.values_mut()) {
+                flags.iter_mut().for_each(|f| *f = 0);
+            }
+            self.generation = 1;
+        }
+        // A generation bump clears no flag; the probe is told, so its count stays
+        // comparable with the clearing reset this replaced.
+        #[cfg(test)]
+        super::reach_probe_note_flags(0);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -273,20 +344,62 @@ impl Graph {
         (cells, cols, wide)
     }
 
-    pub(super) fn insert(&mut self, k: Key, node: Node) {
-        self.remove(k);
-        let (cells, cols, wide) = Self::entries(&node.areas);
+    /// Index entries of a formula's precedents, the static areas and the runtime record
+    /// together, without duplicates.
+    fn entries_of(node: &Node) -> Entries {
+        if node.runtime.is_empty() && node.runtime_wide.is_empty() {
+            return Self::entries(&node.areas);
+        }
+        let mut all = node.areas.clone();
+        all.extend_from_slice(&node.runtime);
+        all.extend_from_slice(&node.runtime_wide);
+        Self::entries(&all)
+    }
+
+    /// Adds a formula's precedent footprint to the reverse indexes for `k`.
+    fn index(&mut self, k: Key, entries: &Entries) {
+        let (cells, cols, wide) = entries;
         for c in cells {
-            self.cell_deps.entry(c).or_default().insert(k);
+            self.cell_deps.entry(*c).or_default().insert(k);
         }
         for (s, c, r0, r1) in cols {
-            self.col_deps.entry((s, c)).or_default().insert(r0, r1, k);
-            self.unsettled_cols.insert((s, c));
+            self.col_deps.entry((*s, *c)).or_default().insert(*r0, *r1, k);
+            self.unsettled_cols.insert((*s, *c));
         }
         for (s, r) in wide {
-            self.wide_deps.entry(s).or_default().insert(r.start.row, r.end.row, (r.start.col, r.end.col, k));
-            self.unsettled_wide.insert(s);
+            self.wide_deps.entry(*s).or_default().insert(r.start.row, r.end.row, (r.start.col, r.end.col, k));
+            self.unsettled_wide.insert(*s);
         }
+    }
+
+    /// Removes a formula's precedent footprint from the reverse indexes for `k`.
+    fn unindex(&mut self, k: Key, entries: &Entries) {
+        let (cells, cols, wide) = entries;
+        for c in cells {
+            if let Some(v) = self.cell_deps.get_mut(c) {
+                v.remove(&k);
+                if v.is_empty() {
+                    self.cell_deps.remove(c);
+                }
+            }
+        }
+        for (s, c, r0, r1) in cols {
+            if let Some(v) = self.col_deps.get_mut(&(*s, *c)) {
+                v.remove(*r0, *r1, k);
+                self.unsettled_cols.insert((*s, *c));
+            }
+        }
+        for (s, r) in wide {
+            if let Some(v) = self.wide_deps.get_mut(s) {
+                v.remove(r.start.row, r.end.row, (r.start.col, r.end.col, k));
+                self.unsettled_wide.insert(*s);
+            }
+        }
+    }
+
+    pub(super) fn insert(&mut self, k: Key, node: Node) {
+        self.remove(k);
+        self.index(k, &Self::entries_of(&node));
         if node.dynamic {
             self.dynamic.insert(k);
         }
@@ -295,31 +408,44 @@ impl Graph {
 
     pub(super) fn remove(&mut self, k: Key) {
         let Some(old) = self.nodes.remove(&k) else { return };
-        let (cells, cols, wide) = Self::entries(&old.areas);
-        for c in cells {
-            if let Some(v) = self.cell_deps.get_mut(&c) {
-                v.remove(&k);
-                if v.is_empty() {
-                    self.cell_deps.remove(&c);
-                }
-            }
-        }
-        for (s, c, r0, r1) in cols {
-            if let Some(v) = self.col_deps.get_mut(&(s, c)) {
-                v.remove(r0, r1, k);
-                self.unsettled_cols.insert((s, c));
-            }
-        }
-        for (s, r) in wide {
-            if let Some(v) = self.wide_deps.get_mut(&s) {
-                v.remove(r.start.row, r.end.row, (r.start.col, r.end.col, k));
-                self.unsettled_wide.insert(s);
-            }
-        }
+        self.unindex(k, &Self::entries_of(&old));
         self.dynamic.remove(&k);
     }
 
-    /// Tidies the range indexes changed by `insert`/`remove` (queries stay correct without it,
+    /// Replaces the record of what formula `k` read at runtime in its most recent
+    /// evaluation (see [`Node::runtime`]): the reverse indexes lose the old record and
+    /// gain the new one, so a formula whose dynamic target moved keeps no edge to what
+    /// it read before. A formula outside the graph, or a record that didn't change,
+    /// costs nothing.
+    pub(super) fn set_runtime(&mut self, k: Key, record: RuntimeRecord) {
+        let Some(mut node) = self.nodes.remove(&k) else { return };
+        if node.runtime != record.areas || node.runtime_wide != record.wide {
+            self.unindex(k, &Self::entries_of(&node));
+            node.runtime = record.areas;
+            node.runtime_wide = record.wide;
+            self.index(k, &Self::entries_of(&node));
+        }
+        self.nodes.insert(k, node);
+    }
+
+    /// Whether the edge from cell `c` of `sheet` to the formula at `k` rests on the
+    /// formula's own areas — its static ones or its runtime record's — and not only on
+    /// a wide runtime bound. The settling freeze's reachability asks this of every edge
+    /// it follows: a bound overstates what a formula read, so it must never be the
+    /// evidence that a change loops back to its anchor. A formula with no wide bound
+    /// passes without a scan.
+    pub(super) fn edge_is_exact(&self, k: Key, sheet: usize, c: CellRef) -> bool {
+        let Some(n) = self.nodes.get(&k) else { return false };
+        n.runtime_wide.is_empty() || n.areas.iter().chain(&n.runtime).any(|a| a.sheet == sheet && a.range.contains(c))
+    }
+
+    /// As `edge_is_exact`, for an edge from any cell of `range`.
+    pub(super) fn edge_is_exact_for_range(&self, k: Key, sheet: usize, range: RangeRef) -> bool {
+        let Some(n) = self.nodes.get(&k) else { return false };
+        n.runtime_wide.is_empty() || n.areas.iter().chain(&n.runtime).any(|a| a.sheet == sheet && a.range.intersects(&range))
+    }
+
+    /// Tidies the range indexes changed by `insert`/`remove`/`set_runtime` (queries stay correct
     /// just slower).
     pub(super) fn settle(&mut self) {
         for key in std::mem::take(&mut self.unsettled_cols) {
@@ -368,18 +494,19 @@ impl Graph {
     /// then lists those formulas once, instead of once per cell (which squared the work). The
     /// graph must not change while `taken` is in use.
     pub(super) fn dependents_untaken(&self, sheet: usize, c: CellRef, taken: &mut Taken, out: &mut Vec<Key>) {
+        let generation = taken.generation;
         if let Some(v) = self.cell_deps.get(&(sheet, c)) {
             out.extend(v.iter().copied());
         }
         if let Some(v) = self.col_deps.get(&(sheet, c.col)) {
-            v.query_untaken(c.row, c.row, taken.cols.entry((sheet, c.col)).or_default(), &mut |k| {
+            v.query_untaken(c.row, c.row, taken.cols.entry((sheet, c.col)).or_default(), generation, &mut |k| {
                 out.push(*k);
                 true
             });
         }
         if let Some(v) = self.wide_deps.get(&sheet) {
             // A wide entry is taken once it covers the cell's column too.
-            v.query_untaken(c.row, c.row, taken.wide.entry(sheet).or_default(), &mut |(c0, c1, k)| {
+            v.query_untaken(c.row, c.row, taken.wide.entry(sheet).or_default(), generation, &mut |(c0, c1, k)| {
                 let hit = *c0 <= c.col && c.col <= *c1;
                 if hit {
                     out.push(*k);
