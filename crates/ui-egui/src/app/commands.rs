@@ -519,10 +519,8 @@ impl SheetApp {
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
-                } else if let Some(pick) = &self.services.pick_open
-                    && let Some(path) = pick()
-                {
-                    self.open_path(&path);
+                } else {
+                    self.pick_path(crate::PathPick::Open, super::AfterPick::Open);
                 }
             }
             // Data › Get Data: pick a text file and import it into a new sheet of the open workbook
@@ -532,28 +530,15 @@ impl SheetApp {
                     if !self.commit_edit(0, 0, false, false) {
                         return;
                     }
-                    if let Some(path) = self.services.pick_text.as_ref().and_then(|pick| pick()) {
-                        // Keep the caller's import options (delimiter, sheet) and add the picked file.
-                        let mut import = params;
-                        match import.as_object_mut() {
-                            Some(o) => {
-                                o.insert("path".into(), json!(path));
-                            }
-                            None => import = json!({"path": path}),
-                        }
-                        self.run_or_alert("data.getData", import);
-                    }
+                    self.pick_path(crate::PathPick::Text, super::AfterPick::GetData(params));
                 } else {
                     self.open_dialog("open", json!({}));
                 }
             }
             "saveAs" => {
                 let suggested = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
-                if let Some(pick) = &self.services.pick_save {
-                    if let Some(path) = pick(&suggested) {
-                        let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        self.run_or_alert("file.save", json!({"path": path}));
-                    }
+                if self.services.pick_save.is_some() {
+                    self.pick_path(crate::PathPick::Save(suggested), super::AfterPick::SaveAs);
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
                     if !self.hold_save(SaveRequest::Download { save_as }) {
