@@ -53,6 +53,34 @@ pub struct Picker {
     pub announced: Option<String>,
 }
 
+/// What the last run, check or debug session ended with. It keeps the result, not its text, so the
+/// status line follows a language change while the editor is open.
+#[derive(Clone, Debug)]
+pub enum Outcome {
+    /// A `macro.check` result.
+    Checked(Json),
+    /// A `macro.run` result.
+    Ran(Json),
+    /// The `macro.debug` result that ended the session.
+    Debugged(Json),
+    /// The check could not run.
+    Error(String),
+}
+
+impl Outcome {
+    pub fn text(&self, lang: Language) -> String {
+        match self {
+            Self::Checked(v) => check_text(v, lang),
+            Self::Ran(v) => {
+                let text = if v["ran"] == 1 { "Ran {count} step." } else { "Ran {count} steps." };
+                lang.tr_fill(text, &[("count", &v["ran"].as_u64().unwrap_or(0).to_string())])
+            }
+            Self::Debugged(v) => debug_text(v, lang),
+            Self::Error(e) => e.clone(),
+        }
+    }
+}
+
 /// The editor's state while it is open.
 #[derive(Clone, Debug)]
 pub struct Editor {
@@ -76,7 +104,7 @@ pub struct Editor {
     /// The debugger's state while paused.
     pub debug: Option<Json>,
     /// What the last run, check or debug session ended with.
-    pub outcome: Option<String>,
+    pub outcome: Option<Outcome>,
     /// Errors from the last check or run, by step path.
     pub errors: BTreeMap<String, String>,
     /// Asking whether to keep what a stopped debug run did (and then close, if `closing`).
@@ -749,13 +777,23 @@ pub fn check(app: &mut SheetApp, ed: &mut Editor) {
             {
                 ed.errors.insert(step.to_string(), e.get("message").and_then(Json::as_str).unwrap_or("").to_string());
             }
-            ed.outcome = Some(check_text(&v, app.ui.language));
+            ed.outcome = Some(Outcome::Checked(v.clone()));
             ed.check = Some(v);
         }
         Err(e) => {
             ed.check = None;
-            ed.outcome = Some(crate::clean_error(&e));
+            ed.outcome = Some(Outcome::Error(crate::clean_error(&e)));
         }
+    }
+}
+
+/// One reason the person must approve a run, as the engine words it (`runs file.exportCsv, which
+/// writes a file`).
+fn ask_text(why: &str, lang: Language) -> String {
+    const RUNS: &str = "runs {id}, which {action}";
+    match i18n::unfill(RUNS, why).as_deref() {
+        Some([(_, id), (_, action)]) => lang.tr_fill(RUNS, &[("id", id), ("action", lang.tr(action))]),
+        _ => lang.tr(why).to_string(),
     }
 }
 
@@ -766,7 +804,7 @@ fn check_text(v: &Json, lang: Language) -> String {
     if let Some(asks) = v["needsApproval"].as_array() {
         return lang.tr_fill(
             "Needs approval before it can run: it {reasons}.",
-            &[("reasons", &asks.iter().filter_map(Json::as_str).map(|why| lang.tr(why)).collect::<Vec<_>>().join(", "))],
+            &[("reasons", &asks.iter().filter_map(Json::as_str).map(|why| ask_text(why, lang)).collect::<Vec<_>>().join(", "))],
         );
     }
     let cells: u64 = v["footprint"]["sheets"].as_array().into_iter().flatten().filter_map(|s| s["changed"].as_u64()).sum();
@@ -794,10 +832,7 @@ pub fn run(app: &mut SheetApp, ed: &mut Editor) {
     ed.errors.clear();
     let name = ed.draft.name.clone();
     match macro_ui::call(app, "Run Macro", "macro.run", json!({"name": name, "inputs": run_inputs(ed)})) {
-        Some(v) => {
-            let text = if v["ran"] == 1 { "Ran {count} step." } else { "Ran {count} steps." };
-            ed.outcome = Some(app.ui.language.tr_fill(text, &[("count", &v["ran"].as_u64().unwrap_or(0).to_string())]));
-        }
+        Some(v) => ed.outcome = Some(Outcome::Ran(v)),
         None => {
             if let Some((_, text)) = app.message.as_ref()
                 && let Some((path, msg)) = error_step(text)
@@ -841,7 +876,7 @@ pub fn debug_action(app: &mut SheetApp, ed: &mut Editor, action: &str) {
         let name = ed.draft.name.clone();
         let p = with(json!({"name": name, "inputs": run_inputs(ed), "action": "start"}), bp_params(ed));
         let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", p) else { return };
-        apply_debug(ed, &v, app.ui.language);
+        apply_debug(ed, &v);
         if action == "step" || v["state"] != "paused" {
             return;
         }
@@ -854,19 +889,19 @@ pub fn debug_action(app: &mut SheetApp, ed: &mut Editor, action: &str) {
         other => json!({"action": other}),
     };
     if let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", with(p, bp_params(ed))) {
-        apply_debug(ed, &v, app.ui.language);
+        apply_debug(ed, &v);
     }
 }
 
 /// Stop: ends the debugged run, keeping its changes as one undo step or undoing them.
 pub fn stop(app: &mut SheetApp, ed: &mut Editor, keep: bool) {
     if let Some(v) = macro_ui::call(app, "Debug Macro", "macro.debug", json!({"action": "stop", "keep": keep})) {
-        apply_debug(ed, &v, app.ui.language);
+        apply_debug(ed, &v);
     }
 }
 
 /// Takes in a `macro.debug` result: paused (select the current step), or ended (say how).
-pub fn apply_debug(ed: &mut Editor, v: &Json, lang: Language) {
+pub fn apply_debug(ed: &mut Editor, v: &Json) {
     match v["state"].as_str() {
         Some("paused") => {
             if let Some(step) = v["current"]["step"].as_str() {
@@ -878,36 +913,37 @@ pub fn apply_debug(ed: &mut Editor, v: &Json, lang: Language) {
         }
         Some(state) => {
             ed.debug = None;
-            let executed = v["executed"].as_u64().unwrap_or(0);
-            let count = executed.to_string();
-            ed.outcome = Some(match state {
-                "finished" => lang.tr_fill(
-                    if executed == 1 { "Finished: {count} step ran, one undo step." } else { "Finished: {count} steps ran, one undo step." },
-                    &[("count", &count)],
-                ),
-                "failed" => {
-                    if let Some(step) = v["error"]["step"].as_str() {
-                        let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
-                        ed.errors.insert(step.to_string(), msg);
-                        ed.selected = Some(step.to_string());
-                    }
-                    v["message"].as_str().unwrap_or(lang.tr("The macro failed; nothing was changed.")).to_string()
-                }
-                _ if v["kept"] == true => lang.tr_fill(
-                    if executed == 1 {
-                        "Stopped after {count} step; the changes were kept."
-                    } else {
-                        "Stopped after {count} steps; the changes were kept."
-                    },
-                    &[("count", &count)],
-                ),
-                _ => match v["stopped"].as_str() {
-                    Some(msg) => lang.tr_fill("Stopped: {message}", &[("message", msg)]),
-                    None => lang.tr("Stopped; the changes were undone.").into(),
-                },
-            });
+            if state == "failed"
+                && let Some(step) = v["error"]["step"].as_str()
+            {
+                let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
+                ed.errors.insert(step.to_string(), msg);
+                ed.selected = Some(step.to_string());
+            }
+            ed.outcome = Some(Outcome::Debugged(v.clone()));
         }
         None => {}
+    }
+}
+
+/// How a debug session ended, from its last `macro.debug` result.
+fn debug_text(v: &Json, lang: Language) -> String {
+    let executed = v["executed"].as_u64().unwrap_or(0);
+    let count = executed.to_string();
+    match v["state"].as_str() {
+        Some("finished") => lang.tr_fill(
+            if executed == 1 { "Finished: {count} step ran, one undo step." } else { "Finished: {count} steps ran, one undo step." },
+            &[("count", &count)],
+        ),
+        Some("failed") => v["message"].as_str().unwrap_or(lang.tr("The macro failed; nothing was changed.")).to_string(),
+        _ if v["kept"] == true => lang.tr_fill(
+            if executed == 1 { "Stopped after {count} step; the changes were kept." } else { "Stopped after {count} steps; the changes were kept." },
+            &[("count", &count)],
+        ),
+        _ => match v["stopped"].as_str() {
+            Some(msg) => lang.tr_fill("Stopped: {message}", &[("message", msg)]),
+            None => lang.tr("Stopped; the changes were undone.").into(),
+        },
     }
 }
 
@@ -921,7 +957,7 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
     };
     // A prompt's button re-ran a debugger action (making room for the output, approving).
     if let Some(v) = app.macros.debug_result.take() {
-        apply_debug(&mut ed, &v, app.ui.language);
+        apply_debug(&mut ed, &v);
     }
     if ed.start_check {
         ed.start_check = false;
@@ -1363,9 +1399,9 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         let step = cur["step"].as_str().unwrap_or("");
         let what = match cur["kind"].as_str() {
             Some("command") => lang.tr(&command_label(cur["command"].as_str().unwrap_or(""))).to_string(),
-            Some("repeat") => lang.tr("Repeat").to_string(),
-            Some("if") => lang.tr("If").to_string(),
-            Some("stop") => lang.tr("Stop").to_string(),
+            Some("repeat") => lang.tr("Step kind|repeat").to_string(),
+            Some("if") => lang.tr("Step kind|if").to_string(),
+            Some("stop") => lang.tr("Step kind|stop").to_string(),
             Some(k) => k.to_string(),
             None => String::new(),
         };
@@ -1400,9 +1436,9 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
             )
             .selectable(true),
         );
-    } else if let Some(text) = &ed.outcome {
+    } else if let Some(outcome) = &ed.outcome {
         let bad = !ed.errors.is_empty() || ed.check.as_ref().is_some_and(|c| c["ok"] == false);
-        ui.add(egui::Label::new(egui::RichText::new(text).color(if bad { t.danger } else { t.text })).wrap().selectable(true));
+        ui.add(egui::Label::new(egui::RichText::new(outcome.text(lang)).color(if bad { t.danger } else { t.text })).wrap().selectable(true));
     } else {
         ui.caption(
             egui::RichText::new(lang.tr("Check shows on the grid what the macro reads and writes. Click a step's gutter to set a breakpoint."))
@@ -2592,6 +2628,34 @@ mod tests {
         for input in [cell, i] {
             let m = Macro { name: "M".into(), inputs: vec![input], ..Macro::default() };
             assert_eq!(m.check_limits(), Ok(()), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn an_outcome_is_worded_in_the_language_asked_for() {
+        let asks = json!({"ok": true, "needsApproval": ["came with a workbook you opened", "runs file.exportCsv, which writes a file"]});
+        let checked = Outcome::Checked(asks);
+        assert_eq!(
+            checked.text(Language::En),
+            "Needs approval before it can run: it came with a workbook you opened, runs file.exportCsv, which writes a file."
+        );
+        let text = checked.text(Language::Ru);
+        assert!(text.contains("выполняет команду file.exportCsv, которая записывает файл"), "{text}");
+        for (outcome, english) in [
+            (Outcome::Ran(json!({"ran": 1})), "Ran 1 step."),
+            (Outcome::Ran(json!({"ran": 2})), "Ran 2 steps."),
+            (Outcome::Debugged(json!({"state": "finished", "executed": 2})), "Finished: 2 steps ran, one undo step."),
+            (Outcome::Debugged(json!({"state": "stopped", "executed": 1, "kept": true})), "Stopped after 1 step; the changes were kept."),
+            (Outcome::Debugged(json!({"state": "stopped", "executed": 1})), "Stopped; the changes were undone."),
+        ] {
+            assert_eq!(outcome.text(Language::En), english);
+            assert_ne!(outcome.text(Language::Ru), english);
+        }
+        // The step kinds keep the engine's lowercase words in English.
+        for kind in ["repeat", "if", "stop"] {
+            let key = format!("Step kind|{kind}");
+            assert_eq!(Language::En.tr(&key), kind);
+            assert_ne!(Language::Ru.tr(&key), kind);
         }
     }
 

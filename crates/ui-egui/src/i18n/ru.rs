@@ -1399,6 +1399,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Slate" => "Сланец",
         "Start debugging: stop before the first step" => "Начать отладку: остановиться перед первым шагом",
         "Step" => "Шаг",
+        "Step kind|if" => "условие",
+        "Step kind|repeat" => "повтор",
+        "Step kind|stop" => "остановка",
         "Step {step} · {title}" => "Шаг {step} · {title}",
         "Step {step}: {text}" => "Шаг {step}: {text}",
         "Steps here run when the If is false. Add Step puts a step in this branch." => {
@@ -1504,6 +1507,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "pie chart" => "круговая диаграмма",
         "plus" => "плюс",
         "reads a file" => "читает файл",
+        "runs {id}, which {action}" => "выполняет команду {id}, которая {action}",
         "save" => "сохранить",
         "scatter" => "точечная диаграмма",
         "search" => "поиск",
