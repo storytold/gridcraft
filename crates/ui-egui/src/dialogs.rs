@@ -798,7 +798,7 @@ impl Dialog {
                     "advancedFilter",
                     "Advanced Filter",
                     "data.advancedFilter",
-                    vec![],
+                    data::advanced_filter_fields(false),
                     json!({"action": "inPlace", "range": list, "criteria": "", "copyTo": "", "unique": false}),
                 );
                 for key in ["action", "range", "criteria", "copyTo", "unique"] {

@@ -200,22 +200,27 @@ pub(super) fn data_validation_form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Di
     ok_cancel(ui, confirm, open);
 }
 
-pub(super) fn advanced_filter_form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+/// The Advanced Filter fields, with a destination when the rows are copied.
+pub(super) fn advanced_filter_fields(copy: bool) -> Vec<Field> {
     use Field::*;
-    let copy = d.values.get("action").and_then(Json::as_str) == Some("copy");
-    d.fields = vec![
+    let mut fields = vec![
         Choice {
             key: "action",
             label: "Action",
             options: vec![("inPlace", "Show matching rows in place"), ("copy", "Copy matching rows elsewhere")],
         },
-        Text { key: "range", label: "List range:" },
-        Text { key: "criteria", label: "Criteria range (optional):" },
+        Ref { key: "range", label: "List range:" },
+        Ref { key: "criteria", label: "Criteria range (optional):" },
     ];
     if copy {
-        d.fields.push(Text { key: "copyTo", label: "Copy to:" });
+        fields.push(Ref { key: "copyTo", label: "Copy to:" });
     }
-    d.fields.push(Check { key: "unique", label: "Unique rows only" });
+    fields.push(Check { key: "unique", label: "Unique rows only" });
+    fields
+}
+
+pub(super) fn advanced_filter_form(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    d.fields = advanced_filter_fields(d.values.get("action").and_then(Json::as_str) == Some("copy"));
     form_fields(app, ui, d);
     // Constrain the button row: the shared right-to-left layout otherwise
     // consumes the window's remaining height instead of fitting the buttons.

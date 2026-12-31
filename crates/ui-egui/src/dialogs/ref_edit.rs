@@ -380,14 +380,17 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
         };
         // Give initial focus to a RefEdit field when it is the form's first text, number or
         // reference field (`first_focus_key`).
-        if !collapsed && super::show::first_focus_key(d) == Some(key) {
+        let opens_here = !collapsed && super::show::first_focus_key(d) == Some(key);
+        // In a dialog opened again over itself the box has the focus already, so never gains it.
+        let opens_focused = opens_here && d.focus_first_field && r.has_focus();
+        if opens_here {
             super::show::take_first_focus(d, &r);
         }
         // F4 cycles the anchors of the reference in the box, as in Excel's reference boxes.
         if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4)) {
             s = cycle_anchors(&s);
         }
-        if r.gained_focus() {
+        if r.gained_focus() || opens_focused {
             begin_pick(app, d, key);
         } else if d.refs.target.as_deref() == Some(key) {
             let sel = selection_ref(app, d.refs.home.as_ref(), takes_several_areas(&d.name, key));

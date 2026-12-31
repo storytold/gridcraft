@@ -257,10 +257,10 @@ another inserted in its place or given its own name, or a copy of it, even in on
 or one undo step, is not taken for it: OK is refused and Cancel leaves the selection where it
 is; an undo that brings the sheet back makes it the dialog's again. The collapse button is
 reachable from the keyboard and named for screen readers. Goal Seek, Solver
-(objective, variable cells, both sides of a new constraint and the Model Range of Load/Save) and
-Data Analysis (input, variable, X and Y, bin and output ranges) use reference boxes; the other
-dialogs that take ranges (Forecast Sheet, Allow Edit Ranges, Define Name, Sparklines, Advanced
-Filter) still take typed references.
+(objective, variable cells, both sides of a new constraint and the Model Range of Load/Save),
+Data Analysis (input, variable, X and Y, bin and output ranges) and Advanced Filter (list,
+criteria and destination) use reference boxes; the other dialogs that take ranges (Forecast
+Sheet, Allow Edit Ranges, Define Name, Sparklines) still take typed references.
 
 ## Accessibility
 
