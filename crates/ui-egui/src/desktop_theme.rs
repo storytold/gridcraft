@@ -91,35 +91,30 @@ type Link = NoLink;
 fn read(link: &mut Link) -> Option<bool> {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const SETTINGS: &str = "org.freedesktop.portal.Settings";
-    const SCHEMAS: [(&str, &str); 2] = [("org.gnome.desktop.interface", "color-scheme"), ("org.freedesktop.interface.color-scheme", "color-scheme")];
+    const SCHEMA: (&str, &str) = ("org.freedesktop.appearance", "color-scheme");
     if link.is_none() {
         *link = Some(zbus::blocking::connection::Builder::session().ok()?.method_timeout(REPLY).build().ok()?);
     }
     let connection = link.as_ref()?;
-    for (schema, key) in SCHEMAS {
-        let reply = match connection.call_method(Some(PORTAL), "/org/freedesktop/portal/desktop", Some(SETTINGS), "ReadOne", &(schema, key)) {
-            Ok(reply) => reply,
-            Err(zbus::Error::InputOutput(_)) => {
-                *link = None;
-                return None;
-            }
-            Err(_) => continue,
-        };
-        let Ok((answer,)) = reply.body().deserialize::<(zbus::zvariant::OwnedValue,)>() else { continue };
-        if let Ok(scheme) = String::try_from(&*answer) {
-            return parse(&scheme);
+    let reply = match connection.call_method(Some(PORTAL), "/org/freedesktop/portal/desktop", Some(SETTINGS), "ReadOne", &SCHEMA) {
+        Ok(reply) => reply,
+        Err(zbus::Error::InputOutput(_)) => {
+            *link = None;
+            return None;
         }
-    }
-    None
+        Err(_) => return None,
+    };
+    let Ok((answer,)) = reply.body().deserialize::<(zbus::zvariant::OwnedValue,)>() else { return None };
+    u32::try_from(&*answer).ok().and_then(parse)
 }
 
-/// The portal's `color-scheme` answer. `default` means the desktop states no preference, so
-/// neither does the application.
-#[cfg(target_os = "linux")]
-fn parse(scheme: &str) -> Option<bool> {
+/// The portal's `color-scheme` answer: 0 states no preference, 1 dark, 2 light. Any other
+/// value is treated as no preference, as the portal specification asks.
+#[cfg(any(target_os = "linux", test))]
+fn parse(scheme: u32) -> Option<bool> {
     match scheme {
-        "prefer-dark" => Some(true),
-        "prefer-light" => Some(false),
+        1 => Some(true),
+        2 => Some(false),
         _ => None,
     }
 }
@@ -134,14 +129,13 @@ fn read(_: &mut Link) -> Option<bool> {
 mod tests {
     use super::*;
 
-    /// The portal answers with one of three strings; only the two preferences are a choice.
+    /// The portal answers with one of three numbers; only the two preferences are a choice.
     #[test]
-    #[cfg(target_os = "linux")]
     fn the_portal_answer_reads_as_a_choice_or_as_none() {
-        assert_eq!(parse("prefer-dark"), Some(true));
-        assert_eq!(parse("prefer-light"), Some(false));
-        assert_eq!(parse("default"), None);
-        assert_eq!(parse(""), None);
+        assert_eq!(parse(1), Some(true));
+        assert_eq!(parse(2), Some(false));
+        assert_eq!(parse(0), None);
+        assert_eq!(parse(9), None);
     }
 
     /// Off Linux the caller already has winit's answer, so this adds nothing.
