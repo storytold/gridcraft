@@ -485,12 +485,12 @@ impl GridState {
     }
 }
 
-/// Ctrl+wheel zoom for one (doc uid, sheet). egui eases a notch in over several frames and
+/// Ctrl+wheel zoom for one (doc uid, sheet uid). egui eases a notch in over several frames and
 /// fine-grained wheels send parts of one, so the turning is counted in notches, and each whole
 /// notch steps [`WHEEL_ZOOM_LADDER`]. With animations on the zoom then glides to that step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelZoom {
-    pub place: (u64, usize),
+    pub place: (u64, u64),
     /// Turned so far towards the next step, in notches (+ in, − out).
     pub notches: f32,
     /// When `notches` last changed.
@@ -513,7 +513,7 @@ pub struct ZoomAnchor {
 impl WheelZoom {
     /// The state for `place` showing `zoom` percent: fresh for another document or sheet, and
     /// without its glide if the zoom was changed some other way since the glide set it.
-    fn at(app: &SheetApp, place: (u64, usize), zoom: u16, now: f64) -> WheelZoom {
+    fn at(app: &SheetApp, place: (u64, u64), zoom: u16, now: f64) -> WheelZoom {
         let fresh = WheelZoom { place, notches: 0.0, time: now, glide: None, anchor: None };
         let mut w = app.grid.wheel_zoom.filter(|w| w.place == place).unwrap_or(fresh);
         if w.glide.is_some_and(|(_, shown)| shown != zoom) {

@@ -525,7 +525,8 @@ fn a_zoom_glide_keeps_the_cell_under_the_pointer_in_the_next_frame() {
     let under = |app: &crate::SheetApp| app.grid.geo.as_ref().unwrap().scrolled_point(at);
     let (Some(x), Some(y)) = under(&app) else { panic!("the pointer is over cells") };
 
-    let place = (app.session.active().unwrap().uid, 0);
+    let doc = app.session.active().unwrap();
+    let place = (doc.uid, doc.wb.sheet(0).unwrap().uid.get());
     app.grid.wheel_zoom = Some(WheelZoom { place, notches: 0.0, time: 0.0, glide: Some((200, 100)), anchor: None });
     for _ in 0..2 {
         grid_frame_with(&mut app, vec![egui::Event::PointerMoved(at)]);
@@ -534,6 +535,13 @@ fn a_zoom_glide_keeps_the_cell_under_the_pointer_in_the_next_frame() {
     let (Some(now_x), Some(now_y)) = under(&app) else { panic!("the pointer is over cells") };
     assert!((now_x - x).abs() < 0.05 && (now_y - y).abs() < 0.05, "({now_x}, {now_y}) vs ({x}, {y})");
     assert_eq!(app.grid.wheel_zoom.and_then(|w| w.anchor), None, "the anchor is used once");
+
+    // An anchor another sheet recorded at the same index moves nothing.
+    let scroll = app.view().scroll;
+    let anchor = ZoomAnchor { zoom: 200, at, point: (Some(0.0), Some(0.0)) };
+    app.grid.wheel_zoom = Some(WheelZoom { place: (place.0, 0), notches: 0.0, time: 0.0, glide: None, anchor: Some(anchor) });
+    grid_frame(&mut app);
+    assert_eq!(app.view().scroll, scroll);
 }
 
 /// The line positions, used range and conditional formatting statistics the grid keeps between
