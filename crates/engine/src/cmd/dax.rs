@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelColumn, ModelMetadata, ModelTable, summarize_by_name};
 use gridcraft_dax::{
-    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, currency_major_of_cents, dax_datetime,
-    dax_serial_from_ymd, parse_expression, pivot_cross, pivot_fields,
+    Binder, DataModel, Evaluator, Expr, ExprKind, KeywordSlot, Measure, Relationship, Scalar, ScalarKey, currency_major_of_cents, dax_datetime,
+    dax_serial_from_ymd, keyword_slot, parse_expression, pivot_cross, pivot_fields,
 };
 use gridcraft_numfmt::{NumberFormat, format_value, format_value_selecting_date};
 use serde_json::{Value as Json, json};
@@ -849,25 +849,32 @@ fn decrease_decimal(head: &mut String) {
     }
 }
 
-/// Splits a format code at semicolons outside quoted literals and padding/fill operands.
+/// Splits a format code at semicolons outside quoted literals, `[...]` clauses and padding/fill
+/// operands. A `[` opens a clause only when a `]` follows it, exactly as the number-format
+/// parser reads it; an unclosed `[` is a literal, so a later `;` still separates sections.
 fn format_sections(code: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
-    let (mut quoted, mut escaped) = (false, false);
+    let (mut quoted, mut bracket, mut escaped) = (false, false, false);
+    let last_close = code.rfind(']');
     for (index, c) in code.char_indices() {
         if escaped {
             escaped = false;
             continue;
         }
-        if (c == '\\' || matches!(c, '_' | '*')) && !quoted {
+        if (c == '\\' || matches!(c, '_' | '*')) && !quoted && !bracket {
             escaped = true;
             continue;
         }
-        if c == '"' {
-            quoted = !quoted;
-        } else if c == ';' && !quoted {
-            out.push(&code[start..index]);
-            start = index + 1;
+        match c {
+            '"' if !bracket => quoted = !quoted,
+            '[' if !quoted && !bracket && last_close.is_some_and(|close| close > index) => bracket = true,
+            ']' if !quoted && bracket => bracket = false,
+            ';' if !quoted && !bracket => {
+                out.push(&code[start..index]);
+                start = index + 1;
+            }
+            _ => {}
         }
     }
     out.push(&code[start..]);
@@ -1394,12 +1401,19 @@ fn cycle_members(graph: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String>
 
 /// Rejects an edit that introduces a broken formula, but allows repairing one broken measure in a
 /// model that already has others: the pre-existing failures stay exactly as they were.
-fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, name: &str) -> Result<()> {
+fn validate_evaluable(before: &BTreeSet<String>, after: &DataModel, cmd: &str, name: &str, formula_changed: bool) -> Result<()> {
     let broken = unbindable_measures(after);
-    if broken.is_subset(before) {
+    let edited = name.to_ascii_lowercase();
+    let cycle_marker = format!("*cycle:{edited}*");
+    let edited_broken = formula_changed && (broken.contains(&edited) || broken.contains(&cycle_marker));
+    if broken.is_subset(before) && !edited_broken {
         return Ok(());
     }
-    let added = broken.difference(before).next().map_or("model", String::as_str);
+    let added = if edited_broken {
+        if broken.contains(&edited) { edited } else { cycle_marker }
+    } else {
+        broken.difference(before).next().map_or("model", String::as_str).to_string()
+    };
     if added.starts_with("*cycle:") {
         Err(bad(cmd, format!("measure `{name}` would make the model unevaluable: its measures would depend on each other in a cycle")))
     } else {
@@ -1520,34 +1534,24 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
             }
             ExprKind::Call(call) => {
                 // Keyword slots accept bare names (`DATATABLE` types, `CONVERT` types, `DATEDIFF`
-                // intervals and the order/enum words) even when a measure shares the spelling.
+                // intervals and the order/enum words) even when a measure shares the spelling;
+                // the binder and this scan use one classifier so they cannot drift apart.
                 let function = call.name.text.to_ascii_uppercase();
                 call.args.iter().enumerate().any(|(index, arg)| {
-                    let bare = matches!(&arg.kind, ExprKind::Name(reference)
-                        if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare);
-                    let keyword_slot = if function == "DATATABLE" {
-                        index % 2 == 1
-                    } else {
-                        bare && match function.as_str() {
-                            "CONVERT" => index == 1,
-                            "DATEDIFF" => index == 2,
-                            "RANKX" => index == 3 || index == 4,
-                            "TOPN" => index >= 3 && index % 2 == 1,
-                            "CROSSFILTER" => index == 2,
-                            "RANK" => index == 6,
-                            "RANK.EQ" => index == 2,
-                            "TOPNSKIP" => index >= 4 && (index - 4) % 2 == 0,
-                            "SAMPLE" => index >= 3 && (index - 3) % 2 == 0,
-                            "CONCATENATEX" => index >= 4 && (index - 4) % 2 == 0,
-                            "ROWNUMBER" => index == 5,
-                            "ORDERBY" => index % 2 == 1,
-                            "INDEX" | "OFFSET" => index >= 2,
-                            "WINDOW" => index >= 1,
-                            "PATHITEM" | "PATHITEMREVERSE" => index == 2,
-                            _ => false,
+                    let bare = match &arg.kind {
+                        ExprKind::Name(reference)
+                            if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare =>
+                        {
+                            Some(reference.name.text.as_str())
                         }
+                        _ => None,
                     };
-                    !keyword_slot && walk(arg, name, model, vars)
+                    let keyword = bare.is_some_and(|word| match keyword_slot(&function, index, call.args.len()) {
+                        Some(KeywordSlot::AnyBare) => true,
+                        Some(KeywordSlot::Words(allowed)) => allowed.iter().any(|candidate| word.eq_ignore_ascii_case(candidate)),
+                        None => false,
+                    });
+                    !keyword && walk(arg, name, model, vars)
                 })
             }
             ExprKind::Unary { expr, .. } => walk(expr, name, model, vars),
@@ -1599,7 +1603,7 @@ fn add_measure(s: &mut Session, p: &Json) -> Result<Json> {
     reject_table_formula(&model, CMD, name, &expr)?;
     let before = unbindable_measures(&model);
     model.measures.push(Measure { name: name.to_string(), formula: formula.to_string(), table, format: measure_format(p, CMD)?, expr: Some(expr) });
-    validate_evaluable(&before, &model, CMD, name)?;
+    validate_evaluable(&before, &model, CMD, name, true)?;
     commit(s, CMD, model)
 }
 
@@ -1624,14 +1628,15 @@ fn update_measure(s: &mut Session, p: &Json) -> Result<Json> {
         }
         model.measures[index].name = new_name.to_string();
     }
-    if p.get("formula").is_some() {
+    let formula_changed = p.get("formula").is_some();
+    if formula_changed {
         let formula = required_str(p, CMD, "formula")?.trim();
         let expr = parse_expression(formula).map_err(|error| bad(CMD, format!("measure `{}`: {error}", model.measures[index].name)))?;
         reject_table_formula(&model, CMD, &model.measures[index].name, &expr)?;
         model.measures[index].formula = formula.to_string();
         model.measures[index].expr = Some(expr);
     }
-    validate_evaluable(&before, &model, CMD, &model.measures[index].name)?;
+    validate_evaluable(&before, &model, CMD, &model.measures[index].name, formula_changed)?;
     if p.get("format").is_some() {
         model.measures[index].format = measure_format(p, CMD)?;
     }
@@ -4027,5 +4032,83 @@ mod tests {
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"json": ok})).expect("load");
         s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).expect("2024-01-01 converts");
+    }
+
+    /// Bracket clauses run to their closing `]` when splitting format sections, as the number
+    /// format parser reads them; an unclosed `[` stays a literal and `;` still separates.
+    #[test]
+    fn decimal_adjustments_keep_bracketed_clauses_intact() {
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": SALES_MODEL})).expect("load");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[$x;1.0]0"})).expect("bracket format");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": -1})).expect("decrease");
+        assert_eq!(measure(&status, "Total")["format"], json!("[$x;1.0]0"), "decreasing at zero decimals keeps the code");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase");
+        assert_eq!(measure(&status, "Total")["format"], json!("[$x;1.0]0.0"), "the numeric placeholder gains a decimal place");
+        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[0;0"})).expect("unclosed bracket");
+        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase unclosed");
+        assert_eq!(measure(&status, "Total")["format"], json!("[0;0.0"), "an unclosed bracket is a literal, so `;` still splits");
+    }
+
+    /// An update that supplies a formula must bind the edited measure; a replacement broken
+    /// formula is rejected even when that measure was already broken before.
+    #[test]
+    fn updating_a_formula_requires_the_edited_measure_to_bind() {
+        let json = r#"{
+            "tables": [
+                {"name": "Sales", "columns": [{"name": "Amount"}], "rows": [[1]]},
+                {"name": "Other", "columns": [{"name": "B"}], "rows": [[2]]}
+            ],
+            "relationships": [],
+            "measures": [{"name": "Bad", "formula": "SUM(Missing[A])", "table": "Sales"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s
+            .execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "SUM(Other[B])"}))
+            .expect_err("the replacement formula does not bind either");
+        assert!(error.to_string().contains("does not bind"), "{error}");
+        let status = s.execute("dataModel.updateMeasure", json!({"name": "Bad", "format": "0.00"})).expect("format-only edit keeps the broken formula");
+        assert_eq!(measure(&status, "Bad")["format"], json!("0.00"));
+        let status = s.execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "SUM(Sales[Amount])"})).expect("repairing binds");
+        assert_eq!(measure(&status, "Bad")["formula"], json!("SUM(Sales[Amount])"));
+    }
+
+    /// A broken formula's dependency scan uses the binder's keyword slots: a measure named
+    /// `Direction` in TOPN's order slot is still a reference, `ASC` there is a keyword, and
+    /// RANKX's order slot (3) is separate from its keyword ties slot (4).
+    #[test]
+    fn broken_formula_dependency_scans_match_binder_keyword_slots() {
+        let json = r#"{
+            "tables": [{"name": "Sales", "columns": [{"name": "Amount"}], "rows": [[1]]}],
+            "relationships": [],
+            "measures": [
+                {"name": "Direction", "formula": "1", "table": "Sales"},
+                {"name": "ASC", "formula": "1", "table": "Sales"},
+                {"name": "Consumer", "formula": "Missing[Value] + COUNTROWS(TOPN(1, Sales, Sales[Amount], Direction))", "table": "Sales"},
+                {"name": "Keyword", "formula": "Missing[Value] + COUNTROWS(TOPN(1, Sales, Sales[Amount], ASC))", "table": "Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name": "Direction"})).expect_err("TOPN's order slot references the measure");
+        assert!(error.to_string().contains("Consumer"), "{error}");
+        s.execute("dataModel.deleteMeasure", json!({"name": "ASC"})).expect("ASC is TOPN's order keyword"); 
+
+        let json = r#"{
+            "tables": [{"name": "Sales", "columns": [{"name": "Amount"}], "rows": [[1]]}],
+            "relationships": [],
+            "measures": [
+                {"name": "Direction", "formula": "1", "table": "Sales"},
+                {"name": "Order", "formula": "Missing[Value] + RANKX(Sales, Sales[Amount], 42, Direction)", "table": "Sales"},
+                {"name": "Ties", "formula": "Missing[Value] + RANKX(Sales, Sales[Amount], 42, 0, Direction)", "table": "Sales"}
+            ]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        let error = s.execute("dataModel.deleteMeasure", json!({"name": "Direction"})).expect_err("RANKX's order slot references the measure");
+        let text = error.to_string();
+        assert!(text.contains("Order"), "{text}");
+        assert!(!text.contains("Ties"), "RANKX's ties slot is a keyword, not a reference: {text}");
     }
 }

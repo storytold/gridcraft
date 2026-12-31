@@ -681,10 +681,20 @@ impl Journal {
     fn output_groups(&self, index: usize) -> &[u64] {
         self.output_groups.get(index).map(Vec::as_slice).unwrap_or(&[])
     }
-    fn mark_last_output_groups(&mut self, groups: Vec<u64>) {
+    /// Stores `groups` on the last entry and returns the storage they retain, so the journal's
+    /// byte budget counts the dependency vectors as well as `(id, params)`.
+    fn mark_last_output_groups(&mut self, groups: Vec<u64>) -> usize {
+        let bytes = groups.capacity().saturating_mul(std::mem::size_of::<u64>());
         if let Some(last) = self.output_groups.last_mut() {
             *last = groups;
+            bytes
+        } else {
+            0
         }
+    }
+    /// Storage retained by the output-group vector of entry `index`.
+    fn output_storage(&self, index: usize) -> usize {
+        self.output_groups.get(index).map_or(0, |groups| groups.capacity().saturating_mul(std::mem::size_of::<u64>()))
     }
     /// The sequence the next pushed entry will carry.
     fn next_sequence(&self) -> u64 {
@@ -771,6 +781,14 @@ pub struct Session {
     pub ui_requests: Vec<UiRequest>,
     /// Format painter source style (sticky when double-clicked).
     pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
+    /// Edited group ids whose state the format-painter pickup captured; a rollback of one of them
+    /// makes the stored painter's snapshot discarded, like a copied clipboard.
+    format_painter_groups: Vec<u64>,
+    /// Whether a rollback discarded the edits the stored format painter captured.
+    format_painter_discarded: bool,
+    /// Replay requirements of the pickup record that filled the format painter; an apply record
+    /// propagates them like a paste propagates its copy's requirements.
+    format_painter_requires: Vec<String>,
     /// Find state (last search).
     pub last_find: Option<Json>,
     /// View › Show › Ruler is off (rulers in Page Layout view; an application option).
@@ -1019,12 +1037,14 @@ impl Session {
             }
         }
         let copy_captured = matches!(id, "edit.copy" | "edit.cut");
+        let painter_pickup = id == "edit.formatPainter" && params.get("apply").is_none();
+        let painter_apply = id == "edit.formatPainter" && params.get("apply").is_some();
         // A copy or cut with no range reads the selection: a group that moved the selection changed
         // what it captured, so a rollback discards the copy and the pastes that consume it.
-        let default_range = copy_captured && params.get("range").is_none() && params.get("cell").is_none();
+        let default_range = (copy_captured && params.get("range").is_none() && params.get("cell").is_none()) || painter_pickup;
         let mut output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
-        } else if copy_captured || is_external_output(id) || id == "range.move" {
+        } else if copy_captured || is_external_output(id) || id == "range.move" || painter_pickup {
             let groups: Vec<u64> = doc_uid
                 .map(|doc| {
                     let mut groups: Vec<u64> = self.derived_groups.get(&doc).cloned().unwrap_or_default();
@@ -1056,6 +1076,16 @@ impl Session {
                 output_groups.push(*group);
             }
         }
+        // A format-painter pickup is undoable, so any group open when it ran has its record marked
+        // by that group's rollback; remember every open group so the stored painter's provenance
+        // is discarded with it and a later apply record inherits the requirement.
+        if painter_pickup
+            && let Some(doc) = doc_uid
+        {
+            output_groups.extend(self.groups.iter().filter(|group| group.doc == doc).map(|group| group.id));
+            output_groups.sort_unstable();
+            output_groups.dedup();
+        }
         // An Undo that consumes a non-replayable history entry is itself not replayable.
         if matches!(id, "edit.undo" | "edit.redo") && history_before && !requires.iter().any(|r| r == "history") {
             requires.push("history".to_string());
@@ -1082,6 +1112,16 @@ impl Session {
                 }
             }
         }
+        if painter_apply {
+            for requirement in &self.format_painter_requires {
+                if !requires.iter().any(|r| r == requirement) {
+                    requires.push(requirement.clone());
+                }
+            }
+            if self.format_painter_discarded && !requires.iter().any(|r| r == "discarded") {
+                requires.push("discarded".to_string());
+            }
+        }
         if copy_captured {
             // The live clipboard keeps its source groups even if this journal entry is later
             // cleared or evicted; a rollback checks them directly.
@@ -1094,6 +1134,11 @@ impl Session {
             if requires.is_empty() {
                 self.cut_cancelled = None;
             }
+        }
+        if painter_pickup {
+            self.format_painter_groups = output_groups.clone();
+            self.format_painter_discarded = false;
+            self.format_painter_requires = requires.clone();
         }
         if !requires.is_empty()
             && changed
@@ -1125,6 +1170,11 @@ impl Session {
             self.clipboard_groups.clear();
             self.clipboard_discarded = false;
             self.clipboard_requires.clear();
+        }
+        if self.format_painter.is_none() {
+            self.format_painter_groups.clear();
+            self.format_painter_discarded = false;
+            self.format_painter_requires.clear();
         }
         recent::note(&mut self.prefs.recent_functions, id, params);
         replay_applied
@@ -1178,14 +1228,15 @@ impl Session {
             serde_json::to_writer(&mut counter, e).map_or(0, |()| counter.0)
         };
         if self.journal_sizes.len() != self.journal.len() {
-            self.journal_sizes = self.journal.iter().map(size).collect();
+            self.journal_sizes =
+                self.journal.iter().enumerate().map(|(index, entry)| size(entry).saturating_add(self.journal.output_storage(index))).collect();
             self.journal_bytes = self.journal_sizes.iter().sum();
         }
         let entry = (id.to_string(), params);
-        let entry_size = size(&entry);
+        let mut entry_size = size(&entry);
         self.journal.push(entry, requires, doc);
         if !output_groups.is_empty() {
-            self.journal.mark_last_output_groups(output_groups);
+            entry_size = entry_size.saturating_add(self.journal.mark_last_output_groups(output_groups));
         }
         self.journal_sizes.push(entry_size);
         self.journal_bytes = self.journal_bytes.saturating_add(entry_size);
@@ -1765,6 +1816,10 @@ impl Session {
         if self.clipboard_groups.iter().any(|id| group_ids.contains(id)) {
             self.clipboard_discarded = true;
         }
+        if self.format_painter_groups.iter().any(|id| group_ids.contains(id)) {
+            self.format_painter_discarded = true;
+        }
+        let mut retrospectively_discarded = Vec::new();
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
             let id = self.journal.get(index).map(|(id, _)| id.clone()).unwrap_or_default();
@@ -1773,11 +1828,30 @@ impl Session {
                 && (macros::debug::touches_model(&id)
                     || matches!(id.as_str(), "macro.debug" | "macro.run" | "automate.runScript" | "control.press")
                     || id.starts_with("selection.")
+                    || matches!(id.as_str(), "edit.goTo" | "edit.goToSpecial" | "edit.find" | "edit.selectAll")
                     || crate::find_command(&id).is_some_and(|spec| spec.undoable));
             if discarded {
                 self.journal.add_requirement(index, "rollback");
             } else if depends {
                 self.journal.add_requirement(index, "discarded");
+                if crate::find_command(&id).is_some_and(|spec| spec.undoable) {
+                    retrospectively_discarded.push(index);
+                }
+            }
+        }
+        // A paste recorded before the rollback that depends on the rolled-back group is skipped by
+        // replay from now on. The document's history can no longer reproduce that step, and any
+        // Undo/Redo already recorded for it must not replay over the missing step either.
+        for index in retrospectively_discarded {
+            let Some(target) = self.journal.doc(index) else { continue };
+            self.history_unsafe.insert(target);
+            for later in index + 1..self.journal.len() {
+                if self.journal.doc(later) != Some(target) {
+                    continue;
+                }
+                if self.journal.get(later).is_some_and(|(id, _)| matches!(id.as_str(), "edit.undo" | "edit.redo")) {
+                    self.journal.add_requirement(later, "discarded");
+                }
             }
         }
     }

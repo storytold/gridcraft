@@ -146,7 +146,9 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog("solver", json!({}));
     }
     sep(ui);
-    if big_button(ui, Icon::DataModel, "Data\nModel", "Manage the data model: load a model, evaluate DAX and pivot a measure", false).clicked() {
+    let __k = big_button(ui, Icon::DataModel, "Data\nModel", "Manage the data model: load a model, evaluate DAX and pivot a measure", false);
+    control_keytip(app, ui, &__k, "dialog:powerPivot");
+    if __k.clicked() {
         app.open_dialog("powerPivot", json!({}));
     }
 }

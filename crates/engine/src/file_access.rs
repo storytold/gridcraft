@@ -448,7 +448,9 @@ fn unc_outside_roots(absolute: &str, root: &Root) -> bool {
 /// the share it names).
 fn links_outside_roots(absolute: &Path, root: &Root) -> bool {
     let mut at = absolute.to_path_buf();
-    for _ in 0..16 {
+    // A path with at most 16 links resolves inside the loop and scans its target on the last
+    // pass; running out of the 17 passes without finding a plain path fails closed.
+    for _ in 0..=16 {
         let mut next = None;
         let mut prefix = PathBuf::new();
         for part in at.components() {
@@ -462,14 +464,17 @@ fn links_outside_roots(absolute: &Path, root: &Root) -> bool {
                 if spelled || unc_outside_roots(&joined.to_string_lossy(), root) {
                     return true;
                 }
-                next = Some(joined);
+                // Keep the components after the link: a later link below the link target must
+                // still be scanned before canonicalize follows it.
+                let rest = at.strip_prefix(&prefix).unwrap_or(Path::new(""));
+                next = Some(joined.join(rest));
                 break;
             }
         }
         let Some(next) = next else { return false };
         at = next;
     }
-    false
+    true
 }
 
 /// Whether a UNC path lies under a root the operator authorized as a UNC share.
@@ -783,6 +788,39 @@ mod tests {
         assert!(!links_outside_roots(&link, &allowed), "an authorized share stays allowed");
         std::fs::write(base.join("in/plain.csv"), "x").unwrap();
         assert!(!links_outside_roots(&base.join("in/plain.csv"), &local), "a plain local file is no link");
+    }
+
+    /// A directory link followed by an unconsumed path still has the rest of the path scanned,
+    /// so a second link under the link target is found; and the hop budget fails closed.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_keeps_the_unconsumed_path_and_the_walk_fails_closed() {
+        use std::os::unix::fs::symlink;
+        let (base, _) = folders("linkrest");
+        let local = Root {
+            resolved: std::fs::canonicalize(base.join("in")).unwrap(),
+            shown: base.join("in"),
+            dir: cap_std::fs::Dir::open_ambient_dir(".", cap_std::ambient_authority()).unwrap(),
+        };
+        std::fs::create_dir_all(base.join("outside/real")).unwrap();
+        symlink(base.join("outside/real"), base.join("in/alias")).unwrap();
+        symlink(r"\\server\share\book.xlsx", base.join("outside/real/remote")).unwrap();
+        assert!(
+            links_outside_roots(&base.join("in/alias/remote/book.xlsx"), &local),
+            "the remote link after the directory link must be scanned"
+        );
+        // A chain of 16 links is fully scanned and allowed; a 17th hop fails closed.
+        std::fs::write(base.join("in/plain.csv"), "x").unwrap();
+        let mut current = base.join("in/plain.csv");
+        for _ in 0..16 {
+            let next = base.join(format!("in/l{}", current.file_name().unwrap().to_string_lossy()));
+            symlink(&current, &next).unwrap();
+            current = next;
+        }
+        assert!(!links_outside_roots(&current, &local), "16 links resolve and scan clean");
+        let more = base.join("in/l17");
+        symlink(&current, &more).unwrap();
+        assert!(links_outside_roots(&more, &local), "17 links exhaust the budget and fail closed");
     }
 
     #[test]

@@ -98,10 +98,15 @@ impl BoundExpr {
 
     /// [`BoundExpr::is_table_result`] with the result kinds of the enclosing `VAR` declarations,
     /// indexed as [`BoundExpr::Variable`] indexes them.
-    fn is_table_result_in(&self, vars: &[bool]) -> bool {
+    pub(crate) fn is_table_result_in(&self, vars: &[bool]) -> bool {
         match self {
             BoundExpr::Table(_) | BoundExpr::TableConstructor(_) => true,
-            BoundExpr::Call { spec, .. } => spec.return_type == ReturnType::Table,
+            BoundExpr::Call { spec, args } => {
+                if spec.name == "EVALUATEANDLOG" {
+                    return args.first().is_some_and(|arg| arg.is_table_result_in(vars));
+                }
+                spec.return_type == ReturnType::Table
+            }
             BoundExpr::Variable { index, .. } => vars.get(*index).copied().unwrap_or(false),
             BoundExpr::VarReturn { vars: declarations, body } => {
                 let mut scope: Vec<bool> = vars.to_vec();
@@ -310,50 +315,11 @@ impl<'a> Binder<'a> {
             // as bare names. The parser cannot tell them from table/measure names, but the
             // catalog's parameter kind can: a Text position only accepts a literal or a keyword.
             let expected = spec.overload_for(call.args.len()).and_then(|overload| overload.params.get(index)).copied();
-            let keyword = match spec.name {
-                "DATATABLE" if index % 2 == 1 => keyword_name(arg),
-                "CONVERT" if index == 1 => keyword_name(arg),
-                // RANKX's Ties argument is documented as `Dense` but catalogued as a Scalar.
-                "RANKX" if index == 4 => keyword_name(arg),
-                // RANKX's Order argument is catalogued as a Scalar too, but it is `ASC`/`DESC`.
-                "RANKX" if index == 3 => clause_keyword(arg, &["ASC", "DESC"]),
-                "DATEDIFF" if index == 2 => keyword_name(arg),
-                // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
-                "TOPN" if index >= 3 && index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
-                "CROSSFILTER" if index == 2 => {
-                    clause_keyword(arg, &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"])
-                }
-                // RANK/ROWNUMBER's Reset argument is `NONE`, `LOWESTPARENT` or `HIGHESTPARENT`,
-                // catalogued as `Any` so that a relation expression still binds there.
-                "RANK" if index == 6 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
-                // The documented bare ASC/DESC slots: RANKX and RANK.EQ take Order at index 3/2,
-                // TOPNSKIP/CONCATENATEX at index 4 and SAMPLE at index 3.
-                "RANK.EQ" if index == 2 => clause_keyword(arg, &["ASC", "DESC"]),
-                // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at
-                // an even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for
-                // TOPNSKIP.
-                "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                // CONCATENATEX takes `(orderBy, Order)` pairs from index 4 on, so every even
-                // offset from 4 is an order word.
-                "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => clause_keyword(arg, &["ASC", "DESC"]),
-                "ROWNUMBER" if index == 5 => clause_keyword(arg, &["NONE", "LOWESTPARENT", "HIGHESTPARENT"]),
-                // Window/relation clauses take bare enum words: `ORDERBY(x, DESC)`,
-                // `WINDOW(1, ABS, 1, ABS, ...)`, `INDEX(..., KEEP, PARTITIONBY(...))`, and the
-                // LOOKUP associated-columns behaviour (`INFERRED`).
-                "ORDERBY" if index % 2 == 1 => clause_keyword(arg, &["ASC", "DESC"]),
-                "INDEX" | "OFFSET" if index >= 2 => clause_keyword(arg, WINDOW_KEYWORDS),
-                // FromType/ToType are optional, so the blanks/reset slots move with the layout;
-                // `window_table` identifies each slot by its value.
-                "WINDOW" if index >= 1 => clause_keyword(arg, WINDOW_KEYWORDS),
-                "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == call.args.len() => {
-                    clause_keyword(arg, &["EXPLICIT", "INFERRED", "DEFAULT"])
-                }
-                // PATHITEM's optional Type is documented as `TEXT`/`INTEGER` but catalogued as
-                // `Any` so that the numeric `0`/`1` spellings still bind.
-                "PATHITEM" | "PATHITEMREVERSE" if index == 2 => clause_keyword(arg, &["TEXT", "INTEGER"]),
-                _ if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
-                _ => visual_keyword_name(spec.name, index, arg),
+            let keyword = match keyword_slot(spec.name, index, call.args.len()) {
+                Some(KeywordSlot::AnyBare) => keyword_name(arg),
+                Some(KeywordSlot::Words(allowed)) => clause_keyword(arg, allowed),
+                None if matches!(expected, Some(ParamKind::Text)) => keyword_name(arg),
+                None => visual_keyword_name(spec.name, index, arg),
             }
             // A name only wins where the position genuinely accepts one — a documented `Text`
             // argument such as `RANKX(..., Dense)` or a visual calculation's axis. A fixed enum
@@ -423,6 +389,54 @@ fn is_visual_keyword(function: &str, index: usize, word: &str) -> bool {
 /// The enum words accepted by the window/relation clauses. Matching is case-insensitive, and an
 /// identifier outside this set is left to normal name binding so typos still report an error.
 const WINDOW_KEYWORDS: &[&str] = &["ASC", "DESC", "ABS", "REL", "DEFAULT", "FIRST", "LAST", "KEEP", "NONE", "LOWESTPARENT", "HIGHESTPARENT"];
+
+/// How the binder reads a bare identifier at argument position `index` of a call to `function`
+/// with `arg_count` arguments. The dependency scan in the engine uses the same classification so
+/// a formula that fails to bind still skips exactly the names the binder treats as keywords.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeywordSlot {
+    /// Any bare name is a keyword (a fixed type/interval slot, never a name).
+    AnyBare,
+    /// A bare name is a keyword only when it matches one of these words, case-insensitively;
+    /// any other bare name resolves as a name.
+    Words(&'static [&'static str]),
+}
+
+const ASC_DESC: &[&str] = &["ASC", "DESC"];
+const BLANKS_RESET: &[&str] = &["NONE", "LOWESTPARENT", "HIGHESTPARENT"];
+const CROSS_FILTERS: &[&str] = &["NONE", "ONE", "ONEWAY", "BOTH", "TWOWAY", "ONEWAY_LEFTFILTERSRIGHT", "ONEWAY_RIGHTFILTERSLEFT"];
+
+/// Classifies the keyword-only argument positions of the DAX catalog. Text-parameter slots that
+/// still accept a model name or variable (RANKX's Ties, visual-calculation axes) are not included:
+/// whether such a bare word is a keyword depends on the model and scope.
+pub fn keyword_slot(function: &str, index: usize, arg_count: usize) -> Option<KeywordSlot> {
+    match function.to_ascii_uppercase().as_str() {
+        "DATATABLE" if index % 2 == 1 => Some(KeywordSlot::AnyBare),
+        "CONVERT" if index == 1 => Some(KeywordSlot::AnyBare),
+        "DATEDIFF" if index == 2 => Some(KeywordSlot::AnyBare),
+        "RANKX" if index == 4 => Some(KeywordSlot::AnyBare),
+        "RANKX" if index == 3 => Some(KeywordSlot::Words(ASC_DESC)),
+        // TOPN's `(expression, Order)` pairs: ASC/DESC sit at every odd index from 3.
+        "TOPN" if index >= 3 && index % 2 == 1 => Some(KeywordSlot::Words(ASC_DESC)),
+        "CROSSFILTER" if index == 2 => Some(KeywordSlot::Words(CROSS_FILTERS)),
+        "RANK" if index == 6 => Some(KeywordSlot::Words(BLANKS_RESET)),
+        "RANK.EQ" if index == 2 => Some(KeywordSlot::Words(ASC_DESC)),
+        // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at an
+        // even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for TOPNSKIP.
+        "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
+        "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
+        "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
+        "ROWNUMBER" if index == 5 => Some(KeywordSlot::Words(BLANKS_RESET)),
+        "ORDERBY" if index % 2 == 1 => Some(KeywordSlot::Words(ASC_DESC)),
+        "INDEX" | "OFFSET" if index >= 2 => Some(KeywordSlot::Words(WINDOW_KEYWORDS)),
+        "WINDOW" if index >= 1 => Some(KeywordSlot::Words(WINDOW_KEYWORDS)),
+        "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == arg_count => {
+            Some(KeywordSlot::Words(&["EXPLICIT", "INFERRED", "DEFAULT"]))
+        }
+        "PATHITEM" | "PATHITEMREVERSE" if index == 2 => Some(KeywordSlot::Words(&["TEXT", "INTEGER"])),
+        _ => None,
+    }
+}
 
 fn clause_keyword(expr: &Expr, allowed: &[&str]) -> Option<String> {
     let word = keyword_name(expr)?;

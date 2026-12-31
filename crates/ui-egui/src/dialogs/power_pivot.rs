@@ -659,10 +659,13 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
                 d.values.insert("model".into(), result);
                 if revision_changed {
                     // The replacement's rows differ: a Find hit from the old model no longer
-                    // points at the same cell.
+                    // points at the same cell, and an evaluation of the old model is stale.
                     d.values.insert("findRow".into(), json!(-1));
                     d.values.insert("findColumnIndex".into(), json!(-1));
                     d.values.insert("findScroll".into(), json!(false));
+                    d.values.insert("resultKind".into(), json!(""));
+                    d.values.insert("resultText".into(), json!(""));
+                    d.result = None;
                     // A replacement model owns different rows: re-read the grid before an edit
                     // can pass the new revision's precondition against the old rows. Keep a
                     // measure-only (or implicit-measure) selection: re-reading must not turn it
@@ -688,7 +691,6 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
             if row_error.is_empty() {
                 d.values.insert("error".into(), json!(""));
             }
-            d.result = None;
             true
         }
         Err(e) => {
@@ -2117,6 +2119,10 @@ fn power_pivot_refresh(app: &mut SheetApp, d: &mut Dialog) {
                 d.values.insert("findRow".into(), json!(-1));
                 d.values.insert("findColumnIndex".into(), json!(-1));
                 d.values.insert("findScroll".into(), json!(false));
+                // A different model revision invalidates any displayed evaluation.
+                d.values.insert("resultKind".into(), json!(""));
+                d.values.insert("resultText".into(), json!(""));
+                d.result = None;
             }
             d.values.insert("model".into(), model.clone());
             d.values.insert("error".into(), json!(""));
@@ -2204,9 +2210,6 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize, an
         d.values.insert("findRow".into(), json!(-1));
         d.values.insert("findColumnIndex".into(), json!(-1));
         d.values.insert("findScroll".into(), json!(false));
-        if let Some(row) = anchor_row {
-            d.values.insert("findRow".into(), json!(row));
-        }
         d.result = None;
     }
     let columns: Vec<String> = table
@@ -2228,11 +2231,11 @@ fn power_pivot_select_table(app: &mut SheetApp, d: &mut Dialog, index: usize, an
     // The grid is the Data View's own query: hidden columns, filters and the sort all apply, while
     // the model itself stays untouched.
     let show_hidden = d.values.get("showHidden").and_then(Json::as_bool).unwrap_or(false);
-    if let Some(row) = anchor_row {
-        d.values.insert("findRow".into(), json!(row));
-    }
     let mut params = json!({"table": name, "show_hidden": show_hidden});
-    if let Some(row) = d.values.get("findRow").and_then(Json::as_i64).filter(|row| *row >= 0) {
+    // The paging anchor is a view parameter only: the Find highlight is committed once the
+    // navigation has resolved its column, so a failed navigation never combines two hits.
+    let anchor = anchor_row.or_else(|| d.values.get("findRow").and_then(Json::as_i64).filter(|row| *row >= 0).map(|row| row as u64));
+    if let Some(row) = anchor {
         params["row"] = json!(row);
     }
     match app.session.run("dataModel.view", params) {
@@ -2940,7 +2943,10 @@ fn power_pivot_open_model_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut 
             d.values.insert("error".into(), json!(""));
         }
     }
-    let escape = crate::framework::consume_escape(ui.ctx());
+    // The shared Escape handler gives the Function Picker priority over child overlays; when it
+    // is open the Escape must reach it instead of closing this dialog and discarding the model.
+    let function_picker_open = d.values.get("showFunctions").and_then(Json::as_bool).unwrap_or(false);
+    let escape = !function_picker_open && crate::framework::consume_escape(ui.ctx());
     if cancel || escape {
         // The result arrived in the same pass as Cancel or Escape: discard it instead of loading
         // it, and keep the parent Data Model window open.

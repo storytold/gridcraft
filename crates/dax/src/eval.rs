@@ -478,15 +478,19 @@ impl<'a> Evaluator<'a> {
             }
             BoundExpr::TableConstructor(_) => Err(EvalError::new("a table constructor cannot be used as a scalar")),
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor cannot be used as a scalar")),
-            BoundExpr::Variable { index, .. } => {
-                ctx.vars.get(*index).cloned().ok_or_else(|| EvalError::new(format!("variable index {index} is out of scope")))
-            }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Scalar(value)) => Ok(value.clone()),
+                Some(VarValue::Table(_)) => Err(EvalError::new("a table expression cannot be used as a scalar")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
             BoundExpr::Keyword(name) => Ok(Scalar::String(name.clone())),
             BoundExpr::VarReturn { vars, body } => {
                 let saved = ctx.vars.len();
                 let result = (|| {
                     for var in vars {
-                        let value = self.eval(&var.expr, ctx)?;
+                        let kinds: Vec<bool> = ctx.vars.iter().map(|value| matches!(value, VarValue::Table(_))).collect();
+                        let kind = var.expr.is_table_result_in(&kinds);
+                        let value = if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
                         ctx.vars.push(value);
                     }
                     self.eval(body, ctx)
@@ -823,6 +827,25 @@ impl<'a> Evaluator<'a> {
             BoundExpr::TableConstructor(items) => {
                 let rows = items.iter().map(|item| Ok(vec![self.eval(item, ctx)?])).collect::<Result<Vec<_>, EvalError>>()?;
                 Ok(TableValue::new(vec![TableColumn { name: "Value".into() }], rows))
+            }
+            BoundExpr::Variable { index, .. } => match ctx.vars.get(*index) {
+                Some(VarValue::Table(table)) => Ok(table.clone()),
+                Some(VarValue::Scalar(_)) => Err(EvalError::new("expected a table expression")),
+                None => Err(EvalError::new(format!("variable index {index} is out of scope"))),
+            },
+            BoundExpr::VarReturn { vars, body } => {
+                let saved = ctx.vars.len();
+                let result = (|| {
+                    for var in vars {
+                        let kinds: Vec<bool> = ctx.vars.iter().map(|value| matches!(value, VarValue::Table(_))).collect();
+                        let kind = var.expr.is_table_result_in(&kinds);
+                        let value = if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
+                        ctx.vars.push(value);
+                    }
+                    self.eval_table(body, ctx)
+                })();
+                ctx.vars.truncate(saved);
+                result
             }
             BoundExpr::Tuple(_) => Err(EvalError::new("a row constructor is not a table")),
             _ => Err(EvalError::new("expected a table expression")),
@@ -1897,10 +1920,16 @@ impl<'a> Evaluator<'a> {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum VarValue {
+    Scalar(Scalar),
+    Table(TableValue),
+}
+
 pub(crate) struct Context {
     pub(crate) filters: FilterContext,
     pub(crate) rows: Vec<RowFrame>,
-    pub(crate) vars: Vec<Scalar>,
+    pub(crate) vars: Vec<VarValue>,
     /// The `(table, column)` pairs of the group-by columns still active in this row, or `None`
     /// outside any grouping: `SUMMARIZE`/`SUMMARIZECOLUMNS` set it per group, context transition
     /// and measure calls carry it along, and a fresh entry point starts with `None`. `ISINSCOPE`

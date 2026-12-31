@@ -1932,6 +1932,13 @@
    "note": ""
   },
   {
+   "seq": "AI",
+   "kind": "dialog",
+   "target": "powerPivot",
+   "excel": "Manage Data Model",
+   "note": "Data Model (Power Pivot)"
+  },
+  {
    "seq": "AJ",
    "kind": "command",
    "target": "data.showDetail",

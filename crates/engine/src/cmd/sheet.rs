@@ -728,8 +728,13 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
 fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(clip) = s.clipboard.clone() else { return Err(EngineError::Other("Nothing to paste.".into())) };
     let provenance = (s.clipboard_groups.clone(), s.clipboard_discarded, s.clipboard_requires.clone());
+    // A pending cut cancellation from an earlier step of a compound command must survive a failed
+    // insertion, and the enclosing groups' cut-remap flags must return to what they were.
+    let pending_cut_cancel = s.cut_cancelled;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
+    let remapped_before: Vec<(u64, bool)> =
+        s.groups.iter().filter(|group| group.doc == d.uid).map(|group| (group.id, group.remapped_cut)).collect();
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(d.selection.current().start);
     let shift = str_param(p, "shift").unwrap_or("down");
     if shift != "down" && shift != "right" {
@@ -777,8 +782,16 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
             s.clipboard_groups = provenance.0;
             s.clipboard_discarded = provenance.1;
             s.clipboard_requires = provenance.2;
-            // The cut the rollback cancelled is back: nothing was cancelled after all.
-            s.cut_cancelled = None;
+            // A cancellation pending before this command stays pending; a cut the rollback
+            // cancelled is back, so this command added no cancellation.
+            s.cut_cancelled = pending_cut_cancel;
+            // The failed insertion left no remap behind: an enclosing group's rollback must not
+            // cancel the cut this handler just restored.
+            for group in s.groups.iter_mut() {
+                if let Some((_, remapped)) = remapped_before.iter().find(|(id, _)| *id == group.id) {
+                    group.remapped_cut = *remapped;
+                }
+            }
             Err(e)
         }
     }

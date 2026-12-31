@@ -9177,3 +9177,145 @@ fn a_recorded_macro_run_is_saved_as_the_steps_it_ran() {
     let status = s.execute("dataModel.status", json!({})).unwrap();
     assert_eq!(status["view"]["show_hidden"], json!(false), "the script never runs the model command: {status}");
 }
+
+/// The journal byte budget charges retained output-group dependency vectors, so repeated
+/// rollback-and-paste metadata is bounded and evicts old entries like large params do.
+#[test]
+fn journal_budget_counts_retained_dependency_vectors() {
+    let mut s = s();
+    for i in 0..2u64 {
+        s.push_journal("edit.paste", json!({"i": i}), vec![], 1, vec![i; 5_000_000]);
+    }
+    assert_eq!(s.journal.len(), 1, "the dependency vector of the first entry is charged past the budget");
+    assert!(
+        s.journal_bytes >= 5_000_000 * std::mem::size_of::<u64>(),
+        "journal_bytes includes the retained vector: {}",
+        s.journal_bytes
+    );
+}
+
+/// A format-painter pickup whose group rolled back survives live, so an apply record that reads
+/// it must not replay after the pickup record is skipped.
+#[test]
+fn a_format_painter_pickup_rolled_back_makes_its_apply_audit_only() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let group = s.group_begin("Paint").unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.group_rollback(group).unwrap();
+    assert!(s.format_painter.is_some(), "the pickup survives the rollback");
+    s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+    let records = s.journal_records();
+    let apply = records
+        .iter()
+        .rfind(|r| r["command"] == "edit.formatPainter" && r["params"].get("apply").is_some())
+        .expect("apply record");
+    assert_eq!(apply["replayable"], json!(false), "the apply's source pickup was rolled back: {apply}");
+    assert!(
+        apply.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the apply inherits the discarded pickup: {apply}"
+    );
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "B1"), v(&s, "B1"), "replay skips the audit-only apply without failing");
+}
+
+/// Navigation commands that only moved the selection are reverted with their group's rollback,
+/// so their journal records must be audit-only like `selection.*`.
+#[test]
+fn navigation_commands_in_a_rolled_back_group_are_audit_only() {
+    for (id, params) in [
+        ("edit.goTo", json!({"reference": "B2"})),
+        ("edit.goToSpecial", json!({"kind": "lastCell"})),
+        ("edit.find", json!({"what": "two"})),
+        ("edit.selectAll", json!({})),
+    ] {
+        let mut s = s();
+        s.execute("cell.set", json!({"cell": "B2", "input": "two"})).unwrap();
+        let group = s.group_begin("Nav").unwrap();
+        s.execute(id, params).unwrap();
+        s.group_rollback(group).unwrap();
+        let records = s.journal_records();
+        let record = records.iter().find(|r| r["command"] == id).unwrap_or_else(|| panic!("missing {id} record"));
+        assert_eq!(record["replayable"], json!(false), "{id} reverted by rollback must not replay: {record}");
+    }
+}
+
+/// A paste made in one workbook from another workbook's open group is discarded when that group
+/// rolls back. B's history holds that step, and any Undo that reverts it (before or after the
+/// rollback) must not replay over the missing paste.
+#[test]
+fn undoing_a_paste_discarded_by_another_workbooks_rollback_is_not_replayed() {
+    for undo_before in [false, true] {
+        let mut s = s();
+        let group = s.group_begin("Source").unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "copied"})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell": "A1", "input": "independent"})).unwrap();
+        s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+        if undo_before {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        s.group_rollback(group).unwrap();
+        if !undo_before {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        assert_eq!(v(&s, "A1"), Value::from("independent"), "live keeps B's independent edit (undo_before={undo_before})");
+        let records = s.journal_records();
+        let undo = records.iter().rfind(|r| r["command"] == "edit.undo").expect("undo record");
+        assert_eq!(undo["replayable"], json!(false), "undo_before={undo_before}: {undo}");
+        let replay = replay_journal(&s);
+        assert_eq!(v(&replay, "A1"), Value::from("independent"), "replay keeps B's independent edit (undo_before={undo_before})");
+    }
+}
+
+/// A failed Insert Cut Cells inside an enclosing group leaves no retained remap: the handler
+/// restores the cut and its group's `remapped_cut` flag, so an outer rollback keeps the cut.
+#[test]
+fn a_failed_insert_cells_restores_an_enclosing_groups_remap_flag() {
+    let mut s = protected(json!({"insertRows": true}));
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    let outer = s.group_begin("Outer").unwrap();
+    let error = s.execute("home.insertCopiedCells", json!({"at": "A3", "shift": "down"})).expect_err("the paste into locked cells is refused");
+    assert!(error.to_string().contains("protected sheet"), "{error}");
+    assert!(
+        s.clipboard.as_ref().is_some_and(|clip| clip.cut && clip.range.a1() == "2:2"),
+        "the cut is restored to its original coordinates"
+    );
+    s.group_rollback(outer).unwrap();
+    assert!(
+        s.clipboard.as_ref().is_some_and(|clip| clip.cut && clip.range.a1() == "2:2"),
+        "the restored cut's coordinates are valid again, so the outer rollback keeps it"
+    );
+}
+
+/// A failing Insert Copied Cells inside a stored script preserves a cut cancellation an earlier
+/// step left pending, so the journal still clears the cut on replay.
+#[test]
+fn a_failed_insert_cells_in_a_script_keeps_a_pending_cut_cancellation() {
+    let mut s = s();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Edit", "commands": [{"command": "cell.set", "params": {"cell": "B1", "input": "x"}}]}),
+    )
+    .unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "UndoCopy", "commands": [
+            {"command": "edit.undo", "params": {}},
+            {"command": "edit.copy", "params": {"range": "1:1"}},
+            {"command": "home.insertCopiedCells", "params": {"at": "A1048576"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "old"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "new"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Edit"})).unwrap();
+    let error = s.execute("automate.runScript", json!({"name": "UndoCopy"})).expect_err("the insertion past the sheet fails");
+    assert!(error.to_string().contains("past the end of the worksheet"), "{error}");
+    s.execute("edit.paste", json!({"at": "D1", "text": "old"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from("old"), "live leaves the cut cell alone");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "A1"), Value::from("old"), "the replay must not move the cut cell either");
+}

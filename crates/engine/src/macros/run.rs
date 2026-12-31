@@ -1065,6 +1065,10 @@ struct Saved {
     recording: Option<usize>,
     ui_requests: usize,
     format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
+    /// The format painter's journal provenance, restored with the painter itself.
+    format_painter_provenance: (Vec<u64>, bool, Vec<String>),
+    /// A pending cut cancellation (`Session::cut_cancelled`), put back as it was before the preview.
+    cut_cancelled: Option<u64>,
     last_find: Option<Json>,
     hide_ruler: bool,
     windows: (Vec<crate::WindowState>, Option<u64>, u64, u64),
@@ -1102,6 +1106,12 @@ impl Saved {
             recording: s.recording,
             ui_requests: s.ui_requests.len(),
             format_painter: s.format_painter.clone(),
+            format_painter_provenance: (
+                s.format_painter_groups.clone(),
+                s.format_painter_discarded,
+                s.format_painter_requires.clone(),
+            ),
+            cut_cancelled: s.cut_cancelled,
             last_find: s.last_find.clone(),
             hide_ruler: s.hide_ruler,
             windows: (s.windows.clone(), s.active_window, s.next_window, s.activation),
@@ -1137,6 +1147,7 @@ impl Saved {
         s.clipboard_groups = self.clipboard_provenance.0;
         s.clipboard_discarded = self.clipboard_provenance.1;
         s.clipboard_requires = self.clipboard_provenance.2;
+        s.cut_cancelled = self.cut_cancelled;
         s.prefs = self.prefs;
         s.mode = self.mode;
         s.truncate_journal(self.journal);
@@ -1165,6 +1176,9 @@ impl Saved {
         }
         s.ui_requests.truncate(self.ui_requests);
         s.format_painter = self.format_painter;
+        s.format_painter_groups = self.format_painter_provenance.0;
+        s.format_painter_discarded = self.format_painter_provenance.1;
+        s.format_painter_requires = self.format_painter_provenance.2;
         s.last_find = self.last_find;
         s.hide_ruler = self.hide_ruler;
         (s.windows, s.active_window, s.next_window, s.activation) = self.windows;

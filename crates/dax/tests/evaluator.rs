@@ -638,3 +638,26 @@ fn a_blank_dimension_member_drops_orphan_fact_rows() {
     filters.set(1, 0, [gridcraft_dax::ScalarKey::String("A".into())]);
     assert_eq!(evaluator.evaluate_with(&bound, filters).expect("matched member"), Scalar::Decimal(10.0));
 }
+
+#[test]
+fn var_return_skips_unused_table_initializers_and_reads_table_variables_in_table_mode() {
+    let model = model();
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let evaluate = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound)
+    };
+    assert_eq!(evaluate("VAR T = ALL(Sales) RETURN 1").expect("an unused table variable is not evaluated as a scalar"), Scalar::Integer(1));
+    assert!(evaluate("VAR T = ALL(Sales) RETURN 1 + T").is_err(), "reading a table variable as a scalar is the table error");
+    assert!(evaluate("VAR X = IF(\"x\", 1) RETURN 1").is_err(), "an unused scalar initializer still propagates its error");
+    let evaluate_table = |src: &str| {
+        let expr = parse_expression(src).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate_table(&bound)
+    };
+    let filtered = evaluate_table("VAR cutoff = 10 RETURN FILTER(Sales, Sales[Amount] > cutoff)").expect("table-valued VAR ... RETURN");
+    assert_eq!(filtered.rows.len(), 2, "the table body sees the scalar variable: {filtered:?}");
+    let aliased = evaluate_table("VAR T = FILTER(Sales, Sales[Amount] > 10) RETURN T").expect("a table variable returned as a table");
+    assert_eq!(aliased.rows.len(), 2, "the table body reads the table variable: {aliased:?}");
+}

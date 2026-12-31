@@ -42,7 +42,7 @@ pub use ast::{
     FunctionParam, Literal, MParameterDef, MeasureDef, Name, NameRef, NameStyle, OrderItem, ParameterSubtype, ParameterType, PassingMode, Query,
     SortDirection, Span, StartValue, TableDef, UnaryOp, VarDecl, VarDef, VisualShape,
 };
-pub use binder::{BindError, Binder, BoundExpr, BoundMeasure, BoundVariable, bind_formula};
+pub use binder::{BindError, Binder, BoundExpr, BoundMeasure, BoundVariable, KeywordSlot, bind_formula, keyword_slot};
 pub use eval::{Evaluator, FilterContext, StorageStats};
 pub use functions::{BlankPolicy, FunctionCategory, FunctionFlags, FunctionSpec, Overload, ParamKind, Parameter, ReturnType, catalog, lookup};
 pub use integrity::{

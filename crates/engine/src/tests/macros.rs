@@ -3507,3 +3507,33 @@ fn undoing_a_script_keeps_the_history_unsafe_flag() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A macro preview that inserts with `keepClipboard` over a pending cut restores the pending cut
+/// and its cancellation marker, so the preview adds no clipboard-clearing record and a later
+/// paste matches its replay.
+#[test]
+fn a_preview_inserting_with_keep_clipboard_keeps_a_pending_cut() {
+    let mut s = s();
+    for (cell, input) in [("A1", "one"), ("A2", "two"), ("A3", "three")] {
+        set(&mut s, cell, input);
+    }
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    put(
+        &mut s,
+        json!({
+            "name": "InsertRow",
+            "output": {"onConflict": "overwrite"},
+            "steps": [{"command": "home.insertCells", "params": {"range": "A1", "shift": "down", "keepClipboard": true}}]
+        }),
+    );
+    let journal = s.journal.len();
+    s.execute("macro.check", json!({"name": "InsertRow"})).unwrap();
+    assert!(s.clipboard.as_ref().is_some_and(|clip| clip.cut), "the pending cut survives the preview");
+    assert_eq!(s.journal.len(), journal, "the preview journals nothing, not even a clipboard clear");
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::from("two"), "the cut pastes from its original cell");
+    let replay = super::replay_journal(&s);
+    for cell in ["A1", "A2", "A3", "B1"] {
+        assert_eq!(v(&replay, cell), v(&s, cell), "{cell} differs in the replay");
+    }
+}
