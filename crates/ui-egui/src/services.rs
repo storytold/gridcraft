@@ -4,7 +4,15 @@ type PickSave = Box<dyn Fn(&str) -> Option<String>>;
 type OpenUrl = Box<dyn Fn(&str)>;
 type CopyHtml = Box<dyn FnMut(&str, &str) -> Result<(), String>>;
 type Download = Box<dyn Fn(&str, &[u8])>;
+/// `(name, bytes, save_as)`; see [`Services::host_save`].
+type HostSave = Box<dyn Fn(&str, &[u8], bool) -> Option<HandedOver>>;
 type PrintPdf = Box<dyn Fn(&[u8])>;
+
+/// A workbook the host was given to store.
+pub struct HandedOver {
+    /// What the host answers with once it is stored, for a save it can answer.
+    pub id: Option<String>,
+}
 
 /// Host services the platform shell provides (file pickers, opening URLs).
 #[derive(Default)]
@@ -39,8 +47,10 @@ pub struct Services {
     pub paste_image: Option<Box<dyn FnMut() -> Option<image::RgbaImage>>>,
     /// Web: deliver a file to the user (name, bytes).
     pub download: Option<Download>,
-    /// Hosted web: deliver a workbook from an explicit Save As. Otherwise use `download`.
-    pub host_save_as: Option<Download>,
+    /// Hosted web: deliver a saved workbook to the page that stores it, telling a Save As from an
+    /// ordinary Save. `None` from it when the page couldn't be given the file. Without this
+    /// service a save uses `download`.
+    pub host_save: Option<HostSave>,
     /// Web: start an asynchronous file pick; the bytes arrive later in `inbox`.
     pub open_async: Option<Box<dyn Fn()>>,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.

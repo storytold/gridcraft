@@ -132,6 +132,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
+    doc.decrypted = encrypted;
     if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
@@ -163,7 +164,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
-            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": false})));
+            // A decrypted workbook's plain Save is a Save As, so a host asks where the copy goes.
+            let save_as = s.active().is_some_and(|d| d.decrypted);
+            s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": save_as})));
             return ok();
         }
     };

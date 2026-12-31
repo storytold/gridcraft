@@ -1041,9 +1041,10 @@ impl Footprint {
 struct Saved {
     active: usize,
     docs: Vec<u64>,
-    /// The workbook as last saved: `sheet.activate` and the view commands move it to the
-    /// current workbook on a clean document, and the rollback puts the workbook back but not this.
-    saved: Option<Arc<Workbook>>,
+    /// The workbook as last saved, and the copies a host is storing: `sheet.activate` and the view
+    /// commands move them to the current workbook when they were it, and the rollback puts the
+    /// workbook back but not these.
+    saved: Option<(Arc<Workbook>, Vec<crate::HandedCopy>)>,
     /// The document's revision: the rollback counts as a change, and front ends key their caches
     /// on it, so a check that changed nothing leaves it as it was.
     revision: Option<u64>,
@@ -1077,7 +1078,7 @@ impl Saved {
         let saved = Saved {
             active: s.active,
             docs: s.docs.iter().map(|d| d.uid).collect(),
-            saved: d.map(|d| d.saved.clone()),
+            saved: d.map(|d| (d.saved.clone(), d.handed.clone())),
             revision: d.map(|d| d.revision),
             sheet_selections: d.map(|d| d.sheet_selections.clone()).unwrap_or_default(),
             unlocked_ranges: d.map(|d| d.unlocked_ranges.clone()).unwrap_or_default(),
@@ -1106,7 +1107,7 @@ impl Saved {
         s.docs.retain(|d| self.docs.contains(&d.uid));
         if let Some(d) = s.docs.iter_mut().find(|d| d.uid == doc) {
             if let Some(saved) = self.saved {
-                d.saved = saved;
+                (d.saved, d.handed) = saved;
             }
             if let Some(revision) = self.revision {
                 d.revision = revision;

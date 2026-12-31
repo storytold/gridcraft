@@ -9,7 +9,7 @@ use super::{
 pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result<Json> {
     let si = target_sheet(s, p)?;
     let d = s.doc_mut()?;
-    let dirty = d.is_dirty();
+    let marks = d.current_marks();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     if let Some(sh) = wb.sheet_mut(si) {
         if sh.view != mode
@@ -23,9 +23,7 @@ pub(super) fn set_view(s: &mut Session, p: &Json, mode: SheetViewMode) -> Result
             sh.show_page_breaks = true;
         }
     }
-    if !dirty {
-        d.saved = d.wb.clone();
-    }
+    d.keep_marks(marks);
     Ok(json!({"view": mode.as_str()}))
 }
 
@@ -72,7 +70,7 @@ pub(crate) fn keep_page_breaks(d: &mut crate::DocState, from: &Workbook) {
     if changed.is_empty() {
         return;
     }
-    let dirty = d.is_dirty();
+    let marks = d.current_marks();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     // Only the sheets that differ are copied (`sheet_mut` unshares the sheet).
     for (i, on) in changed {
@@ -80,9 +78,7 @@ pub(crate) fn keep_page_breaks(d: &mut crate::DocState, from: &Workbook) {
             sh.show_page_breaks = on;
         }
     }
-    if !dirty {
-        d.saved = d.wb.clone();
-    }
+    d.keep_marks(marks);
 }
 
 /// Normal, Page Layout and Page Break Preview belong to the window, not to the edits: Excel doesn't
@@ -102,16 +98,14 @@ pub(crate) fn keep_view_modes(d: &mut crate::DocState, now: &Workbook) {
     if changed.is_empty() {
         return;
     }
-    let dirty = d.is_dirty();
+    let marks = d.current_marks();
     let wb = std::sync::Arc::make_mut(&mut d.wb);
     for (i, v) in changed {
         if let Some(sh) = wb.sheet_mut(i) {
             sh.view = v;
         }
     }
-    if !dirty {
-        d.saved = d.wb.clone();
-    }
+    d.keep_marks(marks);
 }
 
 pub(super) fn custom_views(s: &mut Session, p: &Json) -> Result<Json> {
