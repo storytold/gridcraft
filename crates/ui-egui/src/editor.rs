@@ -1,7 +1,7 @@
 //! In-cell / formula-bar editing state: point mode, reference colouring, function
 //! autocomplete and argument hints.
 
-use crate::suggestions::{self, Source, Suggestion};
+use crate::suggestions::{self, Source, Suggestion, SuggestionKind};
 use gridcraft_engine::core::{CellRef, RangeRef};
 use gridcraft_engine::model::Workbook;
 
@@ -387,9 +387,7 @@ impl EditState {
     /// Updates the suggestions for the unfinished name before the caret: `functions`, and the
     /// tables of `workbook`.
     pub fn update_autocomplete(&mut self, functions: &[String], workbook: Option<&Workbook>) {
-        if self.autocomplete.is_empty() {
-            self.ac_index = 0;
-        }
+        let listed_before = self.lists_table_parts();
         self.autocomplete.clear();
         if !self.is_formula() {
             return;
@@ -397,7 +395,15 @@ impl EditState {
         let (before, after) = self.text.split_at(self.byte_caret());
         let source = Source { functions, workbook, sheet: self.sheet, cell: self.cell, locale: self.locale };
         self.autocomplete = suggestions::suggestions(before, after, source);
+        if self.lists_table_parts() != listed_before {
+            self.ac_index = 0;
+        }
         self.ac_index = self.ac_index.min(self.autocomplete.len().saturating_sub(1));
+    }
+
+    /// Whether the list holds the parts of a table (true) or whole names; `None` when it is empty.
+    fn lists_table_parts(&self) -> Option<bool> {
+        self.autocomplete.first().map(|s| s.kind == SuggestionKind::TablePart)
     }
 
     /// Accepts the highlighted suggestion: it replaces the unfinished name before the caret.

@@ -82,6 +82,36 @@ fn the_columns_start_at_the_first_one() {
     assert_eq!(entry(&h), "=Table1[Amount");
 }
 
+/// `[` replaces the list of tables with the list of columns, with no empty list in between.
+#[test]
+fn the_columns_start_at_the_first_one_after_another_table_was_highlighted() {
+    let mut h = harness();
+    let session = &mut h.state_mut().session;
+    session.run("range.setValues", json!({"range": "D1", "values": [["Amount"], [10]]})).unwrap();
+    session.run("insert.table", json!({"range": "D1:D2", "name": "Table10", "header": true})).unwrap();
+    session.run("selection.set", json!({"range": "H5"})).unwrap();
+    type_text(&mut h, "=");
+    type_text(&mut h, "Table1");
+    assert_eq!(offered(&h), ["Table1", "Table10"]);
+    key(&mut h, Key::ArrowDown);
+    type_text(&mut h, "[");
+    key(&mut h, Key::Tab);
+    assert_eq!(entry(&h), "=Table1[Amount");
+}
+
+/// Typing on in the same list leaves the highlight where the arrow keys put it.
+#[test]
+fn a_shorter_list_keeps_the_highlight() {
+    let mut h = harness();
+    type_text(&mut h, "=");
+    type_text(&mut h, "Table1[#");
+    assert_eq!(offered(&h), ["#All", "#Data", "#Headers"]);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Backspace);
+    type_text(&mut h, "#");
+    assert_eq!(h.state().editor.as_ref().unwrap().ac_index, 1);
+}
+
 #[test]
 fn moving_the_caret_closes_the_list() {
     let mut h = harness();
