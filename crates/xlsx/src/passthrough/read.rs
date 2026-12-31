@@ -38,7 +38,7 @@ fn raw_rels(cx: &mut Ctx<'_>, part: &str) -> Result<Vec<PreservedRel>, String> {
 /// graphs keep the same lenient relationship reader.
 fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Result<RawRelationships, String> {
     let name = rels_part_name(part);
-    let bytes = match cx.pkg.read_limited(&name, MAX_META) {
+    let bytes = match cx.pkg.read_optional_limited(&name, MAX_META) {
         Ok(Some(b)) => b,
         Ok(None) if part.is_empty() => return Ok(incomplete_roots(false)),
         Ok(None) => return Ok(RawRelationships { rels: vec![], custom_roots: PropertyRoots::Complete(0), leaf: certify_leaf }),
@@ -80,7 +80,8 @@ fn raw_rels_with_intent(cx: &mut Ctx<'_>, part: &str, certify_leaf: bool) -> Res
         out.push(PreservedRel {
             id: id.to_string(),
             rel_type: r.attr("Type").unwrap_or("").to_string(),
-            target: if external { target.to_string() } else { package::resolve(dir, target) },
+            // See `names_part`.
+            target: if external || target.starts_with('#') { target.to_string() } else { package::resolve(dir, target) },
             external,
         });
     }
@@ -111,6 +112,28 @@ fn chart_sheet_entries<'a>(wb_xml: &'a xml::El, wb_rels: &[PreservedRel], file_t
     out
 }
 
+/// The groups of a sheet's drawing part, on their way from the drawing reader to
+/// [`KeptReader::groups`].
+pub struct DrawingGroups {
+    part: String,
+    /// See [`drawing_children`].
+    decls: Vec<(String, String)>,
+    /// The object number in messages and the XML of each child of the drawing's root that holds
+    /// groups; `None` for one that can't be cut out.
+    found: Vec<(usize, Option<String>)>,
+}
+
+impl DrawingGroups {
+    /// Cuts `found`, the place of each child among the root's children and its object number, out
+    /// of the drawing part `part`.
+    pub fn cut(part: &str, xml: &[u8], found: &[(usize, usize)]) -> DrawingGroups {
+        let text = xml::to_utf8(xml);
+        let (decls, children) = std::str::from_utf8(&text).ok().and_then(drawing_children).unwrap_or_default();
+        let cut = |child: usize| children.get(child).filter(|x| x.len() <= MAX_FRAGMENT).map(|x| x.to_string());
+        DrawingGroups { part: part.to_string(), decls, found: found.iter().map(|(child, n)| (*n, cut(*child))).collect() }
+    }
+}
+
 /// Collects kept content while a package is read.
 pub struct KeptReader {
     on: bool,
@@ -121,6 +144,9 @@ pub struct KeptReader {
     overrides: HashMap<String, String>,
     budget: usize,
     parts_left: usize,
+    /// The pictures read so far by part name, `None` for a part that turned out damaged: one that
+    /// several sheets show is read and held once.
+    pictures: HashMap<String, Option<PreservedPart>>,
     /// Whether the workbook's model database was dropped by the keep budget, whatever the part's
     /// name (`xl/model/item.data`, or another name a producer used): a cache sourced from a model
     /// the package held and the reader refused is unusable, whatever the part is called.
@@ -149,6 +175,7 @@ impl KeptReader {
             overrides: HashMap::new(),
             budget: kept_total(),
             parts_left: kept_parts(),
+            pictures: HashMap::new(),
             model_dropped: false,
             dropped_model: None,
             pivot_caches: vec![],
@@ -198,7 +225,7 @@ impl KeptReader {
     /// The parts reachable from `root` that aren't in `seen` yet. Fails (and keeps nothing) when the
     /// graph reaches rewritten content, a missing or damaged part, or a size limit.
     fn closure(&mut self, cx: &mut Ctx<'_>, root: &PreservedRel, seen: &HashSet<String>, through: &[&str]) -> Result<Vec<PreservedPart>, String> {
-        if root.external {
+        if !names_part(root) {
             return Ok(vec![]);
         }
         let blocked = |r: &PreservedRel| rewritten(r) && !through.iter().any(|k| k.eq_ignore_ascii_case(kind(&r.rel_type)));
@@ -211,7 +238,7 @@ impl KeptReader {
         let mut queue = VecDeque::from([(root.target.clone(), 0usize)]);
         while let Some((name, depth)) = queue.pop_front() {
             let key = normalize(&name);
-            if seen.contains(&key) || !local.insert(key) {
+            if seen.contains(&key) || !local.insert(key.clone()) {
                 continue;
             }
             if depth > MAX_CHAIN {
@@ -220,18 +247,35 @@ impl KeptReader {
             if parts.len() >= self.parts_left {
                 return Err(format!("it has too many parts: no slot left for {name} ({} parts)", self.parts_left));
             }
+            match self.pictures.get(&key) {
+                Some(Some(picture)) => {
+                    parts.push(picture.clone());
+                    continue;
+                }
+                Some(None) => return Err(format!("{name} is damaged")),
+                None => {}
+            }
             let content_type = self.content_type(&name).ok_or_else(|| format!("{name} has no content type"))?;
-            let data = match cx.pkg.read_limited(&name, MAX_KEPT_PART) {
+            // Neither a damaged part nor one that doesn't fit may use up what the package allows to
+            // be read: the sheets after this one still have to open.
+            let left = self.budget.saturating_sub(bytes);
+            let limit = MAX_KEPT_PART.min(u64::try_from(left).unwrap_or(u64::MAX));
+            let data = match cx.pkg.read_optional_limited(&name, limit) {
                 Ok(Some(d)) => d,
                 Ok(None) => return Err(format!("{name} is missing")),
-                Err(e) => return Err(e.to_string()),
+                Err(IoError::TooLarge(_)) if limit < MAX_KEPT_PART => {
+                    return Err(format!("it is too large: {name} has more bytes than can still be kept (only {left} are left)"));
+                }
+                Err(e) => {
+                    if matches!(e, IoError::Zip(_)) {
+                        self.pictures.insert(key, None);
+                    }
+                    return Err(e.to_string());
+                }
             };
             bytes = bytes.saturating_add(data.len());
-            if bytes > self.budget {
-                return Err(format!("it is too large: {name} needs {bytes} bytes and only {} are left", self.budget));
-            }
             let rels = raw_rels(cx, &name)?;
-            for r in rels.iter().filter(|r| !r.external) {
+            for r in rels.iter().filter(|r| names_part(r)) {
                 if blocked(r) {
                     return Err(format!("it refers to {}", kind(&r.rel_type)));
                 }
@@ -247,6 +291,13 @@ impl KeptReader {
         self.budget = self.budget.saturating_sub(bytes);
         self.parts_left = self.parts_left.saturating_sub(parts.len());
         Ok(parts)
+    }
+
+    /// Has the pictures among `parts`, which are kept, at hand for the next sheet that shows them.
+    fn share_pictures(&mut self, parts: &[PreservedPart]) {
+        for p in parts.iter().filter(|p| is_picture(p)) {
+            self.pictures.entry(normalize(&p.name)).or_insert_with(|| Some(p.clone()));
+        }
     }
 
     /// Keeps a set of relationships (all or nothing) and the parts behind them.
@@ -271,6 +322,7 @@ impl KeptReader {
             new_parts.extend(parts);
         }
         *seen = scratch;
+        self.share_pictures(&new_parts);
         p.parts.extend(new_parts);
         for r in roots {
             if !p.rels.iter().any(|x| x.id == r.id) {
@@ -432,6 +484,7 @@ impl KeptReader {
             let Some(ch) = sheet.charts.iter().find(|c| c.id == id) else { continue };
             let root = PreservedRel { id: String::new(), rel_type: format!("{NS_REL}/chart"), target: part.clone(), external: false };
             if let Ok(parts) = self.closure(cx, &root, &HashSet::new(), CHART_GRAPH) {
+                self.share_pictures(&parts);
                 kept.push(PreservedChart { id, chart: unplaced(ch), part, parts });
             }
         }
@@ -440,6 +493,72 @@ impl KeptReader {
             p.charts = kept;
             sheet.preserved = Some(Arc::new(p));
         }
+    }
+
+    /// Keeps the groups of each sheet's drawing, each whole or not at all, and says which. Called
+    /// after everything else: a save can do without them, but not without the Data Model.
+    pub fn groups(&mut self, cx: &mut Ctx<'_>, wb: &mut Workbook, drawings: Vec<(usize, DrawingGroups)>) {
+        for (sheet, DrawingGroups { part, decls, found }) in drawings {
+            let rels = raw_rels(cx, &part).unwrap_or_default();
+            let mut by_id: HashMap<&str, &PreservedRel> = HashMap::new();
+            for r in &rels {
+                by_id.entry(r.id.as_str()).or_insert(r);
+            }
+            let (mut d, mut seen) = (Preserved::default(), HashSet::new());
+            for (n, xml) in found {
+                if self.on && xml.is_some_and(|x| self.group(cx, &mut d, &x, &decls, &by_id, &mut seen).is_ok()) {
+                    cx.warn(format!("grouped shapes are not shown; they are kept for saving as XLSX ({part}, object {n})"));
+                } else {
+                    cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
+                }
+            }
+            if !d.is_empty()
+                && let Some(sheet) = wb.sheet_mut(sheet)
+            {
+                let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+                p.drawing = Some(Box::new(d));
+                sheet.preserved = Some(Arc::new(p));
+            }
+        }
+    }
+
+    /// Keeps `child` of a drawing's root and the parts it refers to through `rels`. An error
+    /// leaves `d` and the allowance as they were.
+    fn group(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        d: &mut Preserved,
+        child: &str,
+        decls: &[(String, String)],
+        rels: &HashMap<&str, &PreservedRel>,
+        seen: &mut HashSet<String>,
+    ) -> Result<(), String> {
+        let size = decls.iter().fold(child.len(), |n, (k, v)| n.saturating_add(k.len() + v.len()));
+        if size > MAX_FRAGMENT {
+            return Err("it is too large".into());
+        }
+        let xml = cut_group(child, decls)?;
+        let mut roots: Vec<PreservedRel> = vec![];
+        let mut ids = HashSet::new();
+        map_rel_ids(&xml, &mut |id| {
+            // An empty id is an action without a target.
+            if !id.is_empty() && ids.insert(id.to_string()) {
+                roots.push((*rels.get(id)?).clone());
+            }
+            Some(id.to_string())
+        })
+        .ok_or("it refers to a missing relationship")?;
+        // Each group takes a part slot too, so the number of them is bounded. Its parts get what
+        // is left then.
+        let before = (self.budget, self.parts_left);
+        let left = before.0.checked_sub(xml.len()).zip(before.1.checked_sub(1));
+        (self.budget, self.parts_left) = left.ok_or("it is too large")?;
+        if let Err(why) = self.keep_through(cx, d, &roots, seen, CHART_GRAPH) {
+            (self.budget, self.parts_left) = before;
+            return Err(why);
+        }
+        d.elements.push(PreservedXml { slot: "group".into(), xml });
+        Ok(())
     }
 
     /// The caches of the kept PivotTables, each with its `<pivotCache>` entry (original `cacheId`
@@ -767,10 +886,8 @@ fn scan_sheet(bytes: &[u8]) -> Option<SheetScan> {
             Event::Start(e) if !in_root => {
                 in_root = true;
                 for a in e.attributes().with_checks(false).flatten() {
-                    if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
-                        && !a.value.contains('"')
-                    {
-                        decls.push((p.to_string(), a.value.to_string()));
+                    if a.key.as_ref().starts_with("xmlns:") && !a.value.contains('"') {
+                        decls.push((a.key.as_ref().to_string(), a.value.to_string()));
                     }
                 }
             }
@@ -834,16 +951,95 @@ fn push_fragment(out: &mut SheetScan, frag: &str, local: &str, decls: &[(String,
     }
 }
 
-/// Adds the root's namespace declarations a fragment doesn't declare itself.
+/// The attributes a drawing's root holds for its children, and the text of each child.
+type DrawingChildren<'a> = (Vec<(String, String)>, Vec<&'a str>);
+
+/// The attributes of a drawing's root that hold for its children (the namespace declarations and
+/// the markup-compatibility lists) and the text of each child element, in order. `None` when the
+/// XML is damaged or has a document type, whose entities a fragment would lose.
+fn drawing_children(text: &str) -> Option<DrawingChildren<'_>> {
+    let mut reader = Reader::from_str(text);
+    let (mut decls, mut children, mut in_root) = (vec![], vec![], false);
+    loop {
+        let start = usize::try_from(reader.buffer_position()).ok()?;
+        match reader.read_event().ok()? {
+            Event::Start(e) if !in_root => {
+                in_root = true;
+                for a in e.attributes().with_checks(false).flatten() {
+                    let scoped = a.key.as_ref().starts_with("xmlns") || matches!(a.key.local_name().as_ref(), "Ignorable" | "ProcessContent");
+                    if scoped && !a.value.contains('"') {
+                        decls.push((a.key.as_ref().to_string(), a.value.to_string()));
+                    }
+                }
+            }
+            Event::Start(e) => {
+                reader.read_to_end(e.name()).ok()?;
+                children.push(text.get(start..usize::try_from(reader.buffer_position()).ok()?)?);
+            }
+            Event::Empty(_) if in_root => children.push(text.get(start..usize::try_from(reader.buffer_position()).ok()?)?),
+            Event::End(_) => return Some((decls, children)),
+            Event::DocType(_) | Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// `child` of a drawing's root as XML that stands on its own, with those of the root's attributes
+/// `decls` it needs. Only those: what a save declares on the root must not pile up on the groups.
+fn cut_group(child: &str, decls: &[(String, String)]) -> Result<String, String> {
+    let (scopes, lists): (Vec<_>, Vec<_>) = decls.iter().cloned().partition(|(k, _)| k.starts_with("xmlns"));
+    let xml = with_decls(child, &lists);
+    let missing = undeclared(&xml).ok_or("its XML is damaged")?;
+    let needed: Vec<_> = scopes.into_iter().filter(|(k, _)| k.strip_prefix("xmlns:").is_none_or(|p| missing.contains(p))).collect();
+    let xml = with_decls(&xml, &needed);
+    let tree = strict_relationships().parse(xml.as_bytes()).map_err(|e| e.to_string())?;
+    if !undeclared(&xml).is_some_and(|missing| missing.is_empty()) {
+        return Err("a namespace prefix has no declaration".into());
+    }
+    if tree.descendants().any(|e| GROUP_TIES.contains(&e.local())) {
+        return Err("it belongs to content that is rewritten".into());
+    }
+    Ok(xml)
+}
+
+/// The namespace prefixes `x` uses without declaring them. `None` when the XML is damaged.
+fn undeclared(x: &str) -> Option<HashSet<String>> {
+    let mut reader = NsReader::from_str(x);
+    let mut out = HashSet::new();
+    loop {
+        let e = match reader.read_event().ok()? {
+            Event::Eof => return Some(out),
+            Event::Start(e) | Event::Empty(e) => e,
+            _ => continue,
+        };
+        let scope = reader.resolver();
+        let mut note = |r: ResolveResult<'_>| {
+            if let ResolveResult::Unknown(p) = r {
+                out.insert(p);
+            }
+        };
+        note(scope.resolve_element(e.name()).0);
+        for a in e.attributes().with_checks(false) {
+            let a = a.ok()?;
+            note(scope.resolve_attribute(a.key).0);
+            // The value is a list of prefixes, or of names with one.
+            if matches!(a.key.local_name().as_ref(), "Requires" | "Ignorable" | "ProcessContent") {
+                a.value.split_whitespace().for_each(|p| note(scope.resolve_attribute(QName(&format!("{p}:"))).0));
+            }
+        }
+    }
+}
+
+/// Adds the root's attributes (namespace declarations) a fragment doesn't have itself.
 fn with_decls(frag: &str, decls: &[(String, String)]) -> String {
     let Some(name_end) = frag.char_indices().skip(1).find(|(_, c)| c.is_whitespace() || *c == '/' || *c == '>').map(|(i, _)| i) else {
         return frag.to_string();
     };
     let head = frag.get(..frag.find('>').unwrap_or(frag.len())).unwrap_or("");
     let mut add = String::new();
-    for (p, v) in decls {
-        if !head.contains(&format!("xmlns:{p}=")) {
-            let _ = write!(add, " xmlns:{p}=\"{v}\"");
+    for (k, v) in decls {
+        if !head.contains(&format!("{k}=")) {
+            let _ = write!(add, " {k}=\"{v}\"");
         }
     }
     format!("{}{add}{}", frag.get(..name_end).unwrap_or(""), frag.get(name_end..).unwrap_or(""))
@@ -1087,9 +1283,8 @@ fn controls_kept(child: &str, drop: &HashSet<u64>) -> Option<(String, usize, usi
 /// namespace) of an XML fragment through `map`. `None` when the fragment is damaged or `map` has
 /// no id for one of them.
 pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<String> {
-    let mut reader = Reader::from_str(x);
+    let mut reader = NsReader::from_str(x);
     let mut writer = Writer::new(Vec::with_capacity(x.len()));
-    let mut prefixes: HashSet<String> = HashSet::new();
     let mut depth = 0usize;
     loop {
         match reader.read_event().ok()? {
@@ -1099,11 +1294,11 @@ pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Opti
                 if depth > MAX_FRAGMENT_DEPTH {
                     return None;
                 }
-                let e = map_start(&e, &mut prefixes, map)?;
+                let e = map_start(&e, reader.resolver(), map)?;
                 writer.write_event(Event::Start(e)).ok()?;
             }
             Event::Empty(e) => {
-                let e = map_start(&e, &mut prefixes, map)?;
+                let e = map_start(&e, reader.resolver(), map)?;
                 writer.write_event(Event::Empty(e)).ok()?;
             }
             Event::End(e) => {
@@ -1116,25 +1311,19 @@ pub fn map_rel_ids(x: &str, map: &mut dyn FnMut(&str) -> Option<String>) -> Opti
     String::from_utf8(writer.into_inner()).ok()
 }
 
-fn map_start(e: &BytesStart<'_>, prefixes: &mut HashSet<String>, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
-    for a in e.attributes().with_checks(false) {
-        let a = a.ok()?;
-        if let Some(p) = a.key.as_ref().strip_prefix("xmlns:")
-            && (a.value == NS_REL || a.value == NS_REL_STRICT)
-        {
-            prefixes.insert(p.to_string());
-        }
-    }
+fn map_start(e: &BytesStart<'_>, scope: &NamespaceResolver, map: &mut dyn FnMut(&str) -> Option<String>) -> Option<BytesStart<'static>> {
     let mut out = BytesStart::new(e.name().as_ref().to_string());
     for a in e.attributes().with_checks(false) {
         let a = a.ok()?;
         let key = a.key.as_ref();
-        let is_rel = !key.starts_with("xmlns") && a.key.prefix().is_some_and(|p| prefixes.contains(p.as_ref()));
+        let is_rel = matches!(scope.resolve_attribute(a.key).0, ResolveResult::Bound(Namespace(ns)) if ns == NS_REL || ns == NS_REL_STRICT);
         if is_rel {
-            let new = map(&a.value)?;
+            let new = map(&a.normalized_value(XmlVersion::Explicit1_0).ok()?)?;
             out.push_attribute(Attribute { key: QName(key), value: Cow::Owned(esc_attr(&new)) });
         } else {
-            out.push_attribute(Attribute { key: QName(key), value: a.value.clone() });
+            // A value that was quoted with `'` can hold a `"`.
+            let value = if a.value.contains('"') { Cow::Owned(a.value.replace('"', "&quot;")) } else { a.value.clone() };
+            out.push_attribute(Attribute { key: QName(key), value });
         }
     }
     Some(out)

@@ -8,6 +8,11 @@ use super::*;
 pub struct KeptOut {
     used: HashSet<String>,
     n: u32,
+    /// The names of the kept parts written so far.
+    written: HashSet<String>,
+    /// The names of the pictures among them by where their bytes are: the sheets that show a
+    /// picture share those (`KeptReader::closure`), and it is written once.
+    pictures: HashMap<usize, String>,
     /// The highest VML shape block a kept header and footer drawing uses: notes go after it.
     vml_blocks: u32,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
@@ -66,6 +71,20 @@ impl KeptOut {
                 return cand;
             }
         }
+    }
+
+    /// [`Self::claim`] for `part`, or the name it has when it is a picture written before.
+    fn claim_part(&mut self, part: &PreservedPart) -> String {
+        if !is_picture(part) {
+            return self.claim(&part.name);
+        }
+        let bytes = part.data.as_ptr().addr();
+        if let Some(name) = self.pictures.get(&bytes) {
+            return name.clone();
+        }
+        let name = self.claim(&part.name);
+        self.pictures.insert(bytes, name.clone());
+        name
     }
 }
 
@@ -146,7 +165,7 @@ pub fn finish_style_ids(out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
 pub(super) type NameMap = HashMap<String, String>;
 
 fn rel_target(r: &PreservedRel, names: &NameMap) -> Option<String> {
-    if r.external { Some(r.target.clone()) } else { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) }
+    if names_part(r) { names.get(&normalize(&r.target)).map(|n| format!("/{n}")) } else { Some(r.target.clone()) }
 }
 
 /// A kept part's relationships, ids unchanged, targets renamed.
@@ -174,16 +193,15 @@ pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
 /// [`write_parts`] with some parts' new names already chosen in `names`.
 fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
     for p in parts {
-        names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim(&p.name));
+        names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim_part(p));
     }
     let own: HashSet<String> = names.values().cloned().collect();
     for (k, v) in &out.kept.wb_names {
         names.entry(k.clone()).or_insert_with(|| v.clone());
     }
-    let mut written = HashSet::new();
     for p in parts {
         let Some(new) = names.get(&normalize(&p.name)).cloned() else { continue };
-        if !own.contains(&new) || !written.insert(new.clone()) {
+        if !own.contains(&new) || !out.kept.written.insert(new.clone()) {
             continue;
         }
         // The model database is found by extension, as Excel writes it (`Default
@@ -516,6 +534,32 @@ pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, ou
 pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels, out: &mut Out) -> String {
     write_parts_named(out, &k.parts, NameMap::from([(normalize(&k.part), name.to_string())]));
     drawing_rels.add("chart", &format!("/{name}"))
+}
+
+/// Writes the parts of a sheet's kept groups ([`Preserved::drawing`]) and the drawing's
+/// relationships to them. Returns the groups' anchors, for the drawing part.
+pub fn write_groups(d: &Preserved, drawing_rels: &mut Rels, out: &mut Out) -> Vec<String> {
+    let names = write_parts(out, &d.parts);
+    let mut ids = attach(drawing_rels, &d.rels, &names);
+    ids.insert(String::new(), String::new());
+    d.elements.iter().filter_map(|e| remap(&e.xml, &ids)).collect()
+}
+
+/// The ids of the drawing objects in a kept group (`cNvPr id`), and of those its connectors join
+/// (`stCxn`, `endCxn`), which can be beside it: no other object may have one of them.
+pub fn object_ids(x: &str) -> Vec<usize> {
+    let mut reader = Reader::from_str(x);
+    let mut ids = vec![];
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => return ids,
+            Ok(Event::Start(e) | Event::Empty(e)) if matches!(e.local_name().as_ref(), "cNvPr" | "stCxn" | "endCxn") => {
+                let id = e.try_get_attribute("id").ok().flatten().and_then(|a| a.normalized_value(XmlVersion::Explicit1_0).ok().map(Cow::into_owned));
+                ids.extend(id.and_then(|v| v.trim().parse::<usize>().ok()));
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back

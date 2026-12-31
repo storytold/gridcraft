@@ -6,6 +6,7 @@
 //! text. Both carry the source in `descr="gridcraft:latex:…"`, which wins on reading; without it,
 //! Office Math in the subset `omml` reads is converted back to LaTeX.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
@@ -163,18 +164,22 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     };
     let dr = CraftDrawing::read(&root);
     let rels = cx.pkg.rels(part)?;
-    let mut anchors: Vec<&CraftAnchor> = Vec::new();
-    let mut alt_anchors: Vec<CraftAnchor> = Vec::new();
-    for item in &dr.items {
+    // Each anchor with the place among the root's children of the one that holds it.
+    let mut anchors: Vec<(usize, &CraftAnchor)> = Vec::new();
+    let mut alt_anchors: Vec<(usize, CraftAnchor)> = Vec::new();
+    for (i, item) in dr.items.iter().enumerate() {
         match item {
-            CraftItem::Anchor(a) => anchors.push(a),
+            CraftItem::Anchor(a) => anchors.push((i, a)),
             CraftItem::Other(e) if e.name == "mc:AlternateContent" => {
-                alt_anchors.extend(CraftDrawing::alternate_anchors(e));
+                alt_anchors.extend(CraftDrawing::alternate_anchors(e).into_iter().map(|a| (i, a)));
             }
             CraftItem::Other(_) => {}
         }
     }
-    for (n, craft_a) in anchors.into_iter().chain(alt_anchors.iter()).enumerate() {
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut shown: HashSet<usize> = HashSet::new();
+    for (n, (child, craft_a)) in anchors.into_iter().chain(alt_anchors.iter().map(|(i, a)| (*i, a))).enumerate() {
+        let before = object_count(sheet);
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
         let obj_el = from_craft_el(&craft_a.object);
@@ -190,6 +195,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 .unwrap_or_default(),
             _ => vec![&obj_el],
         };
+        // `note_groups` has to know of a group even when the fallback is read instead of it.
+        if obj_el.name == "AlternateContent" && obj_el.kids("Choice").any(|c| c.child("grpSp").is_some()) {
+            groups.push((child, n));
+        }
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
@@ -256,12 +265,32 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         sheet.shapes.push(Shape { id, ..s });
                     }
                 }
-                "grpSp" => cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})")),
+                "grpSp" => groups.push((child, n)),
                 _ => {}
             }
         }
+        shown.extend((object_count(sheet) > before).then_some(child));
     }
+    note_groups(cx, part, &bytes, groups, &shown);
     Ok(())
+}
+
+fn object_count(sheet: &Sheet) -> usize {
+    sheet.images.len() + sheet.charts.len() + sheet.shapes.len()
+}
+
+/// Hands the groups to the reader of kept content, which keeps the child of the drawing's root
+/// that holds them. Not one in `shown`: an object read from the same child would come back twice.
+fn note_groups(cx: &mut Ctx<'_>, part: &str, xml: &[u8], mut groups: Vec<(usize, usize)>, shown: &HashSet<usize>) {
+    groups.dedup();
+    let (shared, mut found): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(child, _)| shown.contains(child));
+    for (_, n) in shared {
+        cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})"));
+    }
+    found.dedup_by_key(|(child, _)| *child);
+    if !found.is_empty() {
+        cx.groups = Some(crate::passthrough::DrawingGroups::cut(part, xml, &found));
+    }
 }
 
 fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
@@ -649,11 +678,13 @@ pub enum Obj<'a> {
     Shape(&'a Shape),
 }
 
-/// The drawing part for a sheet's objects (relationship ids already assigned).
-pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
+/// The drawing part for a sheet's objects and the anchors of its kept groups (relationship ids
+/// already assigned). The groups go behind the objects: they are not shown here, so nothing tells
+/// the user that one covers an object. They keep their object ids and the objects take the others.
+pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], groups: &[String]) -> String {
+    let taken: HashSet<usize> = groups.iter().flat_map(|x| crate::passthrough::object_ids(x)).collect();
     let mut items = Vec::with_capacity(objs.len());
-    for (i, o) in objs.iter().enumerate() {
-        let id = i + 2;
+    for (o, id) in objs.iter().zip((2usize..).filter(|id| !taken.contains(id))) {
         match o {
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);
@@ -712,7 +743,20 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
         }
     }
     let dr = CraftDrawing { items, attrs: Vec::new() };
-    String::from_utf8_lossy(&dr.to_xml()).into_owned()
+    with_groups(String::from_utf8_lossy(&dr.to_xml()).into_owned(), groups)
+}
+
+/// `drawing` with `groups` before its other anchors.
+fn with_groups(drawing: String, groups: &[String]) -> String {
+    let start_tag = drawing.find("<xdr:wsDr").and_then(|i| drawing.get(i..)?.find('>').map(|j| i + j));
+    let Some((head, rest)) = start_tag.filter(|_| !groups.is_empty()).and_then(|end| Some((drawing.get(..end)?, drawing.get(end..)?))) else {
+        return drawing;
+    };
+    let groups = groups.concat();
+    match head.strip_suffix('/') {
+        Some(head) => format!("{head}>{groups}</xdr:wsDr>"),
+        None => format!("{head}>{groups}{}", rest.strip_prefix('>').unwrap_or(rest)),
+    }
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {

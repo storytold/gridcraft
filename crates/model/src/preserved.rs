@@ -110,7 +110,7 @@ pub struct PreservedPart {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreservedXml {
     /// Which slot of the owner it belongs in (`externalReferences`, `fileVersion`, `ext`,
-    /// `oleObjects`, `controls`).
+    /// `oleObjects`, `controls`, `group`).
     pub slot: String,
     /// The element, namespace declarations it needs included.
     pub xml: String,
@@ -206,6 +206,10 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// Content of the sheet's drawing part that is written back as it was: the anchors of grouped
+    /// shapes in `elements`, with the drawing's `rels` they use and the `parts` behind those
+    /// (sheet owner only).
+    pub drawing: Option<Box<Preserved>>,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
     /// by the JSON reader, for the open to report; never written.
     pub chart_sheets_unreadable: bool,
@@ -220,6 +224,7 @@ impl Preserved {
             && self.vml.is_none()
             && self.sheets.is_empty()
             && self.charts.is_empty()
+            && self.drawing.is_none()
     }
     /// Total bytes held.
     pub fn byte_len(&self) -> usize {
@@ -227,7 +232,7 @@ impl Preserved {
             .iter()
             .chain(self.vml.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
-            .fold(0usize, |n, p| n.saturating_add(p.data.len()))
+            .fold(self.drawing.as_ref().map_or(0, |d| d.byte_len()), |n, p| n.saturating_add(p.data.len()))
     }
 }
 

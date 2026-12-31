@@ -16,7 +16,8 @@
 //! also keeps its `<fileVersion>` and the calcFeatures extension, which Excel needs to trust the
 //! saved values. Chart sheets are kept whole, and each embedded chart GridCraft reads keeps its
 //! original chart part with the style, colour and shape parts behind it, together with the chart
-//! as it was read.
+//! as it was read. Grouped shapes, which GridCraft doesn't show, are kept as the anchor they have in
+//! the sheet's drawing, with the pictures and charts in them.
 //!
 //! Table-linked query parts are held by the table model because the table part is rewritten.
 //!
@@ -34,7 +35,7 @@
 //! - Sheet content lives on the sheet: deleting the sheet drops it, Copy Sheet doesn't copy it.
 //!   A kept pivot cache no kept PivotTable uses any more is dropped with it.
 //!   Cell references inside kept parts (a control's linked cell, a query table's range, a cell
-//!   mapped to an XML element) are kept as they were, not adjusted to inserted or deleted rows.
+//!   mapped to an XML element, the anchor of a group) are kept as they were, not adjusted to inserted or deleted rows.
 //! - An embedded chart's original XML is written back only while the model's chart still equals
 //!   what was read from it (its position aside) and every sheet its formulas name still exists;
 //!   otherwise GridCraft writes the chart from the model, as it does for charts it created.
@@ -52,8 +53,8 @@ use gridcraft_model::{
 };
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::QName;
-use quick_xml::{Reader, Writer};
+use quick_xml::name::{Namespace, NamespaceResolver, QName, ResolveResult};
+use quick_xml::{NsReader, Reader, Writer, XmlVersion};
 
 use crate::IoError;
 use crate::package::{self, normalize};
@@ -66,13 +67,13 @@ mod read;
 mod rebase;
 mod write;
 
-pub use read::KeptReader;
+pub use read::{DrawingGroups, KeptReader};
 pub use rebase::{SheetKept, rebase_links};
 #[cfg(test)]
 pub(crate) use write::sheet_names_in;
 pub use write::{
-    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, workbook_elements,
-    write_kept_chart, write_package_rels, write_workbook,
+    KeptOut, SheetIds, WorkbookKept, finish_style_ids, kept_chart, native_chart_sheet_omissions, native_workbook, object_ids, workbook_elements,
+    write_groups, write_kept_chart, write_package_rels, write_workbook,
 };
 
 /// Most bytes kept for one workbook.
@@ -163,6 +164,11 @@ const CHART_SHEET_GRAPH: &[&str] = gridcraft_model::preserved::CHART_SHEET_RELAT
 /// colour and user-shape parts are kept with it. A drawing or worksheet is never reached.
 const CHART_GRAPH: &[&str] = &["chart", "chartstyle", "chartcolorstyle", "chartusershapes"];
 
+/// Elements in a group that name content outside it other than by a relationship of the group: a
+/// form control its VML shape, a slicer or timeline its cache, a diagram the drawing's relationship
+/// to its picture. That content is rewritten or renumbered, so such a group can't be kept.
+const GROUP_TIES: &[&str] = &["compatExt", "slicer", "timeslicer", "relIds"];
+
 /// Part-name prefixes (lower case) GridCraft's writer never produces: kept parts there keep their
 /// original names. Anything else is renamed so it can't collide with written parts.
 const OWN_DIRS: &[&str] = &[
@@ -194,6 +200,17 @@ pub(crate) fn is_kind(r: &PreservedRel, kinds: &[&str]) -> bool {
 
 fn rewritten(r: &PreservedRel) -> bool {
     !r.external && REWRITTEN.contains(&kind(&r.rel_type).to_ascii_lowercase().as_str())
+}
+
+/// Whether a relationship names a part: not one outside the package, and not a link to a cell,
+/// whose target is only a fragment (`#Data!A1`).
+fn names_part(r: &PreservedRel) -> bool {
+    !r.external && !r.target.starts_with('#')
+}
+
+/// A picture part, which the drawings of several sheets can show.
+fn is_picture(p: &PreservedPart) -> bool {
+    p.rels.is_empty() && p.content_type.starts_with("image/")
 }
 
 /// A chart without its id and position: what a kept chart is compared on.
