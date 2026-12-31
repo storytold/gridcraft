@@ -89,7 +89,7 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
 /// Test the popup itself, not whether the pointer is over any part of the app.
 /// A trigger can sit outside its popup, so its opening click must be ignored.
 pub(super) fn popup_dismissed(response: &egui::Response, was_open: bool) -> bool {
-    if response.ctx.input(|i| !i.focused) || (was_open && response.clicked_elsewhere()) {
+    if was_open && response.clicked_elsewhere() {
         return true;
     }
     if crate::framework::escape_pressed(&response.ctx) {
