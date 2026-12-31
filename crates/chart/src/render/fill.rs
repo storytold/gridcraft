@@ -439,7 +439,7 @@ pub(crate) fn picture_prims(
     let l1 = ((rect.bottom() - oy) / th).ceil() as i64;
     let cols = (i128::from(k1) - i128::from(k0)).max(0) as u128;
     let rows = (i128::from(l1) - i128::from(l0)).max(0) as u128;
-    let Some(tiles) = cols.checked_mul(rows) else { return None };
+    let tiles = cols.checked_mul(rows)?;
     if tiles == 0 {
         return Some(Vec::new());
     }
