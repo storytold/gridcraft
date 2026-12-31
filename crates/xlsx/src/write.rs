@@ -22,6 +22,10 @@ pub const CT_CHART: &str = "application/vnd.openxmlformats-officedocument.drawin
 pub const CT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
 pub const CT_QUERY_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.queryTable+xml";
 pub const CT_COMMENTS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
+pub const CT_SLICER: &str = "application/vnd.ms-excel.slicer+xml";
+pub const CT_SLICER_CACHE: &str = "application/vnd.ms-excel.slicerCache+xml";
+pub const REL_SLICER: &str = "http://schemas.microsoft.com/office/2007/relationships/slicer";
+pub const REL_SLICER_CACHE: &str = "http://schemas.microsoft.com/office/2007/relationships/slicerCache";
 pub const CT_VBA: &str = "application/vnd.ms-office.vbaProject";
 pub const CT_THREADED_COMMENTS: &str = "application/vnd.ms-excel.threadedcomments+xml";
 pub const CT_PERSONS: &str = "application/vnd.ms-excel.person+xml";
@@ -136,6 +140,7 @@ pub struct Out {
     /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
     pub persons: Vec<String>,
     pub table_id: u32,
+    pub slicers: crate::slicers::SlicersOut,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
     pub cell_pictures: crate::richdata::PicturesOut,
@@ -332,6 +337,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         ctrl_props: 0,
         persons: vec![],
         table_id: 0,
+        slicers: Default::default(),
         dynamic_arrays: false,
         needs_calc: false,
         cell_pictures: Default::default(),
@@ -355,9 +361,19 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
 
-    let names = write_defined_names(wb, &kept, &out.chart_names);
+    let (slicer_ext, slicer_names) = crate::slicers::finish_write(&mut out, &mut wb_rels);
+    let mut names = write_defined_names(wb, &kept, &out.chart_names);
+    names.push_str(&slicer_names);
 
-    let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc);
+    let w = write_workbook_xml(
+        WorkbookHeader { wb, active, slicer_ext: &slicer_ext },
+        &sheets_xml,
+        &names,
+        &kept,
+        &mut pivots,
+        &mut wb_rels,
+        out.needs_calc,
+    );
 
     // Workbook-level parts.
     let mut extra_fmts = pivots.number_formats(wb);
@@ -495,6 +511,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
 struct WorkbookHeader<'a> {
     wb: &'a Workbook,
     active: usize,
+    slicer_ext: &'a str,
 }
 
 fn write_workbook_xml(
@@ -506,7 +523,7 @@ fn write_workbook_xml(
     wb_rels: &mut Rels,
     needs_calc: bool,
 ) -> String {
-    let WorkbookHeader { wb, active } = header;
+    let WorkbookHeader { wb, active, slicer_ext } = header;
     let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
     // A workbook read from a file keeps its <fileVersion> as it was: Excel trusts the saved values
     // only when appName is "xl" (#799). One without names GridCraft (#1699), and Excel recalculates it.
@@ -541,6 +558,7 @@ fn write_workbook_xml(
     if let Some(syntax) = wb.calc.indirect_reference_syntax {
         exts.push_str(&crate::extlist::reference_syntax_extension(syntax));
     }
+    exts.push_str(slicer_ext);
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}

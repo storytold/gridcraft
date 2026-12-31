@@ -143,9 +143,10 @@ pub(super) fn interact(
         && !resp.drag_started()
         && let Some(p) = pos
         && object_under(app, geo, sh, p).is_some_and(|(o, _, handle)| o.kind == ObjKind::Slicer && handle.is_none())
-        && let Some((id, act)) = crate::chartview::slicer_click(geo, sh, wb, wb.active_sheet(), p)
+        && let Some((id, act)) = crate::slicer_ui::click(geo, sh, wb, wb.active_sheet(), p, &app.grid.slicer_scroll)
     {
         app.selected_object = Some(ObjRef::new(ObjKind::Slicer, id));
+        app.grid.slicer_group.clear();
         match act {
             crate::chartview::SlicerAction::Toggle(value) => {
                 let _ = app.run("slicer.toggle", json!({"slicer": id, "value": value, "multi": mods.command || mods.ctrl}));
@@ -177,7 +178,12 @@ pub(super) fn interact(
         if let Some(p) = at
             && let Some((obj, _, _)) = under
         {
+            if primary_clicked && !primary_drag && obj.kind == ObjKind::Slicer && (mods.command || mods.ctrl) {
+                crate::slicer_ui::toggle_in_group(app, obj.id);
+                return;
+            }
             app.selected_object = Some(obj);
+            app.grid.slicer_group.clear();
             if resp.double_clicked() && app.open_object(obj) != crate::objects::OpenAction::Select {
                 return;
             }
@@ -205,6 +211,7 @@ pub(super) fn interact(
             return;
         }
         app.selected_object = None;
+        app.grid.slicer_group.clear();
     }
     // A right-click on a chart, picture, shape, slicer or form control opens the object's menu, not
     // the cell's under it; a right press that wobbles into a drag counts too (#2067). On a form
@@ -1507,7 +1514,7 @@ fn drag_object(app: &mut SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) {
     let x0 = sh.col_left(cell.col) as f32 + dx;
     let y0 = sh.row_top(cell.row) as f32 + dy;
     let frame_deg = crate::chartview::frame_of(sh, obj).0;
-    let [x0, y0, x1, y1] = match handle {
+    let rect = match handle {
         Some(hd) if frame_deg != 0.0 => {
             let fh = crate::frame::Handle { x: hd.sides().0, y: hd.sides().1 };
             let r0 = Rect::from_min_max(pos2(x0, y0), pos2(x0 + w, y0 + h));
@@ -1522,6 +1529,8 @@ fn drag_object(app: &mut SheetApp, geo: &Geo, sh: &Sheet, p: Pos2) {
             [x0, y0, x0 + w, y0 + h]
         }
     };
+    let snap = crate::objects::Snap { grid: app.grid.snap_to_grid, shapes: app.grid.snap_to_shapes };
+    let [x0, y0, x1, y1] = snap.apply(sh, obj, rect, handle);
     // Re-anchor at the cell under the new top-left.
     let nc = CellRef::new(sh.row_at(y0 as f64), sh.col_at(x0 as f64));
     let mut params = json!({

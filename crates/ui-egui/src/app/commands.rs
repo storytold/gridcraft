@@ -115,6 +115,14 @@ impl SheetApp {
         {
             self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Chart, chart));
         }
+        // A new slicer is selected too, which brings up its tab.
+        if matches!(id, "insert.slicer" | "table.insertSlicer")
+            && let Ok(r) = &r
+            && let Some(slicer) = r.get("slicer").and_then(Json::as_u64).and_then(|id| u32::try_from(id).ok())
+        {
+            self.grid.slicer_group = r.get("slicers").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            self.selected_object = Some(gridcraft_engine::model::ObjRef::new(gridcraft_engine::model::ObjKind::Slicer, slicer));
+        }
         if id == "file.exportPdf"
             && let Ok(r) = &r
         {
@@ -180,6 +188,14 @@ impl SheetApp {
         // which chart to insert; programmatic callers of `run` still get the first recommendation.
         if id == "insert.recommendedCharts" && params.get("type").is_none() {
             return self.open_dialog("recommendedCharts", json!({}));
+        }
+        // Insert Slicer with no field named asks which columns to make slicers for. Outside a table
+        // the command runs and says so.
+        if matches!(id, "insert.slicer" | "table.insertSlicer")
+            && ["column", "fields"].iter().all(|k| params.get(*k).is_none_or(Json::is_null))
+            && let Some((table, _)) = crate::slicer_ui::target_table(self, &params)
+        {
+            return self.open_dialog("insertSlicer", json!({"table": table}));
         }
         // Switch Windows with no window named (key tip, command search) opens the View tab's
         // list to choose from; programmatic callers of `run` get the list back.

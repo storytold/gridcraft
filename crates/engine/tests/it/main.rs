@@ -40,6 +40,7 @@ mod row_autofit;
 mod saved_formula_values;
 mod sheet_copy_spill;
 mod sheet_name_quoting;
+mod slicers;
 mod sparse_clear_invalidation;
 mod stored_list_shape;
 mod structural_edit_rewrite;
