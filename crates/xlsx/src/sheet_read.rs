@@ -417,6 +417,7 @@ fn apply_craft_sheet_part(
         read_craft_hyperlinks(cx, name, &sp.features.hyperlinks, &rel_by_id, sheet, &mut link_budget);
     }
     apply_craft_print(&sp.features.print, fit_to_page, sheet);
+    note_absent_elements(cx, sp);
     if let Some(id) = &sp.features.drawing
         && let Some(rel) = rel_by_id.get(id.as_str()).copied()
     {
@@ -424,6 +425,16 @@ fn apply_craft_sheet_part(
         crate::drawing::read_drawing(cx, &target, sheet)?;
     }
     Ok(())
+}
+
+/// Notes the elements the file's sheet lacks that a save would otherwise add.
+fn note_absent_elements(cx: &mut Ctx<'_>, sp: &CraftSheetPart) {
+    if sp.features.print.margins.is_none() {
+        cx.absent.push("pageMargins");
+    }
+    if sp.features.format.is_none() {
+        cx.absent.push("sheetFormatPr");
+    }
 }
 
 fn read_sheet_notes_and_tables(cx: &mut Ctx<'_>, sp: &CraftSheetPart, rels: &[Rel], sheet: &mut Sheet) -> Result<(), IoError> {
@@ -1434,6 +1445,7 @@ mod tests {
             cell_pictures: vec![],
             cf_ext_ids: vec![],
             sheet_exts: vec![],
+            absent: vec![],
             sheet_exts_dropped: vec![],
             known_function: None,
             google_sheets_fallbacks: Default::default(),
