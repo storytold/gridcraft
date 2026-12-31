@@ -41,10 +41,16 @@ fn weekday0(sys: DateSystem, serial: i64) -> usize {
     }
 }
 
+/// DATE, TIME and WORKDAY round a fraction down, toward minus infinity (a month of -1.5 counts
+/// as -2). EDATE and EOMONTH cut it off toward zero instead.
+fn floored(a: &[Arg], i: usize) -> R<f64> {
+    Ok(num(a, i)?.floor())
+}
+
 fn date(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
-    let y = to_int(num(a, 0)?)?;
-    let m = to_int(num(a, 1)?)?;
-    let d = to_int(num(a, 2)?)?;
+    let y = to_int(floored(a, 0)?)?;
+    let m = to_int(floored(a, 1)?)?;
+    let d = to_int(floored(a, 2)?)?;
     if !(0..10000).contains(&y) || m.abs() > 1_000_000 || d.abs() > 100_000_000 {
         return Err(CellError::Num);
     }
@@ -52,9 +58,9 @@ fn date(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 }
 
 fn time(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let h = num(a, 0)?.trunc();
-    let m = num(a, 1)?.trunc();
-    let s = num(a, 2)?.trunc();
+    let h = floored(a, 0)?;
+    let m = floored(a, 1)?;
+    let s = floored(a, 2)?;
     if h > 32767.0 || m > 32767.0 || s > 32767.0 {
         return Err(CellError::Num);
     }
@@ -406,7 +412,7 @@ fn advance(sys: DateSystem, start: i64, n: i64, dir: i64, mask: &[bool; 7], per_
 fn workday_core(a: &[Arg], c: &mut dyn Ctx, mask: [bool; 7], hol: Option<&Arg>) -> R<Value> {
     let sys = c.date_system();
     let start = day_arg(a, 0, sys)?;
-    let days = num(a, 1)?.trunc();
+    let days = floored(a, 1)?;
     if days.abs() > 1e7 {
         return Err(CellError::Num);
     }
@@ -723,6 +729,24 @@ mod tests {
         close(ev("EDATE", vec![n(d(1900.0, 3.0, 31.0)), n(-1.0)]), 59.0);
         close(ev("EDATE", vec![n(60.0), n(1.0)]), d(1900.0, 3.0, 29.0));
         close(ev("EDATE", vec![n(60.0), n(12.0)]), d(1901.0, 2.0, 28.0));
+    }
+
+    /// Negative fractions count as the next lower whole number in DATE, TIME and WORKDAY, but are
+    /// cut off toward zero in EDATE and EOMONTH.
+    #[test]
+    fn negative_fractions_round_down_except_in_edate_and_eomonth() {
+        close(ev("DATE", vec![n(2020.0), n(-1.5), n(1.0)]), d(2020.0, -2.0, 1.0));
+        close(ev("DATE", vec![n(2020.0), n(3.0), n(-0.5)]), d(2020.0, 3.0, -1.0));
+        is_err(ev("DATE", vec![n(-0.5), n(1.0), n(1.0)]), CellError::Num);
+        close(ev("TIME", vec![n(1.0), n(-0.5), n(0.0)]), 59.0 / 1440.0);
+        close(ev("TIME", vec![n(1.0), n(0.0), n(-0.5)]), 3599.0 / 86400.0);
+        close(ev("TIME", vec![n(-0.5), n(120.0), n(0.0)]), 1.0 / 24.0);
+        let monday = d(2026.0, 10.0, 12.0);
+        close(ev("WORKDAY", vec![n(monday), n(-0.5)]), d(2026.0, 10.0, 9.0));
+        close(ev("WORKDAY.INTL", vec![n(monday), n(-1.5)]), d(2026.0, 10.0, 8.0));
+        let mid_march = d(2020.0, 3.0, 15.0);
+        close(ev("EDATE", vec![n(mid_march), n(-1.5)]), d(2020.0, 2.0, 15.0));
+        close(ev("EOMONTH", vec![n(mid_march), n(-1.5)]), d(2020.0, 2.0, 29.0));
     }
 
     #[test]
