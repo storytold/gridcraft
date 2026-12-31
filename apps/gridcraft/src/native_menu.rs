@@ -1,9 +1,12 @@
 //! macOS: the native menu bar (File, Edit, View, Insert, Format, Tools, Data, Window, Help), as
-//! a desktop spreadsheet has on the Mac. Items run the same commands as the ribbon.
+//! a desktop spreadsheet has on the Mac. Items run the same commands as the ribbon. Titles and
+//! labels are English keys of the interface catalogs, shown in the app's language
+//! (`UiState::language`) and relabelled when it changes.
 
 use std::str::FromStr;
 use std::sync::mpsc::{Receiver, channel};
 
+use gridcraft_ui_egui::i18n::Language;
 use gridcraft_ui_egui::{OpenWindow, SheetApp};
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -191,8 +194,49 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
     ]
 }
 
+/// The application menu's labels, English keys of the catalogs: About, Services, Hide, Hide
+/// Others, Show All, Quit. muda's own text for the predefined items is English only.
+const APP_MENU: [&str; 6] = ["About GridCraft", "Services", "Hide GridCraft", "Hide Others", "Show All", "Quit GridCraft"];
+
+/// The Display Theme choices: (mode, label).
+const THEMES: [(&str, &str); 3] = [("system", "System"), ("light", "Light"), ("dark", "Dark")];
+
+/// A menu bar title in `language` (`Menu|title` where the menu is named apart from the ribbon).
+fn title_text(language: Language, title: &str) -> &str {
+    language.tr_menu(title)
+}
+
+/// A menu item or submenu label in `language`.
+fn label_text(language: Language, label: &str) -> &str {
+    language.tr(label)
+}
+
+/// A menu entry whose text follows the interface language, with its English key.
+enum Labelled {
+    Title(Submenu),
+    Submenu(Submenu),
+    Item(MenuItem),
+    Check(CheckMenuItem),
+    Predefined(PredefinedMenuItem),
+}
+
+impl Labelled {
+    fn set_text(&self, language: Language, key: &str) {
+        match self {
+            Labelled::Title(m) => m.set_text(title_text(language, key)),
+            Labelled::Submenu(m) => m.set_text(label_text(language, key)),
+            Labelled::Item(m) => m.set_text(label_text(language, key)),
+            Labelled::Check(m) => m.set_text(label_text(language, key)),
+            Labelled::Predefined(m) => m.set_text(label_text(language, key)),
+        }
+    }
+}
+
 pub struct NativeMenu {
     _menu: Menu,
+    /// The language the labels show, and every translatable entry with its English key.
+    language: Language,
+    labels: Vec<(Labelled, &'static str)>,
     events: Receiver<MenuEvent>,
     theme_items: Vec<(&'static str, CheckMenuItem)>,
     window_menu: Option<Submenu>,
@@ -220,49 +264,69 @@ fn select_theme(app: &mut SheetApp, id: &str) -> bool {
 }
 
 impl NativeMenu {
-    pub fn install(ctx: &egui::Context) -> NativeMenu {
+    /// Builds the menu bar in `language` and makes it NSApp's; [`NativeMenu::poll`] relabels it
+    /// when the interface language changes.
+    pub fn install(ctx: &egui::Context, language: Language) -> NativeMenu {
         let menu = Menu::new();
+        let mut labels = Vec::new();
         let app_menu = Submenu::new("GridCraft", true);
-        let about = MenuItem::with_id("dialog:about", "About GridCraft", true, None);
+        let [about, services, hide, hide_others, show_all, quit] = APP_MENU;
+        let text = |key| label_text(language, key);
+        let about_item = MenuItem::with_id("dialog:about", text(about), true, None);
+        let services_item = PredefinedMenuItem::services(Some(text(services)));
+        let hide_item = PredefinedMenuItem::hide(Some(text(hide)));
+        let hide_others_item = PredefinedMenuItem::hide_others(Some(text(hide_others)));
+        let show_all_item = PredefinedMenuItem::show_all(Some(text(show_all)));
+        let quit_item = MenuItem::with_id(QUIT, text(quit), true, Accelerator::from_str("CMD+Q").ok());
         let _ = app_menu.append_items(&[
-            &about,
+            &about_item,
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::services(None),
+            &services_item,
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(None),
-            &PredefinedMenuItem::hide_others(None),
-            &PredefinedMenuItem::show_all(None),
+            &hide_item,
+            &hide_others_item,
+            &show_all_item,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "Quit GridCraft", true, Accelerator::from_str("CMD+Q").ok()),
+            &quit_item,
         ]);
         let _ = menu.append(&app_menu);
+        labels.push((Labelled::Item(about_item), about));
+        labels.push((Labelled::Predefined(services_item), services));
+        labels.push((Labelled::Predefined(hide_item), hide));
+        labels.push((Labelled::Predefined(hide_others_item), hide_others));
+        labels.push((Labelled::Predefined(show_all_item), show_all));
+        labels.push((Labelled::Item(quit_item), quit));
         let mut theme_items = Vec::new();
         let mut window_menu = None;
         for (title, entries) in tree() {
-            let sub = Submenu::new(title, true);
+            let sub = Submenu::new(title_text(language, title), true);
             for (label, id, acc) in entries {
                 if label == "-" {
                     let _ = sub.append(&PredefinedMenuItem::separator());
                     continue;
                 }
                 if id == "view.theme" {
-                    let themes = Submenu::new(label, true);
-                    for (mode, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
-                        let item = CheckMenuItem::with_id(format!("theme:{mode}"), label, true, false, None);
+                    let themes = Submenu::new(label_text(language, label), true);
+                    for (mode, theme) in THEMES {
+                        let item = CheckMenuItem::with_id(format!("theme:{mode}"), label_text(language, theme), true, false, None);
                         let _ = themes.append(&item);
+                        labels.push((Labelled::Check(item.clone()), theme));
                         theme_items.push((mode, item));
                     }
                     let _ = sub.append(&themes);
+                    labels.push((Labelled::Submenu(themes), label));
                     continue;
                 }
                 let accel = acc.and_then(|a| Accelerator::from_str(a).ok());
-                let item = MenuItem::with_id(id, label, true, accel);
+                let item = MenuItem::with_id(id, label_text(language, label), true, accel);
                 let _ = sub.append(&item);
+                labels.push((Labelled::Item(item), label));
             }
             let _ = menu.append(&sub);
             if title == "Window" {
-                window_menu = Some(sub);
+                window_menu = Some(sub.clone());
             }
+            labels.push((Labelled::Title(sub), title));
         }
         menu.init_for_nsapp();
         // NSApp's windowsMenu is where macOS adds Move & Resize, Fill and Center, the targets of the
@@ -277,7 +341,18 @@ impl NativeMenu {
             let _ = tx.send(e);
             ctx.request_repaint();
         }));
-        NativeMenu { _menu: menu, events: rx, theme_items, window_menu, window_items: Vec::new(), windows: Vec::new() }
+        NativeMenu { _menu: menu, language, labels, events: rx, theme_items, window_menu, window_items: Vec::new(), windows: Vec::new() }
+    }
+
+    /// Shows every title and label in `language` when it changed (View › Language).
+    fn sync_language(&mut self, language: Language) {
+        if language == self.language {
+            return;
+        }
+        for (entry, key) in &self.labels {
+            entry.set_text(language, key);
+        }
+        self.language = language;
     }
 
     /// Keeps the Window menu's list of open windows (title, unsaved bullet, active check) in
@@ -384,6 +459,7 @@ impl NativeMenu {
                 item.set_checked(checked);
             }
         }
+        self.sync_language(app.ui.language);
         self.sync_windows(app);
     }
 }
@@ -410,6 +486,50 @@ mod tests {
         assert_eq!(item.1, "app.checkForUpdates");
         let mut app = super::SheetApp::new(gridcraft_engine::Session::new(), Default::default());
         assert!(app.run(item.1, serde_json::json!({})).is_ok());
+    }
+
+    #[test]
+    fn every_menu_label_has_a_russian_row() {
+        use gridcraft_ui_egui::i18n::Language;
+        // Every English key the menu bar shows: the titles, the application menu, the items and
+        // the theme choices. The app name stays as it is.
+        let tree = super::tree();
+        let titles: Vec<&str> = tree.iter().map(|(title, _)| *title).collect();
+        let items = tree.iter().flat_map(|(_, entries)| entries.iter().map(|e| e.0)).filter(|label| *label != "-");
+        let keys = titles.iter().copied().chain(super::APP_MENU).chain(items).chain(super::THEMES.map(|(_, label)| label));
+        for key in keys {
+            let shown = if titles.contains(&key) { super::title_text(Language::Ru, key) } else { super::label_text(Language::Ru, key) };
+            assert_ne!(shown, key, "the Russian menu bar shows {key:?} in English");
+            assert!(!shown.contains('|') && !shown.contains('\n'), "{key:?} => {shown:?}");
+        }
+    }
+
+    #[test]
+    fn english_menu_keeps_its_labels() {
+        use gridcraft_ui_egui::i18n::Language;
+        for (title, entries) in super::tree() {
+            assert_eq!(super::title_text(Language::En, title), title);
+            for (label, ..) in entries {
+                assert_eq!(super::label_text(Language::En, label), label);
+            }
+        }
+        for key in super::APP_MENU {
+            assert_eq!(super::label_text(Language::En, key), key);
+        }
+    }
+
+    /// The menu bar titles read as on Russian macOS, while the ribbon keeps its own wording for the
+    /// same English (the Insert tab, the Edit command).
+    #[test]
+    fn russian_menu_titles_follow_macos() {
+        use gridcraft_ui_egui::i18n::Language;
+        let titles: Vec<&str> = super::tree().iter().map(|(title, _)| super::title_text(Language::Ru, title)).collect();
+        assert_eq!(titles, ["Файл", "Правка", "Вид", "Вставка", "Формат", "Сервис", "Данные", "Окно", "Справка"]);
+        let app: Vec<&str> = super::APP_MENU.iter().map(|key| super::label_text(Language::Ru, key)).collect();
+        assert_eq!(app, ["О программе GridCraft", "Службы", "Скрыть GridCraft", "Скрыть остальные", "Показать все", "Завершить GridCraft"]);
+        assert_eq!(Language::Ru.tr("Edit"), "Изменение");
+        assert_eq!(Language::Ru.tr("Insert"), "Вставить");
+        assert_eq!(Language::Ru.tr_tab("Insert"), "Вставка");
     }
 
     #[test]

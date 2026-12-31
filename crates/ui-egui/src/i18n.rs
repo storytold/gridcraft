@@ -313,6 +313,13 @@ impl Language {
         self.own(&format!("Tab|{tab}")).or_else(|| self.own(tab)).or_else(|| shared::translate(self, "Tab", tab)).unwrap_or(tab)
     }
 
+    /// A title in the macOS menu bar. Where a language names the menu differently from the ribbon
+    /// tab or command with the same English label (Russian: the Edit menu is «Правка», the Edit
+    /// command «Изменение»), its catalog keys the menu `Menu|name`; otherwise the tab's name.
+    pub fn tr_menu(self, menu: &str) -> &str {
+        self.own(&format!("Menu|{menu}")).unwrap_or_else(|| self.tr_tab(menu))
+    }
+
     /// The translation of `text` in GridCraft's own catalog or else the shared one, if there is one.
     fn translated(self, text: &str) -> Option<&str> {
         self.own(text).or_else(|| {

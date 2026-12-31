@@ -42,18 +42,19 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
         area.show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(230.0);
-                let ascending = ui.action("↑  Sort Ascending");
+                let lang = crate::i18n::current(ui.ctx());
+                let ascending = ui.action(format!("↑  {}", lang.tr("Sort Ascending")));
                 if ascending.clicked() {
                     let _ = app.run("data.sortAscending", json!({"column": col_to_letters(col)}));
                     close = true;
                 }
-                let descending = ui.action("↓  Sort Descending");
+                let descending = ui.action(format!("↓  {}", lang.tr("Sort Descending")));
                 if descending.clicked() {
                     let _ = app.run("data.sortDescending", json!({"column": col_to_letters(col)}));
                     close = true;
                 }
                 ui.rule();
-                ui.caption(egui::RichText::new("Filter").strong());
+                ui.caption(egui::RichText::new(lang.tr("Filter")).strong());
                 let mut checks = match app.grid.filter_checks.clone() {
                     Some(checks) => checks,
                     None => {
@@ -68,7 +69,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 // A search narrows the visible list; on an unfiltered column without cross-search edits,
                 // Apply also narrows to the search matches, while active or accumulated selections persist.
                 let mut search = app.grid.filter_search.clone();
-                let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text("Search").desired_width(f32::INFINITY));
+                let field = ui.add(egui::TextEdit::singleline(&mut search).hint_text(lang.tr("Search")).desired_width(f32::INFINITY));
                 if !was_open {
                     field.request_focus();
                 }
@@ -96,7 +97,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 } else {
                     craft_behavior::Mixed::Mixed
                 };
-                let label = if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" };
+                let label = lang.tr(if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" });
                 if ui.check_mixed(&mut all_state, label).changed() {
                     let all_new = all_state == craft_behavior::Mixed::Same(true);
                     for c in checks.iter_mut().filter(|c| matches(&c.label)) {
@@ -142,14 +143,14 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 };
                 ui.rule();
                 ui.horizontal(|ui| {
-                    let clear = ui.action(crate::i18n::current(ui.ctx()).tr("Clear Filter"));
+                    let clear = ui.action(lang.tr("Clear Filter"));
                     if clear.clicked() {
                         let _ = app.run("data.filterBy", json!({"column": col_to_letters(col), "clear": true}));
                         close = true;
                     }
                     // Nothing checked would hide every row, so Enter (unlike a click on Apply) does nothing then.
                     let any = visible_checks.iter().any(|c| c.checked);
-                    let apply = ui.action("Apply");
+                    let apply = ui.action(lang.tr("Apply"));
                     app.grid.filter_buttons = vec![ascending.id, descending.id, clear.id, apply.id];
                     if apply.clicked() || (enter && any) {
                         let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
