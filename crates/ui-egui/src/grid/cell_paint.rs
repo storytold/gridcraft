@@ -55,6 +55,9 @@ pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut Cf
         if st.font.strike {
             style.font.strike = true;
         }
+        if st.font.outline || st.dxf_stated.outline {
+            style.font.outline = st.font.outline;
+        }
         // In a differential style General means "not set" (#1163).
         if st.num_fmt.as_str() != "General" {
             style.num_fmt = st.num_fmt.clone();

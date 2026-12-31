@@ -131,6 +131,29 @@ fn center_across_run_stops_at_first_non_continuing_column() {
 }
 
 #[test]
+fn conditional_outline_preserves_the_underlying_cell_style() {
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("home.formatCells", json!({"range": "B1:C1", "style": {"font": {"outline": true, "italic": true}}})).unwrap();
+    for (range, font) in [("A1", json!({"outline": true})), ("B1", json!({"outline": false})), ("A1:C1", json!({"bold": true}))] {
+        let rule = json!({"type": "blanks", "style": {"font": font}});
+        session.execute("home.conditionalFormat", json!({"range": range, "rule": rule})).unwrap();
+    }
+    let wb = &session.active().unwrap().wb;
+    let sh = wb.sheet(0).unwrap();
+    let mut cf = CfCache::new();
+    for (col, expected) in [(0, true), (1, false), (2, true)] {
+        let c = CellRef::new(0, col);
+        let (lk, _) = look(wb, 0, sh, c, &mut cf);
+        let base = &wb.styles.get(sh.style_id(c)).font;
+        assert_eq!(base.outline, col != 0);
+        assert_eq!(lk.style.font.outline, expected);
+        assert!(lk.style.font.bold);
+        assert_eq!(lk.style.font.italic, base.italic);
+    }
+}
+
+#[test]
 fn conditional_number_format_reaches_the_cell_text() {
     // #1163: a rule's number format replaces the cell's own; unmatched cells keep theirs.
     let mut session = gridcraft_engine::Session::new();
