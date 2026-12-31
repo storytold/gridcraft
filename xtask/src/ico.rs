@@ -16,6 +16,21 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
+/// Whether the file is all there: one chunk after the other up to its end, `IEND` as the last.
+fn is_complete(png: &[u8]) -> bool {
+    let mut rest = png.get(8..).unwrap_or_default();
+    // Each chunk: length of the data, name, data, checksum.
+    while let [a, b, c, d, name @ ..] = rest {
+        let end = (u32::from_be_bytes([*a, *b, *c, *d]) as usize).saturating_add(8);
+        let Some(next) = name.get(end..) else { return false };
+        if name.starts_with(b"IEND") {
+            return next.is_empty();
+        }
+        rest = next;
+    }
+    false
+}
+
 /// An ICO file holding `pngs`, which must be square and at most 256 px.
 pub fn pack(pngs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     if pngs.is_empty() || pngs.len() > u16::MAX as usize {
@@ -28,6 +43,9 @@ pub fn pack(pngs: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let mut offset = 6 + 16 * pngs.len();
     for png in pngs {
         let (w, h) = png_size(png)?;
+        if !is_complete(png) {
+            return Err("not a complete PNG file".into());
+        }
         if w != h || w == 0 || w > 256 {
             return Err(format!("icon images must be square and at most 256 px, got {w}x{h}"));
         }
@@ -65,6 +83,7 @@ mod tests {
         v.extend_from_slice(&size.to_be_bytes());
         v.extend_from_slice(&size.to_be_bytes());
         v.extend_from_slice(&[8, 6, 0, 0, 0, 1, 2, 3, 4]);
+        v.extend_from_slice(b"\0\0\0\x02IDATxy\x01\x02\x03\x04\0\0\0\0IEND\x01\x02\x03\x04");
         v
     }
 
@@ -90,6 +109,12 @@ mod tests {
         assert!(pack(&[]).is_err());
         assert!(pack(&[fake_png(512)]).is_err());
         assert!(pack(&[b"GIF89a".to_vec()]).is_err());
+        // Cut off anywhere, or with something after its end.
+        let png = fake_png(16);
+        for len in 0..png.len() {
+            assert!(pack(&[png[..len].to_vec()]).is_err(), "{len} of {} bytes", png.len());
+        }
+        assert!(pack(&[[&png[..], b"\0"].concat()]).is_err());
         assert_eq!(png_size(&fake_png(48)).unwrap(), (48, 48));
     }
 

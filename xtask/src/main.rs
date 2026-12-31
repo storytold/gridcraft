@@ -59,9 +59,9 @@ fn main() -> ExitCode {
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
         Some("ci") => cmd_ci(),
         Some("bench") => bench::run(&root(), &rest),
-        Some("stats") => stats::run(&root(), rest.contains(&"--exact")),
+        Some("stats") => flag(&rest, "stats", "--exact").and_then(|exact| stats::run(&root(), exact)),
         Some("parity") => parity::run(&root(), &rest),
-        Some("keytips") => keytips::run(&root(), &rest),
+        Some("keytips") => flag(&rest, "keytips", "--check").and_then(|check| keytips::run(&root(), check)),
         Some("ico") => ico::run(&rest),
         Some("version") => version::run(&root(), &rest),
         Some("web-fonts") => web_fonts::run(&root()),
@@ -77,6 +77,15 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether a command got `known`, the only argument it takes. Another one is an error: `keytips
+/// --chek` must not write the files it was meant to check.
+fn flag(args: &[&str], command: &str, known: &str) -> Result<bool, String> {
+    match args.iter().find(|a| **a != known) {
+        Some(other) => Err(format!("{command}: unknown argument `{other}` (usage: cargo xtask {command} [{known}])")),
+        None => Ok(!args.is_empty()),
     }
 }
 
@@ -240,7 +249,7 @@ fn cmd_ci() -> Result<(), String> {
                 }
             }),
         ),
-        ("keytips", Box::new(|| keytips::run(&root(), &["--check"]))),
+        ("keytips", Box::new(|| keytips::run(&root(), true))),
     ];
     let mut done = Vec::new();
     for (name, f) in &steps {
@@ -260,4 +269,16 @@ fn cmd_ci() -> Result<(), String> {
     }
     println!("\nCI summary: all {} steps passed ({})", done.len(), done.join(", "));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_command_with_one_flag_takes_nothing_else() {
+        let flag = |args: &[&str]| super::flag(args, "keytips", "--check");
+        assert_eq!((flag(&[]), flag(&["--check"])), (Ok(false), Ok(true)));
+        for args in [&["--chek"][..], &["-c"], &["--check", "--dry-run"], &["--dry-run", "--check"]] {
+            assert!(flag(args).unwrap_err().contains("unknown argument"), "{args:?}");
+        }
+    }
 }

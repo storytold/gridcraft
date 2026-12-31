@@ -97,6 +97,15 @@ fn exact_tests(pkg: &str) -> Option<usize> {
     Some(String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.ends_with(": test")).count())
 }
 
+/// All harness tests, or an error that names the crates whose number isn't known.
+fn exact_total(rows: &[(String, Counts, Option<usize>)]) -> Result<usize, String> {
+    let failed: Vec<&str> = rows.iter().filter(|(_, _, ex)| ex.is_none()).map(|(name, ..)| name.as_str()).collect();
+    if failed.is_empty() {
+        return Ok(rows.iter().filter_map(|(_, _, ex)| *ex).sum());
+    }
+    Err(format!("stats: `cargo test -p <crate> -- --list` failed for {} of {} crates: {}", failed.len(), rows.len(), failed.join(", ")))
+}
+
 pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
     let meta = crate::metadata()?;
     let mut rows = Vec::new();
@@ -116,14 +125,10 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
     println!("{:<26} {:>6} {:>8} {:>7} {:>10}{exact_col}", "crate", "files", "lines", "#[test]", "proptest!");
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
     let mut total = Counts::default();
-    let mut total_exact = 0;
     for (name, c, ex) in &rows {
         let ex_s = match (exact, ex) {
             (false, _) => String::new(),
-            (true, Some(n)) => {
-                total_exact += n;
-                format!(" {n:>8}")
-            }
+            (true, Some(n)) => format!(" {n:>8}"),
             (true, None) => format!(" {:>8}", "error"),
         };
         println!("{name:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", c.files, c.lines, c.tests, c.proptests);
@@ -133,19 +138,24 @@ pub fn run(_root: &Path, exact: bool) -> Result<(), String> {
         total.proptests += c.proptests;
     }
     println!("{}", "-".repeat(62 + if exact { 9 } else { 0 }));
-    let ex_s = if exact { format!(" {total_exact:>8}") } else { String::new() };
+    let total_exact = exact.then(|| exact_total(&rows)).transpose();
+    let ex_s = match &total_exact {
+        Ok(None) => String::new(),
+        Ok(Some(n)) => format!(" {n:>8}"),
+        Err(_) => format!(" {:>8}", "error"),
+    };
     println!("{:<26} {:>6} {:>8} {:>7} {:>10}{ex_s}", "TOTAL", total.files, total.lines, total.tests, total.proptests);
     if !exact {
         println!("\n(#[test] counts source attributes; macro-generated tests count once. Use --exact for harness counts.)");
     }
-    Ok(())
+    total_exact.map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use super::{Counts, walk};
-    use super::{MAX_SOURCE_BYTES, count_tests, read_source};
+    use super::{MAX_SOURCE_BYTES, count_tests, exact_total, read_source};
 
     /// A new, private directory: `create_dir` fails if the name exists (even as a link), so a
     /// directory somebody else made in advance is never used.
@@ -174,6 +184,14 @@ mod tests {
     fn counts_attributes_and_proptest_blocks() {
         let src = "#[test]\nfn a() {}\n// #[test] commented\n    #[test]\nfn b() {}\nproptest! {\n}\n";
         assert_eq!(count_tests(src), (2, 1));
+    }
+
+    #[test]
+    fn the_exact_total_needs_the_number_of_every_crate() {
+        let row = |name: &str, exact| (name.to_string(), super::Counts::default(), exact);
+        assert_eq!(exact_total(&[row("a", Some(2)), row("b", Some(3))]), Ok(5));
+        let error = exact_total(&[row("a", Some(2)), row("b", None), row("c", None)]).unwrap_err();
+        assert!(error.ends_with("failed for 2 of 3 crates: b, c"), "{error}");
     }
 
     #[test]
