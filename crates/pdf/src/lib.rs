@@ -1121,6 +1121,11 @@ impl Page {
             if pw == 0 || ph == 0 || px > MAX_IMAGE_PIXELS || (rgba.len() as u64) < px * 4 {
                 return false;
             }
+            // Every placement appends its own image operators, even when it reuses an XObject.
+            content = content.saturating_add(IMAGE_CONTENT_BYTES);
+            if content > MAX_PAGE_CONTENT {
+                return false;
+            }
             let (rgb, alpha) = rgba_planes(rgba, px as usize);
             let img = ImageData::new(pw, ph, rgb, alpha);
             let over_budget = px * 4 > room;
@@ -1129,7 +1134,7 @@ impl Page {
                 return false;
             }
             if self.images.iter().chain(&added).any(|o| o.same(&img)) {
-                // A repeated picture reuses its XObject and adds no content.
+                // A repeated picture reuses its XObject and adds no image memory.
                 continue;
             }
             if over_budget {
@@ -1138,10 +1143,6 @@ impl Page {
             let kept = (img.rgb.len() as u64).saturating_add(img.alpha.as_ref().map_or(0, |a| a.len() as u64));
             room = room.saturating_sub(kept);
             added.push(img);
-            content = content.saturating_add(IMAGE_CONTENT_BYTES);
-            if content > MAX_PAGE_CONTENT {
-                return false;
-            }
         }
         true
     }

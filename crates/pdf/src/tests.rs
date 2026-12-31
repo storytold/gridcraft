@@ -1465,6 +1465,21 @@ fn admits_images_counts_the_page_content_the_plan_would_add() {
 }
 
 #[test]
+fn admits_images_charges_page_content_for_every_placement() {
+    let mut d = PdfDoc::new();
+    let p = d.add_page(100.0, 100.0);
+    let px = vec![0u8; 4 * 4 * 4];
+    // One placement fits the content bytes exactly; a repeated placement still adds its own
+    // operators, so it must not be admitted as part of the same plan.
+    p.content = "x".repeat(MAX_PAGE_CONTENT - IMAGE_CONTENT_BYTES);
+    assert!(p.admits_images([(px.as_slice(), [4, 4])]), "one placement fills the content budget exactly");
+    assert!(
+        !p.admits_images([(px.as_slice(), [4, 4]), (px.as_slice(), [4, 4])]),
+        "a repeated picture adds content bytes too, so a plan that crosses the limit is refused whole"
+    );
+}
+
+#[test]
 fn admits_images_matches_the_backend_admission_rules() {
     let opaque = vec![255u8; 100 * 100 * 4];
     let transparent = vec![0u8; 100 * 100 * 4];
