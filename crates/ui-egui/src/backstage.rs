@@ -2,7 +2,7 @@
 //! and sheet tabs until Esc or the back arrow returns to the sheet.
 //!
 //! A navigation column on the left picks a page (Home, New, Open, Info, Save As, Print, Export,
-//! Options, Account); Save and Close act at once. Every action runs an existing command through
+//! Options, About); Save and Close act at once. Every action runs an existing command through
 //! [`SheetApp::run`] or an existing dialog through [`SheetApp::open_dialog`]; the state here is
 //! UI-only and never saved. Recent workbooks are listed by path, with when each was last changed:
 //! that is asked of the file system on a thread of its own, never while drawing, and only the
@@ -81,7 +81,7 @@ impl Page {
             Page::Print => "Print",
             Page::Export => "Export",
             Page::Options => "Options",
-            Page::Account => "Account",
+            Page::Account => "About",
         }
     }
 
@@ -890,7 +890,7 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     }
 }
 
-/// Excel's File › Account: product information and the About window.
+/// File > About: product information and the About window.
 fn account(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;

@@ -612,7 +612,7 @@ fn translated_options_headings_show_no_context_prefix() {
 #[test]
 fn file_account_shows_the_version_and_opens_about() {
     let mut h = harness(Services::default());
-    choose(&mut h, "Account");
+    choose(&mut h, "About");
     assert_eq!(page(&h), Some("account"));
     assert!(h.state().dialog.is_none());
     // The About dialog also shows the version; it must not be open yet.
