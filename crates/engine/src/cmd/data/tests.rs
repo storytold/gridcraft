@@ -16,6 +16,69 @@ fn filter_blanks_include_empty_text_and_formula_results() {
 }
 
 #[test]
+fn reapply_honours_an_escaped_tilde_in_custom_inequality() {
+    let mut s = Session::new();
+    s.new_workbook();
+    // Synthetic rows checked by reapplying two identical AND conditions in Excel for Mac 16.105.
+    let samples = ["Title", "a~b", "a~~b", "a*b", "a?b", "axb", "a~b~c", "a~bc", " a~b ", " a~b", "a~b ", "A~B", "ab~c", "a~b~"];
+    let controls = ["a~b\t", "\ta~b", "a~b\n", "a~b\u{85}", "a~b\u{2028}", "a~b\u{2029}", "a~b \u{a0}", "ΟΣ~a", "ος~a", "οσ~a"];
+    // Each non-ASCII space separator survives trimming and matches one criterion space.
+    let trailing_space = [
+        "a~b\u{a0}",
+        "a~b\u{1680}",
+        "a~b\u{2000}",
+        "a~b\u{2001}",
+        "a~b\u{2002}",
+        "a~b\u{2003}",
+        "a~b\u{2004}",
+        "a~b\u{2005}",
+        "a~b\u{2006}",
+        "a~b\u{2007}",
+        "a~b\u{2008}",
+        "a~b\u{2009}",
+        "a~b\u{200a}",
+        "a~b\u{202f}",
+        "a~b\u{205f}",
+        "a~b\u{3000}",
+        "a~b\u{a0} ",
+    ];
+    let values = [samples.as_slice(), &controls, &trailing_space].concat();
+    let rows: Vec<_> = values.iter().map(|&v| [v]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("data.filter", json!({"range": format!("A1:A{}", values.len())})).unwrap();
+    let single_tilde = &["a~b", " a~b ", " a~b", "a~b ", "A~B"][..];
+    for (criterion, excluded) in [
+        ("a~~b", single_tilde),
+        (" a~~b ", &[]),
+        (" a~~b", &[]),
+        ("a~~b ", &trailing_space),
+        ("a~~b\u{a0}", &trailing_space),
+        ("a~~b~ ", &trailing_space),
+        ("a~~b  ", &["a~b \u{a0}"]),
+        ("a~~b\t", &["a~b\t"]),
+        ("a~~b~\t", &["a~b\t"]),
+        // Keep compare_text's character-wise lowercase mapping for final sigma.
+        ("ΟΣ~~a", &["ΟΣ~a", "οσ~a"]),
+        ("a~~b~c", &["a~bc"]),
+        ("a~~b~~c", &["a~b~c"]),
+        ("a~b~~c", &["ab~c"]),
+        ("a~~~b", single_tilde),
+        ("a~~~~b", &["a~~b"]),
+        ("a~~b~", single_tilde),
+    ] {
+        let workbook = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let autofilter = workbook.sheet_mut(0).unwrap().autofilter.as_mut().unwrap();
+        let comparison = ("<>".to_string(), criterion.to_string());
+        autofilter.criteria = vec![(0, FilterCriterion::Custom { a: comparison.clone(), b: Some(comparison), and: true })];
+
+        s.execute("data.reapply", json!({})).unwrap();
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        let hidden: Vec<_> = values.iter().enumerate().skip(1).filter_map(|(row, &value)| sheet.is_row_hidden(row as u32).then_some(value)).collect();
+        assert_eq!(hidden, excluded, "{criterion:?}");
+    }
+}
+
+#[test]
 fn subtotal_honours_header_false() {
     // #131: with header:false the first data row was treated as a header and left out of its
     // group's subtotal and the grand total.
