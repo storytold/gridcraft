@@ -2310,3 +2310,125 @@ fn tab_in_comments_pane_stays_out_of_open_macro_editor() {
     let back_in_editor = h.query_all_by(|n| n.is_focused()).next().expect("Tab from Close window re-enters macro editor").rect();
     assert_eq!(back_in_editor, first_in_editor, "Tab from Close window returns to macro editor's first control");
 }
+
+#[test]
+fn tab_enters_dialog_opened_from_status_bar_or_parent_button_but_stays_out_after_moving_to_pane() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness();
+    open_comments_pane_with_two_comments(&mut h);
+
+    // 1. One-frame click on Status Bar "100%, Zoom" (a Craft button that takes focus at end of pass)
+    //    opens Zoom; pressing Tab immediately enters Zoom's selected radio rather than walking the status bar.
+    h.get_by_role_and_label(Role::Button, "100%, Zoom").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"));
+    let zoom_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("zoom"))).expect("zoom dialog rect");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let focused = h.query_all_by(|n| n.is_focused()).next().expect("Tab enters Zoom after one-frame click on status bar Zoom");
+    assert!(zoom_rect.contains(focused.rect().center()), "Tab entered Zoom dialog: {:?} vs {zoom_rect:?}", focused.rect());
+
+    // Close Zoom with Escape, then repeat with a two-frame pointer click (press pass, then release pass).
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    let zoom_btn_pos = h.get_by_role_and_label(Role::Button, "100%, Zoom").rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(zoom_btn_pos),
+            Event::PointerButton { pos: zoom_btn_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"));
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let focused = h.query_all_by(|n| n.is_focused()).next().expect("Tab enters Zoom after two-frame click on status bar Zoom");
+    assert!(zoom_rect.contains(focused.rect().center()), "Tab entered Zoom after two-frame click: {:?} vs {zoom_rect:?}", focused.rect());
+
+    // 2. Opening Zoom via keyboard Enter while the status-bar button has focus also lets Tab enter Zoom.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "100%, Zoom").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"));
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let focused = h.query_all_by(|n| n.is_focused()).next().expect("Tab enters Zoom after Enter on focused status bar Zoom");
+    assert!(zoom_rect.contains(focused.rect().center()), "Tab entered Zoom after keyboard open: {:?} vs {zoom_rect:?}", focused.rect());
+
+    // 3. Clicking away into Comments pane after opening Zoom from the status bar clears opener focus,
+    //    so Tab stays in Comments pane rather than jumping into Zoom.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "100%, Zoom").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"));
+    let first_card = comments_pane(&h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
+        .parent()
+        .expect("first comment card");
+    let reply_pos = first_card.get_by_role(Role::TextInput).rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(reply_pos),
+            Event::PointerButton { pos: reply_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let in_comments = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Tab stays in Comments pane after moving focus away");
+    assert!(!zoom_rect.contains(in_comments.rect().center()), "Tab stayed out of Zoom: {:?} vs {zoom_rect:?}", in_comments.rect());
+
+    // 4. Opening a child dialog from a parent dialog's Craft button (Go To -> Special…)
+    //    lets Tab enter the child dialog immediately.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.state_mut().open_dialog("goTo", json!({}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Special…").click();
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("goToSpecial"));
+    let special_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("goToSpecial"))).expect("goToSpecial rect");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let focused = h.query_all_by(|n| n.is_focused()).next().expect("Tab enters Go To Special opened from Go To");
+    assert!(special_rect.contains(focused.rect().center()), "Tab entered Go To Special: {:?} vs {special_rect:?}", focused.rect());
+}
+
+#[test]
+fn dialog_list_single_pass_shift_drag_away_does_not_commit() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+
+    let mut h = harness();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(4);
+    let list_rect = h.get_by_role_and_label(Role::ListBox, "Category:").rect();
+    let currency = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect().center();
+    let outside = egui::pos2(list_rect.right() + 60.0, currency.y + 40.0);
+
+    for mods in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        h.input_mut().events.extend([
+            Event::ModifiersChanged(mods),
+            Event::PointerMoved(currency),
+            Event::PointerButton { pos: currency, button: PointerButton::Primary, pressed: true, modifiers: mods },
+            Event::PointerMoved(outside),
+            Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: mods },
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        h.step();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
+            json!("General"),
+            "single-pass {mods:?} press+drag+release must not commit Currency"
+        );
+    }
+}

@@ -310,7 +310,32 @@ pub(crate) struct DialogTabStops {
     pub modal: bool,
 }
 
-fn dialog_tab_origin(ctx: &egui::Context, id: egui::Id, stops: &DialogTabStops, was_in_body: bool) -> (bool, bool) {
+#[derive(Clone, Copy, Default)]
+struct DialogTabState {
+    pass: u64,
+    in_body: bool,
+    /// Non-dialog control that held focus when the dialog opened (for example a ribbon or
+    /// status-bar button that opened it), kept until focus enters the dialog or moves elsewhere.
+    opener_focus: Option<egui::Id>,
+    /// True after a dialog opens during a primary pointer press whose Craft focus change applies
+    /// at the end of that pass, so the next pass captures the clicked opener control.
+    capture_click_opener: bool,
+}
+
+fn dialog_tab_state_key(ctx: &egui::Context, id: egui::Id) -> egui::Id {
+    id.with(("focus_in_body", ctx.viewport_id()))
+}
+
+pub(crate) fn clear_dialog_tab_state(ctx: &egui::Context, id: egui::Id) {
+    let key = dialog_tab_state_key(ctx, id);
+    ctx.data_mut(|d| d.remove_temp::<DialogTabState>(key));
+}
+
+fn widget_in_dialog(ctx: &egui::Context, id: egui::Id, widget_id: egui::Id) -> bool {
+    ctx.viewport(|v| v.this_pass.widgets.get(widget_id).or_else(|| v.prev_pass.widgets.get(widget_id)).is_some_and(|widget| widget.layer_id.id == id))
+}
+
+fn dialog_tab_origin(ctx: &egui::Context, id: egui::Id, stops: &DialogTabStops, was_in_body: bool, opener_focus: Option<egui::Id>) -> (bool, bool) {
     if stops.modal {
         return (true, was_in_body);
     }
@@ -320,7 +345,7 @@ fn dialog_tab_origin(ctx: &egui::Context, id: egui::Id, stops: &DialogTabStops, 
     let Some(prev_id) = prev_focused else {
         return (true, false);
     };
-    if crate::framework::is_sheet_grid(ctx, prev_id) {
+    if crate::framework::is_sheet_grid(ctx, prev_id) || opener_focus == Some(prev_id) {
         return (true, false);
     }
     if Some(craft_ui::runtime::focus::FocusTarget::Id(prev_id)) == stops.close {
@@ -338,9 +363,23 @@ fn dialog_tab_origin(ctx: &egui::Context, id: egui::Id, stops: &DialogTabStops, 
 }
 
 pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: DialogTabStops, active: bool) {
-    let key = id.with(("focus_in_body", ctx.viewport_id()));
+    let key = dialog_tab_state_key(ctx, id);
     let pass = ctx.cumulative_pass_nr();
-    let was_in_body = ctx.data(|d| d.get_temp::<(u64, bool)>(key)).is_some_and(|(prev, held)| held && prev + 1 == pass);
+    let prev = ctx.data(|d| d.get_temp::<DialogTabState>(key)).filter(|state| state.pass.checked_add(1) == Some(pass));
+    let was_in_body = prev.is_some_and(|state| state.in_body);
+    let before = crate::framework::focus_before_pass(ctx).flatten();
+    let (mut opener_focus, mut capture_click_opener) = match prev {
+        None => {
+            let opener = before.filter(|&fid| !widget_in_dialog(ctx, id, fid));
+            let click_open = ctx.input(|i| i.pointer.primary_pressed()) && !stops.focused;
+            (opener, click_open)
+        }
+        Some(state) if state.capture_click_opener => {
+            let opener = before.filter(|&fid| !widget_in_dialog(ctx, id, fid));
+            (opener, false)
+        }
+        Some(state) => (state.opener_focus, false),
+    };
     let mut in_body = stops.focused;
     if active && !stops.focused && !crate::controls::any_popup_open(ctx) {
         let tab_dir = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
@@ -352,7 +391,7 @@ pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: Dial
             _ => None,
         });
         if let Some(back) = tab_dir {
-            let (may_enter, came_from_body) = dialog_tab_origin(ctx, id, &stops, was_in_body);
+            let (may_enter, came_from_body) = dialog_tab_origin(ctx, id, &stops, was_in_body, opener_focus);
             if may_enter {
                 let target = if came_from_body {
                     stops.close.or(if back { stops.last.or(stops.first) } else { stops.first })
@@ -364,11 +403,18 @@ pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: Dial
                 if let Some(target) = target {
                     craft_ui::runtime::focus::request(ctx, target);
                     in_body = Some(target) != stops.close;
+                    opener_focus = None;
+                    capture_click_opener = false;
                 }
             }
         }
     }
-    ctx.data_mut(|d| d.insert_temp(key, (pass, in_body)));
+    if !capture_click_opener && (stops.focused || ctx.memory(|m| m.focused()) != opener_focus) {
+        opener_focus = None;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(key, DialogTabState { pass, in_body, opener_focus, capture_click_opener });
+    });
 }
 
 fn dialog_width(name: &str, ctx: &egui::Context) -> f32 {
@@ -773,6 +819,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         // `ui.dialog.cancel` gets the error instead and keeps the dialog, so it can act on it.
         app.message = Some((d.title.clone(), crate::clean_error(&e)));
     }
+    if !open {
+        clear_dialog_tab_state(ctx, window_id);
+    }
     if app.ui_window() != home {
         // A command run from the dialog switched windows: whatever it opened shows in the new
         // window, and this dialog (or the one it returns to) stays in its own.
@@ -915,12 +964,16 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
         app.message.is_none(),
     );
     if !open || crate::framework::escape_pressed(ctx) {
+        clear_dialog_tab_state(ctx, modal_id);
         return;
     }
     if confirm {
         let result = d.validate_name_selection(app).and_then(|()| app.run("formulas.createFromSelection", build_params(&d)));
         match result {
-            Ok(_) => return,
+            Ok(_) => {
+                clear_dialog_tab_state(ctx, modal_id);
+                return;
+            }
             Err(error) => command_error(app, &mut d, error),
         }
     }

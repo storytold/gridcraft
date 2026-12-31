@@ -41,15 +41,19 @@ pub(crate) enum PopupKeyNav {
     TabOnly,
 }
 
-/// Per-pass state tracking whether a focused radio, checkbox, or Format Cells button forwarded
-/// Enter this pass and per-popup keyboard navigation overrides for open host popups.
+/// Per-viewport, per-pass state tracking whether a focused radio, checkbox, or Format Cells button
+/// forwarded Enter this pass and per-popup keyboard navigation overrides for open host popups.
 #[derive(Clone, Default)]
 struct PassKeyState {
-    pass: u64,
+    pass: Option<u64>,
     enter_forwarded: bool,
     enter_forwarded_for: Option<egui::Id>,
     popup_nav_prev: egui::IdMap<PopupKeyNav>,
     popup_nav_cur: egui::IdMap<PopupKeyNav>,
+}
+
+fn pass_key_state_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.pass_key_state").with(ctx.viewport_id())
 }
 
 /// Scoped flags active while rendering inside a dialog or confirmation popup.
@@ -178,8 +182,9 @@ pub(crate) fn set_popup_key_nav(ui: &Ui, nav: PopupKeyNav) {
         return;
     }
     let layer_id = ui.layer_id().id;
+    let key = pass_key_state_key(ui.ctx());
     ui.ctx().data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        let state = data.get_temp_mut_or_default::<PassKeyState>(key);
         state.popup_nav_cur.insert(layer_id, nav);
     });
 }
@@ -225,8 +230,9 @@ pub(crate) fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) -> bool {
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<EnterPassThrough>(egui::Id::NULL).0.insert(id);
     });
+    let state_key = pass_key_state_key(ctx);
     let forwarded_here = ctx.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        let state = data.get_temp_mut_or_default::<PassKeyState>(state_key);
         if state.enter_forwarded_for == Some(id) {
             state.enter_forwarded_for = None;
             true
@@ -295,7 +301,7 @@ pub(crate) fn resolve_dialog_list<E>(
         return DialogListOutcome::default();
     }
 
-    let pending_key = out.response.id.with("gridcraft.dialog_list_press");
+    let pending_key = out.response.id.with(("gridcraft.dialog_list_press", ctx.viewport_id()));
     let pointer_down = out.response.flags.contains(egui::response::Flags::IS_POINTER_BUTTON_DOWN_ON);
     let pointer_clicked = out.response.flags.contains(egui::response::Flags::CLICKED);
 
@@ -354,7 +360,11 @@ pub(crate) fn resolve_dialog_list<E>(
         return DialogListOutcome { keyboard_lead, chosen: key_selection, confirm: false, completed_primary_click: false };
     }
 
-    let chosen = key_selection.or(pointer_selection).or(picked);
+    if pointer_clicked && let Some(row) = pointer_selection.or(pointer_lead).or(picked.filter(|_| key_selection.is_none())) {
+        return DialogListOutcome { keyboard_lead, chosen: Some(row), confirm: false, completed_primary_click: true };
+    }
+
+    let chosen = if pointer_lead.is_some() { key_selection } else { key_selection.or(pointer_selection).or(picked) };
     DialogListOutcome { keyboard_lead, chosen, confirm: false, completed_primary_click: false }
 }
 
@@ -374,8 +384,9 @@ pub(super) fn pass_escape_to_window(ctx: &egui::Context, id: egui::Id) {
 /// returning `true` only when the Enter key event is still present in egui input (not already
 /// consumed by a higher overlay such as a modal message box).
 pub(crate) fn consume_forwarded_enter(ctx: &egui::Context) -> bool {
+    let key = pass_key_state_key(ctx);
     let forwarded = ctx.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        let state = data.get_temp_mut_or_default::<PassKeyState>(key);
         std::mem::replace(&mut state.enter_forwarded, false)
     });
     forwarded && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
@@ -386,12 +397,13 @@ pub(crate) fn consume_forwarded_enter(ctx: &egui::Context) -> bool {
 /// egui popup only when no widget inside any open popup holds focus.
 pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
+    let state_key = pass_key_state_key(ctx);
     let (already_ran, popup_nav_prev) = ctx.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
-        if state.pass == pass {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(state_key);
+        if state.pass == Some(pass) {
             (true, state.popup_nav_prev.clone())
         } else {
-            state.pass = pass;
+            state.pass = Some(pass);
             state.enter_forwarded = false;
             state.enter_forwarded_for = None;
             state.popup_nav_prev = std::mem::take(&mut state.popup_nav_cur);
@@ -474,7 +486,7 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
     if owns_enter && let Some((_, place)) = craft_ui::runtime::keys::take_first_claimed_placed(ctx, focused, &[ENTER]) {
         let repeat = place.is_some_and(|p| craft_ui::runtime::keys::key_repeat_at(ctx, p) == Some(true));
         ctx.data_mut(|data| {
-            let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+            let state = data.get_temp_mut_or_default::<PassKeyState>(state_key);
             state.enter_forwarded = !repeat;
             state.enter_forwarded_for = (!repeat).then_some(focused);
         });

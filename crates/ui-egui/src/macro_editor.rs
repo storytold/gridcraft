@@ -1006,6 +1006,7 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
     if *open {
         app.macros.editor = Some(ed);
     } else {
+        crate::dialogs::clear_dialog_tab_state(ctx, window_id);
         if home {
             restore_home(app, &ed.refs);
         }

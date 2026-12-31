@@ -517,3 +517,61 @@ fn go_to_click_across_row_edge_or_release_with_move_still_picks_and_focuses_refe
     assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"));
     assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "release + move off row in one pass moves focus to Reference:");
 }
+
+#[test]
+fn go_to_single_pass_click_and_shift_click_focus_reference_while_single_pass_drag_ignores() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+
+    // Single-pass plain click (press and release in one frame) selects Price and focuses Reference:.
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(price_pos),
+        Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "single-pass plain click focuses Reference:");
+
+    // Move focus back onto the list, then single-pass Shift+click on the already-selected Price row:
+    // Price stays selected and focus moves to Reference:.
+    h.get_by_role_and_label(Role::ListBoxOption, "Price").focus();
+    h.run_steps(2);
+    assert!(!h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    h.input_mut().events.extend([
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        Event::PointerMoved(price_pos),
+        Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(),
+        "single-pass Shift+click on already-selected row focuses Reference:"
+    );
+
+    // Single-pass Shift+press on Local followed by drag outside and release in one frame must not commit Local.
+    let list_rect = h.get_by_role_and_label(Role::ListBox, "Named ranges and recent references").rect();
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    let outside = egui::pos2(list_rect.right() + 60.0, local_pos.y + 40.0);
+    h.input_mut().events.extend([
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        Event::PointerMoved(local_pos),
+        Event::PointerButton { pos: local_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        Event::PointerMoved(outside),
+        Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"), "single-pass Shift+drag away leaves Reference unchanged");
+}
