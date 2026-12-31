@@ -20,7 +20,7 @@ use craft_ui::fonts::FontFetcher;
 use craft_ui::fonts::{Emoji, Family, FontRef};
 use craft_ui::fonts::{I18nScripts, SystemFonts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, QuitCommand};
-use craft_ui::runtime::env::{RootEnv, Scale};
+use craft_ui::runtime::env::Scale;
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use craft_ui::runtime::frame::{self, FrameInput, FrameOutput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
@@ -133,6 +133,38 @@ pub(crate) fn install_web_fonts(ctx: &egui::Context, language: crate::i18n::Lang
     let _ = fonts.install(ctx);
 }
 
+/// Records each viewport's focused egui widget at the start of every pass, before Craft's
+/// `RuntimePlugin` processes Tab/F6, so modeless dialogs know what held focus before Tab moved it.
+struct PreFocusPlugin;
+
+impl egui::Plugin for PreFocusPlugin {
+    fn debug_name(&self) -> &'static str {
+        "gridcraft.pre_focus"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let focused = ctx.memory(|m| m.focused());
+        let pass = ctx.cumulative_pass_nr();
+        let key = pre_focus_key(ctx);
+        ctx.data_mut(|d| d.insert_temp(key, (pass, focused)));
+    }
+}
+
+fn pre_focus_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.pre_focus").with(ctx.viewport_id())
+}
+
+fn sheet_grid_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.sheet_grid_id").with(ctx.viewport_id())
+}
+
+fn register_pre_focus(ctx: &egui::Context) {
+    if ctx.plugin_opt::<PreFocusPlugin>().is_none() {
+        ctx.add_plugin(PreFocusPlugin);
+    }
+}
+
 /// Installs the runtime and the web font stack with `fetcher` on the browser canvas's context,
 /// once, before the first pass.
 #[cfg(target_arch = "wasm32")]
@@ -140,6 +172,7 @@ pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language:
     let _ = WEB_FETCHER.set(Arc::clone(&fetcher));
     let spec = craft_ui::InstallSpec::new(ShellInfo::default(), Arc::new(craft_window::system::NoWindows)).app_id(APP_ID);
     let fonts = web_ui_fonts(language, Some(fetcher));
+    register_pre_focus(ctx);
     if let Err(error) = embed::install(ctx, spec, &fonts) {
         log::warn!("the UI runtime could not be installed: {error}");
     }
@@ -147,6 +180,7 @@ pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language:
 
 fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> Result<(), String> {
     let spec = craft_ui::InstallSpec::new(shell, windows).app_id(APP_ID);
+    register_pre_focus(ctx);
     embed::install(ctx, spec, &ui_fonts()).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))
 }
 
@@ -234,8 +268,7 @@ impl SheetApp {
     /// quit, [`command_overrides`]) and lets it toggle no chrome, so the output carries nothing it acts on. The
     /// interface scale is the Interface Size preference: the runtime is the one writer of egui's zoom factor.
     fn frame_input(&mut self, _output: FrameOutput) -> FrameInput {
-        let mode = if self.effective_dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
-        let mut root = RootEnv::new().mode(mode).scale(Scale::new(self.ui.zoom_factor()));
+        let mut root = crate::controls::palette::environment(self.effective_dark).scale(Scale::new(self.ui.zoom_factor()));
         // GridCraft's rule for every text field, the framework's ones included (the print page's Copies): Escape
         // leaves the field, and only the next Escape reaches the view (it closes File).
         root.escape_leaves_fields = true;
@@ -256,27 +289,59 @@ impl SheetApp {
     }
 }
 
-/// Declares the grid `id`, drawn in this pass, as the window's document canvas. Tab, the edit chords and the
-/// clipboard events stay in egui's input for GridCraft's shortcuts, as do the arrows, Enter and the page keys.
-pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id) {
-    const KEYS: KeyUse = KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL);
-    craft_ui::runtime::focus::host_canvas(ctx, id, KEYS);
+/// Records the active viewport's sheet grid widget id so modeless dialog Tab handling knows when
+/// Tab started on the sheet grid rather than in a task pane or toolbar.
+pub(crate) fn note_sheet_grid(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    let key = sheet_grid_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, (pass, id)));
+}
+
+/// Whether `id` is the active viewport's sheet grid widget from this or the previous pass.
+pub(crate) fn is_sheet_grid(ctx: &egui::Context, id: egui::Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let key = sheet_grid_key(ctx);
+    ctx.data(|d| d.get_temp::<(u64, egui::Id)>(key)).is_some_and(|(recorded, grid_id)| grid_id == id && recorded <= pass && pass <= recorded + 1)
+}
+
+/// The widget that held egui focus at the start of this pass before Craft processed Tab/F6, or
+/// `None` if [`PreFocusPlugin`] has not recorded this pass.
+pub(crate) fn focus_before_pass(ctx: &egui::Context) -> Option<Option<egui::Id>> {
+    let pass = ctx.cumulative_pass_nr();
+    let key = pre_focus_key(ctx);
+    ctx.data(|d| d.get_temp::<(u64, Option<egui::Id>)>(key)).filter(|(recorded, _)| *recorded == pass).map(|(_, focused)| focused)
+}
+
+/// Declares the grid `id`, drawn in this pass, as the window's document canvas. Edit chords and
+/// clipboard events stay in egui's input for GridCraft's shortcuts, as do arrows, Enter and page
+/// keys. `keep_tab` keeps Tab in egui for grid cell navigation when no dialog or popup is open;
+/// when false, Craft Tab navigation moves focus out of the grid into the open dialog.
+pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id, keep_tab: bool) {
+    note_sheet_grid(ctx, id);
+    let keys = if keep_tab { KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL) } else { KeyUse::CANVAS.with_edits(EditSet::ALL) };
+    craft_ui::runtime::focus::host_canvas(ctx, id, keys);
+}
+
+/// Whether a Craft popup or modal (such as a field's edit menu or an update prompt) was open as
+/// this pass started and owns Escape/Enter before GridCraft's own views.
+pub(crate) fn craft_overlay_open(ctx: &egui::Context) -> bool {
+    craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys)
 }
 
 /// Whether Escape was pressed in this pass: from egui while one of GridCraft's own widgets or popups has the
 /// keyboard, otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel(ctx, false)
+    !craft_overlay_open(ctx) && (ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel(ctx, false))
 }
 
 /// Takes a plain Escape pressed in this pass, from egui or as the window's cancel: no later reader sees it.
 pub(crate) fn consume_escape(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || take_window_cancel(ctx)
+    !craft_overlay_open(ctx) && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || take_window_cancel(ctx))
 }
 
 /// Takes the window's cancel (an Escape while nothing has framework focus) when it is there: no later reader sees it.
 pub(crate) fn take_window_cancel(ctx: &egui::Context) -> bool {
-    window_cancel(ctx, true)
+    !craft_overlay_open(ctx) && window_cancel(ctx, true)
 }
 
 /// Whether the window's cancel is there and untaken; `take` takes it.
@@ -303,6 +368,38 @@ mod tests {
     fn next_frame(harness: &mut egui_kittest::Harness<'_, SheetApp>) {
         let ctx = harness.ctx.clone();
         harness.state_mut().before_input(&ctx);
+    }
+
+    #[test]
+    fn credit_links_use_the_host_once_and_never_open_from_synthetic_input() {
+        use crate::controls::EditorUi as _;
+        const URL: &str = "https://github.com/storytold/gridcraft";
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&opened);
+        let services = crate::Services { open_url: Some(Box::new(move |url| sink.borrow_mut().push(url.to_owned()))), ..Default::default() };
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), services);
+        let ctx = egui::Context::default();
+        install_headless(&ctx);
+        app.before_input(&ctx);
+        let mut harness = egui_kittest::Harness::builder().with_context(ctx).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                ui.web_link("GridCraft", URL);
+                app.run_framework_dialogs(ui);
+            },
+            app,
+        );
+        harness.run_steps(2);
+        for synthetic in [true, false] {
+            harness.state_mut().synthetic_pending = synthetic;
+            harness.get_by_label("GridCraft").click();
+            harness.run();
+            next_frame(&mut harness);
+            if synthetic {
+                assert!(opened.borrow().is_empty());
+            }
+            assert!(!harness.output().platform_output.commands.iter().any(|command| matches!(command, egui::OutputCommand::OpenUrl(_))));
+        }
+        assert_eq!(opened.borrow().as_slice(), [URL]);
     }
 
     #[test]

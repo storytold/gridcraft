@@ -58,3 +58,40 @@ fn find_all_with_a_range_selected_searches_only_the_range() {
         assert_eq!(count, Some(json!(expected)), "{range} selected");
     }
 }
+
+#[test]
+fn tab_in_find_all_scrolls_to_reach_results_past_the_viewport() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness();
+    let rows: Vec<Vec<serde_json::Value>> = (1..=25).map(|i| vec![json!(format!("needle {i}"))]).collect();
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1:A25", "values": rows})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "C1"})).unwrap();
+    h.run_steps(2);
+
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("needle".into()));
+    h.run_steps(4);
+    h.get_by_label("Find All").click();
+    h.run_steps(4);
+
+    assert!(h.query_by_label_contains("A25  needle 25").is_none(), "row 25 starts outside the initial scroll viewport");
+    h.get_by_label_contains("A1  needle 1").focus();
+    h.run_steps(2);
+
+    let mut reached_last = false;
+    for _ in 0..35 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_by_label_contains("A25  needle 25").is_some_and(|n| n.is_focused()) {
+            reached_last = true;
+            break;
+        }
+    }
+    assert!(reached_last, "Tab scrolls the Find All list to reach the last match A25");
+
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "A25", "Enter on A25 jumps to cell A25");
+}
