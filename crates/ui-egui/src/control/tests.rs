@@ -193,6 +193,174 @@ fn screenshot_admission_stops_on_the_count_budget_without_evicting() {
 }
 
 #[test]
+fn a_hidden_logic_tick_cannot_send_delete_to_a_different_workbook() {
+    let mut app = test_app();
+    app.session.new_workbook();
+    assert_ne!(app.session.active_index(), 0);
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let send = |method: &str, params| {
+        let (request, reply) = ControlRequest::new(method, params);
+        queue.send(request).unwrap();
+        reply
+    };
+
+    // Both calls arrived before the tab hid. The runner beats the page's reply timer.
+    let key = send("ui.key", json!({"key": "Delete"}));
+    let switch = send("window.activate", json!({"index": 0}));
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| poll_frame(&mut app, ctx, true));
+    let reply = key.try_recv().unwrap();
+    assert_eq!(reply["ok"], false);
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("hidden tab")), "{reply}");
+    assert_eq!(switch.try_recv().unwrap()["ok"], true);
+    assert_eq!(app.session.active_index(), 0);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(false);
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.is_empty(), "Delete must not reach the other workbook");
+
+    let visible = send("ui.key", json!({"key": "Delete"}));
+    poll_frame(&mut app, &ctx, true);
+    assert_eq!(visible.try_recv().unwrap()["ok"], true);
+    app.raw_input_hook(&ctx, &mut raw);
+    assert!(raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Delete, pressed: true, .. })));
+}
+
+#[test]
+fn an_inbox_open_waits_for_a_delete_admitted_before_the_tab_hid() {
+    use gridcraft_engine::core::{CellRef, Value};
+
+    let mut app = test_app();
+    app.run("cell.set", json!({"cell": "A1", "input": "original"})).unwrap();
+    let original = app.session.active().unwrap().uid;
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    crate::framework::install_headless(&ctx);
+    ctx.set_fonts(crate::theme::pinned_font_definitions());
+    app.use_prepared_fonts();
+    let _ = ui_pass(&ctx, raw_of(size), |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let (delete, reply) = ControlRequest::new("ui.key", json!({"key": "Delete"}));
+    queue.send(delete).unwrap();
+    poll_frame(&mut app, &ctx, true);
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+
+    let inbox = crate::Inbox::default();
+    inbox.lock().unwrap().push(("incoming.csv".into(), b"incoming,count\nitem,2\n".to_vec()));
+    app.services.inbox = Some(inbox.clone());
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| app.logic(ctx));
+    assert_eq!(app.session.active().unwrap().uid, original, "an inbox open must not activate another workbook during the hidden tick");
+    assert_eq!(inbox.lock().unwrap().len(), 1, "the arrived file stays queued");
+    assert!(app.synthetic_pending, "the admitted Delete still needs a UI pass");
+
+    // eframe carries this raw input forward from the logic-only tick.
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(false);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ui_pass(&ctx, raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    let a1 = CellRef::new(0, 0);
+    let active = app.session.active().unwrap();
+    assert_eq!(active.uid, original);
+    assert_eq!(active.wb.active().unwrap().value(a1), Value::Empty, "Delete applies to the original workbook");
+    assert!(app.synthetic.is_empty());
+
+    let _ = ctx.run_logic(&raw_of(size), |ctx| app.logic(ctx));
+    let active = app.session.active().unwrap();
+    assert_ne!(active.uid, original);
+    assert_eq!(active.wb.active().unwrap().value(a1), Value::text("incoming"), "the deferred file opens with its cells intact");
+    assert!(inbox.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_occluded_desktop_window_still_accepts_input() {
+    let mut app = test_app();
+    let size = egui::vec2(800.0, 600.0);
+    let ctx = sized_context(size);
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let (request, reply) = ControlRequest::new("ui.key", json!({"key": "Delete"}));
+    queue.send(request).unwrap();
+    let mut raw = raw_of(size);
+    raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().occluded = Some(true);
+    app.raw_input_hook(&ctx, &mut raw);
+    let _ = ctx.run_logic(&raw, |ctx| poll_frame(&mut app, ctx, false));
+    assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    assert!(!app.synthetic.is_empty());
+}
+
+#[test]
+fn a_hidden_screenshot_does_not_reserve_against_the_last_frame() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let screenshot = || {
+        let (request, reply) = ControlRequest::new("ui.screenshot", json!({}));
+        queue.send(request).unwrap();
+        reply
+    };
+    let hidden = screenshot();
+    assert!(!poll_hidden_tab(&mut app, &ctx));
+    let reply = hidden.try_recv().unwrap();
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains("retry")), "{reply}");
+    assert!(reply["request"].as_u64().is_some());
+    assert_eq!(app.shots.reserved(), 0);
+
+    let visible = screenshot();
+    poll(&mut app, &ctx);
+    assert!(app.shots.reserved() > 0);
+    assert!(matches!(visible.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+}
+
+#[test]
+fn polling_without_a_frame_releases_expired_screenshots_before_admission() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    let (queue, requests) = std::sync::mpsc::channel();
+    app.control_rx = Some(requests);
+    let screenshot = || {
+        let (request, reply) = ControlRequest::new("ui.screenshot", json!({}));
+        queue.send(request).unwrap();
+        reply
+    };
+    let replies: Vec<_> = (0..SCREENSHOT_MAX_REQUESTS).map(|_| screenshot()).collect();
+    poll(&mut app, &ctx);
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
+    let token = app.shots.requests[0].token;
+    app.shots.requests[0].deadline = 0.0;
+
+    let next = screenshot();
+    poll(&mut app, &ctx);
+    let expired = replies[0].try_recv().expect("the expired request must be answered before admission");
+    assert_eq!(expired["request"], token);
+    assert!(expired["error"].as_str().is_some_and(|e| e.contains("timeout")), "{expired}");
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS);
+    assert!(replies[1..].iter().chain([&next]).all(|rx| matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))));
+    assert!(app.shots.requests.iter().all(|shot| !shot.issued), "capturing still requires paint");
+
+    // A waiting page call can also wake the app after its own deadline, with no new requests.
+    app.shots.requests.last_mut().unwrap().deadline = 0.0;
+    assert!(!poll_hidden_tab(&mut app, &ctx), "deadline checks alone do not dispatch commands");
+    let expired = next.try_recv().expect("an idle hidden poll must release the waiting screenshot");
+    assert!(expired["error"].as_str().is_some_and(|e| e.contains("timeout")), "{expired}");
+    assert_eq!(app.shots.requests.len(), SCREENSHOT_MAX_REQUESTS - 1);
+}
+
+#[test]
 /// Three roughly 100 MB path captures hit the aggregate byte limit; the third is rejected and only two requests remain.
 fn screenshot_admission_stops_on_aggregate_bytes_before_the_count() {
     let ctx = sized_context(egui::vec2(5000.0, 5000.0));

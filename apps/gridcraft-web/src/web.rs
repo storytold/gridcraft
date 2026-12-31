@@ -1,7 +1,7 @@
 //! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{Inbox, Services, SheetApp, WorkbookOpens};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::JsValue;
 
@@ -44,7 +44,9 @@ pub fn start() {
         // document and talks over DOM `CustomEvent`s on the canvas.
         let bridge = crate::host::Bridge::detect(&canvas);
         let app_bridge = bridge.clone();
-        let result = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        let api_runner = runner.clone();
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -100,7 +102,16 @@ pub fn start() {
                         }
                         bridge.post_ready();
                     }
-                    crate::api::install(&mut app, cc.egui_ctx.clone());
+                    crate::api::install(&mut app, cc.egui_ctx.clone(), move |ctx| {
+                        // Borrow only for the synchronous drain. If the runner is busy the
+                        // request stays queued for the next poll or frame.
+                        if let Some(mut shell) = api_runner.app_mut::<WebShell>()
+                            && gridcraft_ui_egui::control::poll_hidden_tab(&mut shell.app, ctx)
+                        {
+                            shell.store_preferences();
+                            shell.sync_host();
+                        }
+                    });
                     Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs }))
                 }),
             )
@@ -141,26 +152,10 @@ fn stored(key: &str) -> Option<String> {
     local_storage()?.get_item(key).ok()?
 }
 
-impl eframe::App for WebShell {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
-        for f in dropped {
-            let inbox = self.inbox.clone();
-            let ctx = ctx.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
-                match f.bytes_async().await {
-                    Ok(bytes) => {
-                        inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
-                        ctx.request_repaint();
-                    }
-                    Err(e) => log::error!("couldn't read dropped file {name}: {e}"),
-                }
-            });
-        }
-        self.app.logic(ctx);
-        self.app.close_path(ctx);
-        // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
+impl WebShell {
+    // A reload or closed tab runs no exit code (#1562). Store changes before returning
+    // to the page, including after a command that did not need a frame.
+    fn store_preferences(&mut self) {
         let changed = self.prefs.changed(&self.app);
         if !changed.is_empty() {
             match local_storage() {
@@ -176,6 +171,41 @@ impl eframe::App for WebShell {
         }
     }
 
+    fn sync_host(&mut self) {
+        if let Some(bridge) = &self.bridge {
+            bridge.sync(&mut self.app);
+        }
+    }
+}
+
+impl eframe::App for WebShell {
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+        for f in dropped {
+            let opening = self.app.services.workbook_opens.begin();
+            let inbox = self.inbox.clone();
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let _opening = opening;
+                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
+                match f.bytes_async().await {
+                    Ok(bytes) => {
+                        inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
+                        ctx.request_repaint();
+                    }
+                    Err(e) => log::error!("couldn't read dropped file {name}: {e}"),
+                }
+            });
+        }
+        self.app.logic(ctx);
+        self.app.close_path(ctx);
+        self.store_preferences();
+    }
+
     /// Forwards a browser frame's raw input to the shared app before eframe handles it.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.app.raw_input_hook(ctx, raw);
@@ -184,21 +214,23 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
-        if let Some(bridge) = &self.bridge {
-            bridge.sync(&mut self.app);
-        }
+        self.sync_host();
     }
 }
 
 fn services(inbox: Inbox, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     let picture_ctx = ctx.clone();
+    let workbook_opens = WorkbookOpens::default();
     Services {
         copy_html: Some(Box::new(copy_html)),
+        workbook_opens: workbook_opens.clone(),
         open_async: Some(Box::new(move || {
+            let opening = workbook_opens.begin();
             let inbox = open_inbox.clone();
             let ctx = ctx.clone();
             wasm_bindgen_futures::spawn_local(async move {
+                let _opening = opening;
                 let Some(file) = rfd::AsyncFileDialog::new()
                     .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
                     .pick_file()

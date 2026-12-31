@@ -556,37 +556,44 @@ fn drain_action(
         cancel_shot(r);
         return DrainAction::Remove(json!({"ok": false, "error": SCREENSHOT_DOCUMENT_CHANGED}));
     }
+    if let Some(reply) = expired_reply(r, now) {
+        return DrainAction::Remove(reply);
+    }
     if !r.issued {
-        return drain_unissued(r, now);
+        return DrainAction::Keep;
     }
     drain_completion(r, now, current_geometry, epoch)
 }
 
-/// A request that never issued a capture: keep waiting, or report the timeout that fits whether
-/// the window ever had a capturable size.
-fn drain_unissued(r: &mut Shot, now: f64) -> DrainAction {
-    if now < r.deadline {
-        return DrainAction::Keep;
+/// Free expired reservations before admitting commands between frames. Leave live callbacks
+/// for the next frame, which has fresh geometry to validate their images against.
+pub(super) fn expire_screenshots(app: &mut SheetApp) {
+    let now = crate::monotonic_ms();
+    for i in (0..app.shots.requests.len()).rev() {
+        if let Some(reply) = expired_reply(&app.shots.requests[i], now) {
+            finish_shot(app, i, reply);
+        }
     }
-    cancel_shot(r);
-    let message = if r.expected.is_none() {
+}
+
+/// Discard even a completed image past the deadline. The caller cancels the slot on removal.
+fn expired_reply(r: &Shot, now: f64) -> Option<Json> {
+    if now < r.deadline {
+        return None;
+    }
+    let message = if r.slot.as_ref().and_then(|slot| slot.take()).is_some() {
+        "screenshot timeout: the image completed after its deadline; no file was written"
+    } else if r.expected.is_none() {
         "screenshot timeout: the window never reported a capturable size (it may be minimized or not laid out)"
     } else {
         "no frame was presented before the screenshot timeout"
     };
-    DrainAction::Remove(timeout_reply(message, r.token))
+    Some(timeout_reply(message, r.token))
 }
 
-/// A request that issued a capture: inspect its slot once, then apply the deadline, validation
-/// and geometry checks in the same order as issuance.
+/// Inspect a live capture's slot once, validating the image against the issuing geometry.
 fn drain_completion(r: &mut Shot, now: f64, current_geometry: CaptureGeometry, epoch: u64) -> DrainAction {
     match r.slot.as_ref().and_then(|slot| slot.take()) {
-        // A completion that arrives past the deadline is late even if the pixels are valid: the
-        // client was promised one answer within the deadline, so nothing is written for it.
-        Some(result) if now >= r.deadline => {
-            drop(result);
-            DrainAction::Remove(timeout_reply("screenshot timeout: the image completed after its deadline; no file was written", r.token))
-        }
         Some(Ok(image)) => drain_image(r, image, now, current_geometry, epoch),
         // The slot refused the image before `validate_image` saw it: an image larger than the
         // reservation is as much evidence of a resize as a smaller one. Retry within the same
@@ -594,10 +601,6 @@ fn drain_completion(r: &mut Shot, now: f64, current_geometry: CaptureGeometry, e
         // exhausts the retries and reports the slot's error, so this stays fail-closed.
         Some(Err(_)) if retry_allowed(r, now) => DrainAction::Restart,
         Some(Err(e)) => DrainAction::Remove(json!({"ok": false, "error": e.to_string()})),
-        None if now >= r.deadline => {
-            cancel_shot(r);
-            DrainAction::Remove(timeout_reply("no frame was presented before the screenshot timeout", r.token))
-        }
         None => DrainAction::Keep,
     }
 }

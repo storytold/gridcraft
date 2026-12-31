@@ -97,6 +97,11 @@ impl SheetApp {
 
     /// Opens files that arrived asynchronously (web file picker, dropped files).
     pub(super) fn poll_async_opens(&mut self) {
+        // Keep arrived files in the inbox until admitted input has reached its workbook.
+        // A logic-only tick can open a file before a visible pass consumes that input.
+        if self.synthetic_pending || !self.synthetic.is_empty() {
+            return;
+        }
         let arrived: Vec<(String, Vec<u8>)> = self
             .services
             .inbox

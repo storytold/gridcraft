@@ -43,6 +43,8 @@ pub struct Services {
     pub host_save_as: Option<Download>,
     /// Web: start an asynchronous file pick; the bytes arrive later in `inbox`.
     pub open_async: Option<Box<dyn Fn()>>,
+    /// Browser workbook picks and dropped files that have not reached the inbox yet.
+    pub workbook_opens: WorkbookOpens,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.
     pub inbox: Option<Inbox>,
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
@@ -52,6 +54,23 @@ pub struct Services {
 
 /// Shared queue of files read asynchronously (browser file picker, drag and drop).
 pub type Inbox = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// Each file operation holds one weak reference, distinct from the owners of this tracker.
+/// Dropping a cancelled or failed operation releases only its own reference.
+#[derive(Clone, Default)]
+pub struct WorkbookOpens(std::rc::Rc<()>);
+
+impl WorkbookOpens {
+    /// Start before spawning the task and keep the returned guard through inbox delivery.
+    #[must_use]
+    pub fn begin(&self) -> std::rc::Weak<()> {
+        std::rc::Rc::downgrade(&self.0)
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        std::rc::Rc::weak_count(&self.0) != 0
+    }
+}
 
 /// Which parts of the app's own window chrome are drawn. Everything is on by default; a host
 /// that embeds the sheet in its own window (and owns files itself) can turn off the title bar
