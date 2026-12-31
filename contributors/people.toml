@@ -129,3 +129,8 @@ real_name = "Madhav Agarwal"
 
 [people.alosslessdev]
 real_name = "Francisco Herrera"
+
+[people.KhanhHo1]
+real_name = "Nguyen Gia Khanh Ho"
+display_name = "Kevin Ho"
+sync_github_name = false
