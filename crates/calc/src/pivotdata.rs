@@ -6,7 +6,7 @@
 
 use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{PIVOT_INDEXER, PivotDataCell, PivotItemRef, PivotLookup, PivotTable};
+use gridcraft_model::{PIVOT_INDEXER, PivotDataCell, PivotItemRef, PivotLookup, PivotTable, Workbook};
 
 use crate::eval::{Ev, Evaluator};
 
@@ -45,6 +45,22 @@ fn cell_matches(cell: &PivotDataCell, data_field: &str, pairs: &[(String, Value)
 
 fn is_axis_field(pt: &PivotTable, field: &str) -> bool {
     pt.rows.iter().chain(pt.columns.iter()).any(|f| same_text(&f.source_col, field))
+}
+
+pub(crate) fn lookup(wb: &Workbook, sheet: usize, pivot: usize) -> Option<&PivotLookup> {
+    let pt = wb.sheet(sheet)?.pivots.get(pivot)?;
+    fill_lookup(wb, sheet, pt, &pt.data_index);
+    Some(&pt.data_index)
+}
+
+pub(crate) fn fill_lookup(wb: &Workbook, sheet: usize, pt: &PivotTable, lookup: &PivotLookup) {
+    // A failed build can be retried after the report is repaired.
+    if lookup.cells().is_none()
+        && let Some(build) = PIVOT_INDEXER.get()
+        && let Ok(cells) = build(wb, sheet, pt)
+    {
+        lookup.set_cells(cells);
+    }
 }
 
 /// The value cell whose value field and items are exactly those asked for. Text items hit the
@@ -108,9 +124,9 @@ impl Evaluator<'_> {
             }
             pairs.push((field, item));
         }
-        let wb = self.host.workbook();
-        let sheet = wb.sheet(area.sheet).ok_or(CellError::Ref)?;
-        let pt = sheet.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
+        let sheet = self.host.workbook().sheet(area.sheet).ok_or(CellError::Ref)?;
+        let (pivot, pt) =
+            sheet.pivots.iter().enumerate().find(|(_, p)| p.last_range.is_some_and(|r| r.intersects(&area.range))).ok_or(CellError::Ref)?;
         // A report filter field may be named when the report shows exactly that one item.
         let mut axis_pairs = Vec::with_capacity(pairs.len());
         for (field, item) in pairs {
@@ -127,23 +143,14 @@ impl Evaluator<'_> {
                 return Err(CellError::Ref);
             }
         }
-        // The report's value cells. A pivot loaded without them builds them once; a stored report
-        // that no longer matches its source gets no index at all, so the lookup is #REF! until a
-        // refresh — never an index cached from a failed build, because the shared lookup keeps
-        // the first one set and undo or reopen could then never rebuild it.
-        if pt.data_index.cells().is_none() {
-            let build = PIVOT_INDEXER.get().ok_or(CellError::Ref)?;
-            if let Ok(cells) = build(wb, area.sheet, pt) {
-                pt.data_index.set_cells(cells);
-            }
-        }
-        let cell = find(&pt.data_index, &data_field, &axis_pairs).ok_or(CellError::Ref)?;
-        // The value is the one the sheet shows, so the formula and the report cell always agree.
         let report = pt.last_range.ok_or(CellError::Ref)?;
+        let index = self.host.pivot_lookup(area.sheet, pivot).ok_or(CellError::Ref)?;
+        let cell = find(index, &data_field, &axis_pairs).ok_or(CellError::Ref)?;
+        // The value is the one the sheet shows, so the formula and the report cell always agree.
         let at = CellRef::new(report.start.row.saturating_add(cell.row), report.start.col.saturating_add(cell.col));
         if !report.contains(at) {
             return Err(CellError::Ref);
         }
-        Ok(sheet.value(at))
+        Ok(self.host.workbook().sheet(area.sheet).ok_or(CellError::Ref)?.value(at))
     }
 }

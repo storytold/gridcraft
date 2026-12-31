@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{CalcMode, Formula, Workbook};
+use gridcraft_model::{CalcMode, Formula, PivotLookup, Workbook};
 
 use crate::eval::{Area, Evaluator, Host, NameCache, precedents_with, stack_position};
 use crate::spill_index::{SpillIndex, indexing_pays};
@@ -40,6 +40,8 @@ use graph::{HashMap, HashSet, Node, Taken};
 use pass_host::{PassHost, spills_as_before};
 use saved_formulas::SavedFormula;
 pub use saved_formulas::SavedFormulaReason;
+
+type PivotLookups = BTreeMap<(usize, usize), PivotLookup>;
 
 /// Calculation state kept beside a workbook.
 #[derive(Clone, Debug)]
@@ -68,6 +70,8 @@ pub struct Calc {
     /// [`Calc::resolve_again`] build the graph again first when the workbook's setting differs.
     iterative: bool,
     saved_formulas: HashMap<Key, SavedFormula>,
+    /// Lazy report indices populated while checking an edit, keyed by sheet and pivot slot.
+    staged_pivot_lookups: Option<PivotLookups>,
 }
 
 /// Who gets the cells when two arrays want the same ones. Excel (measured by a reviewer on
@@ -180,6 +184,7 @@ impl Default for Calc {
             name_charges: HashMap::default(),
             iterative: false,
             saved_formulas: HashMap::default(),
+            staged_pivot_lookups: None,
         }
     }
 }
@@ -404,6 +409,32 @@ impl Calc {
     fn unblock_candidates(&self, wb: &Workbook, sheet: usize, end: CellRef) -> Vec<Key> {
         let cells = self.spill_errors_in(wb, sheet, (0, end.row), (0, end.col));
         cells.into_iter().filter(|c| self.graph.nodes.contains_key(&(sheet, *c))).map(|c| (sheet, c)).collect()
+    }
+
+    /// Copy calculation state for an edit that may be rejected after recalculation.
+    pub fn stage_edit(&self) -> Self {
+        let mut staged = self.clone();
+        staged.staged_pivot_lookups = Some(PivotLookups::new());
+        staged
+    }
+
+    /// Publish the indices calculated for an accepted workbook, leaving its predecessor untouched.
+    pub fn publish_staged_pivot_lookups(&mut self, wb: &mut Workbook) {
+        let Some(lookups) = self.staged_pivot_lookups.take() else {
+            return;
+        };
+        let mut indexed_report = false;
+        for ((sheet, pivot), lookup) in lookups {
+            if lookup.cells().is_some()
+                && let Some(pt) = wb.sheet_mut(sheet).and_then(|sh| sh.pivots.get_mut(pivot))
+            {
+                indexed_report |= pt.last_range.is_some() && pt.data_index.cells().is_none();
+                pt.data_index = lookup;
+            }
+        }
+        if indexed_report {
+            self.resolve_indexed_readers(wb);
+        }
     }
 
     /// Recalculates every formula (F9 / Ctrl+Alt+F9, and after loading).
@@ -774,6 +805,7 @@ impl Calc {
                     host.retained = retained.as_deref_mut();
                 }
                 host.standing = Some(&self.standing);
+                host.pivot_lookups = self.staged_pivot_lookups.as_mut();
                 host.iterate = wb.calc.iterative;
                 for k in &dirty {
                     host.calculate(*k);

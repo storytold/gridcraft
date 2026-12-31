@@ -1,6 +1,6 @@
-use super::{
-    Cell, CellRef, EngineError, HashMap, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, edit, json, parse_range, str_param,
-};
+use super::{Cell, CellRef, EngineError, HashMap, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, json, parse_range, str_param};
+use crate::cmd::edit_with_validation;
+use gridcraft_model::Workbook;
 
 // ---------------------------------------------------------------- consolidate
 
@@ -80,6 +80,35 @@ fn output_cells(rows: usize, cols: usize, top: bool, left: bool) -> u64 {
     r.saturating_mul(c).saturating_add(if top { c } else { 0 }).saturating_add(if left { r } else { 0 })
 }
 
+/// The first anchor, other than one the output replaces, owning a blank result cell.
+fn blank_result_spill_owner(
+    sh: &gridcraft_model::Sheet,
+    output: RangeRef,
+    results: &[(CellRef, Value)],
+    columns: usize,
+    unwritten_corner: Option<CellRef>,
+) -> Option<CellRef> {
+    let first = results.first()?.0;
+    let result_end = results.last()?.0;
+    let result_range = RangeRef::new(first, result_end);
+    for (anchor, spill) in &sh.spill_ranges {
+        // With both labels the top-left corner is part of the reported range but is never written.
+        if output.contains(*anchor) && Some(*anchor) != unwritten_corner {
+            continue;
+        }
+        if let Some(overlap) = spill.intersection(&result_range)
+            && overlap.iter().any(|c| {
+                let row = (c.row - first.row) as usize;
+                let col = (c.col - first.col) as usize;
+                results[row * columns + col].1.is_empty()
+            })
+        {
+            return Some(*anchor);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[test]
 fn the_output_limit_counts_label_cells() {
@@ -97,6 +126,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     if !["sum", "count", "countNums", "countnums", "average", "max", "min", "product"].contains(&func.as_str()) {
         return Err(bad(CMD, format!("unknown function `{func}`")));
     }
+    let skip_text = matches!(func.as_str(), "sum" | "countNums" | "countnums" | "average");
     let top = bool_param(p, "topRow").unwrap_or(false);
     let left = bool_param(p, "leftColumn").unwrap_or(false);
     let d = s.doc()?;
@@ -180,7 +210,12 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             };
             let ri = index_of(&mut row_keys, &mut row_index, k);
             for (col, ci) in &cols {
-                aggs.entry((ri, *ci)).or_default().add(&sh.value(CellRef::new(row, *col)));
+                let value = sh.value(CellRef::new(row, *col));
+                // The axes still include this position, even when every contribution is text.
+                if skip_text && matches!(value, Value::Text(_)) {
+                    continue;
+                }
+                aggs.entry((ri, *ci)).or_default().add(&value);
             }
         }
     }
@@ -207,6 +242,7 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
             cells.push((CellRef::new(out_r0 + ri as u32, dest.col), Value::text(row_label.get(k).cloned().unwrap_or_default())));
         }
     }
+    let first_result = cells.len();
     for ri in 0..row_keys.len() {
         for ci in 0..col_keys.len() {
             let v = aggs.get(&(ri, ci)).map(|a| if a.count == 0 { Value::Empty } else { a.result(&func) }).unwrap_or_default();
@@ -217,18 +253,46 @@ pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
         (out_r0 + row_keys.len() as u32).saturating_sub(1).max(dest.row),
         (out_c0 + col_keys.len() as u32).saturating_sub(1).max(dest.col),
     );
-    edit(s, |cx| {
-        for (c, v) in cells {
-            let sh = cx.sheet_mut(dsi)?;
-            let style = sh.style_id(c);
-            if v.is_empty() && style == StyleId::DEFAULT {
-                sh.remove_cell(c);
-            } else {
-                sh.set_cell(c, Cell { value: v, formula: None, style, py: None });
+    let output = RangeRef::new(dest, end);
+    let sh = d.wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
+    let results = &cells[first_result..];
+    let has_blank = results.iter().any(|(_, value)| value.is_empty());
+    if has_blank
+        && !sh.spill_ranges.is_empty()
+        && let Some(anchor) = blank_result_spill_owner(sh, output, results, col_keys.len(), (top && left).then_some(dest))
+    {
+        return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
+    }
+    // Table headers and newly calculated spills can both occupy a planned blank.
+    let validate = has_blank.then_some(|wb: &Workbook| {
+        let sh = wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
+        for (c, value) in results {
+            if value.is_empty() && sh.value_ref(*c).is_some_and(|v| !v.is_empty()) {
+                return Err(bad(CMD, format!("the intended blank result at {} has a value after the edit", c.a1())));
             }
-            cx.touch(dsi, c);
+        }
+        if let Some(anchor) = blank_result_spill_owner(sh, output, results, col_keys.len(), (top && left).then_some(dest)) {
+            return Err(bad(CMD, format!("cannot write a blank result into the spill from {} without replacing its anchor", anchor.a1())));
         }
         Ok(())
-    })?;
-    Ok(json!({"range": RangeRef::new(dest, end).a1(), "rows": row_keys.len(), "columns": col_keys.len()}))
+    });
+    edit_with_validation(
+        s,
+        |cx| {
+            for (c, v) in &cells {
+                let c = *c;
+                let sh = cx.sheet_mut(dsi)?;
+                let style = sh.style_id(c);
+                if v.is_empty() && style == StyleId::DEFAULT {
+                    sh.remove_cell(c);
+                } else {
+                    sh.set_cell(c, Cell { value: v.clone(), formula: None, style, py: None });
+                }
+                cx.touch(dsi, c);
+            }
+            Ok(())
+        },
+        validate,
+    )?;
+    Ok(json!({"range": output.a1(), "rows": row_keys.len(), "columns": col_keys.len()}))
 }
