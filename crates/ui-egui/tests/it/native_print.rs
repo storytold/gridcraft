@@ -366,3 +366,40 @@ fn create_pdf_exports_the_page_range_under_it() {
     assert_eq!(h.state().print_pages, gridcraft_ui_egui::printing::PageRange::default(), "File › Print keeps its own range");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+/// Quick Print with no printers known searches for them, reports an empty search on the next try, and prints once one is found.
+fn quick_print_finds_printers_before_the_print_page_was_opened() {
+    let mut session = Session::new();
+    session.new_workbook();
+    let mut app = SheetApp::new(session, Services::default());
+    app.run("cell.set", json!({"cell":"A1", "input":"A sheet to print"})).unwrap();
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let queues = found.clone();
+    app.services.printers = Some(Box::new(move || {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(queues.borrow().clone()).unwrap();
+        receiver
+    }));
+    let jobs = Rc::new(RefCell::new(Vec::new()));
+    let observed = jobs.clone();
+    app.services.print_native = Some(Box::new(move |_, settings| {
+        observed.borrow_mut().push(settings.destination);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok("queued".into())).unwrap();
+        receiver
+    }));
+    let ctx = egui::Context::default();
+
+    app.run("ui.printSubmit", json!({})).unwrap_err();
+    assert!(app.printing.discovering(), "the first try starts a search");
+    app.poll_printing(&ctx);
+    assert_eq!(app.printing.message, Some(Feedback::NoPrinters));
+
+    found.borrow_mut().push(Printer::new("Default queue").is_default(true));
+    let error = app.run("ui.printSubmit", json!({})).unwrap_err();
+    assert!(error.to_string().contains("No printers found"), "{error}");
+    app.poll_printing(&ctx);
+    app.run("ui.printSubmit", json!({})).unwrap();
+    assert_eq!(*jobs.borrow(), [Destination::Printer("Default queue".into())]);
+}

@@ -48,6 +48,22 @@ impl SheetApp {
 
     pub(super) fn submit_print(&mut self, params: Json) -> Result<Json, String> {
         if self.services.print_native.is_some() && !self.printing.ready() {
+            // Quick Print before File > Print was opened: nothing has looked for printers yet. Say how
+            // the last search went, since its result only shows on the Print page, and search again.
+            if self.printing.discovering() {
+                return Err("Finding printers… Try again in a moment.".into());
+            }
+            if let Some(discover) = &self.services.printers
+                && self.printing.printers.is_empty()
+            {
+                let message = match self.printing.message {
+                    Some(printing::Feedback::DiscoveryFailed) => "Printer discovery failed. Searching again; try again in a moment.",
+                    Some(printing::Feedback::NoPrinters) => "No printers found. Searching again; configure a system printer or export a PDF.",
+                    _ => "Finding printers… Try again in a moment.",
+                };
+                self.printing.refresh(discover);
+                return Err(message.into());
+            }
             return Err("Select an available printer in File > Print before submitting.".into());
         }
         let pdf = self.run("file.print", params)?;
