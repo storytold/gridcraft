@@ -509,9 +509,11 @@ fn print_area(s: &mut Session, p: &Json) -> Result<Json> {
     if !clear && range.is_none() && si != wb.active_sheet() {
         return Err(bad(CMD, "`range` is required when setting the print area of an inactive sheet"));
     }
-    let r = target_range(s, p)?;
+    // Clearing acts on the sheet, not on a range: a multi-area selection clears it (#1802). Setting
+    // goes through `target_range`, which refuses several areas instead of keeping only the first.
+    let area = if clear { None } else { Some(target_range(s, p)?) };
     edit(s, |cx| {
-        cx.sheet_mut(si)?.print.print_area = if clear { None } else { Some(r) };
+        cx.sheet_mut(si)?.print.print_area = area;
         Ok(Json::Null)
     })
 }
