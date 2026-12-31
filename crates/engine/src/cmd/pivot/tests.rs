@@ -2172,6 +2172,95 @@ fn rank_ties_are_dense_and_count_numbers_is_captioned_count_of() {
     assert_eq!(text(&s, "E3"), "Count of Val");
 }
 
+/// #1448 item 8: Key A (1 and 3), B (blank only), C (2) and D (text only), with a report at E3
+/// showing Val by `func`.
+fn blank_item_pivot(func: &str) -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Key", "Val"], ["A", 1], ["A", 3], ["B", null], ["C", 2], ["D", "x"]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    let make = json!({"source": "Sheet1!$A$1:$B$6", "destination": "Sheet1!E3", "rows": ["Key"], "values": [{"field": "Val", "func": func}]});
+    s.execute("insert.pivotTable", make).unwrap();
+    s
+}
+
+#[test]
+fn an_item_with_only_blank_values_is_an_empty_cell_for_every_function() {
+    let div0 = || Value::Error(CellError::Div0);
+    let number = Value::Number;
+    // Each function's value for A (1 and 3) and for D, which has text and so is not blank.
+    for (func, a, d) in [
+        ("sum", number(4.0), number(0.0)),
+        ("count", number(2.0), number(1.0)),
+        ("average", number(2.0), div0()),
+        ("max", number(3.0), number(0.0)),
+        ("min", number(1.0), number(0.0)),
+        ("product", number(3.0), number(0.0)),
+        ("countNumbers", number(2.0), number(0.0)),
+        ("distinctCount", number(2.0), number(1.0)),
+        ("stdDev", number(2f64.sqrt()), div0()),
+        ("stdDevP", number(1.0), div0()),
+        ("var", number(2.0), div0()),
+        ("varP", number(1.0), div0()),
+    ] {
+        let s = blank_item_pivot(func);
+        assert_eq!(["E4", "E5", "E6", "E7"].map(|c| text(&s, c)), ["A", "B", "C", "D"], "{func}");
+        assert_eq!(["F4", "F5", "F7"].map(|c| val(&s, c)), [a, Value::Empty, d], "{func}");
+    }
+}
+
+#[test]
+fn an_item_with_only_blank_values_counts_as_zero_in_show_values_as() {
+    let s = &mut blank_item_pivot("sum");
+    let cells = |s: &Session| ["F4", "F5", "F6"].map(|c| val(s, c).as_f64());
+    s.execute("pivot.valueSettings", json!({"index": 0, "showAs": "percentOfGrandTotal"})).unwrap();
+    assert_eq!(cells(s), [Some(4.0 / 6.0), Some(0.0), Some(2.0 / 6.0)]);
+    s.execute("pivot.valueSettings", json!({"index": 0, "showAs": "runningTotal"})).unwrap();
+    assert_eq!(cells(s), [Some(4.0), Some(4.0), Some(6.0)], "B carries A's total");
+    // Averages: A 2, B none, C 2.
+    s.execute("pivot.valueSettings", json!({"index": 0, "func": "average"})).unwrap();
+    assert_eq!(cells(s), [Some(2.0), Some(2.0), Some(4.0)]);
+    s.execute("pivot.valueSettings", json!({"index": 0, "showAs": "percentOfGrandTotal"})).unwrap();
+    assert_eq!(cells(s), [Some(1.0), Some(0.0), Some(1.0)]);
+    // B's own row total is no number to divide by.
+    s.execute("pivot.valueSettings", json!({"index": 0, "func": "sum", "showAs": "percentOfRowTotal"})).unwrap();
+    assert_eq!(val(s, "F5"), Value::Error(CellError::Div0));
+}
+
+#[test]
+fn an_item_with_only_blank_values_keeps_its_place_when_sorted_by_value() {
+    // A sums to -4: B sorts as the 0 its sum is. Its average is no number, so it stays last.
+    let s = &mut blank_item_pivot("sum");
+    s.execute("range.setValues", json!({"range": "A2", "values": [["A", -1], ["A", -3], ["B", null], ["C", 2], ["C", 2]]})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Key", "order": "asc", "by": "Sum of Val"})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    let keys = |s: &Session| ["E4", "E5", "E6"].map(|c| text(s, c));
+    assert_eq!(keys(s), ["A", "B", "C"]);
+    s.execute("pivot.sort", json!({"field": "Key", "order": "desc", "by": "Sum of Val"})).unwrap();
+    assert_eq!(keys(s), ["C", "B", "A"]);
+    s.execute("pivot.valueSettings", json!({"index": 0, "func": "average", "name": "Mean"})).unwrap();
+    s.execute("pivot.sort", json!({"field": "Key", "order": "desc", "by": "Mean"})).unwrap();
+    assert_eq!(keys(s), ["C", "A", "B"]);
+}
+
+#[test]
+fn an_item_with_only_blank_values_is_still_a_value_cell() {
+    // The cell shows what a cell without records shows, but its record can be found through it.
+    let s = &mut blank_item_pivot("average");
+    s.execute("cell.set", json!({"cell": "K1", "input": "=GETPIVOTDATA(\"Val\",E3,\"Key\",\"B\")+1"})).unwrap();
+    assert_eq!(val(s, "K1"), Value::Number(1.0));
+    edit_pt(s, |p| p.empty_caption = Some("none".into()));
+    assert_eq!(val(s, "F5"), Value::text("none"));
+    assert_eq!(s.execute("pivot.showDetails", json!({"cell": "F5"})).unwrap()["records"], 1);
+}
+
+#[test]
+fn a_calculated_field_takes_blank_values_as_zero() {
+    let s = &mut blank_item_pivot("sum");
+    s.execute("pivot.calculatedField", json!({"name": "Next", "formula": "=Val+1"})).unwrap();
+    assert_eq!(["F4", "F5", "G4", "G5"].map(|c| val(s, c)), [Value::Number(4.0), Value::Empty, Value::Number(5.0), Value::Number(1.0)]);
+}
+
 #[test]
 fn legacy_count_numbers_caption_follows_the_function() {
     // Workbooks saved before Count Numbers was captioned "Count of" carry "Count Numbers of Val";
