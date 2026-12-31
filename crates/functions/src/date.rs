@@ -1,6 +1,6 @@
 //! Date and time functions.
 
-use gridcraft_core::date::{DateTime, datetime_from_serial, days_in_month, is_leap, serial_from_ymd, serial_in_system};
+use gridcraft_core::date::{DateTime, datetime_from_serial, days_in_month, days_in_month_in, is_leap, serial_from_ymd, serial_in_system};
 use gridcraft_core::parse::parse_input_in;
 use gridcraft_core::{CellError, DateSystem, Value};
 
@@ -270,21 +270,29 @@ fn last_of_feb(d: &DateTime) -> bool {
     d.month == 2 && d.day == days_in_month(d.year, 2)
 }
 
+fn last_of_feb_in(sys: DateSystem, d: &DateTime) -> bool {
+    d.month == 2 && d.day == days_in_month_in(sys, d.year, 2)
+}
+
 fn days360(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let sys = c.date_system();
     let d1 = dt(sys, day_arg(a, 0, sys)? as f64)?;
     let d2 = dt(sys, day_arg(a, 1, sys)? as f64)?;
     let european = opt_bool(a, 2, false)?;
-    num_val(days360_core(&d1, &d2, european) as f64)
+    num_val(days360_core(sys, &d1, &d2, european) as f64)
 }
 
-fn days360_core(d1: &DateTime, d2: &DateTime, european: bool) -> i64 {
+fn days360_core(sys: DateSystem, d1: &DateTime, d2: &DateTime, european: bool) -> i64 {
     let (mut a, mut b) = (d1.day as i64, d2.day as i64);
     if european {
         a = a.min(30);
         b = b.min(30);
     } else {
-        if a == 31 || last_of_feb(d1) {
+        // Preserve the identical phantom pair (1900-02-29 to itself in the 1900 system) at
+        // 29 to 29; every other February-end start, including serial 60 to March, promotes to 30.
+        let phantom_pair =
+            sys == DateSystem::D1900 && d1.year == 1900 && d1.month == 2 && d1.day == 29 && d2.year == 1900 && d2.month == 2 && d2.day == 29;
+        if a == 31 || (last_of_feb_in(sys, d1) && !phantom_pair) {
             a = 30;
         }
         if b == 31 && a >= 30 {
@@ -487,7 +495,7 @@ pub(crate) fn yearfrac_core(sys: DateSystem, s: i64, e: i64, basis: i64) -> R<f6
         }
         2 => days / 360.0,
         3 => days / 365.0,
-        4 => days360_core(&d1, &d2, true) as f64 / 360.0,
+        4 => days360_core(sys, &d1, &d2, true) as f64 / 360.0,
         _ => return Err(CellError::Num),
     })
 }
@@ -799,6 +807,30 @@ mod tests {
         close(ev("DAYS360", vec![n(d(2011.0, 1.0, 30.0)), n(d(2011.0, 12.0, 31.0)), b(true)]), 330.0);
         close(ev("DAYS360", vec![n(d(2011.0, 2.0, 28.0)), n(d(2011.0, 3.0, 31.0))]), 30.0);
         close(ev("DAYS360", vec![n(d(2011.0, 1.0, 1.0)), n(d(2011.0, 1.0, 31.0))]), 30.0);
+    }
+
+    #[test]
+    fn days360_feb_1900_system() {
+        // Reported: in the 1900 system February 1900 has 29 days, so serial 59 (28 Feb) is not
+        // February-end for the US method, while serial 60 (29 Feb) is.
+        close(ev("DAYS360", vec![n(59.0), n(61.0)]), 3.0);
+        close(ev("DAYS360", vec![n(59.0), n(61.0), b(false)]), 3.0);
+        close(ev("DAYS360", vec![n(60.0), n(61.0)]), 1.0);
+        close(ev("DAYS360", vec![n(60.0), n(61.0), b(false)]), 1.0);
+        // European method controls.
+        close(ev("DAYS360", vec![n(59.0), n(61.0), b(true)]), 3.0);
+        close(ev("DAYS360", vec![n(60.0), n(61.0), b(true)]), 2.0);
+        // Adjacent and modern controls.
+        close(ev("DAYS360", vec![n(61.0), n(62.0)]), 1.0);
+        close(ev("DAYS360", vec![n(d(2024.0, 2.0, 29.0)), n(d(2024.0, 3.0, 1.0))]), 1.0);
+        // Preservation control: identical serial 60 still gives 0.
+        close(ev("DAYS360", vec![n(60.0), n(60.0)]), 0.0);
+        // Preservation: ordinary modern February-end pairs are unchanged.
+        close(ev("DAYS360", vec![n(d(2011.0, 2.0, 28.0)), n(d(2013.0, 2.0, 28.0))]), 718.0);
+        close(ev("DAYS360", vec![n(d(2011.0, 2.0, 28.0)), n(d(2012.0, 2.0, 29.0))]), 359.0);
+        // Preservation: YEARFRAC basis 0 keeps the Gregorian February-end test.
+        close(ev("YEARFRAC", vec![n(59.0), n(61.0), n(0.0)]), 1.0 / 360.0);
+        close(ev("YEARFRAC", vec![n(60.0), n(61.0), n(0.0)]), 2.0 / 360.0);
     }
 
     #[test]
