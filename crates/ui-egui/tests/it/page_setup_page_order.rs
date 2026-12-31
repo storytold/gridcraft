@@ -46,9 +46,9 @@ fn page_setup_sets_the_page_order() {
     // Page Layout › Print Titles opens Page Setup on its Sheet tab.
     h.state_mut().open_dialog("pageSetup", json!({"tab": "Sheet"}));
     h.run_steps(3);
-    assert!(h.query_by_label("Page order").is_some());
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::RadioGroup, "Page order").is_some());
     assert_eq!(h.state().dialog.as_ref().unwrap().values["pageOrder"], "downThenOver");
-    h.get_by_label("Over, then down").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Over, then down").click();
     h.run_steps(2);
     assert_eq!(h.state().dialog.as_ref().unwrap().values["pageOrder"], "overThenDown");
     h.get_by_label_contains("OK").click();
@@ -96,11 +96,13 @@ fn page_order_is_translated_where_page_setup_is() {
         ("Down, then over", "Seiten nach unten, dann nach rechts"),
         ("Over, then down", "Seiten nach rechts, dann nach unten"),
     ] {
-        assert!(h.query_by_label(german).is_some(), "no {german}");
-        assert!(h.query_by_label(english).is_none(), "{english} is untranslated");
+        assert!(h.query_all_by_label(german).next().is_some(), "no {german}");
+        assert!(h.query_all_by_label(english).next().is_none(), "{english} is untranslated");
     }
-    // Every catalog with the dialog's margin labels has the page order too.
-    for language in Language::ALL {
+    // Every catalog of GridCraft's own with the dialog's margin labels has the page order too. The
+    // Indian ones are in craft-i18n and may be partial: `indian_page_order_rows_are_translated`
+    // checks the rows they have.
+    for language in Language::offered().into_iter().filter(|l| !Language::INDIAN.contains(l)) {
         if language.tr("Left margin (in):") == "Left margin (in):" {
             continue;
         }
@@ -108,4 +110,25 @@ fn page_order_is_translated_where_page_setup_is() {
             assert_ne!(language.tr(label), label, "{language:?}: {label}");
         }
     }
+}
+
+#[test]
+fn enter_on_focused_page_order_radio_confirms_without_changing_choice() {
+    use egui::{Key, accesskit::Role};
+    let mut h = harness();
+    h.state_mut().open_dialog("pageSetup", json!({"tab": "Sheet"}));
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["pageOrder"], "downThenOver");
+
+    h.get_by_role_and_label(Role::RadioButton, "Down, then over").focus();
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Over, then down").is_focused(), "ArrowDown focuses Over, then down");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["pageOrder"], "downThenOver", "ArrowDown alone does not change page order");
+
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "Enter confirms Page Setup");
+    assert_eq!(order(&h).0, PageOrder::DownThenOver, "Enter confirmed without switching to the focused unselected radio");
 }

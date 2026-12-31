@@ -1,3 +1,4 @@
+use super::names::{cache_names, cached_texts};
 use super::*;
 
 #[derive(Default)]
@@ -146,7 +147,7 @@ impl PivotWriter {
     pub fn add_sheet(&mut self, wb: &Workbook, si: usize, out: &mut Out, rels: &mut Rels) {
         let Some(sheet) = wb.sheet(si) else { return };
         for (idx, pt) in sheet.pivots.iter().enumerate() {
-            let Some(cache) = build_cache(wb, pt, si) else { continue };
+            let Some(cache) = build_cache(wb, pt, si, out.functions.cell_text) else { continue };
             let n = self.caches.len() as u32 + 1;
             // A kept data-model PivotTable already owns names in `xl/pivotCache/`, so the name is
             // claimed through the kept content's table rather than numbered blindly.
@@ -286,6 +287,38 @@ fn range_source_xml(sheet: &str, r: RangeRef) -> String {
     format!("<worksheetSource ref=\"{}\" sheet=\"{}\"/>", r.a1(), esc_attr(&name))
 }
 
+/// After a read, while each cache and its source still agree: every pivot's `cache_fields` as the
+/// header texts behind the file's cache names (see [`cached_texts`]).
+pub fn recover_cache_texts(wb: &mut Workbook, cell_text: CellText) {
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheet(si) else { continue };
+        let found: Vec<(usize, Vec<String>)> = sh
+            .pivots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pt)| {
+                if pt.cache_fields.is_empty() {
+                    return None;
+                }
+                let (src, r, _) = resolve_source(wb, &pt.source, si, 0)?;
+                let src = wb.sheet(src)?;
+                // Only the headers at the cached positions are compared.
+                let headers: Vec<String> =
+                    (r.start.col..=r.end.col).take(pt.cache_fields.len()).map(|c| cell_text(wb, src, CellRef::new(r.start.row, c))).collect();
+                let texts = cached_texts(&pt.cache_fields, &headers);
+                (texts != pt.cache_fields).then_some((i, texts))
+            })
+            .collect();
+        if let Some(sh) = wb.sheet_mut(si).filter(|_| !found.is_empty()) {
+            for (i, texts) in found {
+                if let Some(pt) = sh.pivots.get_mut(i) {
+                    pt.cache_fields = texts;
+                }
+            }
+        }
+    }
+}
+
 /// The database field named `name`: an exact match first; a name that differs only in its outer
 /// spaces (a pivot read from a file that trimmed its fields) matches when exactly one field does.
 fn find_db_field(fields: &[CField], name: &str) -> Option<usize> {
@@ -296,34 +329,13 @@ fn find_db_field(fields: &[CField], name: &str) -> Option<usize> {
     })
 }
 
-fn header_text(v: &Value) -> String {
-    match v {
-        Value::Empty => String::new(),
-        // Excel names the cache field by the header as it is, spaces included.
-        v => Some(label(v)).filter(|t| !t.trim().is_empty()).unwrap_or_default(),
-    }
-}
-
-fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
-    let mut fields: Vec<CField> = Vec::new();
-    // Lower-case names taken, and the next suffix for each header (linear for repeated headers).
-    let mut taken = std::collections::HashSet::new();
-    let mut next_suffix: HashMap<String, usize> = HashMap::new();
-    for (k, c) in (r.start.col..=r.end.col).enumerate() {
-        let mut h = header_text(&sh.value(CellRef::new(r.start.row, c)).scalar());
-        if h.is_empty() {
-            h = format!("Column{}", k + 1);
-        }
-        let mut n = h.clone();
-        let mut i = next_suffix.get(&h.to_lowercase()).copied().unwrap_or(2);
-        while taken.contains(&n.to_lowercase()) {
-            n = format!("{h}{i}");
-            i += 1;
-        }
-        next_suffix.insert(h.to_lowercase(), i);
-        taken.insert(n.to_lowercase());
-        fields.push(CField {
-            name: n,
+/// One cache field per source column, named by [`cache_names`].
+fn cache_fields(headers: &[String], cached: &[String]) -> Vec<CField> {
+    cache_names(headers, cached)
+        .into_iter()
+        .enumerate()
+        .map(|(k, name)| CField {
+            name,
             col: Some(k as u32),
             stats: Stats::default(),
             items: vec![],
@@ -331,9 +343,8 @@ fn cache_fields(sh: &gridcraft_model::Sheet, r: RangeRef) -> Vec<CField> {
             itemized: false,
             group: None,
             formula: None,
-        });
-    }
-    fields
+        })
+        .collect()
 }
 
 fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_system: DateSystem) {
@@ -409,13 +420,14 @@ fn group_cache_fields(fields: &mut Vec<CField>, axis: &[&PivotField], date_syste
     }
 }
 
-fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cache> {
+fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, cell_text: CellText) -> Option<Cache> {
     let (si, r, source_xml) = resolve_source(wb, &pt.source, pivot_sheet, 0)?;
     if r.count() > MAX_SOURCE_CELLS {
         return None;
     }
     let sh = wb.sheet(si)?;
-    let mut fields = cache_fields(sh, r);
+    let headers: Vec<String> = (r.start.col..=r.end.col).map(|c| cell_text(wb, sh, CellRef::new(r.start.row, c))).collect();
+    let mut fields = cache_fields(&headers, &pt.cache_fields);
     let find = find_db_field;
 
     // Records (rows that aren't entirely blank), read once.

@@ -57,6 +57,8 @@ pub(crate) enum Command {
     #[command(after_help = EXIT_STATUS)]
     Functions(FunctionsArgs),
     /// Serve MCP on stdio: the open GridCraft window while agents may use it, otherwise a headless session
+    ///
+    /// Explicit headless sessions (--headless, --in, --sample, or --region) require both automation roots.
     #[command(after_help = EXIT_STATUS)]
     Mcp(McpArgs),
     /// Send one control-channel request to the running app
@@ -237,6 +239,7 @@ impl RunArgs {
     }
 }
 
+/// Parse a single command step for `run --cmd`.
 fn command_step(text: &str) -> Result<Option<Step>, UsageError> {
     parse_command(text).map_err(UsageError::Cmd)
 }
@@ -290,12 +293,19 @@ pub(crate) struct McpArgs {
     /// Serve a sample workbook (a headless session)
     #[arg(long, value_name = "NAME")]
     pub(crate) sample: Option<String>,
-    /// The folder agents may read files from; without it, no file is read
+    /// The folder agents may read files from (required with explicit headless mode)
     #[arg(long = "automation-read-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) read_root: Option<PathBuf>,
-    /// The folder agents may save files to; without it, nothing is saved
+    /// The folder agents may save files to (required with explicit headless mode)
     #[arg(long = "automation-write-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) write_root: Option<PathBuf>,
+}
+
+impl McpArgs {
+    /// Whether the command explicitly selects a session without a window.
+    pub(crate) fn is_headless(&self) -> bool {
+        self.headless || self.input.is_some() || self.sample.is_some() || self.region.is_some()
+    }
 }
 
 fn when_closed(text: &str) -> Result<WhenAppClosed, UsageError> {
@@ -361,6 +371,20 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let (Command::Run(run), Some(("run", sub))) = (&mut cli.command, matches.subcommand()) {
         run.check(sub);
     }
+    if let Command::Mcp(mcp) = &cli.command
+        && mcp.is_headless()
+        && let Some(missing) = match (mcp.read_root.is_none(), mcp.write_root.is_none()) {
+            (true, true) => Some("--automation-read-root and --automation-write-root are missing"),
+            (true, false) => Some("--automation-read-root is missing"),
+            (false, true) => Some("--automation-write-root is missing"),
+            (false, false) => None,
+        }
+    {
+        return Err(Cli::command().error(
+            clap::error::ErrorKind::MissingRequiredArgument,
+            format!("headless MCP requires both --automation-read-root and --automation-write-root. {missing}."),
+        ));
+    }
     if let Command::SandboxCheck(check) = &cli.command
         && check.program.is_empty()
         && args.iter().any(|arg| arg == "--")
@@ -419,6 +443,29 @@ mod tests {
             root(mcp(&["--automation-read-root", "/selected", "--automation-write-root", "/selected"])),
             Some((Some("/selected".into()), Some("/selected".into())))
         );
+    }
+
+    /// Headless startup requires both roots, even when the mode is implied by another option.
+    #[test]
+    fn headless_mcp_requires_both_root_arguments() -> Result<(), String> {
+        let read = "--automation-read-root=/selected";
+        let write = "--automation-write-root=/selected/out";
+        for flags in [&["--headless"][..], &["--in", "book.xlsx"], &["--sample", "sales"], &["--region", "en-US"]] {
+            for (roots, missing) in [
+                (&[][..], "--automation-read-root and --automation-write-root are missing"),
+                (&[read][..], "--automation-write-root is missing"),
+                (&[write][..], "--automation-read-root is missing"),
+            ] {
+                let args: Vec<_> = std::iter::once("mcp").chain(flags.iter().chain(roots).copied()).map(OsString::from).collect();
+                let error = parse(&args).err().ok_or_else(|| format!("accepted {args:?} without both roots"))?;
+                assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+                assert!(error.to_string().contains(missing), "{error}");
+            }
+            let mut complete = flags.to_vec();
+            complete.extend([read, write]);
+            assert!(mcp(&complete).is_some(), "{complete:?}");
+        }
+        Ok(())
     }
 
     /// Invalid policy options are usage errors, so nothing is installed or opened.

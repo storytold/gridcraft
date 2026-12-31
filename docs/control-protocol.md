@@ -157,14 +157,16 @@ password returns "The password is incorrect." The password is left out of the jo
 quoted in an error. The opened workbook has no save path, so Save asks where to save it, without
 the password, and never replaces the encrypted original.
 
-For a headless equivalent (no window), use `gridcraft-cli mcp` or `gridcraft-cli run`;
-see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
+For a session without a window, use `gridcraft-cli mcp --headless` with both automation roots,
+or use `gridcraft-cli run`. See [MCP folder access](mcp.md#restrict-file-access-to-a-folder) and [the CLI reference](cli.md).
 
 ### Region and date-text recalculation
 
 Start with `gridcraft --region it-IT --control 7979 book.xlsx` to select the region
 before the first recalculation for this launch, without overwriting the saved preference.
-`app.region` queries the effective region or deliberately replaces it and updates the saved choice:
+`app.region` queries the effective region or deliberately replaces it and updates the saved choice.
+Use `{"region":"auto"}` to restore the host default. The `group` response is empty when no grouping
+mark is configured. The command does not change the canonical grammar used by automation:
 
 ```json
 {"id": 2, "method": "engine.execute", "params": {"command": "app.region", "params": {"region": "it-IT"}}}
@@ -182,8 +184,10 @@ a workbook save inside the group established a different save point. It does not
 `data.refreshAll` separately to rebuild reports from the recalculated source formulas.
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
-not enable regional display or change programmatic `cell.set`/`range.setValues` input,
-which remains canonical en-US. The default region is en-US, independent of UI language.
+not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+The default is `auto`: the desktop follows the system's regional format, and a session
+without a host region (headless, or the browser without one) uses en-US. The region is
+independent of UI language.
 
 ### Native printing
 
