@@ -14,10 +14,11 @@ mod descriptive;
 mod distributions;
 mod regression;
 
+pub(crate) use descriptive::devsq;
 pub use descriptive::{aggregate_values, aggregate_values_k};
 use descriptive::{
-    arg_nums, arg_pairs, avedev, correl, count_impl, counta_impl, countblank, devsq, frequency, geomean, harmean, intercept, kurt, large, max_of,
-    mean, median, min_of, mode_mult, mode_numbers, mode_sngl, percentile_exc, percentile_inc, percentrank_impl, prob, quartile_exc, quartile_inc,
+    arg_nums, arg_pairs, avedev, correl, count_impl, counta_impl, countblank, frequency, geomean, harmean, intercept, kurt, large, max_of, mean,
+    median, min_of, mode_mult, mode_numbers, mode_sngl, percentile_exc, percentile_inc, percentrank_impl, prob, quartile_exc, quartile_inc,
     rank_impl, skew, skew_p, slope, small, standardize, trimmean, var_p, var_s,
 };
 use distributions::{

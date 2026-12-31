@@ -1,4 +1,4 @@
-use super::descriptive::{arg_pairs, intercept, moments, slope};
+use super::descriptive::{arg_pairs, difference, mean, mean_error, moments, slope};
 use super::{Arg, C, CellError, R, Value, arg, array_val, as_array, boolean, has, num, num_val};
 
 pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
@@ -7,7 +7,18 @@ pub(super) fn forecast(a: &[Arg], _: C) -> R<Value> {
     if ys.is_empty() {
         return Err(CellError::Div0);
     }
-    num_val(intercept(&ys, &xs)? + slope(&ys, &xs)? * x)
+    // The line passes through the means. Under a large common offset the distance from the mean of
+    // `xs` is rounded too coarsely (#4285), so what it lost is added on its own: in the subtraction,
+    // when `x` is far from the data, and in the mean. What the mean of `ys` lost is added last too.
+    let (mx, my, slope) = (mean(&xs)?, mean(&ys)?, slope(&ys, &xs)?);
+    let level = mean_error(&ys, my);
+    if slope == 0.0 {
+        // The distance can overflow where the level line is still a number.
+        return num_val(my + level);
+    }
+    let (run, lost) = difference(x, mx);
+    // One rounding for the product and the sum: the product alone can be too coarse or too large.
+    num_val(slope.mul_add(run, my) + slope * (lost - mean_error(&xs, mx)) + level)
 }
 
 pub(super) fn steyx(a: &[Arg], _: C) -> R<Value> {

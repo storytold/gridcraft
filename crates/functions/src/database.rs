@@ -221,9 +221,7 @@ fn variance(v: &[f64], sample: bool) -> R<f64> {
     if n < min {
         return Err(CellError::Div0);
     }
-    let mean = v.iter().sum::<f64>() / n;
-    let ss: f64 = v.iter().map(|x| (x - mean) * (x - mean)).sum();
-    Ok(ss / if sample { n - 1.0 } else { n })
+    Ok(crate::stat::devsq(v) / if sample { n - 1.0 } else { n })
 }
 
 fn dvar(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
@@ -459,6 +457,18 @@ mod tests {
         close(ev("DSTDEVP", vec![rf(db()), t("Yield"), rf(c("=Cherry"))]), 0.0);
         is_err(ev("DSUM", vec![e(CellError::Ref), t("Yield"), rf(c("=Cherry"))]), CellError::Ref);
         close(ev("DCOUNTA", vec![rf(db()), empty(), rf(c("=Pear"))]), 2.0);
+    }
+
+    /// #4285: 0, 0, 1 above a large common offset still have variance 2/9 and 1/3.
+    #[test]
+    fn variance_ignores_a_common_offset() {
+        let db = arr(vec![vec![tv("V")], vec![nv(1e15)], vec![nv(1e15)], vec![nv(1e15 + 1.0)]]);
+        let all = arr(vec![vec![tv("V")], vec![tv(">0")]]);
+        let d = |f: &str| ev(f, vec![rf(db.clone()), t("V"), rf(all.clone())]);
+        close_tol(d("DVARP"), 2.0 / 9.0, 1e-14);
+        close_tol(d("DVAR"), 1.0 / 3.0, 1e-14);
+        close_tol(d("DSTDEVP"), (2.0f64 / 9.0).sqrt(), 1e-14);
+        close_tol(d("DSTDEV"), (1.0f64 / 3.0).sqrt(), 1e-14);
     }
 
     /// Expected results are Excel's, from Apache POI's `DGet.xls` (rows 74-86).

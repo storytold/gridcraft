@@ -717,8 +717,7 @@ fn aggregate(f: Agg, vals: &[&Value]) -> Value {
         if n - ddof <= 0.0 {
             return Value::Error(CellError::Div0);
         }
-        let m = sum / n;
-        Value::number(xs.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - ddof))
+        Value::number(crate::stat::devsq(&xs) / (n - ddof))
     };
     match f {
         Agg::Sum => Value::number(sum),
@@ -1671,6 +1670,16 @@ mod tests {
         let item = arr(vec![vec![tv("Item")], vec![tv("A")], vec![tv("A")], vec![tv("B")], vec![tv("B")], vec![tv("A")]]);
         let amt = arr(vec![vec![tv("Amount")], vec![nv(10.0)], vec![nv(20.0)], vec![nv(5.0)], vec![nv(7.0)], vec![nv(1.0)]]);
         (region, item, amt)
+    }
+
+    /// #4285: a group of 0, 0, 1 above a large common offset still has variance 2/9 and 1/3.
+    #[test]
+    fn groupby_variance_ignores_a_common_offset() {
+        for (f, want) in [("VAR.P", 2.0 / 9.0), ("VAR.S", 1.0 / 3.0), ("STDEV.P", (2.0f64 / 9.0).sqrt()), ("STDEV.S", (1.0f64 / 3.0).sqrt())] {
+            let keys = arr(vec![vec![tv("a")]; 3]);
+            let r = ev("GROUPBY", vec![rf(keys), rf(col(&[1e15, 1e15, 1e15 + 1.0])), t(f), n(0.0), n(0.0)]);
+            close_tol(rows_of(&r)[0][1].clone(), want, 1e-14);
+        }
     }
 
     #[test]
