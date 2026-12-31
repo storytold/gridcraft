@@ -3623,6 +3623,42 @@ fn tables_and_structured_refs() {
     assert_eq!(v(&s, "B4"), Value::Number(7.0));
 }
 
+/// A total takes its column's number format, unless it counts or has a format of its own.
+#[test]
+fn table_totals_take_their_columns_number_format() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["Item", "Price", "Units"], ["a", 1.5, 2], ["b", 2.5, 3]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "B2:B3", "code": "0.00 €"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "C2:C3", "code": "0.0"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:C3", "header": true, "name": "Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table": "Orders", "on": true})).unwrap();
+    let shown = |s: &Session, cell: &str| {
+        let wb = &s.doc().unwrap().wb;
+        crate::display::cell_text(wb, wb.sheet(0).unwrap(), CellRef::parse(cell).unwrap())
+    };
+    assert_eq!(shown(&s, "C4"), "5.0");
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "count"})).unwrap();
+    assert_eq!(shown(&s, "B4"), "2");
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "sum"})).unwrap();
+    assert_eq!(shown(&s, "B4"), "4.00 €");
+    s.execute("home.numberFormat", json!({"range": "B4", "code": "0"})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "max"})).unwrap();
+    assert_eq!(shown(&s, "B4"), "3");
+    // A locale's format shows as General but is a format of its own, for a column and for a total.
+    s.execute("home.formatCells", json!({"range": "B2:B3", "style": {"numFmt": "General", "xlsxBuiltinNumFmt": 57}})).unwrap();
+    let locale = |s: &Session| {
+        let wb = &s.doc().unwrap().wb;
+        wb.styles.get(wb.sheet(0).unwrap().style_id(CellRef::parse("B4").unwrap())).num_fmt.xlsx_builtin_id()
+    };
+    s.execute("home.formatCells", json!({"range": "B4", "style": {"numFmt": "General"}})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "min"})).unwrap();
+    assert_eq!(locale(&s), Some(57));
+    s.execute("home.formatCells", json!({"range": "B4", "style": {"numFmt": "General", "xlsxBuiltinNumFmt": 58}})).unwrap();
+    s.execute("table.totalFunction", json!({"table": "Orders", "column": "Price", "function": "max"})).unwrap();
+    assert_eq!(locale(&s), Some(58));
+}
+
 #[test]
 fn deleting_all_table_data_keeps_a_blank_body_through_undo_and_xlsx() {
     let mut s = s();
