@@ -803,27 +803,30 @@ fn merge(s: &mut Session, p: &Json, how: &str) -> Result<Json> {
                 }
             }
         }
-        // Spills over the areas, and blocked ones that could reach them, are evaluated again.
-        let sh = cx.sheet_mut(sheet)?;
-        for a in &areas {
-            touched.extend(sh.spill_ranges.iter().filter(|(_, r)| r.intersects(a)).map(|(anchor, _)| (sheet, *anchor)));
-            let reach = RangeRef::new(CellRef::new(0, 0), a.end);
-            let blocked = sh
-                .cells
-                .iter_range(reach)
-                // A Python cell's result is blocked and unblocked like a formula's.
-                .filter(|(_, x)| {
-                    (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill)
-                });
-            touched.extend(blocked.map(|(c, _)| (sheet, c)));
-        }
         cx.changed.extend(touched);
+        merging_changed(cx, sheet, &areas);
         Ok(())
     })?;
     if how == "center" {
         apply_style(s, p, |st| st.align.h = HAlign::Center)?;
     }
     ok()
+}
+
+/// Spills over `areas`, whose merged cells changed, and blocked ones that could reach them, are
+/// evaluated again.
+pub(super) fn merging_changed(cx: &mut super::Ctx, sheet: usize, areas: &[RangeRef]) {
+    let Some(sh) = cx.wb.sheet(sheet) else { return };
+    for a in areas {
+        cx.changed.extend(sh.spill_ranges.iter().filter(|(_, r)| r.intersects(a)).map(|(anchor, _)| (sheet, *anchor)));
+        let reach = RangeRef::new(CellRef::new(0, 0), a.end);
+        let blocked = sh
+            .cells
+            .iter_range(reach)
+            // A Python cell's result is blocked and unblocked like a formula's.
+            .filter(|(_, x)| (x.formula.is_some() || x.py.is_some()) && x.value == gridcraft_core::Value::Error(gridcraft_core::CellError::Spill));
+        cx.changed.extend(blocked.map(|(c, _)| (sheet, c)));
+    }
 }
 
 /// Ribbon format names → codes.
