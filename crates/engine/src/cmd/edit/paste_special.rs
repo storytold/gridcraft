@@ -199,6 +199,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let no_cells = std::collections::BTreeSet::new();
+        // With blanks skipped, the cells that are pasted, joined along each row or column.
+        let mut kept: Vec<RangeRef> = Vec::new();
         for tr in 0..tiles_r {
             for tc in 0..tiles_c {
                 let merged;
@@ -237,6 +239,9 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             cx.touch(dest_sheet, dest);
                         }
                         continue;
+                    }
+                    if skip_blanks {
+                        crate::cmd::add_written(&mut kept, dest);
                     }
                     let old = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell(dest)).cloned().unwrap_or_default();
                     let old_picture = cx.wb.sheet(dest_sheet).and_then(|sh| sh.cell_pictures.get(&dest)).cloned();
@@ -445,6 +450,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         let pasted = RangeRef::new(at, at.offset_clamped(i64::from(tiles_r * h) - 1, i64::from(tiles_c * w) - 1));
+        // Every pasted cell is written, blank ones too (a skipped blank isn't pasted): a blank over
+        // an unstored array cell leaves no diff, so the partial-array check reads the area here.
+        let wrote = match (skip_blanks, skip_cells) {
+            (true, _) => kept,
+            (false, true) => Vec::new(),
+            (false, false) => without_rows(pasted, &skip_rows),
+        };
+        if cut_move && crate::cmd::moves_part_of_array(cx.before, (src_index, src), dest_sheet, &wrote) {
+            return Err(EngineError::Other(crate::cmd::PART_OF_ARRAY.into()));
+        }
+        cx.written.extend(wrote.into_iter().map(|r| (dest_sheet, r)));
         // A cut takes its rules along itself (`move_cut_rules`, below).
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
@@ -625,7 +641,7 @@ impl MergeIndex {
 }
 
 /// `range` less the rows in `skip`: the runs of rows between them, as ranges of its columns.
-fn without_rows(range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Vec<RangeRef> {
+pub(super) fn without_rows(range: RangeRef, skip: &std::collections::BTreeSet<u32>) -> Vec<RangeRef> {
     let mut out = Vec::new();
     let mut next = range.start.row;
     for &row in skip.range(range.start.row..=range.end.row) {

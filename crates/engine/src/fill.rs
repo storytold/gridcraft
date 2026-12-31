@@ -331,9 +331,17 @@ pub fn fill_except(
         }
     }
     sh.cell_pictures.extend(pictures);
+    // Blank cells filled over a legacy array's leave no trace in the cells: the partial-array
+    // check is told of them.
+    let arrays = cx.before.sheet(sheet).map(crate::cmd::legacy_arrays).unwrap_or_default();
+    let mut filled = Vec::new();
     for (c, _) in writes {
+        if mode != FillMode::Formats && arrays.iter().any(|a| a.contains(c)) {
+            crate::cmd::add_written(&mut filled, c);
+        }
         cx.touch(sheet, c);
     }
+    cx.written.extend(filled.into_iter().map(|r| (sheet, r)));
     Ok(())
 }
 

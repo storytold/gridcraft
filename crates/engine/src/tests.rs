@@ -4344,6 +4344,359 @@ fn part_of_a_legacy_array_cant_be_changed() {
 }
 
 #[test]
+fn a_legacy_arrays_formula_cell_alone_cant_be_changed() {
+    // #3894: clearing or overwriting only the first cell of a multi-cell legacy array removed
+    // the whole array (Excel refuses the edit and keeps the array).
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "E1", "input": "=SUM(C1:C3)"})).unwrap();
+    s.execute("cell.set", json!({"cell": "G1", "input": "999"})).unwrap();
+    let kept = |s: &Session| {
+        assert_eq!([v(s, "C1"), v(s, "C2"), v(s, "C3"), v(s, "E1")], [20.0, 40.0, 60.0, 120.0].map(Value::Number));
+    };
+    kept(&s);
+    for (id, p) in [
+        ("edit.clearContents", json!({"range": "C1"})),
+        ("edit.clearAll", json!({"range": "C1"})),
+        ("range.setValues", json!({"range": "C1", "values": [[999]]})),
+        ("cell.set", json!({"cell": "C1", "input": "999"})),
+    ] {
+        let e = s.execute(id, p).unwrap_err();
+        assert!(e.to_string().contains("part of an array"), "{id}: {e}");
+        kept(&s);
+    }
+    s.execute("edit.copy", json!({"range": "G1"})).unwrap();
+    let e = s.execute("edit.paste", json!({"at": "C1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    kept(&s);
+    // Changing the whole array is fine.
+    s.execute("range.setValues", json!({"range": "C1", "values": [[999], [999], [999]]})).unwrap();
+    assert_eq!(v(&s, "E1"), Value::Number(2997.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    kept(&s);
+    s.execute("edit.clearContents", json!({"range": "B1:C5"})).unwrap();
+    assert_eq!([v(&s, "C2"), v(&s, "E1")], [Value::Empty, Value::Number(0.0)]);
+}
+
+fn legacy_array_c1_c3() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=A1:A3*2", "array": true})).unwrap();
+    s
+}
+
+#[test]
+fn a_whole_array_write_with_blank_entries_is_not_part_of_an_array() {
+    // The blanks over the array's unstored spill cells leave no trace in the cell diff, but the
+    // write still covers every cell of the array.
+    let mut s = legacy_array_c1_c3();
+    s.execute("range.setValues", json!({"range": "C1", "values": [[999], [null], [null]]})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2")], [Value::Number(999.0), Value::Empty]);
+    // A write that stops short of the array is still refused.
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("range.setValues", json!({"range": "C1", "values": [[999], [null]]})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+}
+
+#[test]
+fn clearing_ranges_that_together_cover_a_legacy_array_works() {
+    // Ranges that leave out one of its rows, in the middle or at the end, do not.
+    for range in ["C1,C3", "C1:C2", "C1,C2"] {
+        let mut s = legacy_array_c1_c3();
+        let e = s.execute("edit.clearContents", json!({"range": range})).unwrap_err();
+        assert!(e.to_string().contains("part of an array"), "{range}: {e}");
+    }
+    let mut s = legacy_array_c1_c3();
+    s.execute("edit.clearContents", json!({"range": "C1,C2:C3"})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C3")], [Value::Empty, Value::Empty]);
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("edit.clearContents", json!({"range": "C1,C3"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+}
+
+/// The array C2:C4 over A2:A4, with row 3 hidden by a filter.
+fn legacy_array_c2_c4_filtered() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["h"], [1], [2], [3]]})).unwrap();
+    s.execute("selection.set", json!({"range": "C2:C4"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C2", "input": "=A2:A4*2", "array": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["1", "3"]})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().rows.get(&2).is_some_and(|r| r.hidden), "row 3 is filtered out");
+    s
+}
+
+#[test]
+fn clearing_a_legacy_array_across_a_filtered_row_is_refused() {
+    let mut s = legacy_array_c2_c4_filtered();
+    let e = s.execute("edit.clearContents", json!({"range": "C2:C4"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C2"), v(&s, "C3"), v(&s, "C4")], [2.0, 4.0, 6.0].map(Value::Number));
+}
+
+#[test]
+fn empty_rows_in_set_values_dont_count_as_writing_a_legacy_array() {
+    // An empty row writes nothing, so `[[999],[],[]]` writes only the formula cell.
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("range.setValues", json!({"range": "C1", "values": [[999], [], []]})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+}
+
+#[test]
+fn a_whole_array_write_running_past_the_last_column_works() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("selection.set", json!({"range": "XFD1:XFD3"})).unwrap();
+    s.execute("cell.set", json!({"cell": "XFD1", "input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("range.setValues", json!({"range": "XFD1", "values": [[999, null], [null, null], [null, null]]})).unwrap();
+    assert_eq!([v(&s, "XFD1"), v(&s, "XFD2")], [Value::Number(999.0), Value::Empty]);
+}
+
+#[test]
+fn pasting_over_a_whole_legacy_array_with_blank_cells_works() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("cell.set", json!({"cell": "G1", "input": "999"})).unwrap();
+    s.execute("edit.copy", json!({"range": "G1:G3"})).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [Value::Number(999.0), Value::Empty, Value::Empty]);
+}
+
+#[test]
+fn a_blank_written_over_a_legacy_arrays_formula_cell_alone_is_refused() {
+    let mut s = legacy_array_c1_c3();
+    let e = s.execute("range.setValues", json!({"range": "C1", "values": [[null]]})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    s.execute("edit.copy", json!({"range": "H1"})).unwrap();
+    let e = s.execute("edit.paste", json!({"at": "C1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+    // Blanks over the whole array clear it.
+    s.execute("range.setValues", json!({"range": "C1", "values": [[null], [null], [null]]})).unwrap();
+    assert_eq!(v(&s, "C2"), Value::Empty);
+}
+
+#[test]
+fn an_empty_entry_or_fill_over_part_of_a_legacy_array_is_refused() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("selection.set", json!({"cell": "C1"})).unwrap();
+    for (id, params) in [
+        ("cell.set", json!({"cell": "C1", "input": ""})),
+        ("cell.set", json!({"cell": "C1", "input": "", "array": true})),
+        ("range.fill", json!({"range": "C1", "input": ""})),
+        ("range.fill", json!({"range": "C1:C2", "input": ""})),
+        // Cells named twice are still two of the array's three.
+        ("range.fill", json!({"range": "C1:C2,C1:C2", "input": ""})),
+    ] {
+        let e = s.execute(id, params.clone()).expect_err(&format!("{id} {params}"));
+        assert!(e.to_string().contains("part of an array"), "{id} {params}: {e}");
+        assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number), "{id} {params}");
+    }
+    // A blank fill over the whole array clears it, in one range or several.
+    for range in ["C1:C3", "C1:C2,C2:C3"] {
+        let mut s = legacy_array_c1_c3();
+        s.execute("range.fill", json!({"range": range, "input": ""})).unwrap();
+        assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [Value::Empty, Value::Empty, Value::Empty], "{range}");
+    }
+}
+
+#[test]
+fn a_fill_of_many_areas_compares_only_those_that_reach_a_legacy_array() {
+    let areas = (0..300).map(|i| format!("E{}", 2 * i + 1)).collect::<Vec<_>>().join(",");
+    let compared = |s: &mut Session, areas: &str| {
+        let before = crate::cmd::data::CUTS_COMPARED.get();
+        s.execute("range.fill", json!({"range": areas, "input": "7"})).unwrap();
+        assert_eq!([v(s, "E1"), v(s, "E2"), v(s, "E599")], [Value::Number(7.0), Value::Empty, Value::Number(7.0)]);
+        crate::cmd::data::CUTS_COMPARED.get() - before
+    };
+    // No legacy array: none, also beside a dynamic array.
+    let mut plain = s();
+    assert_eq!(compared(&mut plain, &areas), 0);
+    plain.execute("cell.set", json!({"cell": "C1", "input": "=SEQUENCE(3)"})).unwrap();
+    assert_eq!(v(&plain, "C3"), Value::Number(3.0));
+    assert_eq!(compared(&mut plain, &areas), 0);
+    // With one, none of the areas away from it, and each that reaches it with those before it that do.
+    assert_eq!(compared(&mut legacy_array_c1_c3(), &areas), 0);
+    assert_eq!(compared(&mut legacy_array_c1_c3(), &format!("C1,{areas},C2,C3")), 1 + 2);
+}
+
+#[test]
+fn a_blank_fill_that_skips_a_filtered_row_of_a_legacy_array_is_refused() {
+    let mut s = legacy_array_c2_c4_filtered();
+    let e = s.execute("range.fill", json!({"range": "C2:C4", "input": ""})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C2"), v(&s, "C3"), v(&s, "C4")], [2.0, 4.0, 6.0].map(Value::Number));
+}
+
+#[test]
+fn a_whole_legacy_array_moves_also_over_part_of_its_old_place() {
+    for (to, rows) in [("C1", [1, 2, 3]), ("C3", [3, 4, 5]), ("C4", [4, 5, 6]), ("E2", [2, 3, 4])] {
+        for by_clipboard in [false, true] {
+            let mut s = s();
+            s.execute("range.setValues", json!({"range": "A2", "values": [[1], [2], [3]]})).unwrap();
+            s.execute("selection.set", json!({"range": "C2:C4"})).unwrap();
+            s.execute("cell.set", json!({"cell": "C2", "input": "=A2:A4*2", "array": true})).unwrap();
+            s.execute("cell.set", json!({"cell": "G1", "input": "=SUM(C2:C4)"})).unwrap();
+            if by_clipboard {
+                s.execute("edit.cut", json!({"range": "C2:C4"})).unwrap();
+                s.execute("edit.paste", json!({"at": to})).unwrap();
+            } else {
+                s.execute("range.move", json!({"range": "C2:C4", "to": to})).unwrap();
+            }
+            let col = &to[..1];
+            let now = rows.map(|row| v(&s, &format!("{col}{row}")));
+            assert_eq!(now, [2.0, 4.0, 6.0].map(Value::Number), "to {to}, by clipboard {by_clipboard}");
+            assert_eq!(v(&s, "G1"), Value::Number(12.0), "to {to}, by clipboard {by_clipboard}");
+            let at = CellRef::parse(to).unwrap();
+            let array = s.doc().unwrap().wb.sheet(0).unwrap().cell(at).and_then(|c| c.formula.as_ref()).and_then(|f| f.array).unwrap();
+            assert_eq!((array.start, array.count()), (at, 3), "to {to}, by clipboard {by_clipboard}");
+            for row in (1..=6).filter(|row| col != "C" || !rows.contains(row)) {
+                assert_eq!(v(&s, &format!("C{row}")), Value::Empty, "to {to}: C{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_part_of_a_legacy_array_or_onto_part_of_one_is_refused() {
+    let start = || {
+        let mut s = legacy_array_c1_c3();
+        s.execute("range.setValues", json!({"range": "G1", "values": [[7], [null], [null]]})).unwrap();
+        s
+    };
+    let changed = |s: &mut Session, id: &str, p: serde_json::Value| {
+        let before = s.doc().unwrap().wb.clone();
+        let done = s.execute(id, p);
+        (done, s.doc().unwrap().wb != before)
+    };
+    for (range, to) in
+        [("C1", "E1"), ("C2", "E1"), ("C2:C3", "E1"), ("B1:C2", "E1"), ("C1:C2", "C2"), ("G1", "C1"), ("G1", "C2"), ("G1:G2", "C1"), ("G1:G3", "C2")]
+    {
+        let mut s = start();
+        let (done, edited) = changed(&mut s, "range.move", json!({"range": range, "to": to, "overwrite": true}));
+        let e = done.err().unwrap_or_else(|| panic!("{range} was moved to {to}")).to_string();
+        assert!(e.contains("part of an array") && !edited, "{range} to {to}: {e}");
+        s.execute("edit.cut", json!({"range": range})).unwrap();
+        let (done, edited) = changed(&mut s, "edit.paste", json!({"at": to}));
+        assert!(done.is_err_and(|e| e.to_string().contains("part of an array")) && !edited, "cut {range}, paste at {to}");
+    }
+    // Over the whole of it, blank cells included, the move replaces the array.
+    let mut s = start();
+    s.execute("range.move", json!({"range": "G1:G3", "to": "C1", "overwrite": true})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3"), v(&s, "G1")], [Value::Number(7.0), Value::Empty, Value::Empty, Value::Empty]);
+}
+
+/// The cut cells' tab may have moved since the cut: the arrays that count are its own, not those of
+/// the sheet in its old position.
+#[test]
+fn a_cut_array_is_checked_on_its_own_sheet_after_the_tabs_moved() {
+    let cut = |range: &str, other_array: bool| {
+        let mut s = legacy_array_c1_c3();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("sheet.move", json!({"sheet": "Two", "to": 1})).unwrap();
+        if other_array {
+            s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+            s.execute("selection.set", json!({"range": "C1:C5"})).unwrap();
+            s.execute("cell.set", json!({"cell": "C1", "input": "=ROW(A1:A5)", "array": true})).unwrap();
+        }
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("edit.cut", json!({"range": range})).unwrap();
+        s.execute("sheet.move", json!({"sheet": "Sheet1", "to": 1})).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheet(1).unwrap().name, "Sheet1", "the tab moved");
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s
+    };
+    // The whole array moves over part of its old place, whatever the other sheet holds there.
+    for other_array in [false, true] {
+        let mut s = cut("C1:C3", other_array);
+        s.execute("edit.paste", json!({"at": "C2"})).unwrap();
+        assert_eq!(["C1", "C2", "C3", "C4"].map(|c| v(&s, c)), [Value::Empty, Value::Number(20.0), Value::Number(40.0), Value::Number(60.0)]);
+    }
+    // Part of it doesn't move.
+    let mut s = cut("C1:C2", false);
+    let before = s.doc().unwrap().wb.clone();
+    let e = s.execute("edit.paste", json!({"at": "E1"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array") && s.doc().unwrap().wb == before, "{e}");
+}
+
+#[test]
+fn a_fill_replaces_a_whole_legacy_array_also_with_blanks_but_not_part_of_one() {
+    let fill = |s: &mut Session, range: &str| match range.split_once('>') {
+        Some((source, target)) => s.execute("edit.autoFill", json!({"source": source, "target": target})),
+        None => s.execute("edit.fillDown", json!({"range": range})),
+    };
+    // C1 is blank or holds 7, and the array is in C2:C4.
+    for top in [json!(null), json!(7)] {
+        let start = || {
+            let mut s = s();
+            s.execute("range.setValues", json!({"range": "A2", "values": [[1], [2], [3]]})).unwrap();
+            s.execute("range.setValues", json!({"range": "C1", "values": [[top]]})).unwrap();
+            s.execute("selection.set", json!({"range": "C2:C4"})).unwrap();
+            s.execute("cell.set", json!({"cell": "C2", "input": "=A2:A4*2", "array": true})).unwrap();
+            s
+        };
+        for range in ["C1:C4", "C1>C1:C4"] {
+            let mut s = start();
+            fill(&mut s, range).unwrap();
+            let first = v(&s, "C1");
+            let filled = ["C2", "C3", "C4"].map(|c| v(&s, c));
+            assert_eq!(filled, [first.clone(), first.clone(), first], "{range}, {top}");
+        }
+        for range in ["C1:C2", "C1:C3", "C1>C1:C3"] {
+            let mut s = start();
+            let before = s.doc().unwrap().wb.clone();
+            let e = fill(&mut s, range).unwrap_err();
+            assert!(e.to_string().contains("part of an array") && s.doc().unwrap().wb == before, "{range}, {top}: {e}");
+        }
+    }
+    // A row the filter hides is not filled, so part of the array would stay.
+    let mut s = legacy_array_c2_c4_filtered();
+    let e = s.execute("edit.fillDown", json!({"range": "C1:C4"})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C2"), v(&s, "C3"), v(&s, "C4")], [2.0, 4.0, 6.0].map(Value::Number));
+}
+
+#[test]
+fn replace_all_that_reaches_a_legacy_array_replaces_nothing() {
+    for within in ["sheet", "workbook"] {
+        let mut s = legacy_array_c1_c3();
+        // Cells before and after the array's formula cell, on this sheet and the next.
+        s.execute("range.setValues", json!({"range": "A4", "values": [["see A1:A3"]]})).unwrap();
+        s.execute("range.setValues", json!({"range": "B1", "values": [["see a1:a3 too"]]})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["A1:A3"]]})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        let before = s.doc().unwrap().wb.clone();
+        let undo = s.doc().unwrap().undo.len();
+        let e = s.execute("edit.replace", json!({"what": "A1:A3", "with": "A1:A2", "within": within, "all": true})).unwrap_err();
+        assert!(e.to_string().contains("part of an array"), "{within}: {e}");
+        assert!(s.doc().unwrap().wb == before && s.doc().unwrap().undo.len() == undo, "{within}: the refused Replace All changed the workbook");
+        // Text the array doesn't hold is replaced around it.
+        let done = s.execute("edit.replace", json!({"what": "see a1:a3 too", "with": "c", "within": within, "all": true})).unwrap();
+        assert_eq!((done["replaced"].as_u64(), v(&s, "B1"), v(&s, "C2")), (Some(1), Value::text("c"), Value::Number(40.0)), "{within}");
+    }
+}
+
+#[test]
+fn pasting_a_whole_legacy_array_with_skip_blanks_works() {
+    let mut s = legacy_array_c1_c3();
+    s.execute("edit.copy", json!({"range": "C1:C3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"at": "C1", "what": "all", "skipBlanks": true})).unwrap();
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+    // Skipped blanks aren't written, so a paste with one covers only part of the array.
+    let mut s = legacy_array_c1_c3();
+    s.execute("range.setValues", json!({"range": "G1", "values": [[7], [null], [9]]})).unwrap();
+    s.execute("edit.copy", json!({"range": "G1:G3"})).unwrap();
+    let e = s.execute("edit.pasteSpecial", json!({"at": "C1", "what": "all", "skipBlanks": true})).unwrap_err();
+    assert!(e.to_string().contains("part of an array"), "{e}");
+    assert_eq!([v(&s, "C1"), v(&s, "C2"), v(&s, "C3")], [20.0, 40.0, 60.0].map(Value::Number));
+}
+
+#[test]
 fn create_names_from_selection() {
     let names = |s: &Session| -> Vec<(String, String)> {
         let mut v: Vec<_> = s.doc().unwrap().wb.names.iter().map(|n| (n.name.clone(), n.formula.clone())).collect();

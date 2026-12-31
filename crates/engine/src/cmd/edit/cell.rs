@@ -199,6 +199,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                 sh.set_cell(c, Cell { style, ..Cell::default() });
             }
             sh.set_cell(range.start, cell);
+            cx.written.push((sheet, range));
             cx.touch(sheet, range.start);
             // The array's results land in every cell of the range, stored or not, so readers of
             // an empty result cell need the touch too. A huge range marks only the cells it held.
@@ -222,6 +223,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         crate::cmd::data::grow_autofilter(sh, at);
+        cx.written.push((sheet, RangeRef::cell(at)));
         cx.touch(sheet, at);
         Ok(Json::Null)
     })?;
@@ -289,6 +291,11 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                 Some(a) => a.iter().collect(),
                 None => vec![row],
             };
+            // Only the cells the loop below visits: none for an empty row, and none past the
+            // sheet's last column.
+            if let (false, Some(first)) = (cols.is_empty(), start.offset(ri as i64, 0)) {
+                cx.written.push((sheet, RangeRef::new(first, first.offset_clamped(0, cols.len() as i64 - 1))));
+            }
             for (ci, v) in cols.iter().enumerate() {
                 let Some(at) = start.offset(ri as i64, ci as i64) else { continue };
                 let input = json_to_input(v);
@@ -376,11 +383,21 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
         // it's General, its own format otherwise, text where it's Text. That depends only on
         // the cell's style, so the input is parsed once per style.
         let mut by_style: std::collections::HashMap<StyleId, Option<Cell>> = std::collections::HashMap::new();
+        // Finding the cells no earlier range covered compares every pair of ranges, so only the
+        // ranges that reach a legacy array are recorded.
+        let arrays = cx.wb.sheet(sheet).map(crate::cmd::legacy_arrays).unwrap_or_default();
+        let mut recorded: Vec<RangeRef> = Vec::new();
         for r in &ranges {
             if r.count() > 2_000_000 {
                 return Err(bad("range.fill", "range too large"));
             }
             let skip = cx.wb.sheet(sheet).map(|sh| super::filtered_rows(sh, *r)).unwrap_or_default();
+            if arrays.iter().any(|a| a.intersection(r).is_some()) {
+                // Cells an earlier range already covered are recorded once.
+                let new = crate::cmd::data::subtract_ranges(*r, &recorded);
+                recorded.push(*r);
+                cx.written.extend(new.into_iter().flat_map(|n| super::paste_special::without_rows(n, &skip)).map(|n| (sheet, n)));
+            }
             for at in r.iter() {
                 if skip.contains(&at.row) {
                     continue;
