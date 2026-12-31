@@ -320,15 +320,20 @@ pub(crate) fn target_range(s: &Session, p: &Json) -> Result<RangeRef> {
     Ok(target_ranges(s, p)?.first().copied().unwrap_or_default())
 }
 
-/// The sheet a call names (`sheet` param or a `Sheet!` prefix on `range`), else the active one.
+/// The sheet a call names (`sheet` param or a `Sheet!` prefix on `range`), else the active one. A
+/// `sheet` that can't name a sheet is an error, so a call never works on a sheet it didn't name.
 pub(crate) fn target_sheet(s: &Session, p: &Json) -> Result<usize> {
     let d = s.doc()?;
     if let Some(v) = p.get("sheet") {
         if let Some(i) = v.as_u64() {
-            return if (i as usize) < d.wb.sheets.len() { Ok(i as usize) } else { Err(bad("sheet", "no such sheet")) };
+            // Not `as`: on a 32-bit build (the web version) 2^32 would name the first sheet.
+            return usize::try_from(i).ok().filter(|&i| i < d.wb.sheets.len()).ok_or_else(|| bad("sheet", "no such sheet"));
         }
         if let Some(n) = v.as_str() {
             return d.wb.sheet_index(n).ok_or_else(|| bad("sheet", format!("no sheet named `{n}`")));
+        }
+        if !v.is_null() {
+            return Err(bad("sheet", format!("not a sheet name or zero-based index: `{v}`")));
         }
     }
     if let Some(r) = str_param(p, "range").or_else(|| str_param(p, "cell"))
