@@ -740,7 +740,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             && input.label_hit == Some(c)
             && let Some(h) = current_cell_link(app, c)
         {
-            follow_link(app, &h.target);
+            follow_link(app, &h.target, h.external);
         } else {
             select_ranges(app, RangeRef::cell(c), true, c);
         }
@@ -755,7 +755,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
             && input.label_hit == Some(c)
             && let Some(h) = current_cell_link(app, c)
         {
-            follow_link(app, &h.target);
+            follow_link(app, &h.target, h.external);
         }
     }
     app.grid.drag = Drag::Select;
@@ -1625,18 +1625,27 @@ fn between_lines(fixed: u32, moving: u32, dir: i8) -> (u32, u32) {
     (fixed.min(moving), fixed.max(moving).saturating_sub(1))
 }
 
-/// A click on a hyperlink. References select; web and e-mail addresses ask first (the dialog's
-/// OK calls `Session::open_confirmed_link`, since `link.open` refuses them for programmatic
-/// callers, #2181); every other kind is refused with a message. The decision is the engine's
-/// ([`gridcraft_engine::links::classify`]), the same one `link.open` applies.
-pub fn follow_link(app: &mut SheetApp, target: &str) {
-    use gridcraft_engine::links::{LinkKind, classify};
-    match classify(target) {
+/// A click on a hyperlink (`external`: the workbook marks it as leaving the workbook). References
+/// select; web and e-mail addresses and existing files and folders ask first (the dialog's OK
+/// calls `Session::open_confirmed_link`, since `link.open` refuses them for programmatic callers,
+/// #2181); every other kind is refused with a message. The decision is the engine's
+/// ([`gridcraft_engine::links::classify_link`]), the same one `link.open` applies.
+pub fn follow_link(app: &mut SheetApp, target: &str, external: bool) {
+    use gridcraft_engine::links::{LinkKind, classify_link, resolve_local};
+    match classify_link(target, external) {
         LinkKind::Internal(r) => {
             let _ = app.session.run("edit.goTo", json!({"reference": r.trim_start_matches('#')}));
             app.grid.ensure_visible = true;
         }
         LinkKind::External(url) => app.open_dialog("openLink", json!({"url": url})),
+        LinkKind::Local(path) => {
+            let file = app.session.active().and_then(|d| d.path.clone());
+            let base = file.as_deref().and_then(|f| std::path::Path::new(f).parent());
+            match resolve_local(base, &path) {
+                Ok(full) => app.open_dialog("openLink", json!({"url": full.to_string_lossy(), "local": true})),
+                Err(why) => app.message = Some(("Hyperlink".into(), why)),
+            }
+        }
         LinkKind::Refused(why) => app.message = Some(("Hyperlink".into(), why)),
     }
 }
