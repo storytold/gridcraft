@@ -1537,9 +1537,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "{n} steps" => "шагов: {n}",
         "ΔLOC" => "Δ строк",
         "−LOC" => "−строк",
-        "Drag to fill cells. Drag from inside a cell to select a range." => {
-            "Перетащите, чтобы заполнить ячейки. Чтобы выделить диапазон, тяните изнутри ячейки."
-        }
         "By Column" => "По столбцам",
         "By Row" => "По строкам",
         "Clear recent files" => "Очистить список недавних файлов",
@@ -1574,7 +1571,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Cell" => "Ячейка",
         "Chart Type" => "Тип диаграммы",
         "Chart types" => "Типы диаграмм",
-        "Click to copy" => "Щёлкните, чтобы скопировать",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
             "Сначала закройте редактор шагов макроса: его окно остаётся открытым, пока он не закроется сам, чтобы не потерять шаги и отладочный запуск."
         }
@@ -1676,7 +1672,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Right column" => "Правый столбец",
         "Right to left" => "Справа налево",
         "Rp Indonesian" => "Rp индонезийский",
-        "Run" => "Выполнить",
         "Saving under another name needs a file picker, which this window doesn't have." => {
             "Чтобы сохранить под другим именем, нужно окно выбора файла, а в этом окне его нет."
         }
@@ -1692,14 +1687,10 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Legend Keys" => "Показывать ключи легенды",
         "Simplex LP" => "Симплекс-метод",
         "Solver Options" => "Настройки поиска решения",
-        "Split tabs" => "Разделитель вкладок",
         "Square root" => "Квадратный корень",
         "Start date:" => "Начальная дата:",
         "Start time:" => "Время начала:",
-        "Step Into" => "По шагам",
-        "Stop debugging" => "Остановить отладку",
         "Summation" => "Сумма",
-        "Switch Windows" => "Перейти в другое окно",
         "Tends to" => "Стремится к",
         "The cell or chart you're trying to change is on a protected sheet." => {
             "Ячейка или диаграмма, которую вы пытаетесь изменить, находится на защищённом листе."
@@ -1725,7 +1716,6 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Time:" => "Время:",
         "Times" => "Знак умножения",
         "Top row" => "Верхняя строка",
-        "Trust Scripts" => "Доверять сценариям",
         "Vertical Borders" => "Вертикальные границы",
         "Width " => "Ширина ",
         "alpha" => "альфа",
