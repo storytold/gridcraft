@@ -210,6 +210,13 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa);
     }
+    // Print titles are whole rows or columns: only an insert or delete along their own axis moves
+    // them, and they follow it as the print area does. Titles that are deleted are cleared.
+    let titles = if axis == Axis::Rows { &mut sh.print.title_rows } else { &mut sh.print.title_cols };
+    if let Some((first, last)) = *titles {
+        let span = if axis == Axis::Rows { RangeRef::rows(first, last) } else { RangeRef::cols(first, last) };
+        *titles = map_range(span).map(|r| if axis == Axis::Rows { (r.start.row, r.end.row) } else { (r.start.col, r.end.col) });
+    }
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
     for pt in sh.pivots.iter_mut() {
