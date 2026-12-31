@@ -11,6 +11,14 @@ struct SortKey {
     list: Option<Vec<String>>,
 }
 
+#[derive(Clone, Copy)]
+struct SortOptions {
+    header: bool,
+    by_cols: bool,
+    case: bool,
+    whole_rows: bool,
+}
+
 /// The sheet and range a sort works on: the sheet `sheet` or a `Sheet!` prefix on `range` names,
 /// else the active one. The selection belongs to the active sheet, so another sheet needs `range`.
 fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
@@ -28,31 +36,51 @@ fn sort_target(s: &Session, p: &Json) -> Result<(usize, RangeRef)> {
     Ok((sheet, data_range(s, p)?))
 }
 
-/// The worksheet (index), range and header guess the Custom Sort dialog works on: the sheet named by
-/// `sheet` or a `Sheet!` prefix on `range`, else the active one.
-pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
+fn selected_whole_rows(s: &Session, p: &Json) -> bool {
+    if p.get("range").is_some() {
+        return false;
+    }
+    let Ok(doc) = s.doc() else { return false };
+    let selection = doc.selection.current();
+    doc.wb.active().is_some_and(|sh| sh.table_at(doc.selection.active).is_none()) && selection.is_full_rows()
+}
+
+/// The worksheet index, effective range, header guess and whole-row scope for Custom Sort.
+/// When the command has already opened the dialog, `wholeRows` carries the original selection
+/// intent alongside the effective range rather than inferring it from the trimmed range again.
+pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool, bool)> {
     let (sheet, explicit) = sort_target(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let sel = d.selection.current();
+    let selection_defines_range = p.get("range").is_none() && !sel.is_single();
+    let whole_rows = bool_param(p, "wholeRows").unwrap_or(selection_defines_range && sel.is_full_rows());
     // An explicit block wins over the table range, so a selected totals row can be sorted.
     let r = match sh.used_range() {
-        Some(used) if p.get("range").is_none() && !sel.is_single() => sel.intersection(&used).unwrap_or(sel),
+        Some(used) if selection_defines_range => sel.intersection(&used).unwrap_or(sel),
         _ => explicit,
     };
-    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r))))
+    Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r)), whole_rows))
 }
 
 pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
+    let whole_rows = selected_whole_rows(s, p);
     let (sheet, r) = sort_target(s, p)?;
     let col = col_param(p.get("column"), r.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
-    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
+    do_sort(
+        s,
+        sheet,
+        r,
+        vec![SortKey { col, desc: !asc, by: "values".into(), list: None }],
+        SortOptions { header, by_cols: false, case: false, whole_rows: whole_rows || r.is_full_rows() },
+    )
 }
 
 pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
+    let whole_rows = selected_whole_rows(s, p);
     let (sheet, r) = sort_target(s, p)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
@@ -83,18 +111,30 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         });
     }
     if keys.is_empty() {
-        let (sheet, r, header) = sort_context(s, p)?;
+        let (sheet, r, header, whole_rows) = sort_context(s, p)?;
         let name = s.doc()?.wb.sheet(sheet).map(|sh| sh.name.clone()).ok_or(EngineError::NoDocument)?;
-        s.ui_requests.push(crate::UiRequest::Dialog("sort".into(), json!({"range": r.a1(), "header": header, "sheet": name})));
+        s.ui_requests
+            .push(crate::UiRequest::Dialog("sort".into(), json!({"range": r.a1(), "header": header, "sheet": name, "wholeRows": whole_rows})));
         return ok();
     }
     if keys.len() > 64 {
         return Err(bad("data.sort", "too many sort levels (64 max)"));
     }
-    do_sort(s, sheet, r, header, keys, by_cols, case)
+    let whole_rows = whole_rows || r.is_full_rows() || bool_param(p, "wholeRows").unwrap_or(false);
+    // Row geometry applies across the sheet, but only cells inside the requested range move.
+    if whole_rows
+        && !by_cols
+        && !r.is_full_rows()
+        && let Some(used) = sh.used_range()
+        && (r.start.col > used.start.col || r.end.col < used.end.col)
+    {
+        return Err(bad("data.sort", "`wholeRows` requires the range to include all used columns"));
+    }
+    do_sort(s, sheet, r, keys, SortOptions { header, by_cols, case, whole_rows })
 }
 
-fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<SortKey>, by_cols: bool, case: bool) -> Result<Json> {
+fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, keys: Vec<SortKey>, options: SortOptions) -> Result<Json> {
+    let SortOptions { header, by_cols, case, whole_rows } = options;
     // Protect Sheet ▸ Sort. Both Sort… and the A-to-Z buttons come through here.
     crate::cmd::refuse_unless_allowed(s, sheet, "Sorting", |p| p.sort)?;
     let body = if by_cols {
@@ -174,7 +214,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         // Move whole lines (cells with formulas adjusted for relative references).
         let lanes: Vec<u32> = if by_cols { (body.start.row..=body.end.row).collect() } else { (body.start.col..=body.end.col).collect() };
         // Notes and hyperlinks hang off a cell, not a row, so they travel with the row they
-        // describe — the way cell pictures and row heights do. Collect them before inserting,
+        // describe — the way cell pictures and full-row sort metadata do. Collect them before inserting,
         // so a swap can't resurrect one from a destination that is also a source.
         let side: Vec<(CellRef, Comment)> = order
             .iter()
@@ -208,9 +248,12 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 moved.push((dst, cell));
             }
         }
-        // Row heights travel with rows.
+        // Worksheet row properties belong to worksheet row positions when cells in a
+        // partial-width range are sorted. A full-row sort moves whole records, so retain
+        // its established row-property behavior there.
+        let row_info = !by_cols && (whole_rows || body.is_full_rows());
         let heights: Vec<Option<LineInfo>> =
-            if by_cols { vec![] } else { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() };
+            if row_info { order.iter().map(|&i| sh.rows.get(&(body.start.row + i)).copied()).collect() } else { vec![] };
         // Floating objects anchored inside the sorted body travel with their lines, unless they
         // are pinned absolutely ("Don't move or size with cells", `editAs="absolute"`). Reordering
         // is the inverse of `order`: `dst_of[src] = dst`.
@@ -261,18 +304,21 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         shm.cell_pictures.extend(pictures);
         for (i, h) in heights.into_iter().enumerate() {
             let row = body.start.row + i as u32;
+            // Visibility stays on the worksheet row. Other metadata follows the sorted record.
+            let hidden = shm.rows.get(&row).is_some_and(|info| info.hidden);
             match h {
                 Some(info) => {
-                    shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+                    shm.rows.insert(row, LineInfo { hidden, ..info });
+                }
+                None if hidden => {
+                    shm.rows.insert(row, LineInfo { hidden, ..Default::default() });
                 }
                 None => {
-                    if let Some(e) = shm.rows.get_mut(&row) {
-                        e.size = None;
-                    }
+                    shm.rows.remove(&row);
                 }
             }
         }
-        // Re-anchor floating objects now that the row heights are final. `objs` was collected in
+        // Re-anchor floating objects after applying row metadata where whole rows were sorted. `objs` was collected in
         // `object_anchors` order, which `object_anchors_mut` repeats.
         // Only objects anchored inside the sorted block move: within its lines on the sort axis
         // and within its span on the other axis (a picture beside the block stays put).
@@ -308,7 +354,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
 /// Re-anchor one floating object for a sort. `bottom` is the object's bottom-right line and the
 /// offset of that corner inside it, measured before the sort. `map` (via `dst_of`) translates a
 /// line index on the moving axis and is the identity outside `b0..=b1`. `sh` is the post-sort
-/// grid (row heights already reordered), so re-fitting uses the heights the object lands on.
+/// grid (row metadata reflects the sort extent), so re-fitting uses the geometry the object lands on.
 /// Objects pinned absolutely ("Don't move or size with cells") never move; "move but don't size"
 /// keeps its size; "move and size" is re-fitted when its whole extent stays inside the body, and
 /// keeps its size when the sort turns its lines around (its bottom line now sorts before its top
@@ -352,5 +398,74 @@ pub(super) fn sort_key(v: &Value) -> (u8, i64, String) {
         Value::Bool(b) => (2, *b as i64, String::new()),
         Value::Empty => (9, 0, String::new()),
         _ => (3, 0, v.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, CellRef, EngineError, LineInfo, Session, Value, json};
+
+    #[test]
+    fn whole_row_sort_moves_metadata_once_and_keeps_visibility_in_place() {
+        use gridcraft_model::style::{Font, Style};
+
+        for hidden in [false, true] {
+            let mut s = Session::new();
+            s.new_workbook();
+            let values = json!([["Key", "Payload"], ["b", "second"], ["a", "first"]]);
+            s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+            let wb = Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            let style = wb.styles.intern(Style { font: Font { bold: true, ..Default::default() }, ..Default::default() });
+            let metadata = LineInfo { size: Some(36.0), hidden, outline: 1, collapsed: true, style: Some(style), custom: true, ..Default::default() };
+            let sheet = wb.sheet_mut(0).unwrap();
+            sheet.rows.insert(1, metadata);
+            assert!(!sheet.rows.contains_key(&2));
+
+            s.execute("data.sort", json!({"range": "A1:B3", "header": true, "wholeRows": true, "keys": [{"column": "A"}]})).unwrap();
+            let sheet = s.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sheet.value(CellRef::new(1, 1)), Value::text("first"));
+            assert_eq!(sheet.value(CellRef::new(2, 1)), Value::text("second"));
+            assert_eq!(sheet.rows.get(&1).copied(), hidden.then_some(LineInfo { hidden, ..Default::default() }));
+            assert_eq!(sheet.rows.get(&2), Some(&LineInfo { hidden: false, ..metadata }));
+
+            s.execute("edit.undo", json!({})).unwrap();
+            let sheet = s.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sheet.rows.get(&1), Some(&metadata));
+            assert!(!sheet.rows.contains_key(&2));
+        }
+    }
+
+    #[test]
+    fn whole_row_sort_requires_both_edges_of_the_used_columns() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let values = json!([["Left", "Key", "Right"], ["b", 2, "two"], ["a", 1, "one"]]);
+        s.execute("range.setValues", json!({"range": "B1", "values": values})).unwrap();
+        {
+            let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+            sh.rows.insert(1, LineInfo { size: Some(36.0), custom: true, ..Default::default() });
+            sh.rows.insert(2, LineInfo { size: Some(18.0), custom: true, ..Default::default() });
+        }
+        let sort = |s: &mut Session, range: &str| {
+            s.execute("data.sort", json!({"range": range, "header": true, "wholeRows": true, "keys": [{"column": "C"}]}))
+        };
+        let record = |s: &Session, row| {
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            ([1, 2, 3].map(|col| sh.value(CellRef::new(row, col))), sh.rows[&row].size)
+        };
+        let before = [1, 2].map(|row| record(&s, row));
+        let depth = s.doc().unwrap().undo.len();
+        for range in ["B1:C3", "C1:D3"] {
+            let error = sort(&mut s, range).unwrap_err();
+            assert!(matches!(error, EngineError::BadParams { cmd, msg } if cmd == "data.sort" && msg.contains("wholeRows")));
+            assert_eq!([1, 2].map(|row| record(&s, row)), before);
+            assert_eq!(s.doc().unwrap().undo.len(), depth);
+        }
+
+        sort(&mut s, "B1:D3").unwrap();
+        assert_eq!(record(&s, 1), ([Value::text("a"), Value::Number(1.0), Value::text("one")], Some(18.0)));
+        assert_eq!(record(&s, 2), ([Value::text("b"), Value::Number(2.0), Value::text("two")], Some(36.0)));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!([1, 2].map(|row| record(&s, row)), before);
     }
 }
