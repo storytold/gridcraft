@@ -81,7 +81,7 @@ pub fn start() {
                     // tofu. Users can still choose a language explicitly.
                     use gridcraft_ui_egui::i18n::Language;
                     let browser = Language::system();
-                    if !matches!(browser, Language::Zh | Language::Ja | Language::Ko)
+                    if !matches!(browser, Language::Zh | Language::ZhHant | Language::Ja | Language::Ko)
                         && (!Language::INDIAN.contains(&browser) || gridcraft_ui_egui::framework::web_covers(browser))
                     {
                         app.ui.language = browser;
