@@ -1571,18 +1571,13 @@ fn dialog_lists_ignore_drag_away_and_right_click() {
                     Gesture::DragToOtherRow(_) => h.get_by_role_and_label(Role::ListBoxOption, other_label).rect().center(),
                     Gesture::RightClick => unreachable!(),
                 };
-                h.input_mut().events.extend([
-                    Event::PointerMoved(target),
-                    Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: true, modifiers: mods },
-                ]);
-                h.step();
-                check_held(h);
-                h.input_mut().events.push(Event::PointerMoved(release_pos));
-                h.step();
-                check_held(h);
-                h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
-                h.step();
-                h.run_steps(3);
+                crate::support::primary_gesture_with_modifiers(h, target, mods, |h| {
+                    check_held(h);
+                    h.input_mut().events.push(Event::PointerMoved(release_pos));
+                    h.step();
+                    check_held(h);
+                    vec![Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods }]
+                });
             }
             Gesture::RightClick => {
                 for pressed in [true, false] {
@@ -1668,20 +1663,10 @@ fn dialog_lists_ignore_drag_away_and_right_click() {
         h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
         h.run_steps(4);
         let currency = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect().center();
-        h.input_mut().events.extend([
-            Event::PointerMoved(currency),
-            Event::PointerButton { pos: currency, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
-        ]);
-        h.step();
-        assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], json!("General"), "Shift+press waits for release");
-        h.input_mut().events.push(Event::PointerButton {
-            pos: currency,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::SHIFT,
+        crate::support::primary_gesture_with_modifiers(&mut h, currency, Modifiers::SHIFT, |h| {
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], json!("General"), "Shift+press waits for release");
+            Vec::new()
         });
-        h.step();
-        h.run_steps(3);
         assert_eq!(
             h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
             json!(gridcraft_engine::cmd::format::format_code_for("Currency")),
@@ -2051,17 +2036,12 @@ fn dialog_lists_accept_clicks_across_row_edge_and_release_with_move_in_one_pass(
         assert!(currency_rect.contains(press_pos), "press starts inside Currency");
         assert!(accounting_rect.contains(release_pos), "release 3pt lower lands on Accounting");
 
-        h.input_mut().events.extend([
-            Event::PointerMoved(press_pos),
-            Event::PointerButton { pos: press_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
-        ]);
-        h.step();
-        h.input_mut().events.extend([
-            Event::PointerMoved(release_pos),
-            Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
-        ]);
-        h.step();
-        h.run_steps(3);
+        crate::support::primary_gesture_with_modifiers(&mut h, press_pos, mods, |_| {
+            vec![
+                Event::PointerMoved(release_pos),
+                Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
+            ]
+        });
 
         assert_eq!(
             h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
@@ -2092,17 +2072,12 @@ fn dialog_lists_accept_clicks_across_row_edge_and_release_with_move_in_one_pass(
         let currency_pos = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect().center();
         let far_away = egui::pos2(list_rect.right() + 60.0, currency_pos.y + 40.0);
 
-        h.input_mut().events.extend([
-            Event::PointerMoved(currency_pos),
-            Event::PointerButton { pos: currency_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
-        ]);
-        h.step();
-        h.input_mut().events.extend([
-            Event::PointerButton { pos: currency_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
-            Event::PointerMoved(far_away),
-        ]);
-        h.step();
-        h.run_steps(3);
+        crate::support::primary_gesture_with_modifiers(&mut h, currency_pos, mods, |_| {
+            vec![
+                Event::PointerButton { pos: currency_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
+                Event::PointerMoved(far_away),
+            ]
+        });
 
         assert_eq!(
             h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
@@ -2120,4 +2095,218 @@ fn dialog_lists_accept_clicks_across_row_edge_and_release_with_move_in_one_pass(
             "OK applies Currency after release + move off row in one pass ({mods:?})"
         );
     }
+}
+
+fn comments_pane(h: &Harness) -> egui_kittest::Node<'_> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let heading = h.get_by_role_and_label(Role::Label, "Comments");
+    std::iter::successors(heading.parent(), NodeT::parent)
+        .find(|node| node.accesskit_node().role() == Role::Pane)
+        .expect("the Comments heading is inside the task pane")
+}
+
+fn open_comments_pane_with_two_comments(h: &mut Harness) {
+    h.state_mut().run("review.newComment", json!({"cell": "B2", "text": "First thread", "author": "Ada"})).unwrap();
+    h.state_mut().run("review.newComment", json!({"cell": "B3", "text": "Second thread", "author": "Bob"})).unwrap();
+    h.state_mut().run("review.showComments", json!({"on": true})).unwrap();
+    h.run_steps(4);
+}
+
+#[test]
+fn tab_in_comments_pane_stays_out_of_open_find_dialog() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness();
+    open_comments_pane_with_two_comments(&mut h);
+    h.state_mut().open_dialog("find", json!({}));
+    h.run_steps(4);
+
+    let find_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("find"))).expect("Find dialog rect");
+
+    let first_card = comments_pane(&h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
+        .parent()
+        .expect("first comment card");
+    let reply_pos = first_card.get_by_role(Role::TextInput).rect().center();
+    assert!(!find_rect.contains(reply_pos), "Reply field is clickable outside Find");
+
+    // Clicking Reply in Comments pane and pressing Tab / Shift+Tab stays in the Comments pane, out of Find.
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(reply_pos),
+            Event::PointerButton { pos: reply_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    let reply_focus = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Reply is focused inside Comments pane").rect();
+
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let after_tab = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Tab keeps focus in Comments pane, out of Find").rect();
+    assert!(!find_rect.contains(after_tab.center()), "Tab from Comments Reply must not jump into Find: {after_tab:?} vs {find_rect:?}");
+    assert_ne!(after_tab, reply_focus, "Tab moved off Reply to a neighboring control in the pane");
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    let back_to_reply = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Shift+Tab returns to Reply in Comments pane").rect();
+    assert_eq!(back_to_reply, reply_focus, "Shift+Tab returns to Reply inside Comments pane");
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    let before_reply =
+        comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Shift+Tab from Reply stays in Comments pane, out of Find").rect();
+    assert!(!find_rect.contains(before_reply.center()), "Shift+Tab from Comments Reply must not jump into Find: {before_reply:?} vs {find_rect:?}");
+
+    // Clicking a Craft button in Comments pane (focus moves in Craft's end hook) also stays out of Find on Tab/Shift+Tab.
+    let send_pos = comments_pane(&h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
+        .parent()
+        .unwrap()
+        .get_by_role_and_label(Role::Button, "Send")
+        .rect()
+        .center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(send_pos),
+            Event::PointerButton { pos: send_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let after_send_tab =
+        comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Tab immediately after clicking Send stays in Comments pane").rect();
+    assert!(!find_rect.contains(after_send_tab.center()), "Tab immediately after clicking Send must stay out of Find");
+
+    // Tab and Shift+Tab from the sheet grid or from nothing still enter Find, and Close window still cycles back in.
+    let cell_a1 = {
+        let state = h.state();
+        let geo = state.grid.geo.as_ref().expect("grid geometry");
+        let sh = state.session.active().unwrap().wb.active().unwrap();
+        geo.cell_rect(sh, CellRef::parse("A1").unwrap()).center()
+    };
+    assert!(!find_rect.contains(cell_a1), "A1 is uncovered");
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(cell_a1),
+            Event::PointerButton { pos: cell_a1, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let from_grid_tab = h.query_all_by(|n| n.is_focused()).next().expect("Tab from grid enters Find").rect();
+    assert!(find_rect.contains(from_grid_tab.center()), "Tab from sheet grid enters Find: {from_grid_tab:?} vs {find_rect:?}");
+
+    // Shift+Tab from Find's first body control reaches Close window; Tab from Close window returns to the first control.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Close window").is_focused(), "Shift+Tab from Find's first control reaches Close window");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let from_close_tab = h.query_all_by(|n| n.is_focused()).next().expect("Tab from Close window re-enters Find").rect();
+    assert_eq!(from_close_tab, from_grid_tab, "Tab from Close window returns to Find's first body control");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Close window").is_focused());
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    let from_close_shift_tab = h.query_all_by(|n| n.is_focused()).next().expect("Shift+Tab from Close window enters Find's last control").rect();
+    assert!(find_rect.contains(from_close_shift_tab.center()), "Shift+Tab from Close window lands inside Find");
+    assert_ne!(from_close_shift_tab, from_grid_tab, "Shift+Tab from Close window lands on last control, not first");
+
+    // Surrendering focus (nothing focused) also lets Tab enter Find.
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let from_none = h.query_all_by(|n| n.is_focused()).next().expect("Tab with nothing focused enters Find").rect();
+    assert_eq!(from_none, from_grid_tab, "Tab from nothing enters Find's first body control");
+}
+
+#[test]
+fn tab_in_comments_pane_stays_out_of_open_macro_editor() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut h = harness();
+    open_comments_pane_with_two_comments(&mut h);
+    h.state_mut().open_dialog("macroEditor", json!({}));
+    h.run_steps(4);
+
+    let editor_rect = h.ctx.memory(|m| m.area_rect(egui::Id::unique("gridcraft.macro_editor"))).expect("macro editor rect");
+
+    let first_card = comments_pane(&h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
+        .parent()
+        .expect("first comment card");
+    let reply = first_card.get_by_role(Role::TextInput);
+    let reply_rect = reply.rect();
+    reply.focus();
+    h.run_steps(2);
+    assert_eq!(
+        comments_pane(&h).query_all_by(|n| n.is_focused()).next().map(|n| n.rect()),
+        Some(reply_rect),
+        "Comments Reply holds focus while macro editor is open"
+    );
+
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let after_tab = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Tab keeps focus in Comments pane, out of macro editor").rect();
+    assert_ne!(after_tab, reply_rect, "Tab advanced to the next Comments control");
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    let back_to_reply = comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Shift+Tab returns to Reply in Comments pane").rect();
+    assert_eq!(back_to_reply, reply_rect, "Shift+Tab returns to Reply inside Comments pane");
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    let before_reply =
+        comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Shift+Tab moves to Send in Comments pane, out of macro editor").rect();
+    let send_rect = comments_pane(&h)
+        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
+        .parent()
+        .unwrap()
+        .get_by_role_and_label(Role::Button, "Send")
+        .rect();
+    assert_eq!(before_reply, send_rect, "Shift+Tab from Reply lands on Comments Send button, not inside macro editor");
+
+    // Tab from the sheet grid enters the macro editor, and Close window still cycles with the editor body.
+    let cell_a1 = {
+        let state = h.state();
+        let geo = state.grid.geo.as_ref().expect("grid geometry");
+        let sh = state.session.active().unwrap().wb.active().unwrap();
+        geo.cell_rect(sh, CellRef::parse("A1").unwrap()).center()
+    };
+    assert!(!editor_rect.contains(cell_a1), "A1 is uncovered");
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(cell_a1),
+            Event::PointerButton { pos: cell_a1, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(comments_pane(&h).query_all_by(|n| n.is_focused()).next().is_none(), "Tab from grid leaves Comments pane");
+    let first_in_editor = h.query_all_by(|n| n.is_focused()).next().expect("Tab from grid enters macro editor").rect();
+    assert!(editor_rect.contains(first_in_editor.center()), "Tab from sheet grid enters macro editor: {first_in_editor:?} vs {editor_rect:?}");
+
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Close window").is_focused(), "Shift+Tab from first editor control reaches Close window");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let back_in_editor = h.query_all_by(|n| n.is_focused()).next().expect("Tab from Close window re-enters macro editor").rect();
+    assert_eq!(back_in_editor, first_in_editor, "Tab from Close window returns to macro editor's first control");
 }

@@ -298,6 +298,7 @@ fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
                     ]);
                     h.step();
                 }
+                h.run_steps(3);
             }
             Gesture::DragOff(mods) | Gesture::DragToOtherRow(mods) => {
                 let release_pos = match gesture {
@@ -305,20 +306,15 @@ fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
                     Gesture::DragToOtherRow(_) => rate_pos,
                     Gesture::RightClick => unreachable!(),
                 };
-                h.input_mut().events.extend([
-                    Event::PointerMoved(sales_pos),
-                    Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
-                ]);
-                h.step();
-                assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: held press must keep Rate");
-                h.input_mut().events.push(Event::PointerMoved(release_pos));
-                h.step();
-                assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: mid-drag must keep Rate");
-                h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
-                h.step();
+                crate::support::primary_gesture_with_modifiers(&mut h, sales_pos, mods, |h| {
+                    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: held press must keep Rate");
+                    h.input_mut().events.push(Event::PointerMoved(release_pos));
+                    h.step();
+                    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: mid-drag must keep Rate");
+                    vec![Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods }]
+                });
             }
         }
-        h.run_steps(3);
         assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?} must not switch Paste Name from Rate to Sales");
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(3);

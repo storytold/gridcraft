@@ -300,16 +300,45 @@ fn journal_dialog(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct DialogTabStops {
     pub first: Option<craft_ui::runtime::focus::FocusTarget>,
     pub focused: bool,
     pub last: Option<craft_ui::runtime::focus::FocusTarget>,
     pub close: Option<craft_ui::runtime::focus::FocusTarget>,
+    pub body_widgets: std::ops::Range<usize>,
+    pub modal: bool,
+}
+
+fn dialog_tab_origin(ctx: &egui::Context, id: egui::Id, stops: &DialogTabStops, was_in_body: bool) -> (bool, bool) {
+    if stops.modal {
+        return (true, was_in_body);
+    }
+    let Some(prev_focused) = crate::framework::focus_before_pass(ctx) else {
+        return (true, was_in_body);
+    };
+    let Some(prev_id) = prev_focused else {
+        return (true, false);
+    };
+    if crate::framework::is_sheet_grid(ctx, prev_id) {
+        return (true, false);
+    }
+    if Some(craft_ui::runtime::focus::FocusTarget::Id(prev_id)) == stops.close {
+        return (true, false);
+    }
+    ctx.viewport(|v| {
+        if let Some((layer, idx)) = v.this_pass.widgets.order(prev_id) {
+            return if layer.id == id { (true, stops.body_widgets.contains(&idx)) } else { (false, false) };
+        }
+        if let Some(widget) = v.prev_pass.widgets.get(prev_id) {
+            return if widget.layer_id.id == id { (true, was_in_body) } else { (false, false) };
+        }
+        (false, false)
+    })
 }
 
 pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: DialogTabStops, active: bool) {
-    let key = id.with("focus_in_body");
+    let key = id.with(("focus_in_body", ctx.viewport_id()));
     let pass = ctx.cumulative_pass_nr();
     let was_in_body = ctx.data(|d| d.get_temp::<(u64, bool)>(key)).is_some_and(|(prev, held)| held && prev + 1 == pass);
     let mut in_body = stops.focused;
@@ -323,16 +352,19 @@ pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: Dial
             _ => None,
         });
         if let Some(back) = tab_dir {
-            let target = if was_in_body {
-                stops.close.or(if back { stops.last.or(stops.first) } else { stops.first })
-            } else if back {
-                stops.last.or(stops.first)
-            } else {
-                stops.first
-            };
-            if let Some(target) = target {
-                craft_ui::runtime::focus::request(ctx, target);
-                in_body = Some(target) != stops.close;
+            let (may_enter, came_from_body) = dialog_tab_origin(ctx, id, &stops, was_in_body);
+            if may_enter {
+                let target = if came_from_body {
+                    stops.close.or(if back { stops.last.or(stops.first) } else { stops.first })
+                } else if back {
+                    stops.last.or(stops.first)
+                } else {
+                    stops.first
+                };
+                if let Some(target) = target {
+                    craft_ui::runtime::focus::request(ctx, target);
+                    in_body = Some(target) != stops.close;
+                }
             }
         }
     }
@@ -408,11 +440,14 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
     let (window, collapsed) = place_window(app, ctx, &mut d, window, window_id);
     let mut body_stops = craft_ui::runtime::focus::RegionStops::default();
     let mut tracked_stops = crate::controls::DialogStops::default();
+    let mut body_widgets = 0..0;
     let (shown, outer_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
         crate::controls::with_dialog_scope(ctx, || {
             window.show(ctx, |ui| {
                 // Track body stops separately from egui::Window's title bar so initial Tab enters
                 // the first control, while Tab past the last control can still reach Close window.
+                let layer = ui.layer_id();
+                let start = ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
                 let ((), inner_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
                     let ((), tracked) = crate::controls::with_dialog_stops(ctx, || {
             if let Some(key) = &collapsed {
@@ -643,6 +678,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     });
                     tracked_stops = tracked;
                 });
+                let end = ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+                body_widgets = start..end;
                 body_stops = inner_stops;
             })
         })
@@ -652,6 +689,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         focused: body_stops.focused,
         last: tracked_stops.last,
         close: outer_stops.first.filter(|&first| Some(first) != body_stops.first),
+        body_widgets,
+        modal: false,
     };
     focus_dialog_on_tab(ctx, window_id, tab_stops, collapsed.is_none() && app.message.is_none());
     window_shown(app, ctx, &mut d, collapsed.is_some(), shown.map(|r| r.response.rect));
@@ -865,7 +904,14 @@ fn show_create_from_selection(app: &mut SheetApp, ctx: &egui::Context, mut d: Di
     focus_dialog_on_tab(
         ctx,
         modal_id,
-        DialogTabStops { first: tracked_stops.resolve_first(stops.first), focused: stops.focused, last: tracked_stops.last, close: None },
+        DialogTabStops {
+            first: tracked_stops.resolve_first(stops.first),
+            focused: stops.focused,
+            last: tracked_stops.last,
+            close: None,
+            body_widgets: 0..0,
+            modal: true,
+        },
         app.message.is_none(),
     );
     if !open || crate::framework::escape_pressed(ctx) {

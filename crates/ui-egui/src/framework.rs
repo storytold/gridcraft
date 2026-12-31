@@ -133,6 +133,38 @@ pub(crate) fn install_web_fonts(ctx: &egui::Context, language: crate::i18n::Lang
     let _ = fonts.install(ctx);
 }
 
+/// Records each viewport's focused egui widget at the start of every pass, before Craft's
+/// `RuntimePlugin` processes Tab/F6, so modeless dialogs know what held focus before Tab moved it.
+struct PreFocusPlugin;
+
+impl egui::Plugin for PreFocusPlugin {
+    fn debug_name(&self) -> &'static str {
+        "gridcraft.pre_focus"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let focused = ctx.memory(|m| m.focused());
+        let pass = ctx.cumulative_pass_nr();
+        let key = pre_focus_key(ctx);
+        ctx.data_mut(|d| d.insert_temp(key, (pass, focused)));
+    }
+}
+
+fn pre_focus_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.pre_focus").with(ctx.viewport_id())
+}
+
+fn sheet_grid_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("gridcraft.sheet_grid_id").with(ctx.viewport_id())
+}
+
+fn register_pre_focus(ctx: &egui::Context) {
+    if ctx.plugin_opt::<PreFocusPlugin>().is_none() {
+        ctx.add_plugin(PreFocusPlugin);
+    }
+}
+
 /// Installs the runtime and the web font stack with `fetcher` on the browser canvas's context,
 /// once, before the first pass.
 #[cfg(target_arch = "wasm32")]
@@ -140,6 +172,7 @@ pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language:
     let _ = WEB_FETCHER.set(Arc::clone(&fetcher));
     let spec = craft_ui::InstallSpec::new(ShellInfo::default(), Arc::new(craft_window::system::NoWindows)).app_id(APP_ID);
     let fonts = web_ui_fonts(language, Some(fetcher));
+    register_pre_focus(ctx);
     if let Err(error) = embed::install(ctx, spec, &fonts) {
         log::warn!("the UI runtime could not be installed: {error}");
     }
@@ -147,6 +180,7 @@ pub fn install_web(ctx: &egui::Context, fetcher: Arc<dyn FontFetcher>, language:
 
 fn install_with(ctx: &egui::Context, shell: ShellInfo, windows: Arc<dyn WindowSystem>) -> Result<(), String> {
     let spec = craft_ui::InstallSpec::new(shell, windows).app_id(APP_ID);
+    register_pre_focus(ctx);
     embed::install(ctx, spec, &ui_fonts()).map(drop).map_err(|error| format!("the UI runtime could not be installed: {error}"))
 }
 
@@ -255,11 +289,35 @@ impl SheetApp {
     }
 }
 
+/// Records the active viewport's sheet grid widget id so modeless dialog Tab handling knows when
+/// Tab started on the sheet grid rather than in a task pane or toolbar.
+pub(crate) fn note_sheet_grid(ctx: &egui::Context, id: egui::Id) {
+    let pass = ctx.cumulative_pass_nr();
+    let key = sheet_grid_key(ctx);
+    ctx.data_mut(|d| d.insert_temp(key, (pass, id)));
+}
+
+/// Whether `id` is the active viewport's sheet grid widget from this or the previous pass.
+pub(crate) fn is_sheet_grid(ctx: &egui::Context, id: egui::Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let key = sheet_grid_key(ctx);
+    ctx.data(|d| d.get_temp::<(u64, egui::Id)>(key)).is_some_and(|(recorded, grid_id)| grid_id == id && recorded <= pass && pass <= recorded + 1)
+}
+
+/// The widget that held egui focus at the start of this pass before Craft processed Tab/F6, or
+/// `None` if [`PreFocusPlugin`] has not recorded this pass.
+pub(crate) fn focus_before_pass(ctx: &egui::Context) -> Option<Option<egui::Id>> {
+    let pass = ctx.cumulative_pass_nr();
+    let key = pre_focus_key(ctx);
+    ctx.data(|d| d.get_temp::<(u64, Option<egui::Id>)>(key)).filter(|(recorded, _)| *recorded == pass).map(|(_, focused)| focused)
+}
+
 /// Declares the grid `id`, drawn in this pass, as the window's document canvas. Edit chords and
 /// clipboard events stay in egui's input for GridCraft's shortcuts, as do arrows, Enter and page
 /// keys. `keep_tab` keeps Tab in egui for grid cell navigation when no dialog or popup is open;
 /// when false, Craft Tab navigation moves focus out of the grid into the open dialog.
 pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id, keep_tab: bool) {
+    note_sheet_grid(ctx, id);
     let keys = if keep_tab { KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL) } else { KeyUse::CANVAS.with_edits(EditSet::ALL) };
     craft_ui::runtime::focus::host_canvas(ctx, id, keys);
 }

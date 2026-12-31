@@ -925,6 +925,7 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
     let window_id = Id::unique("gridcraft.macro_editor");
     let mut body_stops = craft_ui::runtime::focus::RegionStops::default();
     let mut tracked_stops = crate::controls::DialogStops::default();
+    let mut body_widgets = 0..0;
     let (_, outer_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
         egui::Window::new(format!("Macro: {}{dirty_mark}", ed.draft.name))
             .id(window_id)
@@ -937,6 +938,8 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
             .default_pos(pos2((screen.right() - 860.0).max(screen.left() + 20.0), screen.top() + 190.0))
             .open(&mut win_open)
             .show(ctx, |ui| {
+                let layer = ui.layer_id();
+                let start = ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
                 let ((), inner_stops) = craft_ui::runtime::focus::stops_in(ctx, || {
                     let ((), tracked) = crate::controls::with_dialog_stops(ctx, || {
                         if !home {
@@ -962,6 +965,8 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
                     });
                     tracked_stops = tracked;
                 });
+                let end = ui.ctx().viewport(|v| v.this_pass.widgets.get_layer(layer).count());
+                body_widgets = start..end;
                 body_stops = inner_stops;
             })
     });
@@ -970,6 +975,8 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
         focused: body_stops.focused,
         last: tracked_stops.last,
         close: outer_stops.first.filter(|&first| Some(first) != body_stops.first),
+        body_widgets,
+        modal: false,
     };
     crate::dialogs::focus_dialog_on_tab(
         ctx,

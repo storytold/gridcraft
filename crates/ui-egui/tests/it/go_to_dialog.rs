@@ -321,13 +321,7 @@ fn clicking_a_name_in_go_to_focuses_reference_for_appending_while_keyboard_and_a
 
     // Shift+click and Cmd/Ctrl+click on unselected and already-selected names also focus Reference: for appending.
     let click_with_mods = |h: &mut Harness, pos: Pos2, mods: Modifiers| {
-        for pressed in [true, false] {
-            h.input_mut()
-                .events
-                .extend([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods }]);
-            h.step();
-        }
-        h.run_steps(3);
+        crate::support::primary_gesture_with_modifiers(h, pos, mods, |_| Vec::new());
     };
     let sheet2_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").rect().center();
     click_with_mods(&mut h, sheet2_pos, Modifiers::SHIFT);
@@ -446,18 +440,13 @@ fn go_to_drag_away_and_right_click_do_not_change_the_chosen_reference() {
     for (mods, release_pos) in
         [(Modifiers::NONE, outside), (Modifiers::SHIFT, outside), (Modifiers::COMMAND, outside), (Modifiers::SHIFT, other_row_pos)]
     {
-        h.input_mut().events.extend([
-            Event::PointerMoved(price_pos),
-            Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
-        ]);
-        h.step();
-        assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "held press ({mods:?}) leaves Reference unchanged");
-        h.input_mut().events.push(Event::PointerMoved(release_pos));
-        h.step();
-        assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "mid-drag ({mods:?}) leaves Reference unchanged");
-        h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
-        h.step();
-        h.run_steps(3);
+        crate::support::primary_gesture_with_modifiers(&mut h, price_pos, mods, |h| {
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "held press ({mods:?}) leaves Reference unchanged");
+            h.input_mut().events.push(Event::PointerMoved(release_pos));
+            h.step();
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "mid-drag ({mods:?}) leaves Reference unchanged");
+            vec![Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods }]
+        });
         assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "drag-away ({mods:?}) leaves Reference unchanged");
     }
 
