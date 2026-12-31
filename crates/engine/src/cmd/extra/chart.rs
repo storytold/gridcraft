@@ -2,17 +2,7 @@ use super::{
     CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
     f64_param, json, split_sheet, str_param, u32_param,
 };
-
-fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
-    let d = s.doc()?;
-    let si = d.wb.active_sheet();
-    let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
-    let idx = match u32_param(p, "chart") {
-        Some(id) => sh.charts.iter().position(|c| c.id == id),
-        None => sh.charts.len().checked_sub(1),
-    };
-    idx.map(|i| (si, i)).ok_or_else(|| bad("chart", "no chart on this sheet"))
-}
+use crate::cmd::insert::find_chart;
 
 fn with_chart(s: &mut Session, p: &Json, f: impl FnOnce(&mut Chart) -> Result<()>) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
