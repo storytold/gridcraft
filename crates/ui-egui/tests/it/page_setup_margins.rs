@@ -26,6 +26,7 @@ fn page_setup_ok_without_edits_keeps_custom_margins() {
         app.open_dialog("pageSetup", params);
         let d = app.dialog.take().unwrap();
         let shown = json!({"left": 2.0, "right": 2.5, "top": 3.0, "bottom": 0.25, "header": 0.1, "footer": 0.2,
+            "titleRows": "", "titleCols": "",
             "orientation": "portrait", "pageOrder": "downThenOver", "draft": false});
         assert_eq!(Value::Object(d.values.clone()), shown);
         app.run(d.command.unwrap(), Value::Object(d.values)).unwrap();

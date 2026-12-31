@@ -93,6 +93,11 @@ pub(super) fn page_layout(app: &mut SheetApp, ui: &mut Ui) {
     if __k.clicked() {
         app.open_dialog("pageSetup", json!({"tab": "Sheet"}));
     }
+    let hf = big_button(ui, Icon::TextBox, "Header &\nFooter", "Header & Footer", false);
+    control_keytip(app, ui, &hf, "dialog:headerFooter");
+    if hf.clicked() {
+        app.open_dialog("headerFooter", json!({}));
+    }
     sep(ui);
     let sh = app
         .session

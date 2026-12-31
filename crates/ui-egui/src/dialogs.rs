@@ -7,7 +7,7 @@
 use egui::{Color32, Key, Sense, Stroke, StrokeKind, vec2};
 
 use crate::icons::{self, Icon};
-use gridcraft_engine::core::{CellRef, RangeRef};
+use gridcraft_engine::core::{CellRef, RangeRef, col_to_letters};
 use gridcraft_engine::model::Orientation;
 use serde_json::{Map, Value as Json, json};
 
@@ -81,8 +81,9 @@ pub struct Dialog {
     view_target: Option<(u64, usize)>,
     /// Create from Selection's original workbook and worksheet identity.
     name_selection_target: Option<(u64, u64)>,
-    /// Page Setup's original workbook and worksheet identity.
-    page_setup_target: Option<(u64, u64)>,
+    /// The original workbook and worksheet identity of a sheet-bound dialog
+    /// (Page Setup, Header & Footer).
+    sheet_target: Option<(u64, u64)>,
     /// The dialog this one was opened from (Name Manager › New…): it comes back when this closes.
     back: Option<Box<Dialog>>,
     /// Open Hyperlink: the address the prompt shows, which OK opens. Private, unlike `values`, so
@@ -290,7 +291,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
-            page_setup_target: None,
+            sheet_target: None,
             back: None,
             link: None,
             save: None,
@@ -320,7 +321,7 @@ impl Dialog {
             picture_inbox: None,
             view_target: None,
             name_selection_target: None,
-            page_setup_target: None,
+            sheet_target: None,
             back: None,
             link: None,
             save: None,
@@ -344,22 +345,65 @@ impl Dialog {
     }
 
     pub(crate) fn validate_page_setup_target(&self, app: &SheetApp) -> Result<(), String> {
-        if self.name == "pageSetup" && (self.page_setup_target.is_none() || self.page_setup_target != app.sheet_key()) {
-            return Err("Return to the original worksheet to apply page setup, or cancel and reopen Page Setup.".into());
+        match self.name.as_str() {
+            "pageSetup" => {
+                if self.sheet_target.is_none() || self.sheet_target != app.sheet_key() {
+                    return Err("Return to the original worksheet to apply page setup, or cancel and reopen Page Setup.".into());
+                }
+                for (key, digits, example) in [("titleRows", true, "1:2"), ("titleCols", false, "A:B")] {
+                    let Some(value) = self.values.get(key) else { continue };
+                    let Some(text) = value.as_str() else {
+                        return Err(format!("`{key}` must be text like \"{example}\""));
+                    };
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let mut parts = text.split(':');
+                    let (Some(first), Some(second), None) = (parts.next(), parts.next(), parts.next()) else {
+                        return Err(format!("`{key}` must be text like \"{example}\""));
+                    };
+                    let valid = |part: &str| {
+                        // Engine range parsing accepts one optional `$` per endpoint
+                        // ("$1:$2", "$A:$B"); a second `$` or a cell leaves non-axis text.
+                        let part = part.strip_prefix('$').unwrap_or(part);
+                        if digits {
+                            !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        } else {
+                            (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphabetic())
+                        }
+                    };
+                    if !valid(first) || !valid(second) {
+                        return Err(format!("`{key}` must be text like \"{example}\""));
+                    }
+                }
+                Ok(())
+            }
+            "headerFooter" => {
+                if self.sheet_target.is_none() || self.sheet_target != app.sheet_key() {
+                    return Err("Return to the original worksheet to apply header and footer, or cancel and reopen Header & Footer.".into());
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn page_setup(app: &SheetApp) -> Dialog {
-        use Field::{Choice, Number};
+        use Field::{Choice, Number, Text};
 
         // Open on the active sheet's saved settings and apply them in one undo step.
-        let (margins, order, orientation, draft) = app
+        let (margins, order, orientation, draft, title_rows, title_cols) = app
             .session
             .active()
             .and_then(|d| d.wb.active())
-            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft))
-            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false));
+            .map(|s| (s.print.margins, s.print.page_order, s.print.orientation, s.print.draft, s.print.title_rows, s.print.title_cols))
+            .unwrap_or(([0.7, 0.7, 0.75, 0.75, 0.3, 0.3], Default::default(), Orientation::Portrait, false, None, None));
+        // Stored zero-based; the fields show the familiar 1-based forms ("1:2", "A:B").
+        // Each axis prefills only from its own saved value, so opening the dialog never
+        // invents or drops the other axis.
+        let title_rows = title_rows.map(|(first, last)| format!("{}:{}", first + 1, last + 1)).unwrap_or_default();
+        let title_cols = title_cols.map(|(first, last)| format!("{}:{}", col_to_letters(first), col_to_letters(last))).unwrap_or_default();
         let orientation = match orientation {
             Orientation::Portrait => "portrait",
             Orientation::Landscape => "landscape",
@@ -377,6 +421,8 @@ impl Dialog {
                 Number { key: "bottom", label: "Bottom margin (in):" },
                 Number { key: "header", label: "Header (in):" },
                 Number { key: "footer", label: "Footer (in):" },
+                Text { key: "titleRows", label: "Rows to repeat at top (e.g. 1:2):" },
+                Text { key: "titleCols", label: "Columns to repeat at left (e.g. A:B):" },
                 Choice { key: "orientation", label: "Orientation", options: vec![("portrait", "Portrait"), ("landscape", "Landscape")] },
                 Choice {
                     key: "pageOrder",
@@ -386,9 +432,10 @@ impl Dialog {
                 Field::Check { key: "draft", label: "Draft quality" },
             ],
             json!({"left": left, "right": right, "top": top, "bottom": bottom, "header": header, "footer": footer,
+                "titleRows": title_rows, "titleCols": title_cols,
                 "orientation": orientation, "pageOrder": order.id(), "draft": draft}),
         );
-        dialog.page_setup_target = app.sheet_key();
+        dialog.sheet_target = app.sheet_key();
         dialog
     }
 
@@ -746,20 +793,24 @@ impl Dialog {
                 ],
                 json!({"range": sel, "location": active, "type": p("type")}),
             ),
-            "headerFooter" => Dialog::form(
-                "headerFooter",
-                "Header & Footer",
-                "pageLayout.headerFooter",
-                vec![
-                    Text { key: "header", label: "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" },
-                    Text { key: "footer", label: "Footer:" },
-                ],
-                {
-                    let sheet = app.session.active().and_then(|d| d.wb.active());
-                    let (header, footer) = sheet.map(|s| (s.print.header.clone(), s.print.footer.clone())).unwrap_or_default();
-                    json!({"header": header, "footer": footer})
-                },
-            ),
+            "headerFooter" => {
+                let mut dialog = Dialog::form(
+                    "headerFooter",
+                    "Header & Footer",
+                    "pageLayout.headerFooter",
+                    vec![
+                        Text { key: "header", label: "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" },
+                        Text { key: "footer", label: "Footer (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet; e.g. &P of &N):" },
+                    ],
+                    {
+                        let sheet = app.session.active().and_then(|d| d.wb.active());
+                        let (header, footer) = sheet.map(|s| (s.print.header.clone(), s.print.footer.clone())).unwrap_or_default();
+                        json!({"header": header, "footer": footer})
+                    },
+                );
+                dialog.sheet_target = app.sheet_key();
+                dialog
+            }
             "pageSetup" => Self::page_setup(app),
             "textToColumns" => Dialog::form(
                 "textToColumns",

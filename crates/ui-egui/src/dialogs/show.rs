@@ -126,6 +126,27 @@ fn go_to_special_params(d: &Dialog) -> Json {
     params
 }
 
+/// Normalizes Page Setup params in place: clamps present numeric margins at zero and
+/// trims present repeat-title text. Absent or mistyped values are left untouched, so
+/// an omitted axis stays omitted while an explicit empty title clears only its own axis.
+fn normalize_page_setup_params(d: &Dialog, v: &mut Json) {
+    // A margin dragged below zero is zero, as the Margins command makes it (Page Setup
+    // refuses negative margins from other callers).
+    for key in ["left", "right", "top", "bottom", "header", "footer"] {
+        if let Some(inches) = d.values.get(key).and_then(Json::as_f64) {
+            v[key] = json!(inches.max(0.0));
+        }
+    }
+    // Trim the repeat-title fields so padded input parses and a whitespace-only
+    // field clears only its own axis; the command still rejects malformed text
+    // without changing either axis.
+    for key in ["titleRows", "titleCols"] {
+        if let Some(text) = d.values.get(key).and_then(Json::as_str) {
+            v[key] = json!(text.trim());
+        }
+    }
+}
+
 /// Builds the command params from form values for dialogs that need translation.
 /// The parameters OK sends to the dialog's command: its field values, reshaped per dialog.
 /// Unchanged hyperlink display text is omitted so its number or formula stays intact.
@@ -230,15 +251,7 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
                 }
             }
         }
-        "pageSetup" => {
-            // A margin dragged below zero is zero, as the Margins command makes it (Page Setup
-            // refuses negative margins from other callers).
-            for key in ["left", "right", "top", "bottom", "header", "footer"] {
-                if let Some(inches) = d.values.get(key).and_then(Json::as_f64) {
-                    v[key] = json!(inches.max(0.0));
-                }
-            }
-        }
+        "pageSetup" => normalize_page_setup_params(d, &mut v),
         _ => {}
     }
     v
