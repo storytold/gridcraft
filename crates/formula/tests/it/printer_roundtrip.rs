@@ -1,8 +1,8 @@
 use gridcraft_formula::{Expr, parse, print};
 
 #[test]
-fn number_near_f64_max_round_trips() {
-    for src in ["=1.7976931348623157E308", "=-1.7976931348623157E308"] {
+fn number_literals_at_the_limits_round_trip() {
+    for src in ["=9.999999999999999E+307", "=-9.999999999999999E+307", "=2.2250738585072014E-308"] {
         let e = parse(src).unwrap();
         let printed = print(&e);
         let back = parse(&printed).unwrap_or_else(|err| panic!("{printed}: {err:?}"));

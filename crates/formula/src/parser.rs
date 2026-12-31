@@ -6,7 +6,7 @@ use gridcraft_core::addr::{letters_to_col, parse_a1_prefix};
 use gridcraft_core::{CellError, MAX_COLS, MAX_ROWS};
 
 use crate::ast::{Anchor, BinOp, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, TrimMode, UnOp};
-use crate::lexer::{Tok, Token, tokenize_locale};
+use crate::lexer::{STAND_IN, Tok, Token, scan, tokenize_locale};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[error("{msg}")]
@@ -26,6 +26,45 @@ pub const MAX_FORMULA_LEN: usize = 8_192;
 /// for `=`.
 pub fn parse(src: &str) -> Result<Expr, ParseError> {
     parse_syntax(src, crate::FormulaLocale::En)
+}
+
+/// Parses formula text that [`parse`] refuses for the size of a number literal, so its references
+/// can still be moved. Each such literal is a stand-in number in the tree, and
+/// [`print_keeping_literals`] writes it back as it was. `None` when the text has no such literal or
+/// does not parse for another reason.
+pub fn parse_keeping_literals(src: &str) -> Option<(Expr, Vec<String>)> {
+    let body = src.strip_prefix('=').unwrap_or(src);
+    if body.len() > MAX_FORMULA_LEN && body.chars().count() > MAX_FORMULA_LEN {
+        return None;
+    }
+    let mut kept = Vec::new();
+    let toks = scan(body, crate::FormulaLocale::En, Some(&mut kept)).ok()?;
+    if kept.is_empty() {
+        return None;
+    }
+    let mut p = Parser { toks: significant_spaces(toks), i: 0, depth: 0, locale: crate::FormulaLocale::En };
+    let e = p.expr(0, false).ok()?;
+    Some((finish(&mut p, e).ok()?, kept))
+}
+
+/// Prints a tree from [`parse_keeping_literals`] with its literals as they were written. The tree
+/// may have had its references moved. `None` when a literal cannot be put back.
+pub fn print_keeping_literals(e: &Expr, kept: &[String]) -> Option<String> {
+    let printed = crate::printer::print(e);
+    let mut out = String::with_capacity(printed.len());
+    let mut copied = 0;
+    let mut put_back = 0;
+    // Only number tokens are looked at: a text or a sheet name can hold the same digits.
+    for t in tokenize_locale(&printed, crate::FormulaLocale::En).ok()? {
+        let Tok::Number(n) = t.tok else { continue };
+        let Some(literal) = kept.iter().enumerate().find_map(|(i, l)| (n == STAND_IN + i as f64).then_some(l)) else { continue };
+        out.push_str(printed.get(copied..t.start)?);
+        out.push_str(literal);
+        copied = t.end;
+        put_back += 1;
+    }
+    out.push_str(printed.get(copied..)?);
+    (put_back == kept.len()).then_some(out)
 }
 
 /// Parses a defined name's formula. Unlike a cell formula, a comma at the top level is the

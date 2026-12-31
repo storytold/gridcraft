@@ -39,6 +39,8 @@ struct Shared {
     /// Approximate bytes one dependent cell costs (its printed text plus its expression tree);
     /// what exceeds [`SHARED_FORMULA_FREE_COST`] is charged against [`MAX_SHARED_FORMULA_BYTES`].
     cost: u64,
+    /// The master's number literals that formula text cannot hold, stood in for in `expr`.
+    literals: Vec<String>,
 }
 
 /// What one sheet's hyperlinks have copied so far, across all its `<hyperlinks>` blocks.
@@ -1061,9 +1063,13 @@ fn read_craft_formula_text(
         CraftFormulaKind::Shared => {
             let si = f.shared_index?;
             if !text.is_empty() {
-                let expr = gridcraft_formula::parse(text).ok();
+                // A master with a refused literal keeps its text, but its copies must still move.
+                let (expr, literals) = match gridcraft_formula::parse(text) {
+                    Ok(e) => (Some(e), Vec::new()),
+                    Err(_) => gridcraft_formula::parse_keeping_literals(text).map_or((None, Vec::new()), |(e, l)| (Some(e), l)),
+                };
                 let cost = shared_cost(text, expr.as_ref());
-                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost });
+                st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string(), unwrapped: *unwrapped, cost, literals });
                 Some(Formula::new(text))
             } else {
                 let Some(sh) = st.shared.get(&si) else {
@@ -1091,7 +1097,13 @@ fn read_craft_formula_text(
                     Some(e) => {
                         let dr = pos.row as i64 - sh.anchor.row as i64;
                         let dc = pos.col as i64 - sh.anchor.col as i64;
-                        Formula::from_expr(gridcraft_formula::adjust::shift_relative(e.clone(), dr, dc))
+                        let moved = gridcraft_formula::adjust::shift_relative(e.clone(), dr, dc);
+                        if sh.literals.is_empty() {
+                            Formula::from_expr(moved)
+                        } else {
+                            let text = gridcraft_formula::print_keeping_literals(&moved, &sh.literals);
+                            Formula::new(text.as_deref().unwrap_or(&sh.text))
+                        }
                     }
                     None => Formula::new(&sh.text),
                 })
