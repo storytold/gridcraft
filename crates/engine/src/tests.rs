@@ -5562,6 +5562,23 @@ fn fill_right_over_the_cell_cap_bands_when_the_lane_count_does_not() {
 }
 
 #[test]
+fn fill_right_copies_rows_that_only_display_a_spill() {
+    // B1:C10001 stores nothing and is taller than the sparse-lane cutoff, so a scan of stored
+    // rows used to copy nothing. Rows that only display a spill are still copied. A far empty
+    // row stays empty.
+    let mut s = s();
+    {
+        let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+        sh.spill.insert(CellRef::parse("B1").unwrap(), Value::Number(4.0));
+        sh.spill.insert(CellRef::parse("B2").unwrap(), Value::Number(5.0));
+    }
+    s.execute("edit.fillRight", json!({"range": "B1:C10001"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::Number(4.0));
+    assert_eq!(v(&s, "C2"), Value::Number(5.0));
+    assert_eq!(v(&s, "C10001"), Value::Empty);
+}
+
+#[test]
 fn whole_column_fill_right_copies_the_column_to_the_left() {
     // Ctrl+R on a whole column copies the column to the left down the whole column, including a
     // cell past the first contiguous block, and overwrites what the destination already holds.

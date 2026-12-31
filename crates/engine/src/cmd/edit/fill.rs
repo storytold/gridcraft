@@ -102,13 +102,13 @@ fn band_range(r: RangeRef, vertical: bool, a: u32, b: u32) -> RangeRef {
     }
 }
 
-/// One band per contiguous run of lanes that store a cell, or the whole range when it is small.
+/// One band per contiguous run of lanes that store a cell or display a spill, or the whole range when it is small.
 fn copy_bands(sh: &gridcraft_model::Sheet, r: RangeRef, vertical: bool) -> Vec<RangeRef> {
     let lanes_n = if vertical { r.width() } else { r.height() };
     if lanes_n <= SPARSE_COPY_LANES && r.count() <= crate::fill::MAX_FILL_CELLS {
         return vec![r];
     }
-    let lanes: Vec<u32> = if vertical {
+    let mut lanes: Vec<u32> = if vertical {
         let mut cols = std::collections::BTreeSet::new();
         for (c, _) in sh.cells.iter_range(r) {
             cols.insert(c.col);
@@ -125,6 +125,21 @@ fn copy_bands(sh: &gridcraft_model::Sheet, r: RangeRef, vertical: bool) -> Vec<R
         }
         rows
     };
+    // A spill display is not a stored cell. Its lane is the column when filling down, the row
+    // otherwise. The walk is the spill entries inside `r`, not the height of `r`.
+    if !sh.spill.is_empty() {
+        let mut extra = Vec::new();
+        for (c, _) in sh.spill.range(r.start..=r.end) {
+            if r.contains(*c) {
+                extra.push(if vertical { c.col } else { c.row });
+            }
+        }
+        extra.sort_unstable();
+        extra.dedup();
+        if !extra.is_empty() {
+            lanes = union_sorted_lanes(lanes, extra);
+        }
+    }
     let mut out = Vec::new();
     let Some(&first) = lanes.first() else { return out };
     let (mut start, mut prev) = (first, first);
@@ -138,6 +153,32 @@ fn copy_bands(sh: &gridcraft_model::Sheet, r: RangeRef, vertical: bool) -> Vec<R
         }
     }
     out.push(band_range(r, vertical, start, prev));
+    out
+}
+
+/// `a` and `b` are sorted and unique. The result is too, with a lane from either kept once.
+fn union_sorted_lanes(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
     out
 }
 

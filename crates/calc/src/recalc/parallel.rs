@@ -200,9 +200,16 @@ impl Host for FrozenHost<'_> {
                 let v = self.cell_value(sheet, c);
                 f(&v)
             } else if i < extras.len() && extras[i].0 == c {
-                let v = extras[i].1.clone();
-                i += 1;
-                f(&v)
+                // A stored constant is written first. A leftover spill fills the address only
+                // when that constant is empty, and is not emitted as well.
+                if cell.value.is_empty() {
+                    let v = extras[i].1.clone();
+                    i += 1;
+                    f(&v)
+                } else {
+                    i += 1;
+                    f(&cell.value)
+                }
             } else {
                 f(&cell.value)
             };

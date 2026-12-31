@@ -1536,7 +1536,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use gridcraft_core::{CellRef, RangeRef, Value};
-    use gridcraft_model::{Cell, Formula, Workbook};
+    use gridcraft_model::{Cell, Formula, StyleId, Workbook};
 
     use super::{Calc, Graph, HashMap, HashSet, Host, Intervals, Key, PassHost, index_spills};
 
@@ -3134,6 +3134,54 @@ pub(crate) mod tests {
         assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(3.0));
         assert_eq!(sh.value(CellRef::new(10, 0)), Value::Number(3.0));
         assert_eq!(sh.value(CellRef::parse("A12").unwrap()), Value::Number(8.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
+        #[cfg(target_arch = "wasm32")]
+        let _ = calc;
+    }
+
+    /// A number typed over a spill, with that spill entry left on the map (manual calculation
+    /// has not laid the array out again). One thread and several threads both keep the typed
+    /// number. The worker used to read the leftover spill instead.
+    #[test]
+    fn parallel_sum_keeps_a_number_typed_over_a_spill() {
+        const LEVEL: u32 = 512;
+        const TYPED: f64 = 99.0;
+        const LEFTOVER: f64 = 10.0;
+        const BESIDE: f64 = 20.0;
+        fn build(wb: &mut Workbook) {
+            let sh = wb.sheet_mut(0).unwrap();
+            let b1 = CellRef::parse("B1").unwrap();
+            let b2 = CellRef::parse("B2").unwrap();
+            sh.spill.insert(b1, Value::Number(LEFTOVER));
+            sh.spill.insert(b2, Value::Number(BESIDE));
+            // The type-over stores a number and does not clear the spill entry under it.
+            sh.cells.set(b1, Cell::value(Value::Number(TYPED)));
+            // An empty stored cell still shows the spill beside the typed number.
+            sh.cells.set(b2, Cell::styled(Value::Empty, StyleId(1)));
+            for col in 0..LEVEL {
+                sh.cells.set(CellRef::new(10, col), Cell::formula(Formula::new("=SUM(B1:B2)")));
+            }
+        }
+        fn pass(threads: u32) -> (Workbook, Calc) {
+            let mut wb = Workbook::new();
+            build(&mut wb);
+            wb.calc.multi_threaded = true;
+            wb.calc.threads = threads;
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.cells_changed(&mut wb, &[(0, CellRef::parse("B1").unwrap())]);
+            (wb, calc)
+        }
+        let (serial, _) = pass(1);
+        let (parallel, calc) = pass(4);
+        let at = CellRef::new(10, 0);
+        let sum = |wb: &Workbook| wb.sheet(0).unwrap().value(at);
+        let kept = Value::Number(TYPED + BESIDE);
+        assert_eq!(sum(&serial), kept, "one thread drops the leftover spill");
+        assert_eq!(sum(&parallel), kept, "several threads drop the leftover spill");
+        assert_ne!(sum(&parallel), Value::Number(LEFTOVER + BESIDE));
+        assert_eq!(snapshot(&serial), snapshot(&parallel));
         #[cfg(not(target_arch = "wasm32"))]
         assert!(distinct_thread_count(&calc) > 1, "expected worker threads, got {:?}", calc.last_formula_thread);
         #[cfg(target_arch = "wasm32")]
