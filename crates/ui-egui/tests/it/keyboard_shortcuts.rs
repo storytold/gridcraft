@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers, PointerButton};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
-use gridcraft_engine::core::CellRef;
+use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_engine::model::BorderStyle;
 use gridcraft_ui_egui::SheetApp;
 use gridcraft_ui_egui::grid::{Geo, SelectionMode};
@@ -684,4 +684,125 @@ fn mac_control_q_toggles_quick_analysis_and_command_q_does_not() {
     key(&mut h, Key::Q, MAC_CONTROL);
     assert!(h.state().grid.quick_analysis.open.is_none());
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "no alert for a single cell");
+}
+
+fn cell_value(h: &Harness, a1: &str) -> Value {
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    sh.value(CellRef::parse(a1).unwrap())
+}
+
+fn cell_has_formula(h: &Harness, a1: &str) -> bool {
+    let sh = h.state().session.active().unwrap().wb.active().unwrap();
+    sh.cell(CellRef::parse(a1).unwrap()).is_some_and(|c| c.formula.is_some())
+}
+
+fn copy_selection(h: &mut Harness) {
+    h.input_mut().events.push(Event::Copy);
+    h.run_steps(2);
+}
+
+fn click_point(h: &mut Harness, at: egui::Pos2) {
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(1);
+}
+
+/// #5256: Ctrl+Shift+V pastes evaluated values directly without opening Paste Special or altering
+/// destination formatting, for a single cell, a rectangular range, and a full selected column.
+#[test]
+fn ctrl_shift_v_pastes_values_preserving_formatting_without_dialog() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=1+1"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("home.bold", json!({})).unwrap();
+    s.execute("home.numberFormat", json!({"code": "0.00"})).unwrap();
+    let mut h = harness(s);
+
+    // 1. Single formula cell pasted in place.
+    copy_selection(&mut h);
+    key(&mut h, Key::V, CTRL_SHIFT);
+    assert!(h.state().dialog.is_none(), "Ctrl+Shift+V must not open Paste Special");
+    assert!(h.state().message.is_none(), "unexpected alert: {:?}", h.state().message);
+    assert!(!cell_has_formula(&h, "A1"));
+    assert_eq!(cell_value(&h, "A1"), Value::number(2.0));
+    assert!(style(&h, "A1").font.bold);
+    assert_eq!(style(&h, "A1").num_fmt.as_str(), "0.00");
+
+    // 2. Rectangular range with formulas pasted over a differently formatted destination range.
+    for (cell, formula) in [("A1", "=10+1"), ("B1", "=20+2"), ("A2", "=30+3"), ("B2", "=40+4")] {
+        h.state_mut().session.execute("cell.set", json!({"cell": cell, "input": formula})).unwrap();
+    }
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    h.state_mut().session.execute("home.bold", json!({"on": true})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "D1:E2"})).unwrap();
+    h.state_mut().session.execute("home.italic", json!({"on": true})).unwrap();
+    h.state_mut().session.execute("home.numberFormat", json!({"code": "0%"})).unwrap();
+
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    copy_selection(&mut h);
+    h.state_mut().session.execute("selection.set", json!({"range": "D1:E2"})).unwrap();
+    key(&mut h, Key::V, CTRL_SHIFT);
+    assert!(h.state().dialog.is_none());
+    for (cell, expected) in [("D1", 11.0), ("E1", 22.0), ("D2", 33.0), ("E2", 44.0)] {
+        assert!(!cell_has_formula(&h, cell), "{cell} kept a formula");
+        assert_eq!(cell_value(&h, cell), Value::number(expected), "{cell} value");
+        let st = style(&h, cell);
+        assert!(st.font.italic && !st.font.bold, "{cell} destination font formatting must stay");
+        assert_eq!(st.num_fmt.as_str(), "0%", "{cell} destination number format must stay");
+    }
+
+    // 3. Entire column selected via its header.
+    h.state_mut().session.execute("cell.set", json!({"cell": "C1", "input": "=A1*2"})).unwrap();
+    h.state_mut().session.execute("cell.set", json!({"cell": "C2", "input": "=A2*2"})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "C1:C2"})).unwrap();
+    h.state_mut().session.execute("home.italic", json!({"on": true})).unwrap();
+
+    let header_c = column_header_point(&h, "C");
+    click_point(&mut h, header_c);
+    assert_eq!(selection_a1(&h), "C:C");
+    copy_selection(&mut h);
+    key(&mut h, Key::V, CTRL_SHIFT);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_none(), "unexpected alert: {:?}", h.state().message);
+    for (cell, expected) in [("C1", 22.0), ("C2", 66.0)] {
+        assert!(!cell_has_formula(&h, cell), "{cell} kept a formula");
+        assert_eq!(cell_value(&h, cell), Value::number(expected), "{cell} value");
+        assert!(style(&h, cell).font.italic, "{cell} formatting must stay");
+    }
+}
+
+/// Ctrl+Shift+V (Windows/Linux) and Cmd+Shift+V (macOS) paste values directly, while Paste Special
+/// dialog shortcuts (Ctrl+Alt+V, Ctrl+Cmd+V, Cmd+Option+V) remain unchanged.
+#[test]
+fn paste_values_and_paste_special_shortcuts_per_platform() {
+    let paste_values = Some(Shortcut::Run("edit.pasteSpecial", json!({"what": "values"})));
+    let paste_special = Some(Shortcut::Dialog("pasteSpecial", json!({})));
+    let mac_cmd_shift = Modifiers { mac_cmd: true, command: true, shift: true, ..Modifiers::NONE };
+    let mac_ctrl_cmd = Modifiers { ctrl: true, mac_cmd: true, command: true, ..Modifiers::NONE };
+    let mac_cmd_alt = Modifiers { alt: true, mac_cmd: true, command: true, ..Modifiers::NONE };
+
+    assert_eq!(lookup(Key::V, Some(Key::V), CTRL_SHIFT, false), paste_values);
+    assert_eq!(lookup(Key::V, Some(Key::V), mac_cmd_shift, true), paste_values);
+    assert_eq!(lookup(Key::V, Some(Key::V), Modifiers { alt: true, ..CTRL }, false), paste_special);
+    assert_eq!(lookup(Key::V, Some(Key::V), mac_ctrl_cmd, true), paste_special);
+    assert_eq!(lookup(Key::V, Some(Key::V), Modifiers { shift: true, ..mac_ctrl_cmd }, true), paste_special);
+    assert_eq!(lookup(Key::V, Some(Key::V), mac_cmd_alt, true), paste_special);
+    assert_eq!(lookup(Key::V, Some(Key::V), CTRL, false), None);
+
+    // End-to-end on macOS: Cmd+Shift+V pastes values without opening the dialog.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=3+4"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let mut h = crate::common::os_harness(s, egui::os::OperatingSystem::Mac);
+    copy_selection(&mut h);
+    key(&mut h, Key::V, mac_cmd_shift);
+    assert!(h.state().dialog.is_none());
+    assert!(!cell_has_formula(&h, "A1"));
+    assert_eq!(cell_value(&h, "A1"), Value::number(7.0));
 }
