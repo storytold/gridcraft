@@ -616,6 +616,10 @@ fn entry_shrank(chars_before: usize, text: &str) -> bool {
     text.chars().count() < chars_before
 }
 
+/// The keys the cell editor and the formula bar keep: Tab and the arrows commit or move the caret,
+/// so neither egui nor the UI runtime may move focus on them.
+const EDITOR_KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
 /// The editor's text field, the same in the cell and in the formula bar. Enter is the editor's
 /// own key (it commits, and Alt+Enter breaks the line), so the field itself does nothing with it:
 /// a message box over the editor takes Enter to close, and the field must not add a line then.
@@ -635,7 +639,7 @@ fn show_edit<'t>(
         .layouter(layouter)
         .lock_focus(true)
         .return_key(None)
-        .event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        .event_filter(EDITOR_KEYS)
         .show(ui)
 }
 
@@ -723,7 +727,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let resp = output.response.response.clone().accessible_name(accessible_name);
     if synced {
         if ed.request_focus {
-            resp.request_focus();
+            // With the filter from this pass on: egui applies a `TextEdit`'s own filter only from its
+            // second focused pass, and a Tab in the first one went to the UI runtime's focus order.
+            ui.memory_mut(|m| m.request_focus_with_filter(resp.id, EDITOR_KEYS));
         }
         ed.request_focus = false;
         // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
@@ -848,16 +854,18 @@ fn editor_shortcuts(
 /// Enter, Tab, Esc and their variants: the move to make, whether the edit is cancelled, and
 /// whether `=PY` then Tab starts Python mode.
 fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> (Option<EditorAction>, bool, bool) {
-    let (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, shift) = ui.input_mut(|i| {
-        let m = i.modifiers;
+    let (enter, shift_enter, tab, shift_tab, esc, alt_enter, cmd_enter, ctrl_shift_enter) = ui.input_mut(|i| {
         let alt_enter = i.consume_key(egui::Modifiers::ALT, Key::Enter) || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, Key::Enter);
         let ctrl_shift_enter = i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter);
         let cmd_enter = i.consume_key(egui::Modifiers::COMMAND, Key::Enter);
-        let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter) || i.consume_key(egui::Modifiers::SHIFT, Key::Enter);
-        let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab) || i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+        // Both variants are always taken: one left in the pass would go to the text field or the grid.
+        let shift_enter = i.consume_key(egui::Modifiers::SHIFT, Key::Enter);
+        let enter = i.consume_key(egui::Modifiers::NONE, Key::Enter) || shift_enter;
+        let shift_tab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+        let tab = i.consume_key(egui::Modifiers::NONE, Key::Tab) || shift_tab;
         let esc = i.consume_key(egui::Modifiers::NONE, Key::Escape);
         dismiss_completion(i, &mut ed.completion);
-        (enter, tab, esc, alt_enter, cmd_enter, ctrl_shift_enter, m.shift)
+        (enter, shift_enter, tab, shift_tab, esc, alt_enter, cmd_enter, ctrl_shift_enter)
     });
     if alt_enter {
         let b = ed.text.char_indices().nth(ed.caret).map(|(i, _)| i).unwrap_or(ed.text.len());
@@ -867,16 +875,16 @@ fn editor_confirm_keys(ui: &mut egui::Ui, ed: &mut crate::editor::EditState) -> 
         ed.sync_caret = true;
     }
     // `=PY` then Tab starts Python mode, as in Excel.
-    let py_trigger = tab && !shift && ed.is_py_trigger();
+    let py_trigger = tab && !shift_tab && ed.is_py_trigger();
     let mut action = if py_trigger {
         None
     } else if !ed.autocomplete.is_empty() && tab {
         ed.accept_autocomplete();
         None
     } else if enter {
-        Some((if shift { -1 } else { 1 }, 0, false, false))
+        Some((if shift_enter { -1 } else { 1 }, 0, false, false))
     } else if tab {
-        Some((0, if shift { -1 } else { 1 }, false, false))
+        Some((0, if shift_tab { -1 } else { 1 }, false, false))
     } else {
         None
     };
