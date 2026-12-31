@@ -1695,7 +1695,7 @@ fn insert_copied_cells_at_same_row_and_paste_after_delete_duplicate_chart() {
         assert_eq!(shifted_orig.anchor.cell, CellRef::parse("F3").unwrap());
         assert_eq!(shifted_orig.series[0].values, "Sheet1!$B$3:$D$3");
         assert_eq!(inserted_copy.anchor.cell, CellRef::parse("F2").unwrap());
-        assert_eq!(inserted_copy.series[0].values, "Sheet1!$B$2:$D$2");
+        assert_eq!(inserted_copy.series[0].values, "Sheet1!$B$3:$D$3");
     }
 
     // Copy row 2, delete its chart, then paste back onto A2 restores the copied chart.
@@ -2001,4 +2001,343 @@ fn chart_copy_paste_detaches_cross_workbook_pivot_and_handles_non_cell_and_parti
         assert_eq!(copy.series[0].values, expected);
         assert_eq!(copy.source, None, "partially-locked `{expr}` must drop mismatched source");
     }
+}
+
+#[test]
+fn filtered_row_copy_packs_visible_charts_and_skips_hidden_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1:D4", "values": [["Group", "Jan", "Feb", "Mar"], ["Keep", 10, 20, 30], ["Hide", 40, 50, 60], ["Keep", 70, 80, 90]]}),
+    )
+    .unwrap();
+    let c_row2 = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2", "title": "Row2"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    let c_row3 = s.execute("insert.chart", json!({"range": "A3:D3", "type": "column", "at": "F3", "title": "HiddenRow3"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    let c_row4 = s.execute("insert.chart", json!({"range": "A4:D4", "type": "column", "at": "F4", "title": "Row4"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let charts = &mut wb.sheet_mut(0).unwrap().charts;
+        charts.iter_mut().find(|c| c.id == c_row2).unwrap().series[0].values = "Sheet1!B2:D2".into();
+        charts.iter_mut().find(|c| c.id == c_row2).unwrap().series[0].name = Some("Sheet1!A2".into());
+        charts.iter_mut().find(|c| c.id == c_row4).unwrap().series[0].values = "Sheet1!B4:D4".into();
+        charts.iter_mut().find(|c| c.id == c_row4).unwrap().series[0].name = Some("Sheet1!A4".into());
+    }
+    // Filter out row 3 ("Hide"), leaving rows 2 and 4 visible.
+    s.execute("data.filter", json!({"range": "A1:D4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+
+    s.execute("edit.copy", json!({"range": "2:4"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A6"})).unwrap();
+
+    let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 5, "rows 2 and 4 duplicate; hidden row 3 chart is skipped");
+    assert!(charts.iter().filter(|c| c.title.as_deref() == Some("HiddenRow3")).count() == 1);
+    let pasted_r2 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F6").unwrap()).unwrap();
+    let pasted_r4 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F7").unwrap()).unwrap();
+    assert_ne!(pasted_r2.id, c_row2);
+    assert_ne!(pasted_r4.id, c_row4);
+    assert_ne!(pasted_r4.id, c_row3);
+    assert_eq!(pasted_r2.title.as_deref(), Some("Row2"));
+    assert_eq!(pasted_r2.series[0].values, "Sheet1!B6:D6");
+    assert_eq!(pasted_r4.title.as_deref(), Some("Row4"));
+    assert_eq!(pasted_r4.series[0].values, "Sheet1!B7:D7");
+}
+
+#[test]
+fn chart_copy_paste_remaps_sheet_renamed_after_copy() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.insertSheet", json!({"name": "Lookup"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "line", "at": "J2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().charts[0].series[0].categories = Some("Lookup!$B$1:$D$1".into());
+        wb.sheet_mut(0).unwrap().charts[1].pivot = Some("Sheet1!PivotTable1".into());
+    }
+
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    // Rename both sheets (including swapping names via a temporary) to verify `SheetUid::get()`
+    // distinguishes sheets accurately without colliding or double-renaming.
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Data"})).unwrap();
+    s.execute("sheet.rename", json!({"sheet": "Lookup", "name": "Sheet1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+
+    let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 4);
+    let copied = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+    assert_eq!(copied.series[0].values, "Data!$B$2:$D$2");
+    assert_eq!(copied.series[0].name.as_deref(), Some("Data!$A$2"));
+    assert_eq!(copied.series[0].categories.as_deref(), Some("Sheet1!$B$1:$D$1"));
+    assert_eq!(copied.source.as_deref(), Some("Data!A2:D2"));
+
+    let copied_pivot = charts.iter().find(|c| c.anchor.cell == CellRef::parse("J3").unwrap()).unwrap();
+    assert_eq!(copied_pivot.pivot.as_deref(), Some("Data!PivotTable1"));
+    assert_eq!(copied_pivot.series[0].values, "Data!$B$2:$D$2");
+}
+
+#[test]
+fn cross_workbook_copy_rebases_locked_refs_and_snapshots_external_refs() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Sales"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("range.setValues", json!({"sheet": "Other", "range": "B1:F1", "values": [[5, 6, 7, 8, 9]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sales"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:D2", "values": [["Item", "Jan", "Feb", "Mar"], ["Alpha", 10, 20, 30]]})).unwrap();
+    s.execute("home.numberFormat", json!({"sheet": "Other", "range": "B1:F1", "format": "$#,##0"})).unwrap();
+
+    // Chart 1: default `$`-locked series inside row 2 from `insert.chart`.
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    // Chart 2: values inside row 2, categories outside row 2 (row 1).
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "line", "at": "J2"})).unwrap();
+    // Chart 3: values on a different sheet (`Other`) via a multi-area union (which `evaluate`
+    // alone would turn into `#VALUE!`), plus an external name cell.
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "bar", "at": "N2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let charts = &mut wb.sheet_mut(0).unwrap().charts;
+        charts[1].series[0].categories = Some("Sales!$B$1:$D$1".into());
+        charts[2].series[0].values = "(Other!$B$1:$C$1,Other!$E$1:$F$1)".into();
+        charts[2].series[0].name = Some("Sales!$A$1".into());
+        charts[2].series.push(gridcraft_model::Series { values: "Other!$B$1:$D$1".into(), ..Default::default() });
+    }
+
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+
+    // Destination workbook has a different active sheet ("Summary") AND an unrelated "Sales" sheet
+    // with bogus values to prove the pasted chart is never hijacked by an unrelated sheet name.
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Summary"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Sales"})).unwrap();
+    s.execute("range.setValues", json!({"sheet": "Sales", "range": "A2:D2", "values": [["Wrong", 999, 999, 999]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Summary"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A5"})).unwrap();
+
+    let wb = &s.doc().unwrap().wb;
+    let charts = &wb.sheet(0).unwrap().charts;
+    assert_eq!(charts.len(), 3);
+
+    let c1 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F5").unwrap()).unwrap();
+    assert_eq!(c1.series[0].values, "Summary!$B$5:$D$5");
+    assert_eq!(c1.series[0].name.as_deref(), Some("Summary!$A$5"));
+    assert_eq!(c1.source.as_deref(), Some("Summary!A5:D5"));
+    let r1 = gridcraft_chart::resolve(wb, 0, c1);
+    assert_eq!(r1.series[0].name, "Alpha");
+    assert_eq!(r1.series[0].values, vec![Some(10.0), Some(20.0), Some(30.0)]);
+
+    let c2 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("J5").unwrap()).unwrap();
+    assert_eq!(c2.series[0].values, "Summary!$B$5:$D$5");
+    assert_eq!(c2.series[0].categories.as_deref(), Some("{\"Jan\",\"Feb\",\"Mar\"}"));
+    assert_eq!(c2.source, None);
+    let r2 = gridcraft_chart::resolve(wb, 0, c2);
+    assert_eq!(r2.categories, vec!["Jan", "Feb", "Mar"]);
+    assert_eq!(r2.series[0].values, vec![Some(10.0), Some(20.0), Some(30.0)]);
+
+    let c3 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("N5").unwrap()).unwrap();
+    assert_eq!(c3.series[0].values, "{5,6,8,9}");
+    assert_eq!(c3.series[0].name.as_deref(), Some("\"Item\""));
+    assert_eq!(c3.series[1].values, "{5,6,7}");
+    assert_eq!(c3.series[1].number_format.as_deref(), Some("$#,##0"));
+    assert_eq!(c3.source, None);
+    let r3 = gridcraft_chart::resolve(wb, 0, c3);
+    assert_eq!(r3.series[0].name, "Item");
+    assert_eq!(r3.series[0].values, vec![Some(5.0), Some(6.0), Some(8.0), Some(9.0)]);
+    assert_eq!(r3.series[1].values, vec![Some(5.0), Some(6.0), Some(7.0)]);
+}
+
+#[test]
+fn insert_copied_cells_above_source_adjusts_locked_chart_refs_off_shifted_headers() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:D2", "values": [["Header", 100, 200, 300], ["Alpha", 10, 20, 30]]})).unwrap();
+    let c_locked = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let c_rel = s.execute("insert.chart", json!({"range": "A2:D2", "type": "line", "at": "J2"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let ch = wb.sheet_mut(0).unwrap().charts.iter_mut().find(|c| c.id == c_rel).unwrap();
+        ch.series[0].values = "Sheet1!B2:D2".into();
+        ch.series[0].name = Some("Sheet1!A2".into());
+        ch.series[0].categories = Some("Sheet1!$B$1:$D$1".into());
+    }
+
+    // Copy row 2 and insert above row 1: row 1 becomes copied "Alpha", row 2 becomes shifted
+    // "Header", row 3 becomes original "Alpha".
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A1"})).unwrap();
+
+    let wb = &s.doc().unwrap().wb;
+    let charts = &wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 4);
+
+    let copy_locked = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F1").unwrap()).unwrap();
+    assert_ne!(copy_locked.id, c_locked);
+    assert_eq!(copy_locked.series[0].values, "Sheet1!$B$3:$D$3", "must follow shifted original data, never row 2 headers");
+    assert_eq!(copy_locked.series[0].name.as_deref(), Some("Sheet1!$A$3"));
+    assert_eq!(copy_locked.source.as_deref(), Some("Sheet1!A3:D3"));
+    let rl = gridcraft_chart::resolve(wb, 0, copy_locked);
+    assert_eq!(rl.series[0].values, vec![Some(10.0), Some(20.0), Some(30.0)]);
+
+    let copy_rel = charts.iter().find(|c| c.anchor.cell == CellRef::parse("J1").unwrap()).unwrap();
+    assert_ne!(copy_rel.id, c_rel);
+    assert_eq!(copy_rel.series[0].values, "Sheet1!B1:D1", "relative series follows newly inserted row 1");
+    assert_eq!(copy_rel.series[0].name.as_deref(), Some("Sheet1!A1"));
+    assert_eq!(copy_rel.series[0].categories.as_deref(), Some("Sheet1!$B$2:$D$2"), "locked categories follow shifted header row 2");
+}
+
+#[test]
+fn cross_workbook_snapshot_edge_cases_and_insert_copied_renamed_sheet_isolation() {
+    // 1. Scatter missing X point serializes as `#N/A` (preserving numeric X axis), and
+    // multi-series external categories snapshot each series's own labels (not series 0's).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Sales"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    s.execute("range.setValues", json!({"sheet": "Other", "range": "A1:C1", "values": [["X", "Y", "Z"]]})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sales"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:D2", "values": [["Item", 10, null, 30], ["Alpha", 1, 2, 3]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "A3:D3", "values": [["Cats", "Jan", "Feb", "Mar"]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "scatter", "at": "F2"})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "J2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let charts = &mut wb.sheet_mut(0).unwrap().charts;
+        charts[0].series[0].categories = Some("Sales!$B$1:$D$1".into());
+        charts[0].series[0].values = "Sales!$B$2:$D$2".into();
+        charts[1].series[0].categories = Some("Sales!$B$3:$D$3".into());
+        charts[1].series.push(gridcraft_model::Series {
+            name: Some("S2".into()),
+            categories: Some("Other!$A$1:$C$1".into()),
+            values: "Sales!$B$2:$D$2".into(),
+            ..Default::default()
+        });
+    }
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Summary"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A5"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let sc = wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F5").unwrap()).unwrap();
+    assert_eq!(sc.series[0].categories.as_deref(), Some("{10,#N/A,30}"));
+    let rsc = gridcraft_chart::resolve(wb, 0, sc);
+    assert_eq!(rsc.series[0].x, Some(vec![Some(10.0), None, Some(30.0)]));
+
+    let mc = wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("J5").unwrap()).unwrap();
+    assert_eq!(mc.series[0].categories.as_deref(), Some("{\"Jan\",\"Feb\",\"Mar\"}"));
+    assert_eq!(mc.series[1].categories.as_deref(), Some("{\"X\",\"Y\",\"Z\"}"));
+
+    // 2. Filtered cross-workbook copy snapshots hidden rows from the unmutated pre-pack workbook.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Sales"})).unwrap();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1:D4", "values": [["Group", "Jan", "Feb", "Mar"], ["Keep", 10, 20, 30], ["Hide", 40, 50, 60], ["Keep", 70, 80, 90]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().charts[0].series[0].values = "Sales!$B$3:$D$3".into();
+    }
+    s.execute("data.filter", json!({"range": "A1:D4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    s.execute("edit.copy", json!({"range": "2:4"})).unwrap();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Summary"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A6"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let fc = wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F6").unwrap()).unwrap();
+    assert_eq!(fc.series[0].values, "{40,50,60}", "must read hidden row 3 from pre-pack workbook, not packed row 4");
+
+    // 3. `home.insertCopiedCells` on a new sheet reusing the old name of a renamed source sheet
+    // must NOT shift the renamed sheet's locked chart references.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Data"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Sheet1"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A1", "sheet": "Sheet1"})).unwrap();
+    let new_sh = s.doc().unwrap().wb.sheet(s.doc().unwrap().wb.sheet_index("Sheet1").unwrap()).unwrap();
+    assert_eq!(new_sh.charts.len(), 1);
+    assert_eq!(new_sh.charts[0].series[0].values, "Data!$B$2:$D$2", "insertion on new Sheet1 must not shift Data's rows");
+
+    // 4. Multi-area full-column copy `A:A,C:C` copies a chart at `C10` below `used_range()` both
+    // within the same workbook and across workbooks (rebasing col-C refs).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Sales"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:C3", "values": [["A", "B", "C"], [1, 2, 3], [4, 5, 6]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "C1:C3", "type": "column", "at": "C10"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A:A,C:C"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E1"})).unwrap();
+    {
+        let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+        assert_eq!(charts.len(), 2, "C10 below used_range must duplicate for A:A,C:C");
+        assert!(charts.iter().any(|c| c.anchor.cell == CellRef::parse("F10").unwrap()));
+    }
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Summary"})).unwrap();
+    s.execute("edit.paste", json!({"at": "E1"})).unwrap();
+    {
+        let wb = &s.doc().unwrap().wb;
+        let charts = &wb.sheet(0).unwrap().charts;
+        assert_eq!(charts.len(), 1);
+        assert_eq!(charts[0].anchor.cell, CellRef::parse("F10").unwrap());
+        assert_eq!(charts[0].series[0].values, "Summary!$F$2:$F$3");
+        assert_eq!(charts[0].series[0].name.as_deref(), Some("Summary!$F$1"));
+    }
+
+    // 5. Mixed selection `2:2,A4:D4` does NOT falsely treat `A4:D4` as a full row during
+    // cross-workbook rebasing: with `used_range` ending at D4, a ref to `F4:G4` outside `A4:D4`
+    // snapshots instead of rebasing onto `Summary!$F$7:$G$7`.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Sales"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:D4", "values": [["H1", "H2", "H3", "H4"], [1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]}))
+        .unwrap();
+    s.execute("insert.chart", json!({"range": "A4:D4", "type": "column", "at": "B4"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().charts[0].series[0].values = "Sales!$F$4:$G$4".into();
+        wb.sheet_mut(0).unwrap().charts[0].series[0].name = None;
+    }
+    s.execute("edit.copy", json!({"range": "2:2,A4:D4"})).unwrap();
+    s.new_workbook();
+    s.execute("sheet.rename", json!({"sheet": "Sheet1", "name": "Summary"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A6"})).unwrap();
+    let charts = &s.doc().unwrap().wb.sheet(0).unwrap().charts;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].anchor.cell, CellRef::parse("B7").unwrap());
+    assert_eq!(charts[0].series[0].values, "{#N/A,#N/A}", "A4:D4 in mixed 2:2,A4:D4 must not expand to 4:4");
+
+    // 6. Filtered whole-sheet copy (`1:1048576`) keeps charts on visible rows to the right of
+    // `used_range()` (where both `is_full_rows()` and `is_full_cols()` are true).
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1:D4", "values": [["Group", "Jan", "Feb", "Mar"], ["Keep", 10, 20, 30], ["Hide", 40, 50, 60], ["Keep", 70, 80, 90]]}),
+    )
+    .unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:D4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "values": ["Keep"]})).unwrap();
+    s.execute("edit.copy", json!({"range": "1:1048576"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Dest"})).unwrap();
+    s.execute("edit.paste", json!({"sheet": "Dest", "at": "A1"})).unwrap();
+    let dest = s.doc().unwrap().wb.sheet(s.doc().unwrap().wb.sheet_index("Dest").unwrap()).unwrap();
+    assert_eq!(dest.charts.len(), 1, "filtered whole-sheet copy must keep F2 right of used_range");
+    assert_eq!(dest.charts[0].anchor.cell, CellRef::parse("F2").unwrap());
 }

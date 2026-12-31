@@ -714,30 +714,41 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
     let rows = sel.is_full_rows();
     let cols = sel.is_full_cols();
     // Where the copied block's top-left lands, relative to the (untrimmed) copied lines.
-    let (inserted, paste_at) = if rows {
+    let (inserted, paste_at, insert_edit) = if rows {
         let h = sel.height();
         let start = at.row;
         let r = format!("{}:{}", start as u64 + 1, start as u64 + h as u64);
         s.execute("home.insertRows", json!({"rows": r, "sheet": sheet}))?;
         let dr = clip.range.start.row.saturating_sub(sel.start.row);
-        (RangeRef::rows(start, start.saturating_add(h - 1).min(MAX_ROWS - 1)), CellRef::new(start.saturating_add(dr), clip.range.start.col))
+        (
+            RangeRef::rows(start, start.saturating_add(h - 1).min(MAX_ROWS - 1)),
+            CellRef::new(start.saturating_add(dr), clip.range.start.col),
+            Edit::Insert { axis: Axis::Rows, at: start, count: h },
+        )
     } else if cols {
         let w = sel.width();
         let start = at.col;
         let end = start.saturating_add(w - 1).min(MAX_COLS - 1);
         s.execute("home.insertColumns", json!({"cols": RangeRef::cols(start, end).a1(), "sheet": sheet}))?;
         let dc = clip.range.start.col.saturating_sub(sel.start.col);
-        (RangeRef::cols(start, end), CellRef::new(clip.range.start.row, start.saturating_add(dc)))
+        (
+            RangeRef::cols(start, end),
+            CellRef::new(clip.range.start.row, start.saturating_add(dc)),
+            Edit::Insert { axis: Axis::Cols, at: start, count: w },
+        )
     } else {
         let end = at
             .offset(clip.range.height() as i64 - 1, clip.range.width() as i64 - 1)
             .ok_or_else(|| EngineError::Other("The copied cells don't fit on the sheet at this position.".into()))?;
         let block = RangeRef::new(at, end);
         s.execute("home.insertCells", json!({"range": block.a1(), "shift": shift, "sheet": sheet}))?;
-        (block, at)
+        let axis = if shift == "right" { Axis::Cols } else { Axis::Rows };
+        (block, at, Edit::InsertCells { axis, range: block })
     };
     // Inserting ended copy mode; bring the clipboard back for the paste. A cut reads the live
-    // workbook, so it follows the source if the insert pushed it along.
+    // workbook, so it follows the source if the insert pushed it along. For a copy in the same
+    // workbook, adjust `$`-locked references in copied charts so they follow cells shifted by the
+    // insertion (instead of pointing at whatever moved into the old row/column).
     let mut clip = clip.clone();
     if cut {
         let pushed = clip.sheet == sheet && if rows { sel.start.row >= at.row } else { sel.start.col >= at.col };
@@ -747,6 +758,9 @@ fn insert_copied_steps(s: &mut Session, clip: &crate::Clipboard, sheet: usize, a
             clip.selected = RangeRef::new(sel.start.offset_clamped(dr, dc), sel.end.offset_clamped(dr, dc));
         }
         clip.wb = s.doc()?.wb.clone();
+    } else if s.doc()?.uid == clip.doc_uid {
+        let live_wb = s.doc()?.wb.clone();
+        super::edit::adjust_clipboard_charts_for_insert(&mut clip, &live_wb, sheet, &insert_edit);
     }
     let source_lines = clip.selected;
     s.clipboard = Some(clip.clone());

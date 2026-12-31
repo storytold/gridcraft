@@ -29,10 +29,17 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut selected = ranges.first().copied().unwrap_or_default();
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let (wb, range, areas) = if ranges.len() > 1 {
+    let (wb, range, areas, chart_pack_shifts, raw_wb, packed_full_lines) = if ranges.len() > 1 {
         let areas: Vec<RangeRef> = ranges.iter().map(|r| trim_clipboard_range(sh, *r)).collect();
-        let (wb, block) = slide_together(&d.wb, sheet, &areas).ok_or_else(multiple)?;
-        (std::sync::Arc::new(wb), block, areas)
+        let packed_full_lines = if ranges.iter().all(|r| r.is_full_rows() && !r.is_full_cols()) {
+            Some(gridcraft_formula::adjust::Axis::Rows)
+        } else if ranges.iter().all(|r| r.is_full_cols() && !r.is_full_rows()) {
+            Some(gridcraft_formula::adjust::Axis::Cols)
+        } else {
+            None
+        };
+        let packed = slide_together(&d.wb, sheet, &areas, packed_full_lines).ok_or_else(multiple)?;
+        (std::sync::Arc::new(packed.wb), packed.block, areas, packed.chart_pack_shifts, Some(d.wb.clone()), packed_full_lines)
     } else {
         let range = trim_clipboard_range(sh, ranges.first().copied().unwrap_or_default());
         // A copied range with rows a filter hides takes only the rows showing: they are copied
@@ -42,11 +49,12 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         let visible = if hidden.is_empty() { Vec::new() } else { visible_row_runs(range, &hidden) };
         let any_visible = !visible.is_empty();
         let packed = match visible.as_slice() {
-            [] => (d.wb.clone(), range, Vec::new()),
-            [only] => (d.wb.clone(), *only, Vec::new()),
+            [] => (d.wb.clone(), range, Vec::new(), Vec::new(), None, None),
+            [only] => (d.wb.clone(), *only, Vec::new(), Vec::new(), None, None),
             _ => {
-                let (wb, block) = slide_together(&d.wb, sheet, &visible).ok_or_else(multiple)?;
-                (std::sync::Arc::new(wb), block, visible)
+                let packed_full_lines = selected.is_full_rows().then_some(gridcraft_formula::adjust::Axis::Rows);
+                let packed = slide_together(&d.wb, sheet, &visible, packed_full_lines).ok_or_else(multiple)?;
+                (std::sync::Arc::new(packed.wb), packed.block, visible, packed.chart_pack_shifts, Some(d.wb.clone()), packed_full_lines)
             }
         };
         // Whole rows copied with some hidden by a filter come as the block of rows showing, so
@@ -60,7 +68,20 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
-    let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, trust: d.trust };
+    let clip = Clipboard {
+        wb,
+        sheet,
+        range,
+        cut,
+        doc_uid: d.uid,
+        text: text.clone(),
+        areas,
+        chart_pack_shifts,
+        raw_wb,
+        packed_full_lines,
+        selected,
+        trust: d.trust,
+    };
     s.clipboard = Some(clip);
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
@@ -119,12 +140,64 @@ fn pack_validations(src: &gridcraft_model::Sheet, sorted: &[RangeRef], shifts: &
     packed_rules
 }
 
+struct PackedClipboard {
+    wb: gridcraft_model::Workbook,
+    block: RangeRef,
+    chart_pack_shifts: Vec<(u32, i64, i64)>,
+}
+
+fn pack_charts(
+    src: &gridcraft_model::Sheet,
+    dst: &mut gridcraft_model::Sheet,
+    sorted: &[RangeRef],
+    shifts: &[(i64, i64)],
+    across: bool,
+    packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
+) -> Vec<(u32, i64, i64)> {
+    use gridcraft_formula::adjust::Axis;
+    let key = |c: CellRef| if across { c.col } else { c.row };
+    dst.charts.clear();
+    let mut chart_pack_shifts = Vec::new();
+    for ch in &src.charts {
+        if ch.anchor.mode == gridcraft_model::AnchorMode::Absolute {
+            continue;
+        }
+        let area_idx = match (packed_full_lines, across) {
+            (Some(Axis::Rows), false) => {
+                sorted.partition_point(|a| a.start.row <= ch.anchor.cell.row).checked_sub(1).filter(|&idx| ch.anchor.cell.row <= sorted[idx].end.row)
+            }
+            (Some(Axis::Cols), true) => {
+                sorted.partition_point(|a| a.start.col <= ch.anchor.cell.col).checked_sub(1).filter(|&idx| ch.anchor.cell.col <= sorted[idx].end.col)
+            }
+            _ => sorted
+                .partition_point(|a| key(a.start) <= key(ch.anchor.cell))
+                .checked_sub(1)
+                .filter(|&idx| sorted.get(idx).is_some_and(|a| a.contains(ch.anchor.cell))),
+        };
+        if let Some(i) = area_idx
+            && let (dr, dc) = shifts[i]
+            && let Some(to) = ch.anchor.cell.offset(dr, dc)
+        {
+            let mut packed_chart = ch.clone();
+            packed_chart.anchor.cell = to;
+            chart_pack_shifts.push((ch.id, dr, dc));
+            dst.charts.push(packed_chart);
+        }
+    }
+    chart_pack_shifts
+}
+
 /// Excel copies a multi-area selection only when the areas line up: all cover the same rows (they
 /// slide together side by side, left to right) or all cover the same columns (stacked, top to
 /// bottom), without overlapping. Returns a copy of the workbook whose sheet holds the areas packed
 /// into one block at the first area's place, and that block. Formulas travel as their values, as
 /// in Excel. `None` when the areas don't line up.
-fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRef]) -> Option<(gridcraft_model::Workbook, RangeRef)> {
+fn slide_together(
+    wb: &gridcraft_model::Workbook,
+    sheet: usize,
+    areas: &[RangeRef],
+    packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
+) -> Option<PackedClipboard> {
     let first = *areas.first()?;
     let across = areas.iter().all(|a| a.start.row == first.start.row && a.end.row == first.end.row);
     let down = areas.iter().all(|a| a.start.col == first.start.col && a.end.col == first.end.col);
@@ -233,7 +306,8 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
         next = next.saturating_add(if across { a.width() } else { a.height() });
     }
     dst.validations.extend(packed_rules);
-    Some((out, block))
+    let chart_pack_shifts = pack_charts(src, dst, &sorted, &shifts, across, packed_full_lines);
+    Some(PackedClipboard { wb: out, block, chart_pack_shifts })
 }
 
 pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {

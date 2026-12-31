@@ -148,6 +148,14 @@ pub struct Clipboard {
     /// A multi-area copy: the areas as selected (for the marquee). `wb` then holds them slid
     /// together into one block at `range`. Empty for a single-range copy.
     pub areas: Vec<RangeRef>,
+    /// Shifts `(chart_id, pack_dr, pack_dc)` applied when `slide_together` packed charts from
+    /// filtered or multi-area copies into the packed block at `range`.
+    pub chart_pack_shifts: Vec<(u32, i64, i64)>,
+    /// Pre-pack snapshot of the source workbook when `slide_together` mutated `wb`, so
+    /// cross-workbook chart snapshotting reads original unshifted cells (including hidden rows).
+    pub raw_wb: Option<Arc<Workbook>>,
+    /// When `areas` was packed from whole rows or whole columns, which axis spans the full sheet.
+    pub packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }
