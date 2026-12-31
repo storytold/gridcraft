@@ -313,6 +313,69 @@ fn advanced_filter_copy_allows_output_above_source_when_only_old_clear_area_over
     assert_eq!(v(&s, "C2"), Value::Number(1.0));
 }
 
+/// A list in A1:B3, and `merge` merged with 777 in its first cell.
+fn list_and_merge(merge: &str) -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Amount", "ID"], [11, 101], [22, 102]]})).unwrap();
+    let first = merge.split(':').next().unwrap();
+    s.execute("cell.set", json!({"cell": first, "input": "777"})).unwrap();
+    s.execute("home.mergeCells", json!({"range": merge})).unwrap();
+    s
+}
+
+fn merges(s: &Session) -> Vec<String> {
+    s.doc().unwrap().wb.active().unwrap().merges.iter().map(|m| m.a1()).collect()
+}
+
+#[test]
+fn advanced_filter_copy_refuses_a_merge_across_the_output_edge() {
+    // #3943: the output E5:F7 was written under merges that stick out on its left, right, top and
+    // bottom, at a corner, and all around it.
+    for merge in ["D6:E6", "F6:G6", "E4:E5", "F7:F8", "D4:E5", "D4:G8"] {
+        let mut s = list_and_merge(merge);
+        let before = s.execute("sheet.read", json!({"range": "A1:H10"})).unwrap();
+        let undo = s.doc().unwrap().undo.len();
+        let e = s.execute("data.advancedFilter", json!({"range": "A1:B3", "copyTo": "E5"})).unwrap_err().to_string();
+        assert!(e.contains("merged cell"), "{merge}: {e}");
+        assert_eq!(s.execute("sheet.read", json!({"range": "A1:H10"})).unwrap(), before, "{merge}");
+        assert_eq!(merges(&s), [merge]);
+        assert_eq!(s.doc().unwrap().undo.len(), undo, "{merge}");
+    }
+}
+
+#[test]
+fn advanced_filter_copy_unmerges_merges_inside_the_output() {
+    // The second is the whole output.
+    for merge in ["E6:F6", "E5:F7"] {
+        let mut s = list_and_merge(merge);
+        let before = s.execute("sheet.read", json!({"range": "A1:H10"})).unwrap();
+        s.execute("data.advancedFilter", json!({"range": "A1:B3", "copyTo": "E5"})).unwrap();
+        assert!(merges(&s).is_empty(), "{merge}");
+        assert_eq!((n(&s, "E6"), n(&s, "F6"), n(&s, "F7")), (11.0, 101.0, 102.0), "{merge}");
+        // One undo step brings back the merge and its value.
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(merges(&s), [merge]);
+        assert_eq!(s.execute("sheet.read", json!({"range": "A1:H10"})).unwrap(), before, "{merge}");
+    }
+}
+
+#[test]
+fn advanced_filter_copy_keeps_merges_outside_the_output() {
+    // Touching the output on its left, right and bottom.
+    for merge in ["C6:D6", "G6:H6", "E8:F8"] {
+        let mut s = list_and_merge(merge);
+        s.execute("data.advancedFilter", json!({"range": "A1:B3", "copyTo": "E5"})).unwrap();
+        assert_eq!(merges(&s), [merge]);
+        assert_eq!(n(&s, merge.split(':').next().unwrap()), 777.0, "{merge}");
+        assert_eq!(n(&s, "F7"), 102.0, "{merge}");
+    }
+    // The merges that count are the destination sheet's, not the list's.
+    let mut s = list_and_merge("D6:E6");
+    s.execute("home.insertSheet", json!({"name": "Out"})).unwrap();
+    s.execute("data.advancedFilter", json!({"range": "Sheet1!A1:B3", "copyTo": "Out!E5"})).unwrap();
+    assert_eq!(n(&s, "Out!F7"), 102.0);
+}
+
 #[test]
 fn advanced_filter_unique_without_criteria() {
     let mut s = s();

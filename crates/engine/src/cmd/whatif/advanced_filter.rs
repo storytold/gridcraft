@@ -230,6 +230,11 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         if dsi == si && out_range.intersects(&list) {
             return Err(EngineError::Other("The extract range can't overlap the list range.".into()));
         }
+        // Values written under a merge that sticks out of the output would stay hidden there.
+        let dsh = wb.sheet(dsi).ok_or(EngineError::NoDocument)?;
+        if dsh.merges.iter().any(|m| m.intersects(&out_range) && !out_range.contains_range(m)) {
+            return Err(EngineError::Other("Cannot change part of a merged cell.".into()));
+        }
         let cells: Vec<(CellRef, Cell)> = rows_out
             .iter()
             .enumerate()
@@ -245,6 +250,8 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
             .collect();
         edit(s, |cx| {
             let shm = cx.sheet_mut(dsi)?;
+            // Merges left here are wholly inside the output: every record keeps its own cells.
+            shm.merges.retain(|m| !m.intersects(&out_range));
             let old: Vec<CellRef> = shm.cells.iter_range(out_range).map(|(c, _)| c).collect();
             for c in &old {
                 shm.remove_cell(*c);
