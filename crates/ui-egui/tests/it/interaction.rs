@@ -2007,3 +2007,11 @@ fn header_footer_dialog_opens_on_the_saved_header_and_footer() {
     let pr = &h.state().session.active().unwrap().wb.active().unwrap().print;
     assert_eq!((pr.header.as_str(), pr.footer.as_str()), ("&CNew", "&CConfidential"));
 }
+
+#[test]
+fn show_open_warnings_drops_the_empty_file_notice_and_clears_a_stale_one() {
+    let mut app = crate::common::app(blank());
+    app.notice = Some(gridcraft_ui_egui::Notice { text: "left over".into(), kind: gridcraft_ui_egui::NoticeKind::Info, action: None });
+    app.show_open_warnings(&json!({"warnings": [gridcraft_engine::io::EMPTY_PLACEHOLDER_NOTICE]}));
+    assert!(app.notice.is_none(), "the window already shows the new workbook: {:?}", app.notice);
+}

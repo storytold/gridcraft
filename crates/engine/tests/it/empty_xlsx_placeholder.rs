@@ -41,3 +41,19 @@ fn only_existing_empty_xlsx_paths_use_the_placeholder() {
     }
     assert!(session.execute("file.open", json!({"name": "upload.xlsx", "base64": ""})).is_err());
 }
+
+#[test]
+fn an_empty_xlsx_is_reported_to_callers_but_not_in_a_message_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("download.xlsx");
+    std::fs::write(&path, []).unwrap();
+
+    let mut session = Session::new();
+    let opened = session.execute("file.open", json!({"path": path.to_str().unwrap()})).unwrap();
+    let warnings = opened["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| w == gridcraft_engine::io::EMPTY_PLACEHOLDER_NOTICE), "a headless caller learns the file was empty");
+    assert!(
+        !session.take_ui_requests().iter().any(|r| matches!(r, gridcraft_engine::UiRequest::Message(_))),
+        "the window shows the new workbook without a message box"
+    );
+}

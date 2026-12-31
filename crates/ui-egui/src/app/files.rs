@@ -38,7 +38,8 @@ impl SheetApp {
             self.notice = None;
             return;
         };
-        let msgs: Vec<&str> = list.iter().filter_map(Json::as_str).collect();
+        // The empty-file notice is for headless callers: the window already shows the new workbook.
+        let msgs: Vec<&str> = list.iter().filter_map(Json::as_str).filter(|m| *m != gridcraft_engine::io::EMPTY_PLACEHOLDER_NOTICE).collect();
         if msgs.is_empty() {
             // A clean open clears any notice left over from the previous document.
             self.notice = None;
