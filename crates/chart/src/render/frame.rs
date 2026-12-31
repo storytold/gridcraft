@@ -134,11 +134,28 @@ pub(super) fn level_groups(level: &[String], n: usize) -> Vec<(usize, usize)> {
 pub(super) struct ValAxis<'a> {
     pub(super) scale: Scale,
     pub(super) fmt: &'a Fmt,
+    /// Built by `value_axis_scale`: the category axis crosses at the end nearest 0 when the axis
+    /// leaves 0 out. Axes from `nice_scale` cross at the minimum.
+    pub(super) cross_nearest_zero: bool,
 }
 
 impl ValAxis<'_> {
     fn labels(&self) -> Vec<(f64, String)> {
         self.scale.ticks().into_iter().map(|v| (v, self.fmt.format(v, Some(self.scale.step)))).collect()
+    }
+}
+
+/// Where the category axis crosses the value axis: at 0, or, on a `value_axis_scale` axis that
+/// leaves 0 out, at the end nearest 0 (the top of an all-negative axis), where bars start
+/// (`in_axis` in `cartesian`). Other axes that leave 0 out cross at the minimum.
+fn crossing(y: &ValAxis) -> f64 {
+    let sc = &y.scale;
+    if sc.min <= 0.0 && sc.max >= 0.0 {
+        0.0
+    } else if y.cross_nearest_zero && sc.max < 0.0 {
+        sc.max
+    } else {
+        sc.min
     }
 }
 
@@ -181,7 +198,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.text(plot.right() + 4.0, yy, t, ls, TEXT, (HAlign::Left, VAlign::Middle));
             }
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let zero = crossing(y);
         let y0 = plot.bottom() - y.scale.frac(zero) * plot.h;
         ctx.hline(plot.x, plot.right(), y0, AXIS, 0.75);
         match cat {
@@ -258,7 +275,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Top));
             }
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let zero = crossing(y);
         let x0 = plot.x + y.scale.frac(zero) * plot.w;
         ctx.vline(x0, plot.y, plot.bottom(), AXIS, 0.75);
         let n = labels.len().max(1);

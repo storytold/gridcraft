@@ -22,7 +22,7 @@ impl Scale {
             return vec![self.min];
         }
         let n = ((span / self.step).round() as i64).clamp(1, 50);
-        (0..=n)
+        let mut ticks: Vec<f64> = (0..=n)
             .map(|i| {
                 let v = self.min + i as f64 * self.step;
                 // Snap away accumulated float error, but only onto a multiple of the step that is
@@ -31,7 +31,11 @@ impl Scale {
                 let v = if (snapped - v).abs() < self.step * 1e-9 { snapped } else { v };
                 if v.abs() < self.step * 1e-9 { 0.0 } else { v }
             })
-            .collect()
+            .collect();
+        // A step below the float spacing of the bounds (a few spacings wide near 1e15) lands
+        // several ticks on the same value: keep one, so its gridline and label are drawn once.
+        ticks.dedup();
+        ticks
     }
     /// Position of `v` along the axis, 0 at `min`, 1 at `max` (clamped to a sane band).
     pub fn frac(&self, v: f64) -> f32 {
@@ -49,7 +53,8 @@ pub(crate) fn clean(v: f64) -> f64 {
 
 /// Picks a "nice" scale (steps of 1, 2 or 5 × 10ⁿ, 4–9 gridlines) covering `lo..=hi`.
 ///
-/// `force_zero` always includes 0 (columns, bars, areas). Otherwise 0 is still included when the
+/// `force_zero` always includes 0 (histogram, Pareto, waterfall and radar charts; column, bar and
+/// area charts use [`value_axis_scale`], line charts this without `force_zero`). Otherwise 0 is still included when the
 /// data sits reasonably close to it (min below 5/6 of max), like common spreadsheet behaviour.
 /// A little headroom is added past the data so the extreme value doesn't touch the frame.
 pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
@@ -74,6 +79,65 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
     if lo < 0.0 {
         lo -= range * 0.05;
     }
+    nice_steps(lo, hi)
+}
+
+/// The automatic value axis of column, bar and area charts, and of combo axes that carry one of
+/// them (#1688); axes with only line series keep [`nice_scale`]. Bars are not
+/// forced to include 0: when every value is at least ⅚ of the largest one, the axis leaves 0 out
+/// and starts half the data range below the smallest value, so the differences between the bars
+/// stay readable. All-negative data mirrors this at the top. Otherwise the axis runs to 0. `lo`
+/// and `hi` are the plotted values: for a stacked chart the stacked positions, not the 0 a stack
+/// starts from.
+pub fn value_axis_scale(lo: f64, hi: f64) -> Scale {
+    let (mut lo, mut hi) = (clean(lo), clean(hi));
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    if lo == hi {
+        // One value: include 0, as `nice_scale` does.
+        lo = lo.min(0.0);
+        hi = hi.max(0.0);
+        if lo == hi {
+            return Scale { min: 0.0, max: 1.0, step: 0.2 };
+        }
+    }
+    let span = hi - lo;
+    let (padded_low, padded_high) = (lo > 0.0 && lo >= hi * 5.0 / 6.0, hi < 0.0 && hi <= lo * 5.0 / 6.0);
+    if padded_low {
+        lo -= span / 2.0;
+    } else if padded_high {
+        hi += span / 2.0;
+    } else {
+        lo = lo.min(0.0);
+        hi = hi.max(0.0);
+    }
+    // 5% headroom past the end away from 0: of the data range when 0 is left out, so the longest
+    // bar doesn't end a whole step short of the top, and of the whole axis otherwise, as
+    // `nice_scale` adds it.
+    let room = if padded_low || padded_high { span } else { hi - lo };
+    if hi > 0.0 {
+        hi += room * 0.05;
+    }
+    if lo < 0.0 {
+        lo -= room * 0.05;
+    }
+    // Far from 0, rounding to the step can land just inside the data (1e15 + 0.75 with a step of
+    // 0.2), and a step can be smaller than the float spacing there; widen by a step, and at least
+    // to the data, so every value stays on the axis.
+    let mut s = nice_steps(lo, hi);
+    if s.max < hi {
+        s.max = (s.max + s.step).max(hi);
+    }
+    if s.min > lo {
+        s.min = (s.min - s.step).min(lo);
+    }
+    s
+}
+
+/// Steps of 1, 2 or 5 × 10ⁿ giving at most 8 intervals over `lo..=hi`, and the bounds rounded
+/// out to them.
+fn nice_steps(lo: f64, hi: f64) -> Scale {
     let range = hi - lo;
     if !range.is_finite() || range <= 0.0 {
         return Scale { min: 0.0, max: 1.0, step: 0.2 };
@@ -145,8 +209,12 @@ fn general_text(v: f64, step: Option<f64>) -> String {
     if v == 0.0 {
         return "0".into();
     }
+    // Past 1e11 General shows 15 significant digits (1E+15), except with a step below 1: ticks
+    // that far from 0 and that close together keep the step's decimals, so they read apart. A
+    // step below 1 needs floats closer than 1, which they are only below about 9e15.
+    let fine_step = step.is_some_and(|s| s < 1.0) && v.abs() < 1e16;
     match step {
-        Some(s) if s.is_finite() && s > 0.0 && v.abs() < 1e11 && v.abs() >= 1e-9 => {
+        Some(s) if s.is_finite() && s > 0.0 && (v.abs() < 1e11 || fine_step) && v.abs() >= 1e-9 => {
             let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
             let t = format!("{:.*}", d, v);
             if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
