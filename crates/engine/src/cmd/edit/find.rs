@@ -1,5 +1,6 @@
 use super::cell::input_to_cell;
 use super::{Cell, CellRef, EngineError, Json, Result, Session, Value, bad, bool_param, edit, json, str_param};
+use gridcraft_model::{Sheet, Workbook};
 
 // ---------------------------------------------------------------- find & replace
 
@@ -133,11 +134,8 @@ pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .filter(|(c, _)| !in_selection || d.selection.contains(*c))
             .filter_map(|(c, cell)| {
-                let text = if values || cell.formula.is_none() || crate::display::formula_hidden(&d.wb, sh, c) {
-                    crate::display::cell_text(&d.wb, sh, c)
-                } else {
-                    cell.input_text()
-                };
+                let hidden = (cell.formula.is_some() || cell.py.is_some()) && crate::display::formula_hidden(&d.wb, sh, c);
+                let text = if values || hidden { crate::display::cell_text(&d.wb, sh, c) } else { replace_text(&d.wb, sh, c, cell) };
                 matches(&text, &what, case, whole).then_some((c, text))
             })
             .collect();
@@ -180,6 +178,20 @@ const REPLACE_CELL_MAX_BYTES: usize = REPLACE_CELL_MAX_CHARS * 4;
 /// Most bytes of replaced text one Replace All builds across all its cells.
 const REPLACE_TOTAL_MAX_BYTES: usize = 256 * 1024 * 1024;
 
+/// Whether a cell holds a typed-in date or time (a number under a date format).
+fn is_date_constant(wb: &Workbook, cell: &Cell) -> bool {
+    cell.formula.is_none()
+        && cell.py.is_none()
+        && matches!(cell.value, Value::Number(_))
+        && crate::display::parsed(wb.styles.get(cell.style).num_fmt.as_str()).is_date()
+}
+
+/// The text Find looks at in formulas and Replace works on: a cell's input, and for a date the date the formula bar shows. Its
+/// input is a day count, whose digits aren't the ones the user sees.
+fn replace_text(wb: &Workbook, sh: &Sheet, c: CellRef, cell: &Cell) -> String {
+    if is_date_constant(wb, cell) { crate::display::edit_text(wb, sh, c) } else { sh.input_text(c) }
+}
+
 pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     let what = str_param(p, "what").unwrap_or("").to_string();
     let with = str_param(p, "with").unwrap_or("");
@@ -202,7 +214,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 // A hidden formula's source is not searched: a count or error would reveal its text.
                 cx.wb
                     .sheet(si)
-                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, sh.input_text(c))).collect())
+                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, cell)| (c, replace_text(&cx.wb, sh, c, cell))).collect())
                     .unwrap_or_default();
             for (c, text) in cells {
                 if (!all && c != active) || selection.as_ref().is_some_and(|sel| !sel.contains(c)) {
@@ -250,7 +262,20 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     n += 1;
                     continue;
                 }
-                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str()))));
+                // Edited as a date in the region's order, so a number is read back in that order.
+                let old = cx.wb.sheet(si).and_then(|sh| sh.cell(c)).filter(|x| is_date_constant(&cx.wb, x)).map(|x| x.style);
+                let value = gridcraft_core::parse::parse_input_in(&new, cx.wb.date_system, cx.wb.region).value;
+                let cell = match (old, value) {
+                    (Some(style), value @ Value::Number(_)) => Some(Cell { value, formula: None, style, py: None }),
+                    // Anything else is entered as if typed, but must not become a date in another order.
+                    (old, _) => match input_to_cell(&new, si, c, &mut cx.wb) {
+                        Ok(Some(x)) if old.is_some() && x.formula.is_none() && matches!(x.value, Value::Number(_)) => {
+                            Some(Cell { value: Value::text(new.as_str()), ..x })
+                        }
+                        Ok(x) => x,
+                        Err(_) => Some(Cell::value(Value::text(new.as_str()))),
+                    },
+                };
                 let sh = cx.sheet_mut(si)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

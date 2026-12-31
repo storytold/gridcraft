@@ -1192,6 +1192,40 @@ fn find_and_replace_within_the_selection() {
     assert_eq!(all["count"], 3, "A1, A3 and A4 on the whole sheet");
 }
 
+/// A date is stored as a day count, but Replace edits the date the user sees: June 5 becomes
+/// June 7, not a date years away because the count had a 5 in it.
+#[test]
+fn replace_edits_a_date_as_it_is_shown() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [["2026-01-05"], [46027], ["Unit 5"]]})).unwrap();
+    let before = s.doc().unwrap().wb.active().unwrap().style_id(CellRef::new(0, 0));
+    assert_eq!(s.execute("edit.replace", json!({"what": "5", "with": "7"})).unwrap()["replaced"], 2, "46027 has no 5");
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(0, 0)), Value::Number(46029.0), "January 7, 2026");
+    assert_eq!(sh.style_id(CellRef::new(0, 0)), before, "it stays a date");
+    assert_eq!((sh.value(CellRef::new(1, 0)), sh.value(CellRef::new(2, 0))), (Value::Number(46027.0), Value::text("Unit 7")));
+    // Digits only the day count has aren't there to replace.
+    assert_eq!(s.execute("edit.replace", json!({"what": "460", "with": "1"})).unwrap()["replaced"], 1, "the plain number alone");
+
+    // Where the day comes first, 05/01 becomes 05/07: 5 July, not May 7.
+    let mut s = Session::new();
+    s.set_region("en-GB").unwrap();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:B1", "values": [["2026-01-05", "2026-01-05"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1:B1", "format": "dd/mm/yyyy"})).unwrap();
+    assert_eq!(s.execute("edit.replace", json!({"what": "01", "with": "07"})).unwrap()["replaced"], 2);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::Number(46208.0));
+    // Not a date there, though it would be one where the month comes first.
+    s.execute("edit.replace", json!({"what": "05/07", "with": "05/13", "all": false})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::text("05/13/2026"));
+
+    // What it becomes is entered as typing it would be.
+    s.execute("edit.replace", json!({"what": "05/07/2026", "with": "+5+4"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 1)), Value::Number(9.0));
+}
+
 #[test]
 fn paste_special_transpose_preserves_merged_cells() {
     let merge_of = |s: &mut Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["merge"].clone();
@@ -1366,6 +1400,25 @@ fn paste_special_tiled_merges_pasted_twice_replace_only_what_they_meet() {
     let get = |s: &mut Session, c: &str| s.execute("cell.get", json!({"cell": c})).unwrap()["merge"].clone();
     assert_eq!(get(&mut s, "D2000"), json!("D2000:E2000"));
     assert_eq!(get(&mut s, "H1"), json!("G1:H1"));
+}
+
+/// Find in formulas lists the cells Replace changes: a number has no currency or separators there.
+#[test]
+fn find_in_formulas_lists_what_replace_changes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:A3", "values": [[1290.5], ["2026-01-05"], ["x 1290"]]})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A1", "code": "$#,##0.00"})).unwrap();
+    let found = |s: &mut Session, what: &str, look: &str| {
+        let r = s.execute("edit.find", json!({"what": what, "lookIn": look, "all": true}));
+        r.map_or(vec![], |r| r["results"].as_array().unwrap().iter().map(|x| x["cell"].as_str().unwrap().to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(found(&mut s, "1290", "formulas"), ["A1", "A3"]);
+    assert_eq!(found(&mut s, "1290", "values"), ["A3"]);
+    for what in ["$", "1,290", "0.50", "46027", "2026", "1290"] {
+        let listed = found(&mut s, what, "formulas").len();
+        assert_eq!(s.execute("edit.replace", json!({"what": what, "with": "7"})).unwrap()["replaced"], listed, "{what}");
+    }
 }
 
 #[test]
