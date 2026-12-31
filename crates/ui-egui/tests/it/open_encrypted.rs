@@ -108,6 +108,45 @@ fn a_file_picked_on_the_web_asks_for_its_password_too() {
     assert_eq!(h.state().session.active().unwrap().path, None);
 }
 
+/// A page that hosts GridCraft puts a plain Save back into the file it gave. It is told to ask for
+/// another place when an ordinary workbook must not replace that file (#5824).
+#[test]
+fn a_host_is_asked_where_a_workbook_goes_that_must_not_replace_its_file() {
+    use gridcraft_engine::{io, model};
+    use std::sync::{Arc, Mutex};
+
+    let mut s = Session::new();
+    s.new_workbook();
+    let plain = io::save_bytes(&s.active().unwrap().wb, "book.xlsx").unwrap();
+    let password = Some(model::PasswordHash::new_sha512(PW, b"0123456789abcdef"));
+    Arc::make_mut(&mut s.active_mut().unwrap().wb).write_reservation = Some(model::WriteReservation { password, ..Default::default() });
+    let reserved = io::save_bytes(&s.active().unwrap().wb, "book.xlsx").unwrap();
+
+    for (name, bytes, params, asks) in [
+        ("Secret.xlsx", &encrypted_bytes(), json!({"password": PW}), true),
+        ("Reserved.xlsx", &reserved, json!({"readOnly": true}), true),
+        ("Reserved.xlsx", &reserved, json!({"modifyPassword": PW}), false),
+        ("Old.xls", &plain, json!({}), true),
+        ("Plain.xlsx", &plain, json!({}), false),
+    ] {
+        let saves: Arc<Mutex<Vec<bool>>> = Default::default();
+        let (back, elsewhere) = (saves.clone(), saves.clone());
+        let mut h = harness(Services {
+            download: Some(Box::new(move |_, _| back.lock().unwrap().push(false))),
+            host_save_as: Some(Box::new(move |_, _| elsewhere.lock().unwrap().push(true))),
+            ..Default::default()
+        });
+        let mut open = json!({"name": name, "base64": io::base64_encode(bytes)});
+        open.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        h.state_mut().run("file.open", open).unwrap();
+        h.state_mut().run("cell.set", json!({"cell": "A2", "input": "7"})).unwrap();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(3);
+        assert_eq!(*saves.lock().unwrap(), [asks], "{name} {params}");
+    }
+}
+
 #[test]
 fn password_protected_open_shows_the_google_sheets_fallback_advisory() {
     let mut session = Session::new();
