@@ -1,4 +1,6 @@
-use super::{SheetApp, clean_error, editor, formula_bar, formula_locale, json, now_ms};
+use super::{Json, SheetApp, clean_error, editor, formula_bar, formula_locale, json, now_ms};
+use gridcraft_engine::EngineError;
+use gridcraft_engine::cmd::edit::NEEDS_INPUT;
 
 /// Why a draft whose sheet was deleted while it was open is dropped.
 pub(crate) const DRAFT_SHEET_GONE: &str = "The sheet of the cell being edited was deleted, so the entry was discarded.";
@@ -165,7 +167,7 @@ impl SheetApp {
         let accepted = std::mem::take(&mut ed.list_accept);
         // A list entry is spelled canonically by the list, not typed in the edit's number marks.
         let listed = accepted && ed.list_choice().is_some();
-        let text = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
+        let typed = match (ed.list_choice().filter(|_| accepted), &ed.completion) {
             // The searched validation list's highlighted entry, as the list spells it.
             (Some(choice), _) => choice.to_string(),
             // A code edit commits the code as typed, whatever a completion holds.
@@ -173,7 +175,7 @@ impl SheetApp {
             _ => ed.text.clone(),
         };
         // F2 then Enter (or a file command) on an untouched draft: nothing to write.
-        if !fill_selection && !array && ed.original.as_ref() == Some(&text) {
+        if !fill_selection && !array && ed.original.as_ref() == Some(&typed) {
             if dr != 0 || dc != 0 {
                 self.move_after_enter(dr, dc);
             }
@@ -190,16 +192,16 @@ impl SheetApp {
             .session
             .active()
             .filter(|_| !listed)
-            .map(|d| formula_locale::canonical(&text, ed.locale, &d.wb, ed.sheet, ed.cell, ed.numbers))
+            .map(|d| formula_locale::canonical(&typed, ed.locale, &d.wb, ed.sheet, ed.cell, ed.numbers))
         {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
+                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&typed, &error, ed.locale, self.ui.language)));
                 self.editor = Some(ed);
                 self.session.mode = gridcraft_engine::Mode::Edit;
                 return false;
             }
-            None => text,
+            None => typed.clone(),
         };
         // Data validation.
         if let Some(d) = self.session.active()
@@ -233,10 +235,10 @@ impl SheetApp {
             });
         let r = if unchanged {
             Ok(json!({}))
-        } else if fill_selection {
-            self.session.run("range.fill", json!({"input": text}))
+        } else if fill_selection || array {
+            self.enter_in_selection(&ed, &typed, listed, fill_selection)
         } else {
-            self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": text, "array": array}))
+            self.session.run("cell.set", json!({"cell": ed.cell.a1(), "input": text, "array": false})).map_err(|e| clean_error(&e))
         };
         match r {
             Ok(_) => {
@@ -247,12 +249,45 @@ impl SheetApp {
                 true
             }
             Err(e) => {
-                self.message = Some(("GridCraft".into(), clean_error(&e)));
+                self.message = Some(("GridCraft".into(), e));
                 self.editor = Some(ed);
                 self.session.mode = gridcraft_engine::Mode::Edit;
                 false
             }
         }
+    }
+
+    /// Enters the draft in every selected cell (Ctrl+Enter), or as an array over the selection
+    /// (Ctrl+Shift+Enter). The cells can differ in format, so the engine gets the entry as typed,
+    /// for the Text cells, beside its canonical form, for the others. An entry with no canonical
+    /// form is refused only when a cell that isn't Text would take it.
+    fn enter_in_selection(&mut self, ed: &editor::EditState, typed: &str, listed: bool, fill: bool) -> Result<Json, String> {
+        let canonical = match self.session.active().filter(|_| !listed) {
+            Some(d) => formula_locale::canonical_input(typed, ed.locale, &d.wb, ed.sheet, ed.cell, ed.numbers),
+            None => Ok(typed.to_string()),
+        };
+        let mut params = serde_json::Map::new();
+        if !fill {
+            params.insert("cell".into(), ed.cell.a1().into());
+            params.insert("array".into(), true.into());
+        }
+        if canonical.as_ref().ok().is_none_or(|input| input != typed) {
+            params.insert("textInput".into(), typed.into());
+        }
+        let refused = match canonical {
+            Ok(input) => {
+                params.insert("input".into(), input.into());
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let command = if fill { "range.fill" } else { "cell.set" };
+        self.session.execute(command, params.into()).map_err(|e| match (&e, &refused) {
+            (EngineError::BadParams { msg, .. }, Some(error)) if msg == NEEDS_INPUT => {
+                formula_locale::entry_error(typed, error, ed.locale, self.ui.language)
+            }
+            _ => clean_error(&e.to_string()),
+        })
     }
 
     /// After a command, keeps the open draft on its own sheet: a sheet inserted, deleted or moved

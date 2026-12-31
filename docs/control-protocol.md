@@ -185,6 +185,12 @@ a workbook save inside the group established a different save point. It does not
 
 This bridge uses the shared Region/parser from #1524 and `region-typed-input`. It does
 not change programmatic `cell.set`/`range.setValues` input, which remains canonical en-US.
+`cell.set` and `range.fill` also take `textInput`: a cell with the Text format holds it, as given,
+instead of `input`. The editor sends both when what was typed differs from its canonical form.
+With `array`, the entry goes to the selection when its last area holds `cell`, and to `cell` alone
+otherwise. The first cell of that range decides: if it isn't Text, a formula is entered as one array
+over the whole range, Text cells included. Otherwise (a Text first cell, or an `input` that isn't a
+formula) each cell takes the entry by its own format.
 The default is `auto`: the desktop follows the system's regional format, and a session
 without a host region (headless, or the browser without one) uses en-US. The region is
 independent of UI language.

@@ -3,7 +3,24 @@ use crate::i18n::Language;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
+/// What entering `text` in `cell` gives the engine: the text as typed in a Text cell, its
+/// [`canonical_input`] in any other.
 pub(crate) fn canonical(
+    text: &str,
+    locale: FormulaLocale,
+    wb: &Workbook,
+    sheet: usize,
+    cell: gridcraft_engine::core::CellRef,
+    numbers: Option<&gridcraft_engine::core::Region>,
+) -> Result<String, ParseError> {
+    if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
+        return Ok(text.to_string());
+    }
+    canonical_input(text, locale, wb, sheet, cell, numbers)
+}
+
+/// `text` in the engine's en-US syntax, as a cell without the Text format takes it.
+pub(crate) fn canonical_input(
     text: &str,
     locale: FormulaLocale,
     wb: &Workbook,
@@ -18,9 +35,6 @@ pub(crate) fn canonical(
         && text == display(&stored, locale, wb, sheet)
     {
         return Ok(stored);
-    }
-    if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
-        return Ok(text.to_string());
     }
     if let Some(region) = numbers
         && let Some(canonical) = gridcraft_engine::core::parse::canonical_typed_input(text, wb.date_system, region)
@@ -43,7 +57,7 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !locale_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
+        return Ok(canonical_input(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
