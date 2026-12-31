@@ -332,7 +332,7 @@ impl Language {
     ///
     /// History entries can contain user-provided text, including `|` in macro names. Such
     /// entries must remain verbatim when they are not catalog keys.
-    pub fn tr_exact(self, text: &str) -> Option<&'static str> {
+    pub fn tr_exact(self, text: &str) -> Option<&str> {
         self.translated(text)
     }
 
@@ -646,7 +646,6 @@ mod tests {
         }
     }
 
-    #[test]
     #[test]
     fn portuguese_localizes_all_generated_sheet_names() {
         for number in ["1", "2", "5", "10"] {

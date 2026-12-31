@@ -151,7 +151,7 @@ fn translate_approval_reason(lang: Language, reason: &str) -> String {
     if translated.len() <= 1 {
         return translated.pop().unwrap_or_default();
     }
-    let last = translated.pop().unwrap();
+    let last = translated.pop().unwrap_or_default();
     format!("{} {} {}", translated.join(", "), lang.tr("and"), last)
 }
 
@@ -175,7 +175,7 @@ pub fn ask(app: &mut SheetApp, title: &str, id: &str, params: &Json, e: &str) ->
             // The engine's hint for programs ("run again with onConflict …") becomes the buttons.
             let what = q.split_once(" Overwrite them").map(|(a, _)| a).unwrap_or(&q).trim_end_matches(['.', ' ']);
             (
-                app.ui.language.tr_fill("{what}. Overwrite them, or move the data out of the way?", &[("what", &what)]),
+                app.ui.language.tr_fill("{what}. Overwrite them, or move the data out of the way?", &[("what", what)]),
                 vec![
                     (app.ui.language.tr("Overwrite").to_string(), json!({"onConflict": "overwrite"})),
                     (app.ui.language.tr("Shift Down").to_string(), json!({"onConflict": "shiftDown"})),

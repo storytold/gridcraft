@@ -1125,7 +1125,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Keep Solver Solution" => "Manter Solução do Solver",
         "Restore Original Values" => "Restaurar Valores Originais",
         "The spelling check is complete for the entire sheet." => "A verificação ortográfica da planilha inteira foi concluída.",
-        "No dictionary is available on this system (GridCraft uses the system word list)." => "Nenhum dicion?rio est? dispon?vel neste sistema.",
+        "No dictionary is available on this system (GridCraft uses the system word list)." => "Nenhum dicionário está disponível neste sistema.",
         "Not in Dictionary ({cell}):" => "Não consta no dicionário ({cell}):",
         "Suggestions:" => "Sugestões:",
         "(No suggestions)" => "(Nenhuma sugestão)",
@@ -1656,7 +1656,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "All Borders" => "Todas as Bordas",
         "Apply" => "Aplicar",
         "Arrow" => "Seta",
-        "AutoSum (⌘⇧T)" => "AutoSoma (⌘⇧T)",
+        "AutoSum (⌘⇧T)" => "Soma Automática (⌘⇧T)",
         "Automation in this workbook. GridCraft runs its own scripts; a file's VBA project is preserved but not executed." => {
             "Automação nesta pasta de trabalho. O GridCraft executa seus próprios scripts; o projeto VBA do arquivo é preservado, mas não executado."
         }
@@ -1672,7 +1672,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Bubble" => "Bolhas",
         "Calculated Field…" => "Campo Calculado…",
         "Calculation" => "Cálculo",
-        "Check Cell" => "Verificar Célula",
+        "Check Cell" => "Célula de Verificação",
         "Choose fields to add to report:" => "Escolha os campos para adicionar ao relatório:",
         "Column" => "Coluna",
         "Comma [0]" => "Vírgula [0]",
@@ -1819,7 +1819,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Top and Bottom Border" => "Borda Superior e Inferior",
         "Top and Double Bottom Border" => "Borda Superior e Inferior Dupla",
         "Top and Thick Bottom Border" => "Borda Superior e Inferior Espessa",
-        "Top/Bottom Rules" => "Regras Superiores/Inferiores",
+        "Top/Bottom Rules" => "Regras de Primeiros/Últimos",
         "Total" => "Total",
         "Treemap" => "Mapa de Árvore",
         "Triangle" => "Triângulo",
@@ -2054,7 +2054,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Writes over data" => "Grava sobre dados",
         "Current step" => "Etapa atual",
         "No steps yet. Add Step picks a command, or record one with Automate › Record Macro." => {
-            "Ainda não há etapas. Adicionar Etapa escolhe um comando, ou grave uma com Automação › Gravar Macro."
+            "Ainda não há etapas. Adicionar Etapa escolhe um comando, ou grave uma com Automatizar › Gravar Macro."
         }
         "Rel" => "Rel",
         "Abs" => "Abs",
@@ -2295,6 +2295,44 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         }
         "The sheet this dialog was opened on was deleted. Cancel, then open the dialog again on the sheet it should use." => {
             "A planilha em que esta caixa de diálogo foi aberta foi excluída. Cancele e abra a caixa de diálogo novamente na planilha correta."
+        }
+        "Formatting" => "Formatação",
+        "Charts" => "Gráficos",
+        "Totals" => "Totais",
+        "Color Scale" => "Escala de cor",
+        "Icon Set" => "Conjunto de ícones",
+        "% Total" => "% do total",
+        "Running Total" => "Total acumulado",
+        "Green Data Bars" => "Barras de dados verdes",
+        "Blue-White-Red Scale" => "Escala azul-branco-vermelho",
+        "White-Green Scale" => "Escala branco-verde",
+        "Duplicate Values" => "Valores duplicados",
+        "Tables" => "Tabelas",
+        "Fill…" => "Preenchimento…",
+        "Visible sheets" => "Planilhas visíveis",
+        "Named ranges and recent references" => "Intervalos nomeados e referências recentes",
+        "Top row" => "Linha superior",
+        "Left column" => "Coluna esquerda",
+        "Bottom row" => "Linha inferior",
+        "Right column" => "Coluna direita",
+        "Solver Options" => "Opções do Solver",
+        "Use a letter from A to Z for the shortcut." => "Use uma letra de A a Z para o atalho.",
+        "Show Legend Keys" => "Mostrar Chaves de Legenda",
+        "Horizontal Borders" => "Bordas Horizontais",
+        "Vertical Borders" => "Bordas Verticais",
+        "Colorful" => "Colorido",
+        "Monochrome" => "Monocromático",
+        "Accent 1" => "Ênfase 1",
+        "Accent 2" => "Ênfase 2",
+        "Accent 3" => "Ênfase 3",
+        "Accent 4" => "Ênfase 4",
+        "Accent 5" => "Ênfase 5",
+        "Accent 6" => "Ênfase 6",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Há um problema com a fórmula “{formula}”. No caractere {position}, use “{separator}” entre os argumentos da função."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Há um problema com a fórmula “{formula}”. Verifique a fórmula perto do caractere {position}."
         }
         _ => return None,
     })
