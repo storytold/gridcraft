@@ -46,6 +46,7 @@ mod filter_list_scroll;
 mod filter_menu_enter;
 mod filter_search_accumulate;
 mod find_dialog_focus;
+mod find_regex;
 mod floating_pictures;
 mod font_box_filter;
 mod font_size_box;
