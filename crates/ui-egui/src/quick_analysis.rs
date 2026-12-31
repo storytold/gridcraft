@@ -4,6 +4,7 @@
 //! pivot tables, `analysis.addSparklines`), so nothing here is UI-only logic worth testing apart
 //! from which command a tile maps to ([`tiles`]).
 
+use crate::controls::EditorUi as _;
 use egui::{Align2, Color32, Id, Order, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::core::RangeRef;
 use gridcraft_engine::model::Sheet;
@@ -250,18 +251,18 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
             let state = &mut app.grid.quick_analysis;
             ui.horizontal(|ui| {
                 for tab in Tab::ALL {
-                    let tab_button = ui.selectable_label(state.tab == tab, lang.tr(tab.label()));
+                    let tab_button = ui.choice(state.tab == tab, lang.tr(tab.label()));
                     keyboard_in_popup |= tab_button.has_focus();
                     if tab_button.clicked() {
                         state.tab = tab;
                     }
                 }
             });
-            ui.separator();
+            ui.rule();
             if state.tab == Tab::Totals {
                 ui.horizontal(|ui| {
-                    keyboard_in_popup |= ui.selectable_value(&mut state.by_rows, false, lang.tr("By Column")).has_focus();
-                    keyboard_in_popup |= ui.selectable_value(&mut state.by_rows, true, lang.tr("By Row")).has_focus();
+                    keyboard_in_popup |= ui.choose(&mut state.by_rows, false, lang.tr("By Column")).has_focus();
+                    keyboard_in_popup |= ui.choose(&mut state.by_rows, true, lang.tr("By Row")).has_focus();
                 });
             }
             let items = tiles(state.tab, &opened_for.a1(), &sheet_name, state.by_rows);
@@ -286,10 +287,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui, geo: &Geo, sh: &Sheet) {
             Action::Run(id, params) => app.run_or_alert(id, params),
             Action::Dialog(name, params) => app.open_dialog(name, params),
         }
-    } else if outside_click
-        || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        || (keyboard_in_popup && !just_opened && toggle_key_pressed(&ctx))
-    {
+    } else if outside_click || crate::framework::consume_escape(&ctx) || (keyboard_in_popup && !just_opened && toggle_key_pressed(&ctx)) {
         app.grid.quick_analysis.open = None;
     }
 }

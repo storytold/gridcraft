@@ -13,13 +13,16 @@ fn harness() -> egui_kittest::Harness<'static, SheetApp> {
     session.new_workbook();
     session.run("range.setValues", json!({"range": "A1:A3", "values": [[1], [2], [3]]})).unwrap();
     session.run("selection.set", json!({"range": "A1:A3"})).unwrap();
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.logic(&ui.ctx().clone());
-            app.ui(ui);
-        },
-        SheetApp::new(session, Default::default()),
-    );
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(gridcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1200.0, 800.0))
+        .build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            SheetApp::new(session, Default::default()),
+        );
     h.run_steps(6);
     h
 }
@@ -129,18 +132,18 @@ fn the_editor_widgets_drive_the_scale() {
     h.run_steps(6);
 
     // Format Style: 3 -> 2 -> 3 through the combo itself.
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("format style").click();
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("3-Color Scale")).expect("format style").click();
     h.run_steps(2);
     h.get_by_label("2-Color Scale").click();
     h.run_steps(2);
     assert_eq!(h.state().dialog.as_ref().unwrap().values["stops"].as_array().unwrap().len(), 2);
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).next().expect("format style").click();
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("2-Color Scale")).expect("format style").click();
     h.run_steps(2);
     h.get_by_label("3-Color Scale").click();
     h.run_steps(2);
 
     // Midpoint: Percentile -> Number, then type a new threshold.
-    h.get_all_by_role(egui::accesskit::Role::ComboBox).nth(2).expect("midpoint type").click();
+    h.get_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("Percentile")).expect("midpoint type").click();
     h.run_steps(2);
     h.get_by_label("Number").click();
     h.run_steps(2);

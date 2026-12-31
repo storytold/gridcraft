@@ -367,3 +367,55 @@ fn the_searched_list_opens_above_a_cell_near_the_bottom_of_the_window() {
     key(&mut h, Key::Enter, Modifiers::NONE);
     assert_eq!(value(&h, &cell.a1()), "Dubai - United Arab Emirates");
 }
+
+#[test]
+fn dropdown_widens_for_long_entries_truncates_past_cap_and_shows_tooltip() {
+    use egui::accesskit::Role;
+
+    let medium = "North region, January to March";
+    let very_long = "North region, January to March — detailed quarterly breakdown for regional managers, finance leads and operations review teams across every division";
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "H1", "values": [["Short"], [medium]]})).unwrap();
+    session.execute("home.columnWidth", json!({"cols": "B:B", "chars": 6})).unwrap();
+    session.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$H$1:$H$2"})).unwrap();
+    session.execute("selection.set", json!({"cell": "B2"})).unwrap();
+    let mut h = common::harness_with(common::builder().with_step_dt(0.2).with_size(egui::vec2(1200.0, 800.0)), common::app(session), 4);
+
+    let cell_w = {
+        let app = h.state();
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        let geo = grid::Geo::new(sh, app.grid.rect.unwrap(), app.view().scroll);
+        geo.cell_rect(sh, CellRef::parse("B2").unwrap()).width()
+    };
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    h.run_steps(2);
+    let popup = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dv_list"))).expect("validation dropdown rect");
+    let row = h.get_by_role_and_label(Role::Button, medium).rect();
+    assert!(popup.width() > cell_w && popup.width() > 120.0, "popup widened for entry wider than narrow cell: popup={popup:?} cell_w={cell_w}");
+    assert!(row.right() <= popup.right() + 0.5, "medium entry stays inside popup: row={row:?} popup={popup:?}");
+    h.input_mut().events.push(Event::PointerMoved(row.center()));
+    h.run_steps(6);
+    assert!(h.query_by_role(Role::Tooltip).is_none(), "entry that fits inside the widened popup is not truncated");
+
+    // An entry wider than the popup cap truncates inside the popup and shows its full text in a tooltip.
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.state_mut().session.execute("cell.set", json!({"cell": "H3", "input": very_long})).unwrap();
+    h.state_mut().session.execute("data.validation", json!({"range": "B2", "type": "list", "formula1": "=$H$1:$H$3"})).unwrap();
+    h.run_steps(2);
+    key(&mut h, Key::ArrowDown, Modifiers::ALT);
+    h.run_steps(2);
+    let popup = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dv_list"))).expect("capped validation dropdown rect");
+    let long_row = h.get_by_role_and_label(Role::Button, very_long).rect();
+    assert!(popup.width() <= 520.0, "popup width is capped for very long entries: {popup:?}");
+    assert!(long_row.right() <= popup.right() + 0.5, "truncated row stays inside popup: row={long_row:?} popup={popup:?}");
+
+    h.input_mut().events.push(Event::PointerMoved(long_row.center()));
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::Tooltip, very_long);
+
+    // Clicking the medium entry still applies it cleanly.
+    h.get_by_role_and_label(Role::Button, medium).click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "B2"), medium);
+}

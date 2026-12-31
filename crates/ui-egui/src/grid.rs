@@ -305,6 +305,8 @@ pub struct ListPickerItems {
     pub(crate) sheet: usize,
     pub(crate) cell: CellRef,
     pub source: gridcraft_engine::cmd::data::ListSource,
+    /// Width of the longest of the first entries as the popup draws them; measured once per open.
+    pub(crate) text_width: Option<f32>,
 }
 
 #[derive(Default)]
@@ -334,6 +336,8 @@ pub struct GridState {
     pub reveal_from: Option<CellRef>,
     pub last_title: Option<String>,
     pub drag_select: bool,
+    /// True while `ref_edit_pick_interact` owns the active `drag`.
+    pub(crate) picker_drag: bool,
     pub rect: Option<Rect>,
     pub cells_rect: Option<Rect>,
     /// Column and row of the clicked header cell, and where to open the menu.
