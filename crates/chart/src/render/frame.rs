@@ -181,7 +181,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.text(plot.right() + 4.0, yy, t, ls, TEXT, (HAlign::Left, VAlign::Middle));
             }
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let (ylo, yhi) = (y.scale.min.min(y.scale.max), y.scale.min.max(y.scale.max));
+        let zero = 0.0_f64.clamp(ylo, yhi);
         let y0 = plot.bottom() - y.scale.frac(zero) * plot.h;
         ctx.hline(plot.x, plot.right(), y0, AXIS, 0.75);
         match cat {
@@ -258,7 +259,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Top));
             }
         }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
+        let (ylo, yhi) = (y.scale.min.min(y.scale.max), y.scale.min.max(y.scale.max));
+        let zero = 0.0_f64.clamp(ylo, yhi);
         let x0 = plot.x + y.scale.frac(zero) * plot.w;
         ctx.vline(x0, plot.y, plot.bottom(), AXIS, 0.75);
         let n = labels.len().max(1);

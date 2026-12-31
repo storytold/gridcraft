@@ -2,6 +2,7 @@
 
 mod array_export;
 mod cellmetadata;
+mod chart_axis_limits_roundtrip;
 mod chart_book_names;
 mod chart_bool_default;
 mod chart_combo_kinds;

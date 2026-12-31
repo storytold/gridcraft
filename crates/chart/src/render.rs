@@ -3,9 +3,9 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartAxis, ChartKind, LineDash, Marker, MarkerSymbol, QuartileMethod, Theme, TrendlineKind};
 
-use crate::axis::{Fmt, Scale, clean, nice_scale};
+use crate::axis::{Fmt, Scale, clean, nice_scale, nice_scale_with, nice_step_for_span};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
@@ -158,6 +158,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 },
                 secondary: s.secondary,
                 smooth: s.smooth,
+                marker: s.marker,
                 trendlines: s.trendlines.iter().take(MAX_TRENDLINES).cloned().collect(),
                 number_format: s.number_format.clone(),
             })

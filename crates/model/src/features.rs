@@ -604,6 +604,70 @@ pub enum QuartileMethod {
     Inclusive,
 }
 
+/// Data-point marker shape (`c:marker/c:symbol`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MarkerSymbol {
+    #[default]
+    Auto,
+    Circle,
+    Dash,
+    Diamond,
+    Dot,
+    None,
+    Picture,
+    Plus,
+    Square,
+    Star,
+    Triangle,
+    X,
+}
+
+/// Explicit data-point marker style on a series (`c:marker`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Marker {
+    /// Marker shape; `None` uses the chart kind's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<MarkerSymbol>,
+    /// Marker diameter in points (OOXML 2–72; `None` uses the default size).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u8>,
+}
+
+impl Marker {
+    pub fn is_default(&self) -> bool {
+        self.symbol.is_none() && self.size.is_none()
+    }
+}
+
+/// Explicit scaling and number format on a chart axis (`c:valAx` / `c:catAx`).
+/// Every field is `None` for automatic behaviour.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartAxis {
+    /// Fixed minimum bound (`c:scaling/c:min`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    /// Fixed maximum bound (`c:scaling/c:max`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Fixed major tick / gridline interval (`c:majorUnit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub major_unit: Option<f64>,
+    /// Fixed minor tick / gridline interval (`c:minorUnit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minor_unit: Option<f64>,
+    /// Explicit axis label number format (`c:numFmt formatCode="..."` when not source-linked).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_fmt: Option<String>,
+}
+
+impl ChartAxis {
+    pub fn is_default(&self) -> bool {
+        self.min.is_none() && self.max.is_none() && self.major_unit.is_none() && self.minor_unit.is_none() && self.num_fmt.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     /// Formula text for the series name (`Sheet1!$B$1`) or a literal.
@@ -619,6 +683,9 @@ pub struct Series {
     /// Draw line segments as a smoothed (spline) curve.
     #[serde(default)]
     pub smooth: bool,
+    /// Explicit data-point marker shape and size (`c:marker`).
+    #[serde(default, skip_serializing_if = "Marker::is_default")]
+    pub marker: Marker,
     /// Box & whisker quartiles; Excel defaults to exclusive.
     #[serde(default)]
     pub quartiles: QuartileMethod,
@@ -749,6 +816,15 @@ pub struct Chart {
     pub first_slice_angle: u16,
     pub x_title: Option<String>,
     pub y_title: Option<String>,
+    /// Primary X axis (horizontal value axis on scatter/bubble, category axis otherwise).
+    #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
+    pub x_axis: ChartAxis,
+    /// Primary value axis (left on vertical/scatter charts, bottom on horizontal bar charts).
+    #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
+    pub y_axis: ChartAxis,
+    /// Secondary value axis (right on vertical/combo charts, top on horizontal bar charts).
+    #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
+    pub y2_axis: ChartAxis,
     /// Source range when created from a selection (for Switch Row/Column).
     pub source: Option<String>,
     pub by_rows: bool,
@@ -1515,6 +1591,9 @@ mod series_kind_tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            x_axis: Default::default(),
+            y_axis: Default::default(),
+            y2_axis: Default::default(),
             source: None,
             by_rows: false,
             pivot: None,
@@ -1678,6 +1757,9 @@ mod tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            x_axis: Default::default(),
+            y_axis: Default::default(),
+            y2_axis: Default::default(),
             source: None,
             by_rows: false,
             pivot: None,

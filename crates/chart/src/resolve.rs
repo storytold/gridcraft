@@ -467,17 +467,30 @@ fn clip_label(s: &str, room: usize) -> String {
 
 /// The label of category `i` (value `v`) in at most `room` bytes: formatted with its source
 /// cell's number format when it is a number.
-fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)>, i: usize, v: &Value, room: usize) -> String {
+fn category_label(
+    wb: &Workbook,
+    src: Option<(&gridcraft_model::Sheet, RangeRef)>,
+    i: usize,
+    v: &Value,
+    room: usize,
+    axis_fmt: Option<&str>,
+) -> String {
     if room == 0 {
         return String::new(); // nothing fits: skip the number formatting
     }
-    if let (Some((s, r)), Value::Number(_)) = (src, v) {
-        let w = r.width().max(1) as usize;
-        let at = r.start.offset((i / w) as i64, (i % w) as i64);
-        if let Some(c) = at {
-            let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
+    if let Value::Number(_) = v {
+        if let Some(code) = axis_fmt.map(str::trim).filter(|c| !c.is_empty()) {
             if !code.eq_ignore_ascii_case("general") {
                 return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+            }
+        } else if let Some((s, r)) = src {
+            let w = r.width().max(1) as usize;
+            let at = r.start.offset((i / w) as i64, (i % w) as i64);
+            if let Some(c) = at {
+                let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
+                if !code.eq_ignore_ascii_case("general") {
+                    return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+                }
             }
         }
     }
@@ -496,7 +509,15 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
 /// the outer levels of a multi-level axis: a category range wider than a column of values (or
 /// taller than a row of values) groups its innermost labels, year beside month. Each outer level
 /// has one entry per category, non-empty where a group starts, as the cells are.
-fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limit: usize, innermost: bool) -> (Vec<String>, Vec<Vec<String>>) {
+fn category_table(
+    wb: &Workbook,
+    sheet: usize,
+    formula: &str,
+    values: &str,
+    limit: usize,
+    innermost: bool,
+    axis_fmt: Option<&str>,
+) -> (Vec<String>, Vec<Vec<String>>) {
     let cells: Option<(usize, RangeRef)> = parse_ref(wb, sheet, formula);
     let value_range = parse_ref(wb, sheet, values).map(|(_, r)| r);
     // Bound the category dimension by `limit` and read only the cells the levels use (the
@@ -545,7 +566,7 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
             if !kept(i) {
                 return String::new();
             }
-            let label = category_label(wb, src, i, v, room);
+            let label = category_label(wb, src, i, v, room, axis_fmt);
             room = room.saturating_sub(label.len());
             label
         })
@@ -622,7 +643,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         if categories.is_none()
             && let Some(f) = &s.categories
         {
-            let (mut c, outer) = category_table(wb, sheet, f, &s.values, limit, s.innermost_categories);
+            let (mut c, outer) = category_table(wb, sheet, f, &s.values, limit, s.innermost_categories, chart.x_axis.num_fmt.as_deref());
             c.truncate(limit);
             if !c.is_empty() {
                 categories = Some(c);
@@ -649,6 +670,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             kind,
             secondary: s.secondary,
             smooth: s.smooth,
+            marker: s.marker,
             trendlines,
             number_format: match &s.number_format {
                 Some(code) if s.values.trim_start().starts_with('{') => code.clone(),
@@ -713,7 +735,7 @@ mod label_budget_tests {
     #[test]
     fn category_labels_share_one_byte_budget() {
         let wb = Workbook::new();
-        let (texts, _) = super::category_table(&wb, 0, r#"=IF(SEQUENCE(100000),REPT("x",32767))"#, "", super::MAX_POINTS, false);
+        let (texts, _) = super::category_table(&wb, 0, r#"=IF(SEQUENCE(100000),REPT("x",32767))"#, "", super::MAX_POINTS, false, None);
         assert_eq!(texts.len(), 100_000);
         assert_eq!(texts.first().map(String::len), Some(super::MAX_LABEL_CHARS));
         assert!(texts.iter().map(String::len).sum::<usize>() <= super::MAX_CATEGORY_BYTES);
@@ -736,7 +758,7 @@ mod label_budget_tests {
             }
         }
         // Five columns: column A is a fourth outer level and is discarded.
-        let (inner, outer) = super::category_table(&wb, 0, "=A1:E8000", "", super::MAX_POINTS, false);
+        let (inner, outer) = super::category_table(&wb, 0, "=A1:E8000", "", super::MAX_POINTS, false, None);
         assert_eq!(outer.len(), 3);
         assert_eq!(inner.last().map(String::len), Some(super::MAX_LABEL_CHARS));
         assert_eq!(outer.first().and_then(|l| l.last()).map(String::len), Some(super::MAX_LABEL_CHARS));

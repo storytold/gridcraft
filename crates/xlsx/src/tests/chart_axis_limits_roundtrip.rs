@@ -1,0 +1,401 @@
+//! Issue #5479: fixed value-axis limits (`c:scaling` `c:min`/`c:max`), `c:majorUnit`/`c:minorUnit`,
+//! axis `c:numFmt`, and series `c:marker` (`c:symbol`/`c:size`) read, write and round-trip.
+
+use std::io::Read as _;
+use std::sync::Arc;
+
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{Anchor, Chart, ChartAxis, ChartKind, Color, LegendPos, Marker, MarkerSymbol, Series, Sheet, Workbook};
+
+use crate::chart::{read_chart, write_chart};
+use crate::xml::parse;
+
+const NS: &str =
+    r#"xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+
+fn chart_xml_from_xlsx(bytes: &[u8]) -> String {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut s = String::new();
+    z.by_name("xl/charts/chart1.xml").unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+/// Exact openpyxl scatter chart structure from issue #5479: fixed x/y min/max, majorUnit,
+/// axis number formats (`0` / `0.00` with `sourceLinked="0"`), and diamond markers of size 10.
+#[test]
+fn openpyxl_scatter_axis_limits_numfmt_and_marker_roundtrip() {
+    let chart = format!(
+        r#"<c:chartSpace {NS}><c:style val="13"/><c:chart>
+<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Axis limits test</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>
+<c:plotArea><c:layout/>
+<c:scatterChart>
+  <c:scatterStyle val="lineMarker"/>
+  <c:ser>
+    <c:idx val="0"/><c:order val="0"/>
+    <c:tx><c:v>y</c:v></c:tx>
+    <c:marker><c:symbol val="diamond"/><c:size val="10"/></c:marker>
+    <c:xVal><c:numRef><c:f>Data!$A$2:$A$7</c:f></c:numRef></c:xVal>
+    <c:yVal><c:numRef><c:f>Data!$B$2:$B$7</c:f></c:numRef></c:yVal>
+    <c:smooth val="0"/>
+  </c:ser>
+  <c:axId val="10"/><c:axId val="20"/>
+</c:scatterChart>
+<c:valAx>
+  <c:axId val="10"/>
+  <c:scaling><c:orientation val="minMax"/><c:max val="760"/><c:min val="590"/></c:scaling>
+  <c:delete val="0"/><c:axPos val="b"/>
+  <c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></c:rich></c:tx></c:title>
+  <c:numFmt formatCode="0" sourceLinked="0"/>
+  <c:crossAx val="20"/><c:majorUnit val="10"/>
+</c:valAx>
+<c:valAx>
+  <c:axId val="20"/>
+  <c:scaling><c:orientation val="minMax"/><c:max val="0.6"/><c:min val="0.25"/></c:scaling>
+  <c:delete val="0"/><c:axPos val="l"/>
+  <c:majorGridlines/>
+  <c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>y</a:t></a:r></a:p></c:rich></c:tx></c:title>
+  <c:numFmt formatCode="0.00" sourceLinked="0"/>
+  <c:crossAx val="10"/><c:majorUnit val="0.05"/>
+</c:valAx>
+</c:plotArea>
+<c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend>
+</c:chart></c:chartSpace>"#
+    );
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="4572000" cy="2743200"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#;
+    let rel = |kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let srels = rel("drawing", "../drawings/drawing1.xml");
+    let drels = rel("chart", "../charts/chart1.xml");
+    let rows = [(600, 0.40), (630, 0.49), (660, 0.57), (690, 0.56), (720, 0.53), (750, 0.48)];
+    let mut body =
+        String::from(r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c><c r="B1" t="inlineStr"><is><t>y</t></is></c></row>"#);
+    for (i, (x, y)) in rows.iter().enumerate() {
+        let r = i + 2;
+        body.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{x}</v></c><c r="B{r}"><v>{y}</v></c></row>"#));
+    }
+    body.push_str(r#"</sheetData><drawing r:id="rId1"/>"#);
+    let parts = [
+        ("xl/worksheets/_rels/sheet1.xml.rels", srels.as_str()),
+        ("xl/drawings/drawing1.xml", drawing),
+        ("xl/drawings/_rels/drawing1.xml.rels", drels.as_str()),
+        ("xl/charts/chart1.xml", chart.as_str()),
+    ];
+    let (mut wb, _) = crate::read_xlsx(&super::minimal(&body, &parts, "", "")).unwrap();
+
+    let ch = &wb.sheets[0].charts[0];
+    assert_eq!(ch.kind, ChartKind::ScatterLines);
+    assert_eq!(ch.x_axis, ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()) });
+    assert_eq!(ch.y_axis, ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), minor_unit: None, num_fmt: Some("0.00".into()) });
+    assert_eq!(ch.series[0].marker, Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) });
+
+    // Mutate title slightly so passthrough rewrites the chart part from the model, verifying
+    // our writer emits schema-ordered XML and round-trips every axis and marker field.
+    Arc::make_mut(&mut wb.sheets[0]).charts[0].title = Some("Axis limits round-trip".into());
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let xml = chart_xml_from_xlsx(&saved);
+    assert!(xml.contains(r#"<c:scaling><c:orientation val="minMax"/><c:max val="760"/><c:min val="590"/></c:scaling>"#), "{xml}");
+    assert!(xml.contains(r#"<c:scaling><c:orientation val="minMax"/><c:max val="0.6"/><c:min val="0.25"/></c:scaling>"#), "{xml}");
+    assert!(xml.contains(r#"<c:numFmt formatCode="0" sourceLinked="0"/>"#), "{xml}");
+    assert!(xml.contains(r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#), "{xml}");
+    assert!(xml.contains(r#"<c:crossBetween val="between"/><c:majorUnit val="10"/></c:valAx>"#), "{xml}");
+    assert!(xml.contains(r#"<c:crossBetween val="between"/><c:majorUnit val="0.05"/></c:valAx>"#), "{xml}");
+    assert!(xml.contains(r#"<c:marker><c:symbol val="diamond"/><c:size val="10"/></c:marker>"#), "{xml}");
+    let marker_pos = xml.find("<c:marker>").unwrap();
+    let xval_pos = xml.find("<c:xVal>").unwrap();
+    assert!(marker_pos < xval_pos, "c:marker must precede c:xVal in CT_ScatterSer: {xml}");
+
+    let (reopened, _) = crate::read_xlsx(&saved).unwrap();
+    let back = &reopened.sheets[0].charts[0];
+    assert_eq!(back.kind, ChartKind::ScatterLines);
+    assert_eq!(back.x_axis, wb.sheets[0].charts[0].x_axis);
+    assert_eq!(back.y_axis, wb.sheets[0].charts[0].y_axis);
+    assert_eq!(back.series[0].marker, wb.sheets[0].charts[0].series[0].marker);
+}
+
+#[test]
+fn axis_scaling_numfmt_and_minor_unit_roundtrip_on_combo_and_cartesian_charts() {
+    let mut wb = Workbook::default();
+    let mut sh = Sheet::new("Data");
+    for (r, (cat, a, b)) in [("Jan", 10.0, 0.2), ("Feb", 25.0, 0.5), ("Mar", 40.0, 0.8)].iter().enumerate() {
+        let row = (r + 1) as u32;
+        sh.set_value(CellRef::new(row, 0), Value::text(*cat));
+        sh.set_value(CellRef::new(row, 1), Value::Number(*a));
+        sh.set_value(CellRef::new(row, 2), Value::Number(*b));
+    }
+    let combo = Chart {
+        id: 1,
+        kind: ChartKind::Combo,
+        anchor: Anchor { cell: CellRef::new(0, 4), width: 480.0, height: 300.0, ..Anchor::default() },
+        title: Some("Combo".into()),
+        series: vec![
+            Series {
+                name: Some("Primary".into()),
+                categories: Some("Data!$A$2:$A$4".into()),
+                values: "Data!$B$2:$B$4".into(),
+                kind: Some(ChartKind::ColumnClustered),
+                ..Series::default()
+            },
+            Series {
+                name: Some("Secondary".into()),
+                categories: Some("Data!$A$2:$A$4".into()),
+                values: "Data!$C$2:$C$4".into(),
+                secondary: true,
+                kind: Some(ChartKind::LineMarkers),
+                marker: Marker { symbol: Some(MarkerSymbol::Triangle), size: Some(8) },
+                ..Series::default()
+            },
+        ],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        x_axis: ChartAxis { num_fmt: Some("mmm".into()), ..ChartAxis::default() },
+        y_axis: ChartAxis { min: Some(5.0), max: Some(50.0), major_unit: Some(5.0), minor_unit: Some(1.0), num_fmt: Some("#,##0".into()) },
+        y2_axis: ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.25), minor_unit: Some(0.05), num_fmt: Some("0%".into()) },
+        source: None,
+        by_rows: false,
+        pivot: None,
+    };
+    sh.charts.push(combo.clone());
+    wb.sheets = vec![Arc::new(sh)];
+
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let xml = chart_xml_from_xlsx(&saved);
+    assert!(xml.contains(r#"<c:majorUnit val="5"/><c:minorUnit val="1"/></c:valAx>"#), "{xml}");
+    assert!(xml.contains(r#"<c:majorUnit val="0.25"/><c:minorUnit val="0.05"/></c:valAx>"#), "{xml}");
+
+    let (reopened, _) = crate::read_xlsx(&saved).unwrap();
+    let back = &reopened.sheets[0].charts[0];
+    assert_eq!(back.x_axis, combo.x_axis);
+    assert_eq!(back.y_axis, combo.y_axis);
+    assert_eq!(back.y2_axis, combo.y2_axis);
+    assert_eq!(back.series[1].marker, Marker { symbol: Some(MarkerSymbol::Triangle), size: Some(8) });
+}
+
+#[test]
+fn axis_numfmt_handles_source_linked_combinations() {
+    let read_y = |num_fmt_xml: &str| {
+        let xml = format!(
+            r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$A$1:$A$3</c:f></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>
+<c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+<c:valAx><c:axId val="2"/><c:axPos val="l"/>{num_fmt_xml}<c:crossAx val="1"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+        );
+        read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0.y_axis.num_fmt
+    };
+    assert_eq!(read_y(r#"<c:numFmt formatCode="0.00" sourceLinked="0"/>"#).as_deref(), Some("0.00"));
+    assert_eq!(read_y(r#"<c:numFmt formatCode="0.00"/>"#).as_deref(), Some("0.00"));
+    assert_eq!(read_y(r#"<c:numFmt formatCode="General" sourceLinked="0"/>"#).as_deref(), Some("General"));
+    assert_eq!(read_y(r#"<c:numFmt formatCode="General" sourceLinked="1"/>"#), None);
+    assert_eq!(read_y(r#"<c:numFmt formatCode="0.00" sourceLinked="1"/>"#), None);
+    assert_eq!(read_y(r#"<c:numFmt formatCode="General"/>"#), None);
+}
+
+#[test]
+fn marker_symbols_and_sizes_roundtrip_across_scatter_and_line_charts() {
+    let all_symbols = [
+        MarkerSymbol::Auto,
+        MarkerSymbol::Circle,
+        MarkerSymbol::Dash,
+        MarkerSymbol::Diamond,
+        MarkerSymbol::Dot,
+        MarkerSymbol::None,
+        MarkerSymbol::Picture,
+        MarkerSymbol::Plus,
+        MarkerSymbol::Square,
+        MarkerSymbol::Star,
+        MarkerSymbol::Triangle,
+        MarkerSymbol::X,
+    ];
+    let wb = Workbook::default();
+    for (i, &sym) in all_symbols.iter().enumerate() {
+        let sz = Some((2 + (i * 5) as u8).min(72));
+        let marker = Marker { symbol: Some(sym), size: sz };
+        for kind in [ChartKind::Scatter, ChartKind::ScatterLines] {
+            let ch = Chart {
+                id: 1,
+                kind,
+                anchor: Anchor::default(),
+                title: None,
+                series: vec![Series {
+                    categories: Some("Sheet1!$A$2:$A$5".into()),
+                    values: "Sheet1!$B$2:$B$5".into(),
+                    color: Some(Color::Rgb(0x336699)),
+                    marker,
+                    ..Series::default()
+                }],
+                legend: LegendPos::Bottom,
+                data_labels: false,
+                data_table: None,
+                gridlines: true,
+                style: 2,
+                hole_size: 75,
+                first_slice_angle: 0,
+                x_title: None,
+                y_title: None,
+                x_axis: ChartAxis::default(),
+                y_axis: ChartAxis::default(),
+                y2_axis: ChartAxis::default(),
+                source: None,
+                by_rows: false,
+                pivot: None,
+            };
+            let xml = write_chart(&wb, 0, &ch, "Book1");
+            let back = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
+            assert_eq!(back.kind, kind, "{sym:?}");
+            assert_eq!(back.series[0].marker, marker, "{kind:?} {sym:?}: {xml}");
+            assert_eq!(back.series[0].color, Some(Color::Rgb(0x336699)), "{kind:?} {sym:?}");
+        }
+    }
+
+    // Scatter with scatterStyle="line" (and no explicit c:marker) hides markers and round-trips.
+    let xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="line"/><c:ser><c:idx val="0"/><c:order val="0"/>
+<c:xVal><c:numRef><c:f>Data!$A$1:$A$3</c:f></c:numRef></c:xVal>
+<c:yVal><c:numRef><c:f>Data!$B$1:$B$3</c:f></c:numRef></c:yVal>
+</c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart>
+<c:valAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:valAx>
+<c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let ch = read_chart(&parse(xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(ch.kind, ChartKind::ScatterLines);
+    assert_eq!(ch.series[0].marker, Marker { symbol: Some(MarkerSymbol::None), size: None });
+    let saved = write_chart(&wb, 0, &ch, "Book1");
+    let back = read_chart(&parse(saved.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(back.series[0].marker, Marker { symbol: Some(MarkerSymbol::None), size: None });
+
+    // A markerless Line series with only `size` set keeps `<c:symbol val="none"/>` so it stays
+    // `ChartKind::Line` on round-trip rather than turning into `LineMarkers`.
+    let line_with_size = Chart {
+        id: 1,
+        kind: ChartKind::Line,
+        anchor: Anchor::default(),
+        title: None,
+        series: vec![Series { values: "Sheet1!$B$2:$B$5".into(), marker: Marker { symbol: None, size: Some(10) }, ..Series::default() }],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        x_axis: ChartAxis::default(),
+        y_axis: ChartAxis::default(),
+        y2_axis: ChartAxis::default(),
+        source: None,
+        by_rows: false,
+        pivot: None,
+    };
+    let line_xml = write_chart(&wb, 0, &line_with_size, "Book1");
+    assert!(line_xml.contains(r#"<c:marker><c:symbol val="none"/><c:size val="10"/></c:marker>"#), "{line_xml}");
+    let line_back = read_chart(&parse(line_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(line_back.kind, ChartKind::Line, "{line_xml}");
+    assert_eq!(line_back.series[0].marker, Marker { symbol: Some(MarkerSymbol::None), size: Some(10) });
+
+    // An out-of-range marker size (< 2) with no symbol does not emit an empty `<c:marker/>`.
+    let mut bad_size = line_with_size;
+    bad_size.kind = ChartKind::ScatterLines;
+    bad_size.series[0].marker = Marker { symbol: None, size: Some(1) };
+    let bad_xml = write_chart(&wb, 0, &bad_size, "Book1");
+    assert!(!bad_xml.contains("<c:marker>"), "must not emit empty c:marker: {bad_xml}");
+}
+
+#[test]
+fn chart_json_omits_default_axis_and_marker_fields_and_reads_legacy_json() {
+    let ch = Chart {
+        id: 1,
+        kind: ChartKind::ScatterLines,
+        anchor: Anchor::default(),
+        title: None,
+        series: vec![Series { values: "Data!$B$2:$B$5".into(), ..Series::default() }],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        x_axis: ChartAxis::default(),
+        y_axis: ChartAxis::default(),
+        y2_axis: ChartAxis::default(),
+        source: None,
+        by_rows: false,
+        pivot: None,
+    };
+    let json = serde_json::to_value(&ch).unwrap();
+    let obj = json.as_object().unwrap();
+    assert!(!obj.contains_key("x_axis") && !obj.contains_key("y_axis") && !obj.contains_key("y2_axis"), "{json}");
+    assert!(!obj["series"][0].as_object().unwrap().contains_key("marker"), "{json}");
+    let back: Chart = serde_json::from_value(json).unwrap();
+    assert_eq!(back, ch);
+}
+
+#[test]
+fn dual_axis_hidden_primary_scatter_y2_and_inverted_bounds_are_handled_cleanly() {
+    // Hidden primary valAx (min=10, max=50) must not be overwritten by shown secondary valAx (0..1).
+    let hidden_primary = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:val></c:ser>
+  <c:axId val="1"/><c:axId val="2"/>
+</c:barChart>
+<c:lineChart><c:grouping val="standard"/>
+  <c:ser><c:idx val="1"/><c:order val="1"/><c:val><c:numRef><c:f>Data!$C$2:$C$4</c:f></c:numRef></c:val></c:ser>
+  <c:axId val="3"/><c:axId val="4"/>
+</c:lineChart>
+<c:catAx><c:axId val="1"/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx>
+<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/><c:max val="50"/><c:min val="10"/></c:scaling><c:delete val="1"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+<c:catAx><c:axId val="3"/><c:delete val="1"/><c:axPos val="t"/><c:crossAx val="4"/></c:catAx>
+<c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="1"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let ch = read_chart(&parse(hidden_primary.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!((ch.y_axis.min, ch.y_axis.max), (Some(10.0), Some(50.0)));
+    assert_eq!((ch.y2_axis.min, ch.y2_axis.max), (Some(0.0), Some(1.0)));
+
+    // Scatter chart with shown secondary top X2 (100..200) and right Y2 (0..5): y2_axis must read Y2, not X2.
+    let scatter_sec = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="1"/><c:axId val="2"/>
+</c:scatterChart>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+  <c:ser><c:idx val="1"/><c:order val="1"/><c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$C$2:$C$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="3"/><c:axId val="4"/>
+</c:scatterChart>
+<c:valAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/><c:max val="10"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:valAx>
+<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/><c:max val="20"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+<c:valAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/><c:max val="200"/><c:min val="100"/></c:scaling><c:delete val="0"/><c:axPos val="t"/><c:crossAx val="4"/></c:valAx>
+<c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="5"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let sc = read_chart(&parse(scatter_sec.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!((sc.y2_axis.min, sc.y2_axis.max), (Some(0.0), Some(5.0)));
+
+    // Inverted (`min >= max`) bounds are omitted when writing OOXML instead of emitting invalid scaling.
+    let wb = Workbook::default();
+    for (min, max) in [(100.0, 20.0), (50.0, 50.0)] {
+        let mut bad = sc.clone();
+        bad.y_axis = ChartAxis { min: Some(min), max: Some(max), major_unit: Some(10.0), ..ChartAxis::default() };
+        bad.x_axis = ChartAxis::default();
+        bad.y2_axis = ChartAxis::default();
+        let xml = write_chart(&wb, 0, &bad, "Book1");
+        assert!(!xml.contains("<c:min ") && !xml.contains("<c:max "), "inverted/equal bounds must be omitted: {xml}");
+    }
+}

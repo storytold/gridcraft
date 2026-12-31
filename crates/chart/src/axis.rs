@@ -1,6 +1,7 @@
 //! Value-axis scaling ("nice numbers") and label formatting.
 
 use gridcraft_core::{DateSystem, Value, number_to_text};
+use gridcraft_model::ChartAxis;
 use gridcraft_numfmt::{NumberFormat, format_value};
 
 /// Largest magnitude we plot; bigger values are clamped so ranges stay finite.
@@ -21,15 +22,32 @@ impl Scale {
         if !(span.is_finite() && self.step.is_finite() && self.step > 0.0 && span > 0.0) {
             return vec![self.min];
         }
-        let n = ((span / self.step).round() as i64).clamp(1, 50);
+        let raw_count = (span / self.step + 1e-9).floor();
+        if raw_count < 1.0 {
+            return vec![self.min];
+        }
+        if !raw_count.is_finite() {
+            return vec![self.min, self.max];
+        }
+        let (step, n) = if raw_count > 50.0 {
+            let stride = (raw_count / 50.0).ceil().max(1.0);
+            let step = self.step * stride;
+            if !(step.is_finite() && step > 0.0) {
+                return vec![self.min, self.max];
+            }
+            let n = ((span / step + 1e-9).floor() as i64).clamp(1, 50);
+            (step, n)
+        } else {
+            (self.step, raw_count as i64)
+        };
         (0..=n)
             .map(|i| {
-                let v = self.min + i as f64 * self.step;
+                let v = self.min + i as f64 * step;
                 // Snap away accumulated float error, but only onto a multiple of the step that is
                 // really that close: a `min` off the step grid must keep its own ticks.
-                let snapped = (v / self.step).round() * self.step;
-                let v = if (snapped - v).abs() < self.step * 1e-9 { snapped } else { v };
-                if v.abs() < self.step * 1e-9 { 0.0 } else { v }
+                let snapped = (v / step).round() * step;
+                let v = if (snapped - v).abs() < step * 1e-9 { snapped } else { v };
+                if v.abs() < step * 1e-9 { 0.0 } else { v }
             })
             .collect()
     }
@@ -40,6 +58,17 @@ impl Scale {
             return 0.0;
         }
         (((v - self.min) / span).clamp(-0.5, 1.5)) as f32
+    }
+    /// Exact unclamped position of `v` along the axis in `f64` (`0.0` at `min`, `1.0` at `max`),
+    /// returning `None` for non-finite inputs or degenerate scales so callers can clip in full
+    /// `f64` precision before projecting to `f32` pixels.
+    pub(crate) fn frac_f64(&self, v: f64) -> Option<f64> {
+        let span = self.max - self.min;
+        if !(span.is_finite() && span > 0.0 && v.is_finite()) {
+            return None;
+        }
+        let f = (v - self.min) / span;
+        f.is_finite().then_some(f)
     }
 }
 
@@ -109,6 +138,104 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
     Scale { min, max, step }
 }
 
+/// Picks a nice tick step (1, 2 or 5 × 10ⁿ) for `span` with at most 8 intervals.
+pub(crate) fn nice_step_for_span(span: f64) -> f64 {
+    if !(span.is_finite() && span > 0.0) {
+        return 1.0;
+    }
+    let e = (span / 8.0).log10().floor();
+    for k in [e - 1.0, e, e + 1.0, e + 2.0] {
+        let p = 10f64.powf(k);
+        for m in [1.0, 2.0, 5.0] {
+            let s = m * p;
+            if s.is_finite() && s > 0.0 && (span / s - 1e-9).ceil() <= 8.0 {
+                return s;
+            }
+        }
+    }
+    span
+}
+
+/// Picks a linear axis scale covering `lo..=hi`, honouring any explicit limits (`min`, `max`)
+/// and `major_unit` set on `axis`. When all three are `None`, behaves identically to [`nice_scale`].
+pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> Scale {
+    let fix_min = axis.min.filter(|v| v.is_finite()).map(clean);
+    let fix_max = axis.max.filter(|v| v.is_finite()).map(clean);
+    let fix_step = axis.major_unit.filter(|v| v.is_finite() && *v > 0.0).map(clean);
+    if fix_min.is_none() && fix_max.is_none() && fix_step.is_none() {
+        return nice_scale(lo, hi, force_zero);
+    }
+    // Degenerate fixed bounds (`min >= max`) fall back to automatic bounds (keeping any valid step).
+    let (fix_min, fix_max) = match (fix_min, fix_max) {
+        (Some(a), Some(b)) if a >= b => (None, None),
+        pair => pair,
+    };
+    let (mut dlo, mut dhi) = (clean(lo), clean(hi));
+    if dlo > dhi {
+        std::mem::swap(&mut dlo, &mut dhi);
+    }
+    let snap_zero = |v: f64, step: f64| if v.abs() < step * 1e-9 { 0.0 } else { v };
+    match (fix_min, fix_max) {
+        (Some(min), Some(max)) => {
+            let span = max - min;
+            let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
+            Scale { min, max, step }
+        }
+        (Some(min), None) => {
+            let base_hi = if force_zero && min < 0.0 { dhi.max(0.0) } else { dhi };
+            let raw_hi = if base_hi > min {
+                if force_zero && base_hi == 0.0 { 0.0 } else { base_hi + (base_hi - min) * 0.05 }
+            } else {
+                min + fix_step.unwrap_or(1.0)
+            };
+            let raw_hi = if force_zero && min < 0.0 && base_hi <= 0.0 { raw_hi.min(0.0) } else { raw_hi };
+            let span = (raw_hi - min).max(1e-12);
+            let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
+            let intervals = ((raw_hi - min) / step - 1e-9).ceil().max(1.0);
+            let mut max = snap_zero(min + intervals * step, step);
+            if force_zero && min < 0.0 && base_hi <= 0.0 {
+                max = max.min(0.0);
+            }
+            if max.is_finite() && max > min { Scale { min, max, step } } else { Scale { min, max: raw_hi, step } }
+        }
+        (None, Some(max)) => {
+            let base_lo = if force_zero && max > 0.0 { dlo.min(0.0) } else { dlo };
+            let raw_lo = if base_lo < max {
+                if force_zero && base_lo == 0.0 { 0.0 } else { base_lo - (max - base_lo) * 0.05 }
+            } else {
+                max - fix_step.unwrap_or(1.0)
+            };
+            let raw_lo = if force_zero && max > 0.0 && base_lo >= 0.0 { raw_lo.max(0.0) } else { raw_lo };
+            let span = (max - raw_lo).max(1e-12);
+            let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
+            let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
+            let mut min = snap_zero(max - intervals * step, step);
+            if force_zero && max > 0.0 && base_lo >= 0.0 {
+                min = min.max(0.0);
+            }
+            if min.is_finite() && max > min { Scale { min, max, step } } else { Scale { min: raw_lo, max, step } }
+        }
+        (None, None) => {
+            let auto = nice_scale(dlo, dhi, force_zero);
+            let Some(step) = fix_step else { return auto };
+            let base_lo = if force_zero || auto.min == 0.0 { dlo.min(0.0) } else { dlo };
+            let base_hi = if force_zero || auto.max == 0.0 { dhi.max(0.0) } else { dhi };
+            let mut min = snap_zero((base_lo / step + 1e-9).floor() * step, step);
+            let mut max = snap_zero((base_hi / step - 1e-9).ceil() * step, step);
+            if !(min.is_finite() && max.is_finite()) {
+                return auto;
+            }
+            if max <= min {
+                max = min + step;
+            }
+            if min == base_lo && base_lo < 0.0 {
+                min = snap_zero(min - step, step);
+            }
+            Scale { min, max, step }
+        }
+    }
+}
+
 /// A number format prepared once and reused for many labels.
 pub(crate) struct Fmt {
     general: bool,
@@ -148,8 +275,14 @@ fn general_text(v: f64, step: Option<f64>) -> String {
     match step {
         Some(s) if s.is_finite() && s > 0.0 && v.abs() < 1e11 && v.abs() >= 1e-9 => {
             let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
-            let t = format!("{:.*}", d, v);
-            if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
+            let scale = 10f64.powi(d as i32);
+            let rounded = (v * scale).round() / scale;
+            if (v - rounded).abs() <= s * 1e-9 {
+                let t = format!("{:.*}", d, rounded);
+                if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
+            } else {
+                number_to_text(v)
+            }
         }
         _ => number_to_text(v),
     }

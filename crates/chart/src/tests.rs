@@ -58,6 +58,9 @@ fn chart(kind: ChartKind) -> Chart {
         first_slice_angle: 0,
         x_title: Some("Quarter".into()),
         y_title: Some("Revenue".into()),
+        x_axis: Default::default(),
+        y_axis: Default::default(),
+        y2_axis: Default::default(),
         source: None,
         by_rows: false,
         pivot: None,
@@ -74,6 +77,7 @@ fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesDat
         kind,
         secondary: false,
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         number_format: "$#,##0".into(),
     }
@@ -746,6 +750,7 @@ fn resolve_from_workbook() {
             kind: None,
             quartiles: Default::default(),
             smooth: false,
+            marker: Default::default(),
             trendlines: Vec::new(),
             // References use their cells' format, whatever the series says.
             number_format: Some("0%".into()),
@@ -761,6 +766,7 @@ fn resolve_from_workbook() {
             kind: None,
             quartiles: Default::default(),
             smooth: false,
+            marker: Default::default(),
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
@@ -775,6 +781,7 @@ fn resolve_from_workbook() {
             kind: None,
             quartiles: Default::default(),
             smooth: false,
+            marker: Default::default(),
             trendlines: Vec::new(),
             number_format: Some("0.0%".into()),
             innermost_categories: false,
@@ -817,6 +824,7 @@ fn resolve_from_workbook() {
             kind: None,
             quartiles: Default::default(),
             smooth: false,
+            marker: Default::default(),
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
@@ -831,6 +839,7 @@ fn resolve_from_workbook() {
             kind: None,
             quartiles: Default::default(),
             smooth: false,
+            marker: Default::default(),
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
@@ -850,6 +859,7 @@ fn resolve_from_workbook() {
         kind: None,
         quartiles: Default::default(),
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
@@ -870,6 +880,7 @@ fn resolve_from_workbook() {
         kind: None,
         quartiles: Default::default(),
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
@@ -1164,6 +1175,7 @@ fn fuzz_random_data_and_sizes() {
                 kind: ALL_KINDS[(r.next() % ALL_KINDS.len() as u64) as usize],
                 secondary: r.next().is_multiple_of(3),
                 smooth: r.next().is_multiple_of(4),
+                marker: Default::default(),
                 trendlines: (0..r.next() % 3)
                     .map(|_| TrendlineData {
                         spec: Trendline {
@@ -1805,6 +1817,7 @@ fn pie_points_follow_workbook_theme() {
         kind: None,
         quartiles: Default::default(),
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
@@ -2229,6 +2242,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_an_apostrophe_resolves() {
         kind: None,
         quartiles: Default::default(),
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         ..Series::default()
     }];
@@ -2267,6 +2281,7 @@ fn a_series_named_by_a_name_on_a_sheet_with_a_bang_resolves() {
         kind: None,
         quartiles: Default::default(),
         smooth: false,
+        marker: Default::default(),
         trendlines: Vec::new(),
         ..Series::default()
     }];
@@ -2289,6 +2304,7 @@ fn volatile_series_formulas_are_detected() {
             secondary: false,
             kind: None,
             smooth: false,
+            marker: Default::default(),
             quartiles: Default::default(),
             trendlines: vec![],
             innermost_categories: false,
@@ -2321,6 +2337,7 @@ fn volatile_defined_names_are_followed() {
             secondary: false,
             kind: None,
             smooth: false,
+            marker: Default::default(),
             quartiles: Default::default(),
             trendlines: vec![],
             innermost_categories: false,
@@ -2655,5 +2672,699 @@ fn narrow_style_9_bars_retain_visible_fill() {
 
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
+    }
+}
+
+#[test]
+fn nice_scale_with_honors_fixed_limits_and_major_unit() {
+    // Default axis matches nice_scale identically.
+    assert_eq!(nice_scale_with(600.0, 750.0, false, &ChartAxis::default()), nice_scale(600.0, 750.0, false));
+    assert_eq!(nice_scale_with(0.40, 0.57, false, &ChartAxis::default()), nice_scale(0.40, 0.57, false));
+
+    // Issue #5479 fixed x/y limits and major units.
+    let x_ax = ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(10.0), ..ChartAxis::default() };
+    let xs = nice_scale_with(600.0, 750.0, false, &x_ax);
+    assert_eq!(xs, Scale { min: 590.0, max: 760.0, step: 10.0 });
+    assert_eq!(xs.ticks().first().copied(), Some(590.0));
+    assert_eq!(xs.ticks().last().copied(), Some(760.0));
+    assert_eq!(xs.ticks().len(), 18);
+
+    let y_ax = ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), ..ChartAxis::default() };
+    let ys = nice_scale_with(0.40, 0.57, false, &y_ax);
+    assert_eq!(ys, Scale { min: 0.25, max: 0.60, step: 0.05 });
+    let yticks = ys.ticks();
+    assert_eq!(yticks.len(), 8);
+    assert!((yticks[0] - 0.25).abs() < 1e-12 && (yticks[7] - 0.60).abs() < 1e-12);
+
+    // Partial overrides: min-only, max-only, majorUnit-only.
+    let min_only = nice_scale_with(600.0, 750.0, false, &ChartAxis { min: Some(590.0), ..ChartAxis::default() });
+    assert_eq!(min_only.min, 590.0);
+    assert!(min_only.max >= 750.0);
+
+    let max_only = nice_scale_with(10.0, 80.0, true, &ChartAxis { max: Some(100.0), major_unit: Some(25.0), ..ChartAxis::default() });
+    assert_eq!(max_only, Scale { min: 0.0, max: 100.0, step: 25.0 });
+
+    // Partial fixed bounds with force_zero=true keep 0 as the baseline without overshooting across 0.
+    let pos_max_non_mult = nice_scale_with(10.0, 30.0, true, &ChartAxis { max: Some(45.0), ..ChartAxis::default() });
+    assert_eq!((pos_max_non_mult.min, pos_max_non_mult.max), (0.0, 45.0));
+    let pos_max_step = nice_scale_with(10.0, 30.0, true, &ChartAxis { max: Some(50.0), major_unit: Some(20.0), ..ChartAxis::default() });
+    assert_eq!(pos_max_step, Scale { min: 0.0, max: 50.0, step: 20.0 });
+    let neg_min_only = nice_scale_with(-30.0, -10.0, true, &ChartAxis { min: Some(-50.0), ..ChartAxis::default() });
+    assert_eq!((neg_min_only.min, neg_min_only.max), (-50.0, 0.0));
+    let neg_min_non_mult = nice_scale_with(-30.0, -10.0, true, &ChartAxis { min: Some(-45.0), ..ChartAxis::default() });
+    assert_eq!((neg_min_non_mult.min, neg_min_non_mult.max), (-45.0, 0.0));
+
+    let step_only = nice_scale_with(10.0, 80.0, true, &ChartAxis { major_unit: Some(25.0), ..ChartAxis::default() });
+    assert_eq!(step_only, Scale { min: 0.0, max: 100.0, step: 25.0 });
+
+    // Degenerate min >= max falls back to automatic bounds instead of producing an inverted scale.
+    let bad = nice_scale_with(10.0, 50.0, false, &ChartAxis { min: Some(100.0), max: Some(20.0), ..ChartAxis::default() });
+    assert!(bad.max > bad.min);
+
+    // Non-divisible span never produces ticks past max.
+    let non_div = Scale { min: 0.0, max: 11.0, step: 3.0 }.ticks();
+    assert_eq!(non_div, vec![0.0, 3.0, 6.0, 9.0]);
+
+    // Huge tick count strides across the full range while staying bounded at <= 51 ticks.
+    let dense = Scale { min: 0.0, max: 1000.0, step: 1.0 }.ticks();
+    assert!(dense.len() <= 51);
+    assert_eq!(dense.first().copied(), Some(0.0));
+    assert_eq!(dense.last().copied(), Some(1000.0));
+}
+
+#[test]
+fn scatter_renders_fixed_axis_limits_numfmt_and_diamond_markers() {
+    let color: Rgba = [0x15, 0x60, 0x82, 0xFF];
+    let xs = vec![Some(600.0), Some(630.0), Some(660.0), Some(690.0), Some(720.0), Some(750.0)];
+    let ys = vec![Some(0.40), Some(0.49), Some(0.57), Some(0.56), Some(0.53), Some(0.48)];
+
+    let mut fixed = chart(ChartKind::ScatterLines);
+    fixed.title = Some("Axis limits test".into());
+    fixed.legend = LegendPos::None;
+    fixed.data_labels = false;
+    fixed.x_title = Some("x".into());
+    fixed.y_title = Some("y".into());
+    fixed.x_axis = ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()) };
+    fixed.y_axis = ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), minor_unit: None, num_fmt: Some("0.00".into()) };
+
+    let data_fixed = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "y".into(),
+            values: ys.clone(),
+            x: Some(xs.clone()),
+            sizes: None,
+            color,
+            kind: ChartKind::ScatterLines,
+            secondary: false,
+            smooth: false,
+            marker: Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) },
+            trendlines: vec![],
+            number_format: "General".into(),
+        }],
+    };
+    let prims = render(&fixed, &data_fixed, 640.0, 360.0, &ApproxMeasure);
+    assert_sane(&prims, 640.0, 360.0);
+    let labels = texts(&prims);
+    // Y axis uses 0.25..0.60 step 0.05 formatted as 0.00 (two decimals, not 0 or 0.7).
+    for want in ["0.25", "0.30", "0.35", "0.40", "0.45", "0.50", "0.55", "0.60"] {
+        assert!(labels.contains(&want), "missing y label {want} in {labels:?}");
+    }
+    assert!(!labels.contains(&"0"), "fixed limits must not start at 0: {labels:?}");
+    assert!(!labels.contains(&"0.7"), "fixed limits must not auto-extend to 0.7: {labels:?}");
+    assert!(labels.contains(&"590"), "fixed x min 590 missing: {labels:?}");
+    assert!(!labels.contains(&"800"), "fixed x max must not auto-extend to 800: {labels:?}");
+
+    // Diamond markers of size 10 (radius 5.0 -> 10 pt bounding box), no circles.
+    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { .. })).count(), 0, "diamond markers should not emit circles");
+    let diamonds: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, fill, .. } if *fill == color && pts.len() == 4 => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(diamonds.len(), 6, "six diamond markers");
+    for pts in &diamonds {
+        let w = pts.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max) - pts.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let h = pts.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max) - pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        assert!((w - 10.0).abs() < 0.1 && (h - 10.0).abs() < 0.1, "expected 10pt diamond, got {w}x{h}");
+    }
+
+    // Compare horizontal spread against automatic scaling: fixed 590..760 spreads data much wider
+    // than automatic 0..800.
+    let mut auto = fixed.clone();
+    auto.x_axis = ChartAxis::default();
+    auto.y_axis = ChartAxis::default();
+    let mut data_auto = data_fixed.clone();
+    data_auto.series[0].marker = Marker::default();
+    let auto_prims = render(&auto, &data_auto, 640.0, 360.0, &ApproxMeasure);
+    let auto_circles: Vec<f32> = auto_prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Circle { cx, fill: Some(f), .. } if *f == color => Some(*cx),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(auto_circles.len(), 6, "default marker still draws 6 circles");
+    let fixed_span = diamonds.last().unwrap()[0][0] - diamonds.first().unwrap()[0][0];
+    let auto_span = auto_circles.last().unwrap() - auto_circles.first().unwrap();
+    assert!(fixed_span > auto_span * 3.0, "fixed 590..760 span ({fixed_span}) should be >3x auto 0..800 span ({auto_span})");
+}
+
+#[test]
+fn marker_symbols_render_distinct_geometry_and_sizes() {
+    let color: Rgba = [0xC0, 0x39, 0x2B, 0xFF];
+    let render_sym = |kind: ChartKind, symbol: MarkerSymbol, size: Option<u8>| {
+        let mut c = chart(kind);
+        c.legend = LegendPos::None;
+        c.data_labels = false;
+        let data = ChartData {
+            categories: vec!["A".into(), "B".into(), "C".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "S".into(),
+                values: vec![Some(10.0), Some(20.0), Some(15.0)],
+                x: Some(vec![Some(1.0), Some(2.0), Some(3.0)]),
+                sizes: None,
+                color,
+                kind,
+                secondary: false,
+                smooth: false,
+                marker: Marker { symbol: Some(symbol), size },
+                trendlines: vec![],
+                number_format: "General".into(),
+            }],
+        };
+        render(&c, &data, 400.0, 260.0, &ApproxMeasure)
+    };
+
+    // Diamond: 4-vertex polygon; larger size produces wider diamond.
+    let small_d = render_sym(ChartKind::Scatter, MarkerSymbol::Diamond, Some(6));
+    let large_d = render_sym(ChartKind::Scatter, MarkerSymbol::Diamond, Some(14));
+    let poly_w = |prims: &[Prim]| {
+        prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == color => {
+                    let lo = pts.iter().map(|q| q[0]).fold(f32::INFINITY, f32::min);
+                    let hi = pts.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max);
+                    Some((pts.len(), hi - lo))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (n_small, w_small) = poly_w(&small_d);
+    let (n_large, w_large) = poly_w(&large_d);
+    assert_eq!((n_small, n_large), (4, 4));
+    assert!(w_large > w_small * 2.0, "size 14 ({w_large}) should be >2x size 6 ({w_small})");
+
+    // Triangle: 3-vertex polygon on line chart too.
+    let tri = render_sym(ChartKind::LineMarkers, MarkerSymbol::Triangle, Some(10));
+    assert_eq!(tri.iter().filter(|p| matches!(p, Prim::Polygon { pts, fill, .. } if *fill == color && pts.len() == 3)).count(), 3);
+
+    // Square: filled rect of side 10.
+    let sq = render_sym(ChartKind::Scatter, MarkerSymbol::Square, Some(10));
+    assert_eq!(
+        sq.iter()
+            .filter(|p| matches!(p, Prim::Rect { w, h, fill: Some(f), .. } if *f == color && (*w - 10.0).abs() < 0.1 && (*h - 10.0).abs() < 0.1))
+            .count(),
+        3
+    );
+
+    // X (2 lines/pt), Plus (2 lines/pt), Star (3 lines/pt).
+    let marker_lines =
+        |prims: &[Prim]| prims.iter().filter(|p| matches!(p, Prim::Line { pts, color: c, .. } if *c == color && pts.len() == 2)).count();
+    assert_eq!(marker_lines(&render_sym(ChartKind::Scatter, MarkerSymbol::X, Some(8))), 6);
+    assert_eq!(marker_lines(&render_sym(ChartKind::Scatter, MarkerSymbol::Plus, Some(8))), 6);
+    assert_eq!(marker_lines(&render_sym(ChartKind::Scatter, MarkerSymbol::Star, Some(8))), 9);
+
+    // Dash: wide thin rect (w > h).
+    let dash = render_sym(ChartKind::Scatter, MarkerSymbol::Dash, Some(10));
+    assert_eq!(dash.iter().filter(|p| matches!(p, Prim::Rect { w, h, fill: Some(f), .. } if *f == color && *w > *h * 2.0)).count(), 3);
+
+    // Dot vs Circle: dot has smaller radius than circle of same size.
+    let circle_r = render_sym(ChartKind::Scatter, MarkerSymbol::Circle, Some(10))
+        .iter()
+        .find_map(|p| if let Prim::Circle { r, fill: Some(f), .. } = p { (*f == color).then_some(*r) } else { None })
+        .unwrap();
+    let dot_r = render_sym(ChartKind::Scatter, MarkerSymbol::Dot, Some(10))
+        .iter()
+        .find_map(|p| if let Prim::Circle { r, fill: Some(f), .. } = p { (*f == color).then_some(*r) } else { None })
+        .unwrap();
+    assert!(dot_r < circle_r, "dot radius ({dot_r}) should be smaller than circle radius ({circle_r})");
+
+    // None: hides markers on both ScatterLines and LineMarkers.
+    for kind in [ChartKind::ScatterLines, ChartKind::LineMarkers] {
+        let none = render_sym(kind, MarkerSymbol::None, Some(10));
+        assert!(!none.iter().any(|p| matches!(p, Prim::Circle { .. } | Prim::Polygon { .. })), "{kind:?} with MarkerSymbol::None drew markers");
+    }
+}
+
+#[test]
+fn cartesian_charts_honor_fixed_axis_limits_and_numfmt() {
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered, ChartKind::Line, ChartKind::Area] {
+        let mut c = chart(kind);
+        c.legend = LegendPos::None;
+        c.data_labels = false;
+        c.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+        let data = ChartData {
+            categories: vec!["A".into(), "B".into(), "C".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![series("S1", &[15.0, 22.0, 28.0], [40, 100, 180, 255], kind)],
+        };
+        let prims = render(&c, &data, 500.0, 300.0, &ApproxMeasure);
+        assert_sane(&prims, 500.0, 300.0);
+        let labels = texts(&prims);
+        for want in ["10.0", "15.0", "20.0", "25.0", "30.0"] {
+            assert!(labels.contains(&want), "{kind:?}: missing {want} in {labels:?}");
+        }
+        assert!(!labels.contains(&"0.0"), "{kind:?}: fixed min=10 should not start at 0: {labels:?}");
+        // Verify bars/areas never overflow below the X axis or left of the Y axis when min > 0.
+        let axis_line = prims.iter().find_map(|p| match p {
+            Prim::Line { pts, color, .. } if *color == [0xBF, 0xBF, 0xBF, 0xFF] && pts.len() == 2 => Some((pts[0], pts[1])),
+            _ => None,
+        });
+        let (a0, a1) = axis_line.expect("axis line");
+        for p in &prims {
+            match p {
+                Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == [40, 100, 180, 255] => {
+                    if kind == ChartKind::BarClustered {
+                        assert!(*x >= a0[0] - 0.5 && *x + *w <= 500.0, "bar overflowed axis: {p:?}, axis={a0:?}..{a1:?}");
+                    } else {
+                        assert!(*y + *h <= a0[1] + 0.5, "column overflowed axis: {p:?}, axis={a0:?}..{a1:?}");
+                    }
+                }
+                Prim::Polygon { pts, fill, .. } if *fill == [40, 100, 180, 255] => {
+                    assert!(pts.iter().all(|q| q[1] <= a0[1] + 0.5), "area overflowed axis: {pts:?}, axis={a0:?}");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Combo chart honors both primary y_axis and secondary y2_axis limits and number formats.
+    let mut combo = chart(ChartKind::Combo);
+    combo.legend = LegendPos::None;
+    combo.data_labels = false;
+    combo.y_axis = ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()) };
+    combo.y2_axis = ChartAxis { min: Some(0.20), max: Some(0.80), major_unit: Some(0.20), minor_unit: None, num_fmt: Some("0.00".into()) };
+    let mut s2 = series("Rate", &[0.3, 0.5, 0.7], [200, 60, 40, 255], ChartKind::Line);
+    s2.secondary = true;
+    let data = ChartData {
+        categories: vec!["A".into(), "B".into(), "C".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![series("Sales", &[120.0, 150.0, 180.0], [40, 100, 180, 255], ChartKind::ColumnClustered), s2],
+    };
+    let prims = render(&combo, &data, 520.0, 300.0, &ApproxMeasure);
+    assert_sane(&prims, 520.0, 300.0);
+    let labels = texts(&prims);
+    for want in ["100", "150", "200", "0.20", "0.40", "0.60", "0.80"] {
+        assert!(labels.contains(&want), "combo missing {want} in {labels:?}");
+    }
+}
+
+#[test]
+fn fixed_axis_limits_clip_out_of_range_geometry_and_labels_to_plot() {
+    let color: Rgba = [40, 100, 180, 255];
+    let plot_bounds = |prims: &[Prim]| -> (f32, f32, f32, f32) {
+        let grids: Vec<([f32; 2], [f32; 2])> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Line { pts, color: c, .. } if (*c == [0xD9, 0xD9, 0xD9, 0xFF] || *c == [0xBF, 0xBF, 0xBF, 0xFF]) && pts.len() == 2 => {
+                    Some((pts[0], pts[1]))
+                }
+                _ => None,
+            })
+            .collect();
+        let x0 = grids.iter().map(|(a, b)| a[0].min(b[0])).fold(f32::INFINITY, f32::min);
+        let x1 = grids.iter().map(|(a, b)| a[0].max(b[0])).fold(f32::NEG_INFINITY, f32::max);
+        let y0 = grids.iter().map(|(a, b)| a[1].min(b[1])).fold(f32::INFINITY, f32::min);
+        let y1 = grids.iter().map(|(a, b)| a[1].max(b[1])).fold(f32::NEG_INFINITY, f32::max);
+        (x0, x1, y0, y1)
+    };
+
+    // Out-of-range values on Column, Bar, Area, and LineMarkers with data labels enabled.
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered, ChartKind::Area, ChartKind::LineMarkers] {
+        let mut c = chart(kind);
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.gridlines = true;
+        c.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()) };
+        let data = ChartData {
+            categories: vec!["Low".into(), "Mid".into(), "High".into(), "In".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "S".into(),
+                values: vec![Some(2.0), Some(20.0), Some(60.0), Some(25.0)],
+                x: None,
+                sizes: None,
+                color,
+                kind,
+                secondary: false,
+                smooth: false,
+                marker: Marker::default(),
+                trendlines: vec![],
+                number_format: "0".into(),
+            }],
+        };
+        let prims = render(&c, &data, 500.0, 300.0, &ApproxMeasure);
+        assert_sane(&prims, 500.0, 300.0);
+        let (x0, x1, y0, y1) = plot_bounds(&prims);
+        let labels = texts(&prims);
+        assert!(!labels.contains(&"2") && !labels.contains(&"60"), "{kind:?}: out-of-range data labels leaked: {labels:?}");
+        assert!(labels.contains(&"20") && labels.contains(&"25"), "{kind:?}: in-range data labels missing: {labels:?}");
+        for p in &prims {
+            match p {
+                Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == color => {
+                    assert!(*x >= x0 - 0.5 && *x + *w <= x1 + 0.5 && *y >= y0 - 0.5 && *y + *h <= y1 + 0.5, "{kind:?}: rect outside plot: {p:?}");
+                }
+                Prim::Polygon { pts, fill, .. } if *fill == color => {
+                    assert!(
+                        pts.iter().all(|q| q[0] >= x0 - 0.5 && q[0] <= x1 + 0.5 && q[1] >= y0 - 0.5 && q[1] <= y1 + 0.5),
+                        "{kind:?}: polygon outside plot: {pts:?}"
+                    );
+                }
+                Prim::Line { pts, color: lc, .. } if *lc == color => {
+                    assert!(
+                        pts.iter().all(|q| q[0] >= x0 - 0.5 && q[0] <= x1 + 0.5 && q[1] >= y0 - 0.5 && q[1] <= y1 + 0.5),
+                        "{kind:?}: line outside plot: {pts:?}"
+                    );
+                }
+                Prim::Circle { cx, cy, fill: Some(f), .. } if *f == color => {
+                    assert!(*cx >= x0 - 0.5 && *cx <= x1 + 0.5 && *cy >= y0 - 0.5 && *cy <= y1 + 0.5, "{kind:?}: marker outside plot: {p:?}");
+                }
+                _ => {}
+            }
+        }
+        if kind == ChartKind::LineMarkers {
+            let markers = prims.iter().filter(|p| matches!(p, Prim::Circle { fill: Some(f), .. } if *f == color)).count();
+            assert_eq!(markers, 2, "only the 2 in-range points should draw markers");
+        }
+    }
+
+    // ScatterLines and Bubble with out-of-range points on both X and Y axes.
+    for kind in [ChartKind::ScatterLines, ChartKind::Bubble] {
+        let mut c = chart(kind);
+        c.legend = LegendPos::None;
+        c.data_labels = true;
+        c.gridlines = true;
+        c.x_axis = ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()) };
+        c.y_axis = ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), minor_unit: None, num_fmt: Some("0.00".into()) };
+        let data = ChartData {
+            categories: vec![],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "S".into(),
+                values: vec![Some(0.10), Some(0.40), Some(0.50), Some(0.95)],
+                x: Some(vec![Some(400.0), Some(630.0), Some(710.0), Some(1000.0)]),
+                sizes: Some(vec![Some(10.0), Some(10.0), Some(10.0), Some(10.0)]),
+                color,
+                kind,
+                secondary: false,
+                smooth: false,
+                marker: Marker::default(),
+                trendlines: vec![],
+                number_format: "0.00".into(),
+            }],
+        };
+        let prims = render(&c, &data, 560.0, 320.0, &ApproxMeasure);
+        assert_sane(&prims, 560.0, 320.0);
+        let (x0, x1, y0, y1) = plot_bounds(&prims);
+        let labels = texts(&prims);
+        assert!(!labels.contains(&"0.10") && !labels.contains(&"0.95"), "{kind:?}: out-of-range labels leaked: {labels:?}");
+        for p in &prims {
+            if let Prim::Line { pts, color: lc, .. } = p
+                && *lc == color
+            {
+                assert!(
+                    pts.iter().all(|q| q[0] >= x0 - 0.5 && q[0] <= x1 + 0.5 && q[1] >= y0 - 0.5 && q[1] <= y1 + 0.5),
+                    "{kind:?}: scatter line outside plot: {pts:?}"
+                );
+            }
+        }
+        let circles = prims.iter().filter(|p| matches!(p, Prim::Circle { .. })).count();
+        assert_eq!(circles, 2, "{kind:?}: only the 2 in-range points should draw markers/bubbles");
+    }
+}
+
+#[test]
+fn fixed_axis_edge_cases_percent_negative_baseline_long_clip_and_off_window_trendline() {
+    let color: Rgba = [40, 100, 180, 255];
+
+    // 1. 100%-stacked chart with fixed narrow max and no majorUnit gets a nice step (multiple ticks).
+    let mut pct = chart(ChartKind::ColumnStacked100);
+    pct.legend = LegendPos::None;
+    pct.data_labels = false;
+    pct.y_axis = ChartAxis { min: Some(0.0), max: Some(0.10), ..ChartAxis::default() };
+    let pct_data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![series("S1", &[1.0, 2.0], color, ChartKind::ColumnStacked100)],
+    };
+    let pct_prims = render(&pct, &pct_data, 480.0, 300.0, &ApproxMeasure);
+    assert_sane(&pct_prims, 480.0, 300.0);
+    let pct_labels: Vec<&str> = texts(&pct_prims).into_iter().filter(|t| t.ends_with('%')).collect();
+    assert!(pct_labels.len() >= 4 && pct_labels.contains(&"0%") && pct_labels.contains(&"10%"), "{pct_labels:?}");
+
+    // 2. Negative-only fixed range (-30..-10) places category axis line at max (-10), where bars hang.
+    for kind in [ChartKind::ColumnClustered, ChartKind::BarClustered] {
+        let mut neg = chart(kind);
+        neg.legend = LegendPos::None;
+        neg.data_labels = false;
+        neg.y_axis = ChartAxis { min: Some(-30.0), max: Some(-10.0), major_unit: Some(10.0), ..ChartAxis::default() };
+        let neg_data = ChartData {
+            categories: vec!["A".into(), "B".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![series("S1", &[-20.0, -25.0], color, kind)],
+        };
+        let prims = render(&neg, &neg_data, 480.0, 300.0, &ApproxMeasure);
+        assert_sane(&prims, 480.0, 300.0);
+        let axis_line = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Line { pts, color: c, .. } if *c == [0xBF, 0xBF, 0xBF, 0xFF] && pts.len() == 2 => Some((pts[0], pts[1])),
+                _ => None,
+            })
+            .expect("axis line");
+        let bar = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == color => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .expect("negative bar");
+        if kind == ChartKind::ColumnClustered {
+            assert!((bar.1 - axis_line.0[1]).abs() < 1.0, "column should hang from axis at -10: bar={bar:?}, axis={axis_line:?}");
+        } else {
+            assert!(((bar.0 + bar.2) - axis_line.0[0]).abs() < 1.0, "bar should extend left from axis at -10: bar={bar:?}, axis={axis_line:?}");
+        }
+    }
+
+    // 3. Long oscillating line across fixed y limits decimates before clipping (bounded Prim::Line count).
+    let mut osc = chart(ChartKind::Line);
+    osc.legend = LegendPos::None;
+    osc.data_labels = false;
+    osc.y_axis = ChartAxis { min: Some(0.0), max: Some(10.0), ..ChartAxis::default() };
+    let n = 50_000usize;
+    let osc_vals: Vec<Option<f64>> = (0..n).map(|i| Some(if i % 2 == 0 { 5.0 } else { 20.0 })).collect();
+    let osc_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData { name: "Osc".into(), values: osc_vals, color, kind: ChartKind::Line, ..SeriesData::default() }],
+    };
+    let osc_prims = render(&osc, &osc_data, 500.0, 280.0, &ApproxMeasure);
+    assert_sane(&osc_prims, 500.0, 280.0);
+    let line_count = osc_prims.iter().filter(|p| matches!(p, Prim::Line { color: c, .. } if *c == color)).count();
+    assert!(line_count < 4_000, "oscillating 50k clipped line emitted too many segments: {line_count}");
+
+    // 4. Scatter trendline completely outside fixed x_axis emits no reversed/bogus trendline geometry.
+    let mut tr = chart(ChartKind::Scatter);
+    tr.legend = LegendPos::None;
+    tr.data_labels = false;
+    tr.x_axis = ChartAxis { min: Some(50.0), max: Some(100.0), ..ChartAxis::default() };
+    tr.y_axis = ChartAxis { min: Some(0.0), max: Some(100.0), ..ChartAxis::default() };
+    let trend_color: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
+    let tr_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "S".into(),
+            values: vec![Some(10.0), Some(20.0), Some(30.0)],
+            x: Some(vec![Some(10.0), Some(20.0), Some(30.0)]),
+            color,
+            kind: ChartKind::Scatter,
+            trendlines: vec![TrendlineData { spec: Trendline::default(), color: trend_color }],
+            ..SeriesData::default()
+        }],
+    };
+    let tr_prims = render(&tr, &tr_data, 480.0, 300.0, &ApproxMeasure);
+    assert_sane(&tr_prims, 480.0, 300.0);
+    assert!(!tr_prims.iter().any(|p| matches!(p, Prim::Line { color: c, .. } if *c == trend_color)), "off-window trendline should draw nothing");
+}
+
+#[test]
+fn off_grid_general_labels_f64_zoom_clip_and_radar_stock_axes() {
+    let color: Rgba = [40, 100, 180, 255];
+
+    // 1. Fixed min off the step grid (0.5..5.5 step 1.0) with General format must not round to
+    // duplicate integers ("0", "2", "2", "4", "4", "6").
+    let off_grid = Scale { min: 0.5, max: 5.5, step: 1.0 };
+    let labels: Vec<String> = off_grid.ticks().into_iter().map(|v| format_number(v, "General", Some(off_grid.step))).collect();
+    assert_eq!(labels, vec!["0.5", "1.5", "2.5", "3.5", "4.5", "5.5"]);
+
+    // 2a. Narrow zoomed scatter window with distant off-axis endpoints keeps exact f64 crossing slope.
+    let mut steep = chart(ChartKind::ScatterLines);
+    steep.legend = LegendPos::None;
+    steep.data_labels = false;
+    steep.gridlines = true;
+    steep.x_axis = ChartAxis { min: Some(45658.0), max: Some(45658.1), major_unit: Some(0.05), ..ChartAxis::default() };
+    steep.y_axis = ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.5), ..ChartAxis::default() };
+    let steep_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "S".into(),
+            values: vec![Some(0.0), Some(1.0)],
+            x: Some(vec![Some(43831.0), Some(46023.0)]),
+            color,
+            kind: ChartKind::ScatterLines,
+            ..SeriesData::default()
+        }],
+    };
+    let steep_prims = render(&steep, &steep_data, 500.0, 300.0, &ApproxMeasure);
+    assert_sane(&steep_prims, 500.0, 300.0);
+    let grid_ys: Vec<f32> = steep_prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color: c, .. } if (*c == [0xD9, 0xD9, 0xD9, 0xFF] || *c == [0xBF, 0xBF, 0xBF, 0xFF]) && pts.len() == 2 => {
+                (pts[0][1] == pts[1][1]).then_some(pts[0][1])
+            }
+            _ => None,
+        })
+        .collect();
+    let plot_top = grid_ys.iter().copied().fold(f32::INFINITY, f32::min);
+    let plot_bot = grid_ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let line_pts = steep_prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Line { pts, color: c, .. } if *c == color => Some(pts),
+            _ => None,
+        })
+        .expect("clipped steep line");
+    let expected_fy = (45658.0 - 43831.0) / (46023.0 - 43831.0);
+    let expected_y = plot_bot - expected_fy as f32 * (plot_bot - plot_top);
+    assert!((line_pts[0][1] - expected_y).abs() < 1.0, "clipped crossing y={} expected={expected_y}", line_pts[0][1]);
+
+    // 2b. Zoomed 20,000-point scatter-lines series preserves all ~101 visible in-plot vertices.
+    let mut zoomed = chart(ChartKind::ScatterLines);
+    zoomed.legend = LegendPos::None;
+    zoomed.data_labels = false;
+    zoomed.x_axis = ChartAxis { min: Some(10_000.0), max: Some(10_100.0), major_unit: Some(25.0), ..ChartAxis::default() };
+    zoomed.y_axis = ChartAxis { min: Some(-1.0), max: Some(1.0), major_unit: Some(0.5), ..ChartAxis::default() };
+    let n = 20_000usize;
+    let zoomed_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "Z".into(),
+            values: (0..n).map(|i| Some(((i as f64) * 0.2).sin() * 0.8)).collect(),
+            x: Some((0..n).map(|i| Some(i as f64)).collect()),
+            color,
+            kind: ChartKind::ScatterLines,
+            ..SeriesData::default()
+        }],
+    };
+    let zoomed_prims = render(&zoomed, &zoomed_data, 600.0, 300.0, &ApproxMeasure);
+    assert_sane(&zoomed_prims, 600.0, 300.0);
+    let visible_pts: usize = zoomed_prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color: c, .. } if *c == color => Some(pts.len()),
+            _ => None,
+        })
+        .sum();
+    assert!(visible_pts >= 101, "zoomed window should preserve all 101 visible points, got {visible_pts}");
+
+    // 3a. Radar honors fixed y_axis limits, num_fmt, clamps out-of-range points, and draws s.marker.
+    let mut rad = chart(ChartKind::Radar);
+    rad.legend = LegendPos::None;
+    rad.data_labels = false;
+    rad.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+    let rad_data = ChartData {
+        categories: vec!["N".into(), "E".into(), "S".into(), "W".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "R".into(),
+            values: vec![Some(5.0), Some(15.0), Some(25.0), Some(50.0)],
+            color,
+            kind: ChartKind::Radar,
+            marker: Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) },
+            ..SeriesData::default()
+        }],
+    };
+    let rad_prims = render(&rad, &rad_data, 420.0, 320.0, &ApproxMeasure);
+    assert_sane(&rad_prims, 420.0, 320.0);
+    let rad_labels = texts(&rad_prims);
+    assert!(rad_labels.contains(&"10.0") && rad_labels.contains(&"30.0"), "{rad_labels:?}");
+    let rad_diamonds = rad_prims.iter().filter(|p| matches!(p, Prim::Polygon { pts, fill, .. } if *fill == color && pts.len() == 4)).count();
+    assert_eq!(rad_diamonds, 2, "only the 2 in-range radar points should draw diamond markers");
+
+    // 3b. Stock honors fixed y_axis limits, num_fmt, and clips out-of-range high/low/open/close.
+    let mut stk = chart(ChartKind::Stock);
+    stk.legend = LegendPos::None;
+    stk.data_labels = false;
+    stk.y_axis = ChartAxis { min: Some(100.0), max: Some(120.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0.00".into()) };
+    let stk_data = ChartData {
+        categories: vec!["D1".into(), "D2".into(), "D3".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![
+            series("Open", &[90.0, 105.0, 130.0], color, ChartKind::Stock),
+            series("High", &[95.0, 140.0, 150.0], color, ChartKind::Stock),
+            series("Low", &[80.0, 95.0, 125.0], color, ChartKind::Stock),
+            series("Close", &[92.0, 115.0, 135.0], color, ChartKind::Stock),
+        ],
+    };
+    let stk_prims = render(&stk, &stk_data, 480.0, 300.0, &ApproxMeasure);
+    assert_sane(&stk_prims, 480.0, 300.0);
+    let stk_labels = texts(&stk_prims);
+    assert!(stk_labels.contains(&"100.00") && stk_labels.contains(&"110.00") && stk_labels.contains(&"120.00"), "{stk_labels:?}");
+
+    // 3c. BoxWhisker honors fixed y_axis limits/num_fmt and clips whiskers, box, median, mean, and outliers to plot.
+    let mut bw = chart(ChartKind::BoxWhisker);
+    bw.legend = LegendPos::None;
+    bw.data_labels = false;
+    bw.gridlines = true;
+    bw.y_axis = ChartAxis { min: Some(20.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+    let bw_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![series("Dist", &[0.0, 5.0, 10.0, 25.0, 50.0, 100.0], color, ChartKind::BoxWhisker)],
+    };
+    let bw_prims = render(&bw, &bw_data, 480.0, 300.0, &ApproxMeasure);
+    assert_sane(&bw_prims, 480.0, 300.0);
+    let bw_labels = texts(&bw_prims);
+    assert!(bw_labels.contains(&"20.0") && bw_labels.contains(&"25.0") && bw_labels.contains(&"30.0"), "{bw_labels:?}");
+    let bw_grid_ys: Vec<f32> = bw_prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color: c, .. } if (*c == [0xD9, 0xD9, 0xD9, 0xFF] || *c == [0xBF, 0xBF, 0xBF, 0xFF]) && pts.len() == 2 => {
+                (pts[0][1] == pts[1][1]).then_some(pts[0][1])
+            }
+            _ => None,
+        })
+        .collect();
+    let bw_top = bw_grid_ys.iter().copied().fold(f32::INFINITY, f32::min);
+    let bw_bot = bw_grid_ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    for p in &bw_prims {
+        match p {
+            Prim::Rect { y, h, fill: Some(f), .. } if *f == color => {
+                assert!(*y >= bw_top - 0.5 && *y + *h <= bw_bot + 0.5, "box_whisker box outside plot: {p:?}");
+            }
+            Prim::Line { pts, color: c, .. } if *c == color => {
+                assert!(pts.iter().all(|q| q[1] >= bw_top - 0.5 && q[1] <= bw_bot + 0.5), "box_whisker whisker outside plot: {pts:?}");
+            }
+            Prim::Circle { cy, .. } => {
+                assert!(*cy >= bw_top - 0.5 && *cy <= bw_bot + 0.5, "box_whisker outlier outside plot: {p:?}");
+            }
+            _ => {}
+        }
     }
 }

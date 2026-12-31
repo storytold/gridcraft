@@ -1,5 +1,5 @@
 use super::frame::Bx;
-use super::{Ctx, MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba, WHITE};
+use super::{Ctx, MAX_LINE_PTS, MAX_MARKERS, Marker, MarkerSymbol, Prim, Rgba, WHITE};
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------- helpers
@@ -134,34 +134,144 @@ pub(super) fn decimate_area(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, max: usize)
     poly
 }
 
-/// Draws a polyline split at gaps (`None`), decimated when long. With `smooth` (the plot box),
-/// each run is interpolated with a Catmull-Rom spline so the line curves through the data points.
-///
-/// The points of the smoothed runs (data points included) are budgeted across all the runs of the line, not per run:
-/// short runs between gaps escape decimation, and 100 sub-segments each would turn a
-/// 100,000-point series of three-point runs into millions of points. Past the budget the
-/// remaining runs are drawn through their data points only.
-pub(super) fn draw_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, width: f32, smooth: Option<Bx>) {
+type ClippedUnitSegment = ((f64, f64), (f64, f64), bool, bool);
+
+/// Liang–Barsky clip of a normalized segment `a`–`b` against `[0, 1] × [0, 1]` in full `f64`
+/// precision (no pre-clamping, so steep zoomed crossings keep exact slope).
+fn clip_segment_unit(a: (f64, f64), b: (f64, f64)) -> Option<ClippedUnitSegment> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    if !(dx.is_finite() && dy.is_finite()) {
+        return None;
+    }
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [(-dx, a.0), (dx, 1.0 - a.0), (-dy, a.1), (dy, 1.0 - a.1)] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    let p0 = ((a.0 + t0 * dx).clamp(0.0, 1.0), (a.1 + t0 * dy).clamp(0.0, 1.0));
+    let p1 = ((a.0 + t1 * dx).clamp(0.0, 1.0), (a.1 + t1 * dy).clamp(0.0, 1.0));
+    Some((p0, p1, t0 > 0.0, t1 < 1.0))
+}
+
+/// Clips a normalized polyline in `f64` to `[0, 1] × [0, 1]` and maps visible sub-runs to pixels.
+fn clip_unit_to_px(pts: &[(f64, f64)], plot: Bx) -> Vec<Vec<[f32; 2]>> {
+    let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
+    let mut runs: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut cur: Vec<[f32; 2]> = Vec::new();
+    for w in pts.windows(2) {
+        match clip_segment_unit(w[0], w[1]) {
+            Some((p, q, cut_start, cut_end)) => {
+                if cut_start || cur.is_empty() {
+                    if cur.len() >= 2 {
+                        runs.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                    cur.push(px(p));
+                }
+                cur.push(px(q));
+                if cut_end && cur.len() >= 2 {
+                    runs.push(std::mem::take(&mut cur));
+                }
+            }
+            None => {
+                if cur.len() >= 2 {
+                    runs.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+            }
+        }
+    }
+    if cur.len() >= 2 {
+        runs.push(cur);
+    }
+    runs
+}
+
+/// When clipping a dense oscillating series splits one polyline into thousands of tiny sub-pixel
+/// runs, merges sub-pixel runs sharing a pixel column into one vertical envelope segment so
+/// primitive count stays bounded.
+fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
+    if runs.len() <= MAX_LINE_PTS {
+        return runs;
+    }
+    let mut wide: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut cols: std::collections::BTreeMap<i32, (f32, f32, f32)> = std::collections::BTreeMap::new();
+    for r in runs {
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for p in &r {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+        }
+        if x1 - x0 < 1.0 {
+            let col = x0.floor() as i32;
+            cols.entry(col)
+                .and_modify(|e| {
+                    e.1 = e.1.min(y0);
+                    e.2 = e.2.max(y1);
+                })
+                .or_insert(((x0 + x1) * 0.5, y0, y1));
+        } else {
+            wide.push(r);
+        }
+    }
+    if wide.len() > MAX_LINE_PTS {
+        let step = wide.len().div_ceil(MAX_LINE_PTS);
+        wide = wide.into_iter().step_by(step).collect();
+    }
+    for (_, (x, y0, y1)) in cols {
+        wide.push(vec![[x, y0], [x, y1]]);
+    }
+    wide
+}
+
+/// Draws a polyline in normalized `[0, 1] × [0, 1]` plot coordinates split at gaps (`None`),
+/// clipping in unclamped `f64` to the plot box before projecting to `f32` pixels and decimating.
+/// With `smooth`, each visible run is interpolated with a Catmull-Rom spline within a shared
+/// point budget across all runs of the line.
+pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx, color: Rgba, width: f32, smooth: bool) {
+    let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
     let mut budget = MAX_LINE_PTS * 2;
-    let mut run: Vec<[f32; 2]> = Vec::new();
+    let mut run: Vec<(f64, f64)> = Vec::new();
     for p in pts.iter().chain(std::iter::once(&None)) {
         match p {
-            Some(p) => run.push(*p),
-            None => {
+            Some(p) if p.0.is_finite() && p.1.is_finite() => run.push(*p),
+            _ => {
                 if run.len() >= 2 {
-                    let r = decimate(std::mem::take(&mut run), MAX_LINE_PTS);
-                    let r = match smooth {
-                        Some(plot) => {
+                    let all_in = run.iter().all(|(fx, fy)| (0.0..=1.0).contains(fx) && (0.0..=1.0).contains(fy));
+                    let subs = if all_in { vec![run.iter().copied().map(px).collect()] } else { bound_clipped_runs(clip_unit_to_px(&run, plot)) };
+                    for sub in subs {
+                        let r = decimate(sub, MAX_LINE_PTS);
+                        let r = if smooth {
                             let r = smooth_run(r, plot, budget);
                             budget = budget.saturating_sub(r.len());
                             r
-                        }
-                        None => r,
-                    };
-                    ctx.line(r, color, width);
-                } else {
-                    run.clear();
+                        } else {
+                            r
+                        };
+                        ctx.line(r, color, width);
+                    }
                 }
+                run.clear();
             }
         }
     }
@@ -209,14 +319,70 @@ fn catmull(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f
     o
 }
 
-pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r: f32, color: Rgba) {
+/// Default marker half-size (radius) in chart points when `Marker::size` is `None`.
+pub(super) const DEFAULT_MARKER_RADIUS: f32 = 3.5;
+
+/// Marker half-size (radius) in chart points: OOXML `c:size` is the marker diameter in points
+/// (`2..=72`), defaulting to [`DEFAULT_MARKER_RADIUS`] when unspecified.
+pub(super) fn marker_radius(marker: Marker) -> f32 {
+    marker.size.map_or(DEFAULT_MARKER_RADIUS, |sz| f32::from(sz.clamp(2, 72)) * 0.5)
+}
+
+fn draw_marker(ctx: &mut Ctx, [cx, cy]: [f32; 2], r: f32, color: Rgba, symbol: MarkerSymbol) {
+    let outline = Some((WHITE, 0.75));
+    let sw = (r * 0.35).clamp(1.0, 4.0);
+    match symbol {
+        MarkerSymbol::None => {}
+        MarkerSymbol::Auto | MarkerSymbol::Circle | MarkerSymbol::Picture => {
+            ctx.out.push(Prim::Circle { cx, cy, r, fill: Some(color), stroke: outline });
+        }
+        MarkerSymbol::Diamond => {
+            let pts = vec![[cx, cy - r], [cx + r, cy], [cx, cy + r], [cx - r, cy]];
+            ctx.out.push(Prim::Polygon { pts, fill: color, stroke: outline });
+        }
+        MarkerSymbol::Square => {
+            ctx.out.push(Prim::Rect { x: cx - r, y: cy - r, w: 2.0 * r, h: 2.0 * r, fill: Some(color), stroke: outline, radius: 0.0 });
+        }
+        MarkerSymbol::Triangle => {
+            let pts = vec![[cx, cy - r], [cx + r, cy + r], [cx - r, cy + r]];
+            ctx.out.push(Prim::Polygon { pts, fill: color, stroke: outline });
+        }
+        MarkerSymbol::X => {
+            let d = r * 0.85;
+            ctx.line(vec![[cx - d, cy - d], [cx + d, cy + d]], color, sw);
+            ctx.line(vec![[cx - d, cy + d], [cx + d, cy - d]], color, sw);
+        }
+        MarkerSymbol::Plus => {
+            ctx.line(vec![[cx - r, cy], [cx + r, cy]], color, sw);
+            ctx.line(vec![[cx, cy - r], [cx, cy + r]], color, sw);
+        }
+        MarkerSymbol::Star => {
+            let d = r * 0.8;
+            ctx.line(vec![[cx, cy - r], [cx, cy + r]], color, sw);
+            ctx.line(vec![[cx - d, cy - d], [cx + d, cy + d]], color, sw);
+            ctx.line(vec![[cx - d, cy + d], [cx + d, cy - d]], color, sw);
+        }
+        MarkerSymbol::Dash => {
+            let hh = (r * 0.25).max(0.75);
+            ctx.out.push(Prim::Rect { x: cx - r, y: cy - hh, w: 2.0 * r, h: 2.0 * hh, fill: Some(color), stroke: None, radius: 0.0 });
+        }
+        MarkerSymbol::Dot => {
+            ctx.out.push(Prim::Circle { cx, cy, r: (r * 0.5).max(1.25), fill: Some(color), stroke: None });
+        }
+    }
+}
+
+pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r: f32, color: Rgba, symbol: MarkerSymbol) {
+    if symbol == MarkerSymbol::None {
+        return;
+    }
     let mut seen = HashSet::new();
     for p in pts {
         if seen.len() >= MAX_MARKERS {
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
-            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(color), stroke: Some((WHITE, 0.75)) });
+            draw_marker(ctx, p, r, color, symbol);
         }
     }
 }
@@ -251,11 +417,11 @@ mod smooth_tests {
     #[test]
     fn gap_separated_runs_share_one_smoothing_budget() {
         let plot = Bx { x: 0.0, y: 0.0, w: 1e6, h: 100.0 };
-        let pts: Vec<Option<[f32; 2]>> =
-            (0..100_000).map(|i| if i % 4 == 3 { None } else { Some([i as f32, if i % 2 == 0 { 20.0 } else { 80.0 }]) }).collect();
+        let pts: Vec<Option<(f64, f64)>> =
+            (0..100_000).map(|i| if i % 4 == 3 { None } else { Some((i as f64 / 1e6, if i % 2 == 0 { 0.8 } else { 0.2 })) }).collect();
         let m = crate::ApproxMeasure;
         let mut ctx = Ctx { out: Vec::new(), m: &m };
-        draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
+        draw_runs_unit(&mut ctx, &pts, plot, WHITE, 1.0, true);
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();
         // 75,000 data points, plus at most the budget added by interpolation.
         assert!(total <= 75_000 + MAX_LINE_PTS * 2, "{total}");

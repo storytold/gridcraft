@@ -80,6 +80,7 @@ pub fn chart_series(sheet: &str, origin: CellRef, out: &Output) -> Vec<Series> {
                 kind: None,
                 quartiles: Default::default(),
                 smooth: false,
+                marker: Default::default(),
                 trendlines: Vec::new(),
                 number_format: None,
                 innermost_categories: false,
