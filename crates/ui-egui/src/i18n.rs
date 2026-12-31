@@ -15,6 +15,7 @@ mod el;
 mod es;
 mod es_functions;
 mod fr;
+mod hu;
 mod it;
 mod ja;
 mod ko;
@@ -55,6 +56,7 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+    Hu,
     Hi,
     Bn,
     Mr,
@@ -68,7 +70,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -87,6 +89,7 @@ impl Language {
         Self::Vi,
         Self::Nl,
         Self::Ro,
+        Self::Hu,
         Self::Tr,
         Self::Hi,
         Self::Bn,
@@ -145,6 +148,7 @@ impl Language {
             Self::Vi => "Tiếng Việt",
             Self::Nl => "Nederlands",
             Self::Ro => "Română",
+            Self::Hu => "Magyar",
             Self::Hi => "हिन्दी",
             Self::Bn => "বাংলা",
             Self::Mr => "मराठी",
@@ -180,6 +184,7 @@ impl Language {
             Self::Vi => "vi",
             Self::Nl => "nl",
             Self::Ro => "ro",
+            Self::Hu => "hu",
             Self::Hi => "hi",
             Self::Bn => "bn",
             Self::Mr => "mr",
@@ -224,6 +229,7 @@ impl Language {
             "vi" => Some(Self::Vi),
             "nl" => Some(Self::Nl),
             "ro" => Some(Self::Ro),
+            "hu" => Some(Self::Hu),
             "hi" => Some(Self::Hi),
             "bn" => Some(Self::Bn),
             "mr" => Some(Self::Mr),
@@ -285,7 +291,8 @@ impl Language {
             | Self::Uk
             | Self::Vi
             | Self::Nl
-            | Self::Ro => ',',
+            | Self::Ro
+            | Self::Hu => ',',
         }
     }
 
@@ -355,6 +362,7 @@ impl Language {
             Self::Vi => vi::translate(text),
             Self::Nl => nl::translate(text),
             Self::Ro => ro::translate(text),
+            Self::Hu => hu::translate(text),
         }
     }
 
@@ -986,6 +994,9 @@ mod tests {
         assert_eq!(Language::from_tag("ro-RO"), Some(Language::Ro));
         assert_eq!(Language::from_tag("ro_MD.UTF-8"), Some(Language::Ro));
         assert_eq!(Language::parse("ro"), Some(Language::Ro));
+        assert_eq!(Language::from_tag("hu-HU"), Some(Language::Hu));
+        assert_eq!(Language::from_tag("hu_HU.UTF-8"), Some(Language::Hu));
+        assert_eq!(Language::parse("hu"), Some(Language::Hu));
         assert_eq!(Language::from_tag("hi-IN"), Some(Language::Hi));
         assert_eq!(Language::from_tag("bn_BD.UTF-8"), Some(Language::Bn));
         assert_eq!(Language::from_tag("mr-IN"), Some(Language::Mr));

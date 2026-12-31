@@ -15,7 +15,7 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
 
 - **Current state (2026-11-08).** The counts, labels and per-language rows in this section and in
   the Languages table are a snapshot from the dates given there; every language since added a
-  catalog of its own (`crates/ui-egui/src/i18n/<code>.rs`, 18 languages besides English), and
+  catalog of its own (`crates/ui-egui/src/i18n/<code>.rs`, 19 languages besides English), and
   `cargo xtask i18n-report` lists what each one still lacks. The status bar statistics, resize
   tips, sheet notes, Goal Seek and macro toasts and the equation editor's error messages, its own
   and those of the RaTeX equation parser, now follow the interface language (a parser message of
@@ -161,6 +161,7 @@ separators, number/date formats, machine translation with agent review, and scri
 
 | Language | Code | UI strings translated | Dialogs / tooltips / help | Script support | Native review | Status | Estimate to full |
 |---|---|---|---|---|---|---|---|
+| Hungarian | hu | 1,359 (~62%) | dialogs, tooltips, pivot pane | Latin: yes | no | menus, File view, dialogs, pivot pane | 2–4 h |
 | English | en | ~2,200 / ~2,200 (100%, source) | yes | Latin: yes | yes | full | — |
 | Simplified Chinese (Mandarin) | zh-Hans | 266 (~12%) | no | CJK system-font fallback (#38); IME unverified; PDF can't export | no | menus only | 8–13 h |
 | Spanish | es | 0 (0%) | no | Latin: yes | no | none | 6–10 h |
@@ -211,6 +212,7 @@ language (none so far) and of localized function names.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-11 | minor | Hungarian interface (`hu`, Magyar): 1,359 labels covering every key of the other catalogs (`crates/ui-egui/src/i18n/hu.rs`), `hu-*` system locales, the View-tab switcher and `app.language.set`; context keys show no prefix. English formulas and formats; AI-assisted, reviewed by @RolcsialStudio, a native speaker |
 | 2026-12-24 | minor | Ten Indian interface languages (Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia and Punjabi in Gurmukhi), started in #581: their system locales, the language pickers and `app.language.set`. The translations are in craft-i18n, and a build offers a language only when it embeds its catalog. Punjabi tags that name another script, or Pakistan without Gurmukhi, stay English. The web app starts in the browser's language when it is one of these only if the build serves a face for its script (#5407). Formulas use the English function names; the regional format is chosen separately. Most are AI-assisted drafts pending native-speaker review |
 | 2026-12-24 | minor | Labels GridCraft's own catalogs lack are looked up in craft-i18n, embedded from `CRAFT_I18N_DIR` at the commit in `craft-i18n.rev`; `cargo xtask i18n-report` counts them when the variable is set |
 | 2026-11-18 | minor | The fill-handle menus (right-drag menu and Auto Fill Options: Copy Cells, Fill Series, Fill Formatting Only, Fill Without Formatting, Fill Days, Fill Weekdays, Fill Months, Fill Years, and the button's own name) have a row in all 18 non-English catalogs, and Series…, Down and Up from the Home › Fill menu in the nine catalogs that lacked them; the Ukrainian rows that held English are translated. A test fails when one goes missing (#4458). The translations are AI-assisted and not yet reviewed by native speakers |
