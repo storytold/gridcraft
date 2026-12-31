@@ -34,6 +34,7 @@ impl SheetApp {
         // The opened workbook's window shows them, however it was opened (a script may have run
         // `file.open` on the session directly).
         self.follow_active_window();
+        self.open_warning_notice = None;
         let Some(list) = r.get("warnings").and_then(Json::as_array) else {
             self.notice = None;
             return;
@@ -69,15 +70,35 @@ impl SheetApp {
             self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
         } else {
             let mut text = if msgs.len() == 1 {
-                msgs[0].to_string()
+                self.ui.language.open_warning(msgs[0])
             } else {
-                format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
+                self.ui.language.tr_fill(
+                    "{count} items in this file were handled differently. First: {warning}",
+                    &[("count", &msgs.len().to_string()), ("warning", &self.ui.language.open_warning(msgs[0]))],
+                )
             };
             if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
                 text.push('\n');
                 text.push_str(sheets);
             }
             self.notice = Some(Notice { text, kind: NoticeKind::Info, action: None });
+        }
+        if let Some(notice) = &self.notice {
+            self.open_warning_notice = Some((notice.clone(), json!({"warnings":list}), self.ui.language));
+        }
+    }
+
+    /// Rebuild only an unchanged import notice from its canonical data; a replacement or dismissal
+    /// must never resurrect the previous notice.
+    pub(crate) fn refresh_open_warning_notice(&mut self) {
+        if let Some((shown, source, language)) = self.open_warning_notice.take()
+            && self.notice.as_ref() == Some(&shown)
+        {
+            if language != self.ui.language {
+                self.show_open_warnings(&source);
+            } else {
+                self.open_warning_notice = Some((shown, source, language));
+            }
         }
     }
 
@@ -195,6 +216,46 @@ impl SheetApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_notice_keeps_canonical_data_across_real_language_commands() {
+        use crate::i18n::{Language, set_test_catalog};
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        for multiple in [false, true] {
+            app.ui.language = Language::Fr;
+            set_test_catalog(&[
+                ("missing picture {target}", "FR image {target}"),
+                ("{count} items in this file were handled differently. First: {warning}", "FR {count} : {warning}"),
+            ]);
+            let first = "missing picture logo{target}|x.png";
+            let warnings = if multiple { json!({"warnings":[first, "second warning"]}) } else { json!({"warnings":[first]}) };
+            app.show_open_warnings(&warnings);
+            let french = if multiple { "FR 2 : FR image logo{target}|x.png" } else { "FR image logo{target}|x.png" };
+            assert_eq!(app.notice.as_ref().unwrap().text, french);
+            set_test_catalog(&[]);
+            app.run("app.language.set", json!({"language":"en"})).unwrap();
+            let english = if multiple { "2 items in this file were handled differently. First: missing picture logo{target}|x.png" } else { first };
+            assert_eq!(app.notice.as_ref().unwrap().text, english);
+            set_test_catalog(&[
+                ("missing picture {target}", "FR image {target}"),
+                ("{count} items in this file were handled differently. First: {warning}", "FR {count} : {warning}"),
+            ]);
+            app.run("app.language.set", json!({"language":"fr"})).unwrap();
+            assert_eq!(app.notice.as_ref().unwrap().text, french);
+            app.notice = None;
+            app.refresh_open_warning_notice();
+            assert!(app.notice.is_none());
+            app.show_open_warnings(&warnings);
+            app.notice = Some(Notice { text: "replacement".into(), kind: NoticeKind::Info, action: None });
+            app.run("app.language.set", json!({"language":"en"})).unwrap();
+            assert_eq!(app.notice.as_ref().unwrap().text, "replacement");
+            app.show_open_warnings(&json!({"warnings":[]}));
+            assert!(app.notice.is_none());
+        }
+        set_test_catalog(&[]);
+    }
 
     #[test]
     fn google_sheets_warning_uses_the_regular_file_open_notice() {

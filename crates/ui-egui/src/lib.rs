@@ -30,6 +30,8 @@ pub mod control;
 pub mod control_ui;
 mod controls;
 mod craft_fonts_policy;
+#[cfg(test)]
+mod craft_i18n_policy;
 pub mod credits;
 pub mod dialogs;
 pub mod dnd;
@@ -274,6 +276,7 @@ pub struct SheetApp {
     pub toast: Option<(String, f64)>,
     /// Dismissible info bar under the ribbon (open-time notices).
     pub notice: Option<Notice>,
+    pub(crate) open_warning_notice: Option<(Notice, Json, i18n::Language)>,
     pub services: Services,
     pub printing: printing::State,
     /// File › Print's page range (Pages … to …), set there or by `ui.printSettings`. Each window

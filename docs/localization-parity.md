@@ -232,7 +232,7 @@ language (none so far) and of localized function names.
 | 2026-10-26 | minor | Paste Special's Add operation and Text to Columns' Comma delimiter are keyed `Paste Special\|Add` and `Text to Columns\|Comma`, so they can be translated apart from the Solver's Add button and the Comma cell style (Spanish: Sumar vs Agregar, Coma vs Millares); every catalog keeps the text it showed |
 | 2026-10-26 | minor | Arabic PDF cells, headers and chart labels support joined letters, combining marks, digits, bold/italic, rotation and grapheme wrapping |
 | 2026-10-30 | minor | `FormulaLocale::Pl`: 434 Excel-Polish function names (every function whose Polish Excel name differs), PRAWDA/FAŁSZ, error values (`#DZIEL/0!`, `#N/D`…), table specifiers with `;` between parts, `;` separators and decimal comma; locale tables generalised (`aliases()`, `boolean_names()`); alias matching folds non-ASCII case (`jeżeli` = `JEŻELI`) |
-| 2026-10-23 | minor | Missing translations are reported, never a failure: `cargo xtask i18n-report` prints, per language, the strings other catalogs translate and it lacks (plus Spanish function help rows keyed by English the function catalog no longer has) and always passes; `cargo xtask ci` runs it first. Coverage and per-language parity tests and tests of one language's exact wording are gone; UI tests take the expected text from the catalog. Duplicate-key, placeholder, context-prefix and line-shape checks stay |
+| 2026-10-23 | minor | Missing translations are reported, never a failure: `cargo xtask i18n-report` prints, per language, the strings other catalogs translate and it lacks (plus Spanish function help rows keyed by English the function catalog no longer has) while invalid external catalogs or configuration fail; `cargo xtask ci` runs it first. Coverage and per-language parity tests and tests of one language's exact wording are gone; UI tests take the expected text from the catalog. Duplicate-key, placeholder, context-prefix and line-shape checks stay |
 | 2026-10-21 | minor | Romanian interface (`ro`, Română): 970 labels covering every key of the other catalogs (`crates/ui-egui/src/i18n/ro.rs`), `ro-*` system locales, the View-tab switcher and `app.language.set`; context keys show no prefix (File › Options test). English formulas and formats; AI-assisted draft pending native-speaker review |
 | 2026-10-21 | minor | Integrate regional date formulas with v0.9.0's file-opening API; CSV text-only import still preserves identifiers and date text before regional formula evaluation. |
 | 2026-10-20 | minor | Japanese: furigana (`rPh` phonetic runs and `<phoneticPr>` in `xl/sharedStrings.xml`) is no longer deleted by an open + save; it is kept on the workbook and written back (a `<phoneticPr>` without runs is kept too, while duplicate texts with different readings keep only the first, reported on open). Display of the readings is still missing (`crates/xlsx/src/tests/phonetic_tests.rs`) |
@@ -263,3 +263,39 @@ language (none so far) and of localized function names.
 | 2026-10-11 | minor | Czech (cs) ribbon table: 266 labels (~12%), menus only |
 | 2026-10-10 | minor | Re-measured after #31, #104, #82, #38 merged: ribbon translated into ja, zh, ko, pt-BR and ru (266–268 labels, ~12%), system-language default, CJK/Thai/Hebrew font fallback; ~10% ready, 100–165 h |
 | 2026-10-10 | major | Created: English only, no catalog, ~2,200 strings, script-support gaps, open language PRs |
+
+### Localization lookup and report contract
+
+Labels use the legacy context/plain row first, then shared context/plain rows in each locale.
+For pt-br, a missing regional catalog may fall back to pt; script locales zh-hans and sr-latn
+are not generalized to their language parents. Language offering remains controlled by the
+upstream embedded app-catalog list (including the Indian-language policy).
+
+Diagnostics use shared exact/message-template matching within each locale before moving to
+its parent; a matched identity stops fallback. Runtime and report share the production
+MessageCatalog implementation, including quoted-capture guards, plural matching and literal
+TSV escaping. Report fixtures also use that implementation. Capture presentation of localized
+function names/signatures remains UI policy; report probes test the message translation
+channel rather than claiming linguistic correctness of those names.
+
+Import warnings first try an exact full-message row, then the known parameterized warning
+families, then contextual/label or generic message lookup. Drawing warnings with suffixes
+retain their fixed-prefix channel. Captured document data is kept literally. Open import
+notices retain canonical source data so a language change refreshes them.
+
+The aggregate report reference is the union of the explicit interface inventory and the keys
+counted in legacy and shared app catalogs. All parameter-help keys are counted in a separate
+argument-help metric. They additionally enter the aggregate reference when already inventoried
+or present in a counted catalog; a shared common row can supply such a recognized help key.
+Consequently, adding a translation can expand the aggregate denominator as well as reduce
+missing help. Unrelated common-catalog rows do not expand the aggregate reference. Diagnostic shared
+identity can override legacy coverage; ordinary labels retain their legacy-first policy.
+Numeric probes follow producer parameter types and dependent counts, check each numeric slot,
+and inspect concrete catalog exceptions. Text-capable fields also require text probes. These
+bounded probes are not exhaustive over all possible diagnostics.
+
+Missing translations and an absent optional CRAFT_I18N_DIR succeed and fall back to English.
+In the default engine-enabled build, an explicitly supplied invalid checkout or invalid catalog
+(including placeholder mismatch) fails i18n-report. Without the engine feature the report explicitly leaves shared accounting
+out; it does not pretend to validate shared catalog content. This report validation does not
+replace the upstream build helper's optional/required build-input policy.

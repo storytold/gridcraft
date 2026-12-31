@@ -350,6 +350,7 @@ impl SheetApp {
                 match i18n::Language::parse(code).filter(|l| i18n::Language::offered().contains(l)) {
                     Some(l) => {
                         self.ui.language = l;
+                        self.refresh_open_warning_notice();
                         // Chart text is translated: cached primitives hold the old language.
                         self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                         Ok(json!({"language": l}))
@@ -359,11 +360,13 @@ impl SheetApp {
             }
             "app.language.english" => {
                 self.ui.language = i18n::Language::En;
+                self.refresh_open_warning_notice();
                 self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::En}))
             }
             "app.language.japanese" => {
                 self.ui.language = i18n::Language::Ja;
+                self.refresh_open_warning_notice();
                 self.chart_cache.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 Ok(json!({"language": i18n::Language::Ja}))
             }

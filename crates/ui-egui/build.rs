@@ -13,6 +13,8 @@ use serde_json::Value;
 
 #[path = "src/craft_fonts_policy.rs"]
 mod craft_fonts_policy;
+#[path = "src/craft_i18n_policy.rs"]
+mod craft_i18n_policy;
 
 /// Build script: reads the contributor JSON/TOML and writes generated `credits.rs`, then emits `craft_fonts.rs`; missing or malformed optional inputs warn, while required mode reports build errors.
 fn main() {
@@ -33,10 +35,43 @@ fn main() {
     emit_craft_fonts();
     // The optional shared translations (<https://github.com/storytold/craft-i18n>): with
     // `CRAFT_I18N_DIR=<absolute checkout>` its GridCraft catalogs are embedded for `i18n::shared`.
-    if let Err(e) = craft_i18n_build::Catalogs::new("gridcraft").write("craft_i18n.rs") {
-        println!("cargo::error=craft-i18n: {e}");
-    }
+    emit_craft_i18n();
     emit_served_craft_fonts();
+}
+
+/// Validate containment before the helper can read catalog bytes. Rejected optional inputs
+/// still replace the generated table, so a previous successful build cannot leak stale rows.
+fn emit_craft_i18n() {
+    let checked = std::env::var_os("CRAFT_I18N_DIR")
+        .filter(|path| !path.is_empty())
+        .map_or(Ok(()), |path| craft_i18n_policy::check_checkout(std::path::Path::new(&path)));
+    if let Err(error) = checked {
+        println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
+        println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
+        // Watch only an existing, contained locales directory, never an arbitrary root tree.
+        if let Some(root) = std::env::var_os("CRAFT_I18N_DIR").and_then(|path| std::path::PathBuf::from(path).canonicalize().ok())
+            && let Ok(locales) = craft_i18n_policy::inside(&root, &root.join("locales"))
+            && locales.is_dir()
+            && !locales.to_string_lossy().contains(['\n', '\r'])
+        {
+            println!("cargo::rerun-if-changed={}", locales.display());
+        }
+        let empty = "pub static CRAFT_I18N: &[(&str, &str, &str)] = &[];\npub static CRAFT_I18N_OFFERED: &[&str] = &[];\n";
+        let dest = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_i18n.rs");
+        if let Err(write_error) = std::fs::write(&dest, empty) {
+            println!("cargo::error=writing {}: {write_error}", dest.display());
+        }
+        let error = error.replace(['\n', '\r'], " ");
+        if std::env::var_os("CRAFT_I18N_REQUIRED").is_some_and(|value| value == "1") {
+            println!("cargo::error=craft-i18n: {error}");
+        } else {
+            println!("cargo::warning=building without the craft-i18n catalogs: {error}");
+        }
+        return;
+    }
+    if let Err(error) = craft_i18n_build::Catalogs::new("gridcraft").write("craft_i18n.rs") {
+        println!("cargo::error=craft-i18n: {error}");
+    }
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from
