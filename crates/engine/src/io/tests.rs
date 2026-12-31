@@ -1473,6 +1473,14 @@ fn a_web_page_saved_as_xls_opens_its_table() {
 }
 
 #[test]
+fn a_web_page_table_larger_than_a_paste_reads_opens_whole() {
+    // 62 sheet-wide rows are over a million cells; the row after them was silently left out.
+    let page = format!("<table>{}<tr><td>end</td></tr></table>", "<tr><td colspan=\"16384\">a</td></tr>".repeat(62));
+    let (wb, _) = open_bytes("wide.xls", page.as_bytes()).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A63").unwrap()), gridcraft_core::Value::text("end"));
+}
+
+#[test]
 fn a_web_page_table_keeps_its_characters_text_and_header_formats() {
     // A page saved in Windows-1252 keeps its accented letters (it read as replacement characters).
     let mut page = b"<html><body><table><tr><th>Caf".to_vec();
@@ -1983,4 +1991,23 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     let mut shown = table_slots(&to_html(&book(false), 0).unwrap());
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
+}
+
+/// A sparse delimited file whose used range is over `MAX_IMPORT_CELLS`: two filled fields per row,
+/// in the first and the last column, so it is cheap to build and would otherwise be read in full.
+fn sparse_oversized_text(delimiter: char) -> String {
+    let last_col = usize::try_from(gridcraft_core::MAX_COLS).unwrap() - 1;
+    let rows = usize::try_from(MAX_IMPORT_CELLS).unwrap() / last_col + 2;
+    let line = format!("a{}b\n", delimiter.to_string().repeat(last_col));
+    line.repeat(rows)
+}
+
+#[test]
+fn opening_text_over_the_cell_limit_is_refused() {
+    for (name, delimiter) in [("big.csv", ','), ("big.tsv", '\t')] {
+        let text = sparse_oversized_text(delimiter);
+        let err = open_bytes(name, text.as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("over the limit"), "{name}: {err}");
+    }
+    assert!(open_bytes("small.csv", b"a,b\n1,2\n").is_ok());
 }
