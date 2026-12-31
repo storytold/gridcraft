@@ -63,3 +63,22 @@ it at its own size (never an upscale) and packs the nine-frame ICO and the eleve
 uses `resvg` when present, else a headless Chrome. Each output's SHA-256, the palette and the
 method are recorded in [`nightly-provenance.json`](nightly-provenance.json), and
 `python3 packaging/nightly-icons.py --check` verifies the committed files still match it.
+
+## Native macOS adaptive icons
+
+`GridCraft.icon` is an editable Icon Composer source derived
+from the repository's existing stable SVG artwork, under the
+same MIT OR Apache-2.0 licence. No third-party artwork is included.
+
+Stable macOS packaging compiles this source with Xcode 26
+or newer and installs Assets.car before signing.
+Older toolchains retain the original ICNS-only packaging.
+
+The original ICNS and minimum macOS deployment target remain
+unchanged. The generated catalog is not committed.
+
+Nightly packaging remains unchanged to preserve compatibility
+with the Launcher's existing archive layout.
+
+When replacing the placeholder artwork, update the Icon Composer
+layers as well as the canonical SVG file.
