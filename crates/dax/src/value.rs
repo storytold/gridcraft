@@ -171,7 +171,10 @@ impl Scalar {
             Scalar::Blank => Some(0.0),
             Scalar::Boolean(value) => Some(if *value { 1.0 } else { 0.0 }),
             Scalar::Integer(value) => Some(*value as f64),
-            Scalar::Currency(value) => Some(*value as f64 / 10_000.0),
+            // The major units are rounded once from the exact ratio, like every other Currency
+            // conversion: `cents as f64 / 10_000.0` double-rounds a large amount, so a formula
+            // would not see the same value the column conversion stores.
+            Scalar::Currency(value) => Some(currency_major_of_cents(*value)),
             Scalar::Decimal(value) | Scalar::DateTime(value) => Some(*value),
             // `f64::from_str` accepts "nan"/"inf"; DAX has no text form for those, so they are
             // not numbers here.
@@ -223,7 +226,7 @@ impl Scalar {
             Scalar::Boolean(true) => "TRUE".into(),
             Scalar::Boolean(false) => "FALSE".into(),
             Scalar::Integer(value) => value.to_string(),
-            Scalar::Currency(value) => format!("{:.4}", *value as f64 / 10_000.0),
+            Scalar::Currency(value) => format!("{:.4}", currency_major_of_cents(*value)),
             Scalar::Decimal(value) => {
                 if value.fract() == 0.0 {
                     format!("{value:.1}")
@@ -851,6 +854,16 @@ mod tests {
         assert_eq!(relationship_key_of_value(&Scalar::Currency(199_900)), relationship_key_of_value(&Scalar::Decimal(19.99)));
     }
 
+    /// A Currency coerces to its major units with one rounding step, so a formula sees the same
+    /// value the column conversion stores.
+    #[test]
+    fn a_currency_coerces_to_its_exact_major_units() {
+        let currency = Scalar::Currency(144_115_188_075_870_000);
+        assert_eq!(currency.to_number(), Some(14_411_518_807_587.0), "the major units keep every digit");
+        assert_eq!(currency.to_text(), "14411518807587.0000", "the text spells the same value");
+        assert_eq!(Scalar::Currency(10_123).to_number(), Some(1.0123));
+    }
+
     /// A Currency folds onto a Decimal only when its major unit is exactly the stored amount: a
     /// value that merely rounds onto its neighbour keeps its own key, while an exactly
     /// representable fraction above 2^53 still joins.
@@ -975,7 +988,10 @@ mod tests {
         // Formula comparisons coerce Currency against a REAL (Decimal/DateTime) to REAL as DAX
         // specifies, so a Currency amount of 0.1000 matches the REAL literal 0.1.
         assert_eq!(Scalar::Currency(1_000).compare(&Scalar::Decimal(0.1)), Some(Ordering::Equal));
-        assert_eq!(a.compare(&b), Some(Ordering::Equal));
+        // The coercion rounds the major units once, so a Currency of 1_000_000_000_000.0001 major
+        // units stays above the REAL literal 1e12 (casting the scaled cents to an f64 first lost
+        // the low digit and compared the two equal).
+        assert_eq!(a.compare(&b), Some(Ordering::Greater));
         assert_eq!(b.compare(&c), Some(Ordering::Equal));
         assert_eq!(a.compare(&c), Some(Ordering::Greater), "Currency against Currency stays exact");
         // An Integer and a Decimal above 2^53 stay exact through the integral path.

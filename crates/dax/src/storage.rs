@@ -94,7 +94,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::DataModel;
-use crate::value::{Scalar, ScalarKey, distinct_key, folded_key};
+use crate::value::{Scalar, ScalarKey, currency_major_of_cents, distinct_key, folded_key};
 
 /// A bitset used for column blank/null bitmaps.
 ///
@@ -1040,7 +1040,7 @@ impl TableStorage {
         // and a plain one take the same path and a text cell never clones its label here.
         storage.data().visit_rows(rows, |_, value| match value {
             ValueRef::Integer(cell) => values.push(cell as f64),
-            ValueRef::Currency(cell) => values.push(cell as f64 / 10_000.0),
+            ValueRef::Currency(cell) => values.push(currency_major_of_cents(cell)),
             ValueRef::Decimal(cell) | ValueRef::DateTime(cell) => values.push(cell),
             // BLANK, logical and text values are not numeric observations in DAX.
             ValueRef::Blank | ValueRef::Boolean(_) | ValueRef::Text(_) => {}

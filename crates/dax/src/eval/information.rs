@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::model::ModelTable;
-use crate::value::distinct_key;
+use crate::value::{currency_major_of_cents, distinct_key};
 
 /// The upper bound on the wildcard/BM25 work a single string pair may trigger. Text values come
 /// from the model, so their length is not under the evaluator's control.
@@ -900,7 +900,7 @@ fn scalar_text_length(value: &Scalar) -> usize {
         Scalar::Boolean(true) => counter.write_str("TRUE"),
         Scalar::Boolean(false) => counter.write_str("FALSE"),
         Scalar::Integer(number) => write!(counter, "{number}"),
-        Scalar::Currency(minor) => write!(counter, "{:.4}", *minor as f64 / 10_000.0),
+        Scalar::Currency(minor) => write!(counter, "{:.4}", currency_major_of_cents(*minor)),
         Scalar::Decimal(number) => {
             if number.fract() == 0.0 {
                 write!(counter, "{number:.1}")

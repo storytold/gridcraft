@@ -3982,6 +3982,30 @@ mod tests {
         assert_eq!(through_text["rows"][0][0], direct["rows"][0][0], "direct and through-String agree: {through_text}");
     }
 
+    /// A Currency column and the Double column converted from it hold the same amount: the
+    /// formula coercion rounds the major units once, like the column conversion, so a comparison
+    /// between them is true.
+    #[test]
+    fn a_currency_column_equals_its_converted_double_column() {
+        let json = r#"{
+            "tables": [{"name":"Money","columns":[
+                {"name":"Amount","data_type":"Currency"},
+                {"name":"Converted","data_type":"Currency"}],
+                "rows":[[{"$currency":144115188075870000},{"$currency":144115188075870000}]]}],
+            "relationships": [],
+            "measures": [{"name":"Same","formula":"SUMX(Money, IF(Money[Amount] = Money[Converted], 1, 0))","table":"Money"}]
+        }"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": json})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Converted", "data_type": "Double"})).expect("double");
+        let view = s.execute("dataModel.view", json!({"table": "Money"})).expect("view");
+        assert_eq!(view["rows"][0][1], json!(14_411_518_807_587.0), "the converted column keeps every digit: {view}");
+        let equal = s.execute("dataModel.evaluate", json!({"measure": "Same"})).expect("compare");
+        assert_eq!(equal["value"], json!(1.0), "the Currency column equals its converted Double: {equal}");
+        let sum = s.execute("dataModel.evaluate", json!({"formula": "SUM(Money[Amount])"})).expect("sum");
+        assert_eq!(sum["value"], json!(14_411_518_807_587.0), "the aggregate over the Currency column rounds once too: {sum}");
+    }
+
     /// ISO date fields are decimal digits: `parse` would accept a leading `+`, so a `+1` month or
     /// day is refused instead of becoming January 1, without changing the column.
     #[test]
