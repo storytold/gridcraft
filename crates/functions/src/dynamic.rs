@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::hash::{BuildHasher, RandomState};
+use std::ops::Range;
 
 use gridcraft_core::{Array, CellError, Value, sort_compare};
 
@@ -823,9 +824,9 @@ fn key_row(a: &Array, r: usize) -> Vec<Value> {
     (0..a.cols).map(|c| a.get(r, c).cloned().unwrap_or(Value::Empty)).collect()
 }
 
-/// Distinct keys in first-seen order, then sorted (by `sort` = ±column index within the key; 0
-/// keeps all keys ascending).
-fn distinct_keys(keys: &[Vec<Value>], sort: i64) -> Vec<Vec<Value>> {
+/// Distinct keys in first-seen order, then sorted by `order`: key columns with their direction
+/// (1 ascending, -1 descending), the most significant first.
+fn distinct_keys(keys: &[Vec<Value>], order: &[(usize, i64)]) -> Vec<Vec<Value>> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for k in keys {
@@ -833,25 +834,50 @@ fn distinct_keys(keys: &[Vec<Value>], sort: i64) -> Vec<Vec<Value>> {
             out.push(k.clone());
         }
     }
-    let width = out.first().map_or(0, Vec::len);
-    let mut orders = vec![1i64; width];
-    if sort != 0 {
-        let i = sort.unsigned_abs() as usize;
-        if i >= 1 && i <= width {
-            if let Some(o) = orders.get_mut(i - 1) {
-                *o = sort.signum();
-            }
-            // Sort key column first.
-            out.sort_by(|a, b| {
-                let ka = vec![a.get(i - 1).cloned().unwrap_or(Value::Empty)];
-                let kb = vec![b.get(i - 1).cloned().unwrap_or(Value::Empty)];
-                cmp_keys(&ka, &kb, &[sort.signum()]).then_with(|| cmp_keys(a, b, &vec![1; width]))
-            });
-            return out;
+    out.sort_by(|a, b| {
+        let by = |&(c, direction): &(usize, i64)| cmp_keys(a.get(c..=c).unwrap_or_default(), b.get(c..=c).unwrap_or_default(), &[direction]);
+        order.iter().map(by).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
+    });
+    out
+}
+
+/// The order of keys `width` columns wide: the `listed` columns (±1-based; an index that names no
+/// key column is skipped) with their direction, the others ascending. In a `flat` table the listed
+/// columns come first, in list order. Otherwise the columns keep their places, so that siblings are
+/// ordered inside their parent.
+fn key_order(width: usize, listed: &[i64], flat: bool) -> Vec<(usize, i64)> {
+    let mut directions = vec![0i64; width];
+    let mut order = Vec::with_capacity(width);
+    for &i in listed {
+        let Some(c) = usize::try_from(i.unsigned_abs()).ok().and_then(|c| c.checked_sub(1)) else { continue };
+        if let Some(d) = directions.get_mut(c) {
+            *d = i.signum();
+            order.push((c, *d));
         }
     }
-    out.sort_by(|a, b| cmp_keys(a, b, &orders));
-    out
+    order.extend(directions.iter().enumerate().filter(|(_, d)| **d == 0).map(|(c, _)| (c, 1)));
+    if !flat {
+        order.sort_by_key(|&(c, _)| c);
+    }
+    order
+}
+
+/// GROUPBY's sort_order: one index of a key or value column, or a row or column of key columns, each
+/// at most once. Nothing else is allowed in a list, so it is never longer than the key.
+fn sort_columns(args: &[Arg], i: usize, key_cols: usize) -> R<Vec<i64>> {
+    let list = match args.get(i).map(|a| &a.value) {
+        Some(v @ Value::Array(a)) if a.data.len() > 1 => {
+            if (a.rows != 1 && a.cols != 1) || a.data.len() > key_cols {
+                return Err(CellError::Value);
+            }
+            v
+        }
+        _ => return Ok(vec![opt_count(args, i)?.unwrap_or(1)]),
+    };
+    let columns = int_list(list).map_err(|_| CellError::Value)?;
+    let mut named = std::collections::HashSet::new();
+    let valid = columns.iter().all(|c| (1..=key_cols as u64).contains(&c.unsigned_abs()) && named.insert(c.unsigned_abs()));
+    if valid { Ok(columns) } else { Err(CellError::Value) }
 }
 
 fn opt_arr(args: &[Arg], i: usize) -> R<Option<Array>> {
@@ -864,13 +890,17 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let f = agg_arg(args, 2, c)?;
     let fh = opt_count(args, 3)?;
     let total = opt_count(args, 4)?.unwrap_or(1);
-    let sort = opt_count(args, 5)?.unwrap_or(1);
+    let sort = sort_columns(args, 5, rf.cols)?;
     let filter = opt_arr(args, 6)?;
-    let relationship = opt_count(args, 7)?.unwrap_or(0);
+    let flat = match opt_count(args, 7)?.unwrap_or(0) {
+        0 => false,
+        1 => true,
+        _ => return Err(CellError::Value),
+    };
     // A total depth of N adds subtotals for the first N - 1 key columns, so it can't exceed the
     // key columns, and a flat table (field_relationship 1) has no levels to subtotal.
     let depth = total.unsigned_abs() as usize;
-    if depth > rf.cols.max(1) || (depth > 1 && relationship == 1) {
+    if depth > rf.cols.max(1) || (depth > 1 && flat) {
         return Err(CellError::Value);
     }
     let p = prepare(&[&rf], &vals, fh, filter.as_ref())?;
@@ -879,39 +909,35 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     for (k, &r) in keys.iter().zip(p.rows.iter()) {
         groups.entry(row_key(k)).or_default().push(r);
     }
-    let sort_in_keys = if sort.unsigned_abs() as usize <= rf.cols { sort } else { 0 };
-    let mut ordered = distinct_keys(&keys, sort_in_keys);
-    let mut agg_row = |rows: &[usize]| -> Vec<Value> {
-        (0..vals.cols)
-            .map(|col| {
-                let vs: Vec<&Value> = rows.iter().filter_map(|&r| vals.get(r, col)).collect();
-                aggregate_with(f, &vs, c)
-            })
-            .collect()
+    let mut ordered = distinct_keys(&keys, &key_order(rf.cols, &sort, flat));
+    let mut agg_row = |rows: &[usize], cols: Range<usize>| -> Vec<Value> {
+        cols.map(|col| {
+            let vs: Vec<&Value> = rows.iter().filter_map(|&r| vals.get(r, col)).collect();
+            aggregate_with(f, &vs, c)
+        })
+        .collect()
     };
-    let mut lines: Vec<Vec<Value>> = ordered
+    let lines: Vec<Vec<Value>> = ordered
         .drain(..)
         .map(|k| {
             let rows = groups.get(&row_key(&k)).cloned().unwrap_or_default();
             let mut line = k;
-            line.extend(agg_row(&rows));
+            line.extend(agg_row(&rows, 0..vals.cols));
             line
         })
         .collect();
-    // Sorting by a value column.
-    if sort.unsigned_abs() as usize > rf.cols {
-        let ci = sort.unsigned_abs() as usize - 1;
-        lines
-            .sort_by(|a, b| cmp_keys(&[a.get(ci).cloned().unwrap_or(Value::Empty)], &[b.get(ci).cloned().unwrap_or(Value::Empty)], &[sort.signum()]));
-    }
-    if depth > 1 {
-        let mut rows_of = |keys: &[Value]| groups.get(&row_key(keys)).cloned().unwrap_or_default();
-        // The header and total lines count too, so the whole result is checked before it is built.
-        let around = usize::from(p.show_headers) + usize::from(total != 0);
-        let width = rf.cols.saturating_add(vals.cols);
-        let fits = |n: usize| check_output_size(n.saturating_add(around), width);
-        lines = with_subtotals(lines, depth, rf.cols, total < 0, &fits, &mut rows_of, &mut agg_row)?;
-    }
+    // An index past the key columns sorts by a value column.
+    let by_value = match sort.as_slice() {
+        [i] => usize::try_from(i.unsigned_abs()).ok().and_then(|n| n.checked_sub(rf.cols + 1)).filter(|&v| v < vals.cols).map(|v| (v, i.signum())),
+        _ => None,
+    };
+    let layout = GroupLayout { key_cols: rf.cols, value_cols: vals.cols, subtotals: depth.saturating_sub(1), before: total < 0, by_value, flat };
+    let mut rows_of = |keys: &[Value]| groups.get(&row_key(keys)).cloned().unwrap_or_default();
+    // The header and total lines count too, so the whole result is checked before it is built.
+    let around = usize::from(p.show_headers) + usize::from(total != 0);
+    let width = rf.cols.saturating_add(vals.cols);
+    let fits = |n: usize| check_output_size(n.saturating_add(around), width);
+    let lines = lay_out_groups(lines, &layout, &fits, &mut rows_of, &mut agg_row)?;
     let mut out = Vec::new();
     if p.show_headers {
         let mut h = p.field_headers.clone();
@@ -921,7 +947,7 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     // With subtotals Excel calls the last line "Grand Total".
     let mut total_line = vec![Value::from(if depth > 1 { "Grand Total" } else { "Total" })];
     total_line.resize(rf.cols, Value::Empty);
-    total_line.extend(agg_row(&p.rows));
+    total_line.extend(agg_row(&p.rows, 0..vals.cols));
     if total < 0 {
         out.push(total_line);
         out.extend(lines);
@@ -934,62 +960,131 @@ fn groupby(args: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     from_rows(out, &Value::Empty)
 }
 
-/// GROUPBY's subtotals: `lines` (`key_cols` keys, then values) with the lines of each group of a
-/// key level kept together in the order the groups first appear, and for every key level above
-/// `depth` a line after the group (before it when `before`): the group's keys, blanks for the deeper
-/// keys, and the values aggregated over the group's source rows (`rows_of` maps a line's keys to them).
-///
-/// No recursion, so a deep total depth can't exhaust the stack: each line gets the id of its key
-/// prefix at every level (ids count up as prefixes first appear), a stable sort by those ids brings
-/// each group together, and one walk adds a subtotal where a group starts or ends. `fits` gets the
-/// line count as the groups are found, so an oversized result is refused before it is built.
-fn with_subtotals(
-    mut lines: Vec<Vec<Value>>,
-    depth: usize,
+/// Aggregates source rows, one value per column of a range of value columns.
+type GroupValues<'a> = dyn FnMut(&[usize], Range<usize>) -> Vec<Value> + 'a;
+
+/// How GROUPBY arranges its lines.
+struct GroupLayout {
     key_cols: usize,
+    value_cols: usize,
+    /// Leading key columns whose groups get a subtotal line, `before` or after the group.
+    subtotals: usize,
     before: bool,
+    /// Value column (0-based) and direction to sort by instead of the keys.
+    by_value: Option<(usize, i64)>,
+    /// One flat table: a value sort orders the lines without regard to their groups.
+    flat: bool,
+}
+
+/// The lines that share the leading keys up to one level. Its siblings share its `parent`.
+#[derive(Default)]
+struct Group {
+    parent: usize,
+    children: usize,
+    level: usize,
+    rows: Vec<usize>,
+    /// The values of the subtotal line, for a level that shows one.
+    subtotal: Vec<Value>,
+    /// What a value sort compares with the siblings.
+    sort_value: Value,
+}
+
+/// GROUPBY's lines in their final order: `lines` (`key_cols` keys, then values), which arrive in key
+/// order, with the lines of each group kept together. A value sort orders the siblings of every level
+/// by their aggregate of that column, which is the one a subtotal line shows; ties keep key order. The
+/// levels in `subtotals` get a line per group: the group's keys, blanks for the deeper keys, and the
+/// values aggregated over the group's source rows (`rows_of` maps a line's keys to them).
+///
+/// No recursion, so many key columns can't exhaust the stack: each line gets the id of its key
+/// prefix at every level (ids count up as prefixes first appear), a stable sort along those ids
+/// brings each group together, and one walk adds a subtotal where a group starts or ends. `fits`
+/// gets the line count as the groups are found, so an oversized result is refused before it is built.
+fn lay_out_groups(
+    mut lines: Vec<Vec<Value>>,
+    layout: &GroupLayout,
     fits: &dyn Fn(usize) -> R<()>,
     rows_of: &mut dyn FnMut(&[Value]) -> Vec<usize>,
-    agg: &mut dyn FnMut(&[usize]) -> Vec<Value>,
+    agg: &mut GroupValues<'_>,
 ) -> R<Vec<Vec<Value>>> {
-    let levels = depth.saturating_sub(1);
-    if levels == 0 {
+    let &GroupLayout { key_cols, value_cols, subtotals, before, by_value, flat } = layout;
+    // The last level is the lines themselves.
+    let levels = if by_value.is_some() && !flat { key_cols.saturating_sub(1) } else { subtotals };
+    if levels == 0 && by_value.is_none() {
         return Ok(lines);
     }
     let mut ids: HashMap<(usize, String), usize> = HashMap::new();
+    // Group 0 is the parent of the first level.
+    let mut groups = vec![Group::default()];
     let mut paths: Vec<Vec<usize>> = Vec::with_capacity(lines.len());
+    let mut total_lines = lines.len();
     for line in &lines {
-        let mut parent = usize::MAX;
+        let mut parent = 0;
         let mut path = Vec::with_capacity(levels);
         for level in 0..levels {
-            let next = ids.len();
-            parent = *ids.entry((parent, row_key(line.get(level..=level).unwrap_or_default()))).or_insert(next);
-            path.push(parent);
+            let next = groups.len();
+            let id = *ids.entry((parent, row_key(line.get(level..=level).unwrap_or_default()))).or_insert(next);
+            if id == next {
+                groups.push(Group { parent, level, ..Group::default() });
+                if let Some(g) = groups.get_mut(parent) {
+                    g.children += 1;
+                }
+                total_lines = total_lines.saturating_add(usize::from(level < subtotals));
+            }
+            path.push(id);
+            parent = id;
         }
-        fits(lines.len().saturating_add(ids.len()))?;
+        fits(total_lines)?;
         paths.push(path);
     }
-    let mut group_rows: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
     for (line, path) in lines.iter().zip(&paths) {
         let rows = rows_of(line.get(..key_cols).unwrap_or_default());
         for &id in path {
-            if let Some(g) = group_rows.get_mut(id) {
-                g.extend_from_slice(&rows);
+            if let Some(g) = groups.get_mut(id) {
+                g.rows.extend_from_slice(&rows);
             }
         }
     }
-    let mut subtotal = |keys: &[Value], level: usize, id: usize| -> Vec<Value> {
+    let children: Vec<usize> = groups.iter().map(|g| g.children).collect();
+    for g in groups.iter_mut().skip(1) {
+        // In source order, like the rows of a line and of the grand total.
+        g.rows.sort_unstable();
+        if g.level < subtotals {
+            g.subtotal = agg(&g.rows, 0..value_cols);
+        }
+        if let Some((v, _)) = by_value {
+            // An only child is never compared, so it needs no aggregate of its own.
+            g.sort_value = if let Some(shown) = g.subtotal.get(v) {
+                shown.clone()
+            } else if children.get(g.parent).is_some_and(|&n| n > 1) {
+                agg(&g.rows, v..v + 1).pop().unwrap_or(Value::Empty)
+            } else {
+                Value::Empty
+            };
+        }
+    }
+    let by = |a: Option<&Value>, b: Option<&Value>| match (a, b, by_value) {
+        (Some(a), Some(b), Some((_, direction))) => cmp_keys(std::slice::from_ref(a), std::slice::from_ref(b), &[direction]),
+        _ => Ordering::Equal,
+    };
+    let group_value = |id: usize| groups.get(id).map(|g| &g.sort_value);
+    let line_value = |i: usize| by_value.and_then(|(v, _)| lines.get(i)?.get(key_cols + v));
+    let path = |i: usize| paths.get(i).map(Vec::as_slice).unwrap_or_default();
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&a, &b| match path(a).iter().zip(path(b)).find(|(x, y)| x != y) {
+        Some((&x, &y)) => by(group_value(x), group_value(y)).then(x.cmp(&y)),
+        None => by(line_value(a), line_value(b)),
+    });
+    let subtotal = |keys: &[Value], level: usize, id: usize| -> Vec<Value> {
         let mut line: Vec<Value> = keys.iter().take(level + 1).cloned().collect();
         line.resize(key_cols, Value::Empty);
-        line.extend(agg(group_rows.get(id).map(Vec::as_slice).unwrap_or_default()));
+        line.extend(groups.get(id).map(|g| g.subtotal.as_slice()).unwrap_or_default().iter().cloned());
         line
     };
-    let mut order: Vec<usize> = (0..lines.len()).collect();
-    order.sort_by(|&a, &b| paths.get(a).cmp(&paths.get(b)));
-    let mut out = Vec::with_capacity(lines.len().saturating_add(ids.len()));
+    let mut out = Vec::with_capacity(total_lines);
     let mut prev: Option<(Vec<Value>, &[usize])> = None;
     for &i in &order {
-        let (Some(line), Some(path)) = (lines.get_mut(i).map(std::mem::take), paths.get(i)) else { continue };
+        let Some(line) = lines.get_mut(i).map(std::mem::take) else { continue };
+        let path = path(i).get(..subtotals).unwrap_or_default();
         // The first level at which this line leaves the previous line's groups.
         let split = prev.as_ref().map_or(0, |(_, p)| p.iter().zip(path).take_while(|(a, b)| a == b).count());
         if before {
@@ -1058,8 +1153,8 @@ fn pivotby(args: &[Arg], ctx: &mut dyn Ctx) -> R<Value> {
     let p = prepare(&[&rf, &cf], &vals, fh, filter.as_ref())?;
     let rkeys: Vec<Vec<Value>> = p.rows.iter().map(|&r| key_row(&rf, r)).collect();
     let ckeys: Vec<Vec<Value>> = p.rows.iter().map(|&r| key_row(&cf, r)).collect();
-    let rk = distinct_keys(&rkeys, if row_sort.unsigned_abs() as usize <= rf.cols { row_sort } else { 0 });
-    let ck = distinct_keys(&ckeys, if col_sort.unsigned_abs() as usize <= cf.cols { col_sort } else { 0 });
+    let rk = distinct_keys(&rkeys, &key_order(rf.cols, &[row_sort], true));
+    let ck = distinct_keys(&ckeys, &key_order(cf.cols, &[col_sort], true));
     // Source rows of every row key, column key and pair, built in one pass, so a total reads
     // its rows instead of rescanning the whole source once per total.
     let mut cell: HashMap<(String, String), Vec<usize>> = HashMap::new();
@@ -1775,6 +1870,178 @@ mod tests {
         assert_eq!(rows_of(&r).last().unwrap(), &vec![tv("Total"), e, nv(6.0)]);
         is_err(ev("GROUPBY", vec![av(arr(vec![vec![tv("a")], vec![tv("b")]])), av(col(&[1.0, 2.0])), t("SUM"), empty(), n(2.0)]), CellError::Value);
         is_err(ev("GROUPBY", vec![keys2(), vals3(), t("SUM"), empty(), n(2.0), empty(), empty(), n(1.0)]), CellError::Value);
+    }
+
+    fn pairs(lines: &[(&str, &str, f64)]) -> Vec<Vec<Value>> {
+        let text = |s: &str| if s.is_empty() { Value::Empty } else { tv(s) };
+        lines.iter().map(|&(a, b, v)| vec![text(a), text(b), nv(v)]).collect()
+    }
+
+    fn pair_keys() -> crate::Arg {
+        av(arr([["b", "x"], ["a", "y"], ["b", "a"], ["a", "b"]].iter().map(|k| k.map(tv).to_vec()).collect()))
+    }
+
+    /// GROUPBY over `pair_keys` with SUM: `depth`, `sort` and `relationship` as given.
+    fn sum_pairs(values: &[f64], depth: f64, sort: crate::Arg, relationship: crate::Arg) -> Value {
+        ev("GROUPBY", vec![pair_keys(), av(col(values)), t("SUM"), empty(), n(depth), sort, empty(), relationship])
+    }
+
+    /// #1456 item 2, the measured rows: siblings are sorted inside their group, unless
+    /// field_relationship 1 asks for one flat table.
+    #[test]
+    fn groupby_sorts_within_groups() {
+        let vals = [1.0, 2.0, 3.0, 4.0];
+        let (ab, ay, ba, bx) = (("a", "b", 4.0), ("a", "y", 2.0), ("b", "a", 3.0), ("b", "x", 1.0));
+        let list = |xs: &[f64]| av(row(xs));
+        for (sort, relationship, want) in [
+            (n(2.0), empty(), [ab, ay, ba, bx]),
+            (n(2.0), n(0.0), [ab, ay, ba, bx]),
+            (n(-2.0), empty(), [ay, ab, bx, ba]),
+            (n(-1.0), empty(), [ba, bx, ab, ay]),
+            (list(&[1.0, -2.0]), empty(), [ay, ab, bx, ba]),
+            (av(col(&[1.0, -2.0])), empty(), [ay, ab, bx, ba]),
+            (list(&[-2.0, -1.0]), empty(), [bx, ba, ay, ab]),
+            (list(&[2.0, 1.0]), empty(), [ab, ay, ba, bx]),
+            (n(-3.0), empty(), [ab, ay, ba, bx]),
+            (n(3.0), empty(), [bx, ba, ay, ab]),
+            // One flat table.
+            (n(2.0), n(1.0), [ba, ab, bx, ay]),
+            (n(-3.0), n(1.0), [ab, ba, ay, bx]),
+            (list(&[2.0, 1.0]), n(1.0), [ba, ab, bx, ay]),
+            (list(&[-1.0, 2.0]), n(1.0), [ba, bx, ab, ay]),
+            // A single index that names no column leaves the keys ascending.
+            (n(0.0), empty(), [ab, ay, ba, bx]),
+            (n(-9.0), empty(), [ab, ay, ba, bx]),
+        ] {
+            let label = format!("sort {:?}, relationship {:?}", sort.value, relationship.value);
+            assert_eq!(rows_of(&sum_pairs(&vals, 0.0, sort, relationship)), pairs(&want), "{label}");
+        }
+    }
+
+    #[test]
+    fn groupby_sort_by_value_orders_groups_by_their_total() {
+        // The largest line, b x, is in the smaller group.
+        let vals = [5.0, 3.0, 1.0, 4.0];
+        let r = sum_pairs(&vals, 2.0, n(-3.0), empty());
+        let after = [("a", "b", 4.0), ("a", "y", 3.0), ("a", "", 7.0), ("b", "x", 5.0), ("b", "a", 1.0), ("b", "", 6.0), ("Grand Total", "", 13.0)];
+        assert_eq!(rows_of(&r), pairs(&after));
+        let r = sum_pairs(&vals, -2.0, n(-3.0), empty());
+        let before = [("Grand Total", "", 13.0), ("a", "", 7.0), ("a", "b", 4.0), ("a", "y", 3.0), ("b", "", 6.0), ("b", "x", 5.0), ("b", "a", 1.0)];
+        assert_eq!(rows_of(&r), pairs(&before));
+        // Groups with equal totals, and equal lines in them, stay in ascending key order.
+        let r = sum_pairs(&[2.0, 2.0, 2.0, 2.0], 0.0, n(-3.0), empty());
+        assert_eq!(rows_of(&r), pairs(&[("a", "b", 2.0), ("a", "y", 2.0), ("b", "a", 2.0), ("b", "x", 2.0)]));
+        // An error makes its line the last of the group, and the group the last of all.
+        let vals = arr(vec![vec![nv(5.0)], vec![Value::Error(CellError::Div0)], vec![nv(1.0)], vec![nv(4.0)]]);
+        let r = ev("GROUPBY", vec![pair_keys(), av(vals), t("SUM"), empty(), n(0.0), n(3.0)]);
+        let mut want = pairs(&[("b", "a", 1.0), ("b", "x", 5.0), ("a", "b", 4.0)]);
+        want.push(vec![tv("a"), tv("y"), Value::Error(CellError::Div0)]);
+        assert_eq!(rows_of(&r), want);
+    }
+
+    #[test]
+    fn groupby_sorts_three_key_levels() {
+        let keys = || av(arr([["a", "x", "p"], ["a", "x", "q"], ["a", "y", "p"], ["b", "x", "p"]].iter().map(|k| k.map(tv).to_vec()).collect()));
+        let sorted = |depth: f64, sort: crate::Arg| {
+            let r = ev("GROUPBY", vec![keys(), av(col(&[1.0, 2.0, 3.0, 4.0])), t("SUM"), empty(), n(depth), sort]);
+            let name = |v: &Value| if let Value::Text(t) = v { t.to_string() } else { "-".into() };
+            rows_of(&r).iter().map(|l| (l[..3].iter().map(name).collect::<Vec<_>>().join(" "), l[3].as_f64().unwrap())).collect::<Vec<_>>()
+        };
+        let want = |lines: &[(&str, f64)]| lines.iter().map(|&(k, v)| (k.to_string(), v)).collect::<Vec<_>>();
+        assert_eq!(sorted(0.0, n(-3.0)), want(&[("a x q", 2.0), ("a x p", 1.0), ("a y p", 3.0), ("b x p", 4.0)]));
+        assert_eq!(sorted(0.0, av(row(&[-3.0, -2.0]))), want(&[("a y p", 3.0), ("a x q", 2.0), ("a x p", 1.0), ("b x p", 4.0)]));
+        // By value: b (4) before a (6); in a, x and y tie at 3 and stay in key order.
+        assert_eq!(sorted(0.0, n(4.0)), want(&[("b x p", 4.0), ("a x p", 1.0), ("a x q", 2.0), ("a y p", 3.0)]));
+        // The measured lines of item 1 for this sort, with the depth given.
+        let subtotals = [
+            ("b x p", 4.0),
+            ("b x -", 4.0),
+            ("b - -", 4.0),
+            ("a x p", 1.0),
+            ("a x q", 2.0),
+            ("a x -", 3.0),
+            ("a y p", 3.0),
+            ("a y -", 3.0),
+            ("a - -", 6.0),
+            ("Grand Total - -", 10.0),
+        ];
+        assert_eq!(sorted(3.0, n(4.0)), want(&subtotals));
+        // Depth 2 shows only the first level's totals; the hidden level still orders its lines.
+        let first_level = [("b x p", 4.0), ("b - -", 4.0), ("a x p", 1.0), ("a x q", 2.0), ("a y p", 3.0), ("a - -", 6.0), ("Grand Total - -", 10.0)];
+        assert_eq!(sorted(2.0, n(4.0)), want(&first_level));
+    }
+
+    #[test]
+    fn groupby_rejects_bad_sort_lists_and_relationships() {
+        let bad = |sort: crate::Arg, relationship: crate::Arg| {
+            is_err(sum_pairs(&[1.0, 2.0, 3.0, 4.0], 0.0, sort, relationship), CellError::Value);
+        };
+        // A value column, a column twice, 0, past the end, and more entries than key columns.
+        for list in [&[-1.0, 3.0][..], &[1.0, 1.0], &[1.0, -1.0], &[0.0, 1.0], &[1.0, 9.0], &[1.0, 2.0, 1.0]] {
+            for relationship in [0.0, 1.0] {
+                bad(av(row(list)), n(relationship));
+                bad(av(col(list)), n(relationship));
+            }
+        }
+        bad(av(arr(vec![vec![nv(1.0), Value::Error(CellError::NA)]])), empty());
+        bad(av(arr(vec![vec![nv(1.0), nv(2.0)], vec![nv(1.0), nv(2.0)]])), empty());
+        bad(n(1.0), n(2.0));
+        bad(n(1.0), n(-1.0));
+    }
+
+    /// A LAMBDA that takes the largest value, or the first one, and counts how often it is called.
+    #[derive(Default)]
+    struct LambdaCtx {
+        first: bool,
+        calls: usize,
+    }
+    impl crate::Ctx for LambdaCtx {
+        fn date_system(&self) -> gridcraft_core::DateSystem {
+            gridcraft_core::DateSystem::D1900
+        }
+        fn now_serial(&self) -> f64 {
+            0.0
+        }
+        fn random(&mut self) -> f64 {
+            0.0
+        }
+        fn has_lambda(&self) -> bool {
+            true
+        }
+        fn call_lambda(&mut self, arg: Value) -> Option<Value> {
+            self.calls += 1;
+            let pick = if self.first { |a: f64, _: f64| a } else { f64::max };
+            as_array(&arg).data.iter().filter_map(Value::as_f64).reduce(pick).map(Value::Number)
+        }
+    }
+
+    #[test]
+    fn groupby_value_sort_calls_a_lambda_once_per_group() {
+        let run = |keys: crate::Arg, values: &[f64], depth: f64, sort: f64| {
+            let mut ctx = LambdaCtx::default();
+            let args = [keys, av(col(values)), empty(), empty(), n(depth), n(sort)];
+            let r = crate::call(crate::lookup("GROUPBY").unwrap(), &args, &mut ctx);
+            (rows_of(&r), ctx.calls)
+        };
+        // Group b has the largest value, a the largest sum. Four lines, two groups and the total.
+        let (r, calls) = run(pair_keys(), &[5.0, 3.0, 1.0, 4.0], 2.0, -3.0);
+        let want = [("b", "x", 5.0), ("b", "a", 1.0), ("b", "", 5.0), ("a", "b", 4.0), ("a", "y", 3.0), ("a", "", 4.0), ("Grand Total", "", 5.0)];
+        assert_eq!((r, calls), (pairs(&want), 7));
+        // A group without a sibling is never compared: one line and the total, whatever the depth of the key.
+        let wide = av(row(&(0..40).map(f64::from).collect::<Vec<_>>()));
+        assert_eq!(run(wide, &[1.0], 1.0, 41.0).1, 2);
+    }
+
+    /// A subtotal gives its function the rows in source order, as the grand total does, whatever the
+    /// sort: group b starts with `b x`, group a with `a y`.
+    #[test]
+    fn groupby_subtotals_read_their_rows_in_source_order() {
+        for sort in [1.0, -2.0, 3.0, -3.0] {
+            let args = [pair_keys(), av(col(&[5.0, 3.0, 1.0, 4.0])), empty(), empty(), n(2.0), n(sort)];
+            let r = crate::call(crate::lookup("GROUPBY").unwrap(), &args, &mut LambdaCtx { first: true, calls: 0 });
+            let of = |a: &str| rows_of(&r).iter().find(|l| l[0] == tv(a) && l[1].is_empty()).unwrap()[2].clone();
+            assert_eq!([of("a"), of("b"), of("Grand Total")], [nv(3.0), nv(5.0), nv(5.0)], "sort {sort}");
+        }
     }
 
     #[test]
