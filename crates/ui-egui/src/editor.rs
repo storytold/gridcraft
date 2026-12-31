@@ -33,7 +33,8 @@ pub struct EditState {
     pub numbers: Option<&'static gridcraft_engine::core::Region>,
     pub cell: CellRef,
     pub text: String,
-    /// Started by typing (Enter mode: arrows commit) rather than F2 (Edit mode: arrows move the caret).
+    /// Started by typing (Enter mode: arrows commit) rather than F2 or a refused
+    /// entry (Edit mode: arrows move the caret).
     pub enter_mode: bool,
     pub from_formula_bar: bool,
     /// Caret position (char index), mirrored from the text widget.

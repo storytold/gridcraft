@@ -194,9 +194,7 @@ impl SheetApp {
         {
             Some(Ok(text)) => text,
             Some(Err(error)) => {
-                self.message = Some(("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language)));
-                self.editor = Some(ed);
-                self.session.mode = gridcraft_engine::Mode::Edit;
+                self.reopen_refused_entry("GridCraft".into(), formula_locale::entry_error(&text, &error, ed.locale, self.ui.language), ed);
                 return false;
             }
             None => text,
@@ -207,9 +205,7 @@ impl SheetApp {
         {
             if dv.error_style == gridcraft_engine::model::ErrorStyle::Stop {
                 let title = if dv.error_title.is_empty() { "GridCraft".to_string() } else { dv.error_title.clone() };
-                self.message = Some((title, msg));
-                self.editor = Some(ed);
-                self.session.mode = gridcraft_engine::Mode::Edit;
+                self.reopen_refused_entry(title, msg, ed);
                 return false;
             }
             self.toast = Some((msg, now_ms()));
@@ -218,9 +214,7 @@ impl SheetApp {
         if self.session.active().is_some_and(|d| d.wb.active_sheet() != ed.sheet)
             && let Err(e) = self.session.run("sheet.activate", json!({"sheet": ed.sheet}))
         {
-            self.message = Some(("GridCraft".into(), clean_error(&e)));
-            self.editor = Some(ed);
-            self.session.mode = gridcraft_engine::Mode::Edit;
+            self.reopen_refused_entry("GridCraft".into(), clean_error(&e), ed);
             return false;
         }
         // Committing nothing into an empty cell changes nothing: no undo step (#1855, Backspace has
@@ -247,12 +241,19 @@ impl SheetApp {
                 true
             }
             Err(e) => {
-                self.message = Some(("GridCraft".into(), clean_error(&e)));
-                self.editor = Some(ed);
-                self.session.mode = gridcraft_engine::Mode::Edit;
+                self.reopen_refused_entry("GridCraft".into(), clean_error(&e), ed);
                 false
             }
         }
+    }
+
+    /// Shows why an entry was refused and keeps it open in Edit mode, so the arrow keys move the
+    /// caret to the mistake instead of entering the text again.
+    fn reopen_refused_entry(&mut self, title: String, why: String, mut ed: editor::EditState) {
+        self.message = Some((title, why));
+        ed.enter_mode = false;
+        self.editor = Some(ed);
+        self.session.mode = gridcraft_engine::Mode::Edit;
     }
 
     /// After a command, keeps the open draft on its own sheet: a sheet inserted, deleted or moved
@@ -435,9 +436,7 @@ impl SheetApp {
                 true
             }
             Err(e) => {
-                self.message = Some(("GridCraft".into(), clean_error(&e)));
-                self.editor = Some(ed);
-                self.session.mode = gridcraft_engine::Mode::Edit;
+                self.reopen_refused_entry("GridCraft".into(), clean_error(&e), ed);
                 false
             }
         }
