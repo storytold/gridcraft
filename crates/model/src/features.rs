@@ -458,7 +458,7 @@ pub struct Comment {
     pub resolved: bool,
     pub visible: bool,
     /// Threaded comments: when the thread (first entry) and each reply were written, ISO 8601 as
-    /// read from the file (`dT`); empty when unknown, e.g. for comments made here.
+    /// files write it (`dT`, in UTC); empty when unknown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dates: Vec<String>,
     /// Where the note's box sits and how big it is, as read from the file; `None` (a note made
