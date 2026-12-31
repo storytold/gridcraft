@@ -3,8 +3,9 @@ use super::output::{
     AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, caption, data_cols_exceed_sheet, flatten_cols,
 };
 use super::{
-    CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, NumFmt, PivotDataCell,
+    PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook,
+    read_source,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -78,11 +79,11 @@ struct AggregateInput<'a> {
     vals: &'a [(ValSrc, &'a PivotValue)],
     extra: &'a [usize],
     filters: &'a [(usize, &'a PivotFilter, PivotDateGroup, bool)],
-    filter_fmts: &'a [String],
+    filter_fmts: &'a [NumFmt],
     /// Each filter's selected labels, ASCII-lowercased, so a record's test is one probe.
     filter_sets: &'a [Option<HashSet<String>>],
-    row_fmts: &'a [String],
-    col_fmts: &'a [String],
+    row_fmts: &'a [NumFmt],
+    col_fmts: &'a [NumFmt],
     row_dates: &'a [Vec<bool>],
     col_dates: &'a [Vec<bool>],
     empty: bool,
@@ -111,7 +112,7 @@ fn aggregate_record(
 ) -> Result<(), String> {
     for (((c, _, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
         if let Some(selected) = selected {
-            let label = item_label(input.wb, rec.get(*c).unwrap_or(&Value::Empty), *group, fmt);
+            let label = item_label(input.wb, rec.get(*c).unwrap_or(&Value::Empty), *group, fmt.as_str());
             if !selected.contains(&label.to_ascii_lowercase()) {
                 return Ok(());
             }
@@ -123,12 +124,12 @@ fn aggregate_record(
     let mut row_path = Vec::with_capacity(input.rows.len());
     for ((((column, field), items), fmt), dates) in input.rows.iter().zip(data.row_items.iter_mut()).zip(input.row_fmts).zip(input.row_dates) {
         let date = dates.get(ri).copied().unwrap_or(false);
-        row_path.push(items.intern(input.wb, rec.get(*column).unwrap_or(&Value::Empty), field.date_group, fmt, date, ri));
+        row_path.push(items.intern(input.wb, rec.get(*column).unwrap_or(&Value::Empty), field.date_group, fmt.as_str(), date, ri));
     }
     let mut col_path = Vec::with_capacity(input.cols.len());
     for ((((column, field), items), fmt), dates) in input.cols.iter().zip(data.col_items.iter_mut()).zip(input.col_fmts).zip(input.col_dates) {
         let date = dates.get(ri).copied().unwrap_or(false);
-        col_path.push(items.intern(input.wb, rec.get(*column).unwrap_or(&Value::Empty), field.date_group, fmt, date, ri));
+        col_path.push(items.intern(input.wb, rec.get(*column).unwrap_or(&Value::Empty), field.date_group, fmt.as_str(), date, ri));
     }
     for row_depth in 0..=row_path.len() {
         for col_depth in 0..=col_path.len() {
@@ -191,7 +192,7 @@ struct HeaderInput<'a> {
     row_fields: &'a [&'a PivotField],
     col_fields: &'a [&'a PivotField],
     col_items: &'a [FieldItems],
-    col_fmts: &'a [String],
+    col_fmts: &'a [NumFmt],
     vpos: Option<usize>,
     data_cols: &'a [(usize, Option<usize>)],
     specs: &'a [ColSpec],
@@ -528,6 +529,15 @@ fn calculated_source_columns(vals: &[(ValSrc, &PivotValue)], calc: &CalcSet, src
     columns
 }
 
+/// The number format a PivotTable field states, with the built-in id kept beside its code.
+fn stated_format(code: Option<&str>, xlsx_builtin_id: Option<u32>) -> Option<NumFmt> {
+    let format = NumFmt::new(code?);
+    Some(match xlsx_builtin_id {
+        Some(id) => format.with_xlsx_builtin_id(id),
+        None => format,
+    })
+}
+
 fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value_count: usize) -> Result<Vec<(usize, Option<usize>)>, String> {
     let mut columns = Vec::new();
     for (spec_index, _) in specs.iter().enumerate() {
@@ -548,7 +558,7 @@ fn data_columns(specs: &[ColSpec], has_column_fields: bool, on_rows: bool, value
 }
 
 pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut probe: Option<&mut Probe>) -> Result<Output, String> {
-    let fmt_of = |c: usize| src.formats.get(c).cloned().unwrap_or_else(|| "General".into());
+    let fmt_of = |c: usize| src.formats.get(c).cloned().unwrap_or_default();
     let rows: Vec<(usize, &PivotField)> = pt.rows.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     let cols: Vec<(usize, &PivotField)> = pt.columns.iter().filter_map(|f| src.col(&f.source_col).map(|c| (c, f))).collect();
     // Value fields: a source column, or a calculated field evaluated on sums (see `pivot_calc`).
@@ -580,12 +590,12 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let row_levels = rows.len() + usize::from(on_rows);
 
     // ---- aggregate
-    let filter_fmts: Vec<String> = filters.iter().map(|f| fmt_of(f.0)).collect();
+    let filter_fmts: Vec<NumFmt> = filters.iter().map(|f| fmt_of(f.0)).collect();
     let filter_sets: Vec<Option<HashSet<String>>> =
         filters.iter().map(|(_, field, _, _)| field.selected.as_ref().map(|s| s.iter().map(|v| v.to_ascii_lowercase()).collect())).collect();
-    let field_fmt = |c: usize, f: &PivotField| f.number_format.clone().unwrap_or_else(|| fmt_of(c));
-    let row_fmts: Vec<String> = rows.iter().map(|(c, f)| field_fmt(*c, f)).collect();
-    let col_fmts: Vec<String> = cols.iter().map(|(c, f)| field_fmt(*c, f)).collect();
+    let field_fmt = |c: usize, f: &PivotField| stated_format(f.number_format.as_deref(), f.xlsx_builtin_num_fmt).unwrap_or_else(|| fmt_of(c));
+    let row_fmts: Vec<NumFmt> = rows.iter().map(|(c, f)| field_fmt(*c, f)).collect();
+    let col_fmts: Vec<NumFmt> = cols.iter().map(|(c, f)| field_fmt(*c, f)).collect();
     let row_dates: Vec<Vec<bool>> = rows.iter().map(|(c, f)| date_flags(wb, src, *c, f.date_group)).collect();
     let col_dates: Vec<Vec<bool>> = cols.iter().map(|(c, f)| date_flags(wb, src, *c, f.date_group)).collect();
     let aggregate = aggregate_source(
@@ -786,21 +796,22 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let val_name = |vi: usize| vals.get(vi).map(|(_, value)| value.name.clone()).unwrap_or_default();
 
     // ---- body
-    let data_fmt: Vec<Option<String>> = vals
+    let data_fmt: Vec<Option<NumFmt>> = vals
         .iter()
-        .map(|(vs, v)| match v.show_as {
+        .map(|(vs, v)| (vs, v, stated_format(v.number_format.as_deref(), v.xlsx_builtin_num_fmt)))
+        .map(|(vs, v, stated)| match v.show_as {
             PivotShowAs::PercentOfGrandTotal | PivotShowAs::PercentOfColumnTotal | PivotShowAs::PercentOfRowTotal => {
-                Some(v.number_format.clone().unwrap_or_else(|| "0.00%".into()))
+                Some(stated.unwrap_or_else(|| NumFmt::new("0.00%")))
             }
-            PivotShowAs::Rank => v.number_format.clone(),
-            _ => v.number_format.clone().or_else(|| match v.func {
+            PivotShowAs::Rank => stated,
+            _ => stated.or_else(|| match v.func {
                 PivotFunc::Count | PivotFunc::CountNumbers | PivotFunc::DistinctCount => None,
                 _ => {
                     let f = match vs {
                         ValSrc::Col(c) => fmt_of(*c),
-                        ValSrc::Calc(_) => "General".to_string(),
+                        ValSrc::Calc(_) => NumFmt::default(),
                     };
-                    (f != "General").then_some(f)
+                    (f.as_str() != "General").then_some(f)
                 }
             }),
         })
@@ -891,7 +902,7 @@ fn fill_line_values(
     data_cols: &[(usize, Option<usize>)],
     specs: &[ColSpec],
     vals: &[(ValSrc, &PivotValue)],
-    data_fmt: &[Option<String>],
+    data_fmt: &[Option<NumFmt>],
     l: usize,
     ck: CellKind,
     pt: &PivotTable,

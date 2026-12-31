@@ -88,6 +88,10 @@ pub struct PivotField {
     /// Number format of the item labels (Field Settings > Number Format); `None` = the source
     /// column's format.
     pub number_format: Option<String>,
+    /// The bare built-in XLSX ID the file gave `number_format`, when the reader's locale decides how
+    /// it looks (`NumFmt::xlsx_builtin_code`). Used only while the code is still that ID's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xlsx_builtin_num_fmt: Option<u32>,
 }
 
 impl PivotField {
@@ -141,6 +145,10 @@ pub struct PivotValue {
     pub name: String,
     pub show_as: PivotShowAs,
     pub number_format: Option<String>,
+    /// The bare built-in XLSX ID the file gave `number_format`, when the reader's locale decides how
+    /// it looks (`NumFmt::xlsx_builtin_code`). Used only while the code is still that ID's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xlsx_builtin_num_fmt: Option<u32>,
 }
 
 /// A report filter (or, for a field also in Rows/Columns, its hidden-items filter).
