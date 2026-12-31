@@ -3379,6 +3379,7 @@ dependencies = [
  "craft-i18n",
  "craft-i18n-build",
  "craft-keymap",
+ "craft-math",
  "craft-print",
  "craft-theme",
  "craft-ui",

@@ -10,6 +10,7 @@
 //! Native only: on wasm there are no system fonts, every function here reports "nothing", and the
 //! font list is the standard [`crate::ribbon::FONTS`] set.
 
+use craft_math::symbol_fonts::{is_symbol_font, map_text};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -370,6 +371,8 @@ pub fn bind_faces(fonts: &mut egui::FontDefinitions, family: &str, faces: &[Face
         let own_bold = pick_face(faces, false, italic).is_none_or(|plain| face_key(plain) != face_key(primary));
         set_synthetic(&role, SLANT, italic && !drawn.italic);
         set_synthetic(&role, BOLD, bold && (face_key(drawn) != face_key(primary) || !own_bold));
+        let own_symbols = fonts.font_data.get(&face_key(drawn)).is_some_and(|data| has_symbol_codes(data));
+        set_synthetic(&role, SYMBOLS, is_symbol_font(family) && !own_symbols);
         chain.extend(base.iter().cloned());
         fonts.families.insert(egui::FontFamily::Name(role.clone().into()), chain);
         bound.push(role);
@@ -395,12 +398,32 @@ pub fn is_bound(role: &str) -> bool {
     bound().read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(role)
 }
 
-/// Roles drawn with a face that lacks their slant or weight (Arial Black has one face only), as
-/// `{role}|slant` and `{role}|bold`. Excel imitates the missing style (observed in its PDF: a cell in
-/// Arial Black, bold italic, is slanted by 1/3 and outlined about 1/36 of its size thick).
+/// `text` as `family` shows it. A symbol font such as Wingdings draws `ü` as a check mark. Where no
+/// installed font does that, its characters become the matching Unicode symbols, for display only.
+pub fn shown_text<'a>(family: &str, bold: bool, italic: bool, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if is_symbol_font(family) && !draws_own_symbols(&role_key(family, bold, italic)) { map_text(family, text).into() } else { text.into() }
+}
+
+/// Does the installed font bound to `role` have the codes of a symbol font? The Symbol font of
+/// macOS has Unicode codes instead.
+fn draws_own_symbols(role: &str) -> bool {
+    is_bound(role) && !is_synthetic(role, SYMBOLS)
+}
+
+/// Whether the font in `data` maps the codes of a symbol font, as Wingdings does.
+fn has_symbol_codes(data: &egui::FontData) -> bool {
+    use skrifa::MetadataProvider;
+    skrifa::FontRef::from_index(data.bytes(), data.index).is_ok_and(|font| font.charmap().is_symbol())
+}
+
+/// Roles drawn with a face that lacks their slant or weight (Arial Black has one face only) or the
+/// codes of a symbol font, as `{role}|slant`, `{role}|bold` and `{role}|symbols`. Excel imitates the
+/// missing style (observed in its PDF: a cell in Arial Black, bold italic, is slanted by 1/3 and
+/// outlined about 1/36 of its size thick).
 static SYNTHETIC: OnceLock<std::sync::RwLock<HashSet<String>>> = OnceLock::new();
 const SLANT: &str = "slant";
 const BOLD: &str = "bold";
+const SYMBOLS: &str = "symbols";
 
 fn synthetic() -> &'static std::sync::RwLock<HashSet<String>> {
     SYNTHETIC.get_or_init(|| std::sync::RwLock::new(HashSet::new()))
@@ -569,8 +592,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A font that is just a table directory and a `name` table holding `records` as
-    /// `(Windows language id, name id, text)`: all [`file_faces`] reads.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_installed_symbol_font_shows_its_own_symbols_if_it_has_their_codes() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("gridcraft-fonts-symbols-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let symbol_coded = font_with_symbol_codes();
+        // Symbol is Unicode coded, as on macOS. Wingdings has the codes of a symbol font.
+        let installed: [(&str, &[u8]); 2] = [("Symbol", epaint_default_fonts::UBUNTU_LIGHT), ("Wingdings", &symbol_coded)];
+        let mut fonts = egui::FontDefinitions::default();
+        let mut bound = Vec::new();
+        for (family, data) in installed {
+            let path = dir.join(family);
+            std::fs::write(&path, data).expect("write");
+            bound.extend(bind_faces(&mut fonts, family, &[Face { path, ..face(family, &[family], "", 400.0) }]));
+        }
+        set_bound(bound);
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(shown_text("Symbol", bold, italic, "abS"), "αβΣ");
+            assert_eq!(shown_text("Wingdings", bold, italic, "ü"), "ü", "the font draws the check mark itself");
+            assert_eq!(shown_text("Webdings", bold, italic, "a"), "✔", "not installed");
+        }
+        set_bound([]);
+        assert_eq!(shown_text("Wingdings", false, false, "ü"), "✓");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A font that is just a `cmap` table for U+F020 to U+F0FF, coded as a Windows symbol font.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn font_with_symbol_codes() -> Vec<u8> {
+        // One table: platform 3 (Windows), encoding 0 (symbol), format 4 with two segments.
+        let header = [0, 1, 3, 0, 0, 12];
+        let segments = [4, 32, 0, 4, 4, 1, 0, 0xF0FF, 0xFFFF, 0, 0xF020, 0xFFFF, 0x0FE1, 1, 0, 0];
+        font_with_table(b"cmap", &header.into_iter().chain(segments).flat_map(u16::to_be_bytes).collect::<Vec<u8>>())
+    }
+
+    /// A font that is just a table directory and one table.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn font_with_table(tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
+        let mut font: Vec<u8> = 0x0001_0000u32.to_be_bytes().to_vec();
+        font.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+        font.extend(tag);
+        for x in [0, 28, table.len() as u32] {
+            font.extend(x.to_be_bytes());
+        }
+        font.extend(table);
+        font
+    }
+
+    /// A font that is just a `name` table holding `records` as `(Windows language id, name id,
+    /// text)`: all [`file_faces`] reads.
     #[cfg(not(target_arch = "wasm32"))]
     fn font_with_names(records: &[(u16, u16, &str)]) -> Vec<u8> {
         fn be(v: &mut Vec<u8>, x: u16) {
@@ -590,16 +663,7 @@ mod tests {
             strings.extend(utf16);
         }
         name.extend(strings);
-        let mut font: Vec<u8> = 0x0001_0000u32.to_be_bytes().to_vec();
-        for x in [1, 16, 0, 0] {
-            be(&mut font, x);
-        }
-        font.extend(b"name");
-        font.extend(0u32.to_be_bytes());
-        font.extend(28u32.to_be_bytes());
-        font.extend((name.len() as u32).to_be_bytes());
-        font.extend(name);
-        font
+        font_with_table(b"name", &name)
     }
 
     const EN: u16 = 0x0409;
