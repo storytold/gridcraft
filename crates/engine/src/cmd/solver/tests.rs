@@ -1983,7 +1983,7 @@ fn precision_as_displayed_does_not_certify_a_committed_constraint_violation() {
         } else {
             // Simplex's optimum lies between displayed values and rounding it breaks a
             // constraint, so the solve is refused and nothing is committed.
-            assert_eq!(r["status"], "infeasible", "{method} {goal} {constraint}: {r}");
+            assert_eq!(r["status"], "roundedInfeasible", "{method} {goal} {constraint}: {r}");
             assert_eq!(n(&s, "A1"), 0.0, "{method} {goal} {constraint}: {r}");
         }
     }
@@ -2147,8 +2147,44 @@ fn precision_as_displayed_bound_check_is_not_loosened_at_large_magnitudes() {
             json!({"objective": "B1", "goal": "max", "variables": "A1", "constraints": ["A1 <= 1000000000000.7"], "method": "simplex"}),
         )
         .unwrap();
-    assert_eq!(r["status"], "infeasible", "{r}");
+    assert_eq!(r["status"], "roundedInfeasible", "{r}");
     assert_eq!(r["changed"], false, "{r}");
+}
+
+#[test]
+fn precision_as_displayed_tells_a_rounding_refusal_from_an_infeasible_model() {
+    let max = |constraints: &[&str]| json!({"goal": "max", "constraints": constraints});
+    let cases = [
+        // 0.6 satisfies the bound, or the row, but the cell would store 1.
+        (max(&["A1 <= 0.6"]), "0", "roundedInfeasible"),
+        (max(&["B1 <= 0.6"]), "0", "roundedInfeasible"),
+        // 0.54 is the target, but the cell would store 0.5.
+        (json!({"goal": "value", "value": 0.54}), "0.0", "roundedInfeasible"),
+        // More decimals, as the message says, let the same model through.
+        (max(&["A1 <= 0.6"]), "0.0", "optimal"),
+        // No value at all satisfies these.
+        (max(&["A1 <= 0.6", "A1 >= 0.7"]), "0", "infeasible"),
+        (max(&["B1 <= 0.6", "B1 >= 0.7"]), "0", "infeasible"),
+    ];
+    for (params, fmt, status) in cases {
+        let mut s = s();
+        set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+        s.execute("home.numberFormat", json!({"range": "A1", "code": fmt})).unwrap();
+        s.execute("formulas.calculationOptions", json!({"precisionAsDisplayed": true})).unwrap();
+        let mut p = json!({"objective": "B1", "variables": "A1", "method": "simplex"});
+        for (k, v) in params.as_object().unwrap() {
+            p[k.as_str()] = v.clone();
+        }
+        let r = s.execute("data.solver", p).unwrap();
+        assert_eq!(r["status"], status, "{params} {fmt}: {r}");
+        // Only the rounding refusal has a remedy to show, and only a solution is written.
+        let message = r["message"].as_str().unwrap();
+        assert_eq!(message.contains("more decimals"), status == "roundedInfeasible", "{params} {fmt}: {r}");
+        let solved = status == "optimal";
+        assert_eq!(r["changed"], solved, "{params} {fmt}: {r}");
+        assert_eq!(r["values"] == json!({}), !solved, "{params} {fmt}: {r}");
+        assert_eq!(n(&s, "A1") == 0.0, !solved, "{params} {fmt}: {r}");
+    }
 }
 
 #[test]
