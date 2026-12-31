@@ -294,6 +294,67 @@ fn workbook_view_attrs(wb: &Workbook) -> String {
 
 /// Writes the workbook for the file `book_name` (a bare file name). A PivotChart is bound to its
 /// PivotTable in Excel only when its link starts with the workbook in brackets.
+pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+    write_within(wb, kind, book_name, functions, ReadLimits::READER)
+}
+
+/// The most a part and a whole package may unpack to, and the most zip entries a package may
+/// hold, for the reader to open them.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadLimits {
+    pub part: u64,
+    pub total: u64,
+    pub entries: usize,
+}
+
+impl ReadLimits {
+    /// What `read_xlsx` accepts (`package.rs`).
+    pub const READER: ReadLimits =
+        ReadLimits { part: crate::package::MAX_PART, total: crate::package::MAX_TOTAL, entries: crate::package::MAX_ENTRIES };
+}
+
+/// Refuses a package the reader would refuse to open: one part over `limits.part`, all of them
+/// together over `limits.total`, or more zip entries than `limits.entries` (`parts` is every entry
+/// the writer emits, `[Content_Types].xml` included; the reader counts the zip directory and opens
+/// exactly `limits.entries`). Without this, Save writes a file GridCraft can't reopen, e.g.
+/// text full of `&`, which escapes to five bytes a character in `sharedStrings.xml` (#3817).
+/// Each part is counted once, as the reader charges it: it reads a part at most once, sharing a
+/// picture used in several places (`Ctx::pictures`), a sheet's XML with pass-through
+/// (`read_sheet`) and the small parts several readers look up (`Package::shared`).
+/// `tests::save_limits::reopening_a_saved_workbook_reads_each_part_once` holds the reader to that.
+pub(crate) fn check_reopenable<'a>(parts: impl IntoIterator<Item = (&'a str, usize)>, limits: ReadLimits) -> Result<(), IoError> {
+    // Rounded up, so a size over the limit never reads as equal to it.
+    let mb = |n: u64| n.div_ceil(1 << 20);
+    let mut total = 0u64;
+    let mut entries = 0usize;
+    for (name, len) in parts {
+        entries += 1;
+        let len = len as u64;
+        if len > limits.part {
+            return Err(IoError::TooLarge(format!(
+                "{name} would unpack to {} MB, over the {} MB GridCraft can open in one part, so the workbook was not saved",
+                mb(len),
+                mb(limits.part)
+            )));
+        }
+        total = total.saturating_add(len);
+    }
+    if entries > limits.entries {
+        return Err(IoError::TooLarge(format!(
+            "the workbook would hold {entries} parts, over the {} GridCraft can open in one file, so it was not saved",
+            limits.entries
+        )));
+    }
+    if total > limits.total {
+        return Err(IoError::TooLarge(format!(
+            "the workbook would unpack to {} MB, over the {} MB GridCraft can open in one file, so it was not saved",
+            mb(total),
+            mb(limits.total)
+        )));
+    }
+    Ok(())
+}
+
 fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
     // Fail closed: the reader could not keep the data model, so this package can't be written
     // back without losing the model. Refuse before writing anything.
@@ -309,7 +370,13 @@ fn validate_xlsx_workbook(wb: &Workbook) -> Result<(), IoError> {
     check_sheet_names(wb)
 }
 
-pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&str>, functions: FunctionInfo) -> Result<Vec<u8>, IoError> {
+pub(crate) fn write_within(
+    wb: &Workbook,
+    kind: XlsxKind,
+    book_name: Option<&str>,
+    functions: FunctionInfo,
+    limits: ReadLimits,
+) -> Result<Vec<u8>, IoError> {
     validate_xlsx_workbook(wb)?;
     let mut out = Out {
         parts: vec![],
@@ -472,6 +539,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         let _ = write!(ct, "<Override PartName=\"{}\" ContentType=\"{}\"/>", esc_attr(part), esc_attr(t));
     }
     ct.push_str("</Types>");
+    check_reopenable(std::iter::once(("[Content_Types].xml", ct.len())).chain(out.parts.iter().map(|(n, d)| (n.as_str(), d.len()))), limits)?;
     let mut zip = ZipOut::new();
     zip.add("[Content_Types].xml", ct.as_bytes())?;
     // Excel's order: rels, workbook rels, workbook, the rest, document properties last. libmagic (PHP
