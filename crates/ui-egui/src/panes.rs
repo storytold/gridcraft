@@ -1,6 +1,7 @@
 //! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart.
 
-use crate::controls::EditorUi as _;
+use crate::controls::number::Number;
+use crate::controls::{EditorUi as _, Picker};
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value as Json, json};
 
@@ -407,12 +408,12 @@ fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::
         if !eligible.contains(&series) {
             series = first;
         }
-        egui::ComboBox::from_label(lang.tr("Trendline series")).selected_text(name(series)).show_ui(ui, |ui| {
+        Picker::from_label(lang.tr("Trendline series")).selected_text(name(series)).show_ui(ui, |ui| {
             for &i in &eligible {
-                ui.selectable_value(&mut series, i, name(i));
+                ui.choose(&mut series, i, name(i));
             }
         });
-        egui::ComboBox::from_label(lang.tr("Trendline type")).selected_text(lang.tr(trendline_type(t.kind).0)).show_ui(ui, |ui| {
+        Picker::from_label(lang.tr("Trendline type")).selected_text(lang.tr(trendline_type(t.kind).0)).show_ui(ui, |ui| {
             for kind in [
                 TrendlineKind::Linear,
                 TrendlineKind::Exponential,
@@ -422,42 +423,34 @@ fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::
                 TrendlineKind::MovingAverage(2),
             ] {
                 let current = std::mem::discriminant(&kind) == std::mem::discriminant(&t.kind);
-                if ui.selectable_label(current, lang.tr(trendline_type(kind).0)).clicked() && !current {
+                if ui.choice(current, lang.tr(trendline_type(kind).0)).clicked() && !current {
                     t.kind = kind;
                 }
             }
         });
-        let number = |ui: &mut Ui, label: &str, field: egui::DragValue| {
-            ui.horizontal(|ui| {
-                let label = ui.label(lang.tr(label));
-                ui.add(field).labelled_by(label.id);
-            });
-        };
         match &mut t.kind {
-            TrendlineKind::Polynomial(order) => number(ui, "Polynomial order", egui::DragValue::new(order).range(2..=6)),
-            TrendlineKind::MovingAverage(period) => number(ui, "Moving average period", egui::DragValue::new(period).range(2..=255)),
+            TrendlineKind::Polynomial(order) => labelled_number(ui, lang.tr("Polynomial order"), Number::new(order).range(2..=6)),
+            TrendlineKind::MovingAverage(period) => labelled_number(ui, lang.tr("Moving average period"), Number::new(period).range(2..=255)),
             _ => {}
         }
         // A moving average has no curve to extend and no equation.
         let new = if matches!(t.kind, TrendlineKind::MovingAverage(_)) {
             Trendline { kind: t.kind, ..Trendline::default() }
         } else {
-            let separator = lang.ui_decimal_separator();
             for (label, periods) in [("Forecast forward", &mut t.forward), ("Forecast backward", &mut t.backward)] {
-                let field = egui::DragValue::new(periods)
-                    .speed(0.5)
-                    .range(0.0..=Trendline::MAX_FORECAST)
-                    .custom_formatter(move |n, decimals| egui::emath::format_with_decimals_in_range(n, decimals).replace('.', &separator.to_string()))
-                    .custom_parser(move |text| text.trim().replace(separator, ".").parse().ok());
-                number(ui, label, field);
+                labelled_number(
+                    ui,
+                    lang.tr(label),
+                    Number::new(periods).speed(0.5).range(0.0..=Trendline::MAX_FORECAST).decimal(lang.ui_decimal_separator()),
+                );
             }
-            ui.checkbox(&mut t.display_equation, lang.tr("Show equation"));
-            ui.checkbox(&mut t.display_r_squared, lang.tr("Show R²"));
+            ui.check(&mut t.display_equation, lang.tr("Show equation"));
+            ui.check(&mut t.display_r_squared, lang.tr("Show R²"));
             t.clone()
         };
         let existing = chart.series.get(series).map_or(&[][..], |s| &s.trendlines);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!existing.contains(&new), egui::Button::new(lang.tr("Add Trendline"))).clicked() {
+            if ui.add_enabled_ui(!existing.contains(&new), |ui| ui.action(lang.tr("Add Trendline"))).inner.clicked() {
                 let mut args = json!({
                     "chart": chart.id, "element": "trendline", "series": series, "type": trendline_type(new.kind).1,
                     "forward": new.forward, "backward": new.backward,
@@ -470,11 +463,18 @@ fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::
                 }
                 app.run_or_alert("chart.addElement", args);
             }
-            if ui.add_enabled(!existing.is_empty(), egui::Button::new(lang.tr("Remove Trendlines"))).clicked() {
+            if ui.add_enabled_ui(!existing.is_empty(), |ui| ui.action(lang.tr("Remove Trendlines"))).inner.clicked() {
                 app.run_or_alert("chart.addElement", json!({"chart": chart.id, "element": "trendline", "series": series, "on": false}));
             }
         });
         ui.data_mut(|d| d.insert_temp(draft, (series, t)));
+    });
+}
+
+fn labelled_number<T: egui::emath::Numeric>(ui: &mut Ui, label: &str, field: Number<T>) {
+    ui.horizontal(|ui| {
+        let label = ui.caption(label);
+        ui.add(field).labelled_by(label.id);
     });
 }
 

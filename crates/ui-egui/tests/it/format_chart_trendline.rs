@@ -1,7 +1,7 @@
 //! The Format Chart Area pane's Trendline section adds trendlines to a series and removes them.
 
 use egui::accesskit::Role;
-use egui::{Event, Key, PointerButton};
+use egui::{Event, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{Trendline, TrendlineKind};
@@ -41,16 +41,13 @@ fn click(h: &mut Harness, role: Role, label: &str) {
 
 fn pick(h: &mut Harness, list: &str, option: &str) {
     click(h, Role::ComboBox, list);
-    click(h, Role::Button, option);
+    click(h, Role::ListBoxOption, option);
 }
 
 fn type_number(h: &mut Harness, label: &str, value: &str) {
-    let pos = h.get_by_role_and_label(Role::SpinButton, label).rect().center();
-    h.input_mut().events.push(Event::PointerMoved(pos));
-    for pressed in [true, false] {
-        h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() });
-        h.run_steps(2);
-    }
+    click(h, Role::SpinButton, label);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
     h.input_mut().events.push(Event::Text(value.into()));
     h.run_steps(2);
     h.key_press(Key::Enter);
@@ -113,6 +110,9 @@ fn a_forecast_takes_the_interface_language_s_decimal_separator() {
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, de("Forecast forward")).value().as_deref(), Some("1,5"));
     click(&mut h, Role::Button, de("Add Trendline"));
     assert_eq!(trendlines(&h, 0)[0].forward, 1.5);
+    type_number(&mut h, de("Forecast forward"), "2.5");
+    click(&mut h, Role::Button, de("Add Trendline"));
+    assert_eq!(trendlines(&h, 0)[1].forward, 2.5, "a point is read as well");
 }
 
 /// A moving average has no curve to extend and no equation, so choices made for another type are
