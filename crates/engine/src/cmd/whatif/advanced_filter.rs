@@ -35,7 +35,10 @@ pub(crate) fn criterion_matches(v: &Value, text: &str, crit: &Value) -> bool {
         return match op {
             "=" => v.is_empty() || text.is_empty(),
             "<>" => !(v.is_empty() || text.is_empty()),
-            _ => true,
+            // Empty text, as a formula returns it, is a text criterion: every text begins with it.
+            "begins" => matches!(v, Value::Text(_)),
+            // No value compares with a missing operand.
+            _ => false,
         };
     }
     let num = gridcraft_core::parse::parse_number_text(operand);

@@ -341,6 +341,55 @@ fn criteria_semantics() {
     assert!(m(&t("x"), "x", &t("<>y")));
 }
 
+/// A list whose Label column holds a text, nothing, an empty-text formula result, a zero and a
+/// number formatted to show nothing, with the records' IDs beside it.
+fn list_of_blank_looking_labels() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Label", "ID"], ["Live", 101], [null, 102], [null, 103], [0, 104], [42, 105]]}))
+        .unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "=\"\""})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A6", "code": ";;;"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "Label"})).unwrap();
+    s
+}
+
+/// The IDs of the records an extract to F1 holds.
+fn extracted_ids(s: &mut Session, criteria: &str) -> Vec<f64> {
+    let r = s.execute("data.advancedFilter", json!({"range": "A1:B6", "criteria": criteria, "copyTo": "F1"})).unwrap();
+    let matched = r["matched"].as_u64().unwrap();
+    (2..2 + matched).map(|row| n(s, &format!("G{row}"))).collect()
+}
+
+#[test]
+fn a_criterion_formula_returning_empty_text_keeps_only_the_records_holding_text() {
+    let mut s = list_of_blank_looking_labels();
+    // An unset criteria cell asks for nothing.
+    assert_eq!(extracted_ids(&mut s, "D1:D2"), [101.0, 102.0, 103.0, 104.0, 105.0]);
+    s.execute("cell.set", json!({"cell": "D2", "input": "=\"\""})).unwrap();
+    assert_eq!(extracted_ids(&mut s, "D1:D2"), [101.0, 103.0]);
+    // As a second OR row it adds the same records to the first row's.
+    s.execute("cell.set", json!({"cell": "D2", "input": "42"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D3", "input": "=\"\""})).unwrap();
+    assert_eq!(extracted_ids(&mut s, "D1:D3"), [101.0, 103.0, 105.0]);
+    // In place, the records left out are hidden.
+    s.execute("cell.set", json!({"cell": "D2", "input": "=\"\""})).unwrap();
+    s.execute("data.advancedFilter", json!({"range": "A1:B6", "criteria": "D1:D2"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!((1..6).map(|row| sheet.is_row_hidden(row)).collect::<Vec<_>>(), [false, true, false, true, true]);
+}
+
+#[test]
+fn a_comparison_without_an_operand_keeps_no_record() {
+    let mut s = list_of_blank_looking_labels();
+    for op in [">", "<", ">=", "<="] {
+        // Typed as text, then returned by a formula.
+        for input in [format!("'{op}"), format!("=\"{op}\"")] {
+            s.execute("cell.set", json!({"cell": "D2", "input": input})).unwrap();
+            assert!(extracted_ids(&mut s, "D1:D2").is_empty(), "{input}");
+        }
+    }
+}
+
 #[test]
 fn consolidate_by_position_and_label() {
     let mut s = s();
