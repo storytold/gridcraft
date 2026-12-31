@@ -123,13 +123,6 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             }
         }
         "newFormattingRule" => v = super::cond_format_rules::rule_params(d),
-        "series" => {
-            if let Some(s) = d.values.get("stop").and_then(Json::as_str).and_then(|s| s.parse::<f64>().ok()) {
-                v["stop"] = json!(s);
-            } else if let Some(m) = v.as_object_mut() {
-                m.remove("stop");
-            }
-        }
         "defineName" => {
             if let Some(m) = v.as_object_mut() {
                 for key in ["scope", "oldScope"] {
@@ -151,6 +144,48 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
         _ => {}
     }
     v
+}
+
+/// Params for OK in the window and through the control channel. A Series stop is optional only
+/// when it's blank; keep the dialog open for a malformed stop instead of dropping it silently.
+pub(crate) fn confirm_params(app: &SheetApp, d: &Dialog) -> Result<Json, String> {
+    let mut params = build_params(d);
+    if d.name != "series" {
+        return Ok(params);
+    }
+    let Some(stop) = params.get("stop") else { return Ok(params) };
+    let text = stop.as_str().map(str::trim);
+    if stop.is_null() || text == Some("") {
+        if let Some(m) = params.as_object_mut() {
+            m.remove("stop");
+        }
+        return Ok(params);
+    }
+    let date = d.values.get("type").and_then(Json::as_str) == Some("date");
+    let number = stop.as_f64().or_else(|| series_stop_text(app, text?, date)).filter(|n| n.is_finite());
+    let Some(number) = number else {
+        let message = if date { "Enter a valid date or numeric stop value." } else { "Enter a valid numeric stop value." };
+        return Err(app.ui.language.tr(message).to_string());
+    };
+    params["stop"] = json!(number);
+    Ok(params)
+}
+
+/// Read a regional plain number or, for a Date series, a calendar date. Grouping and the
+/// decimal mark follow the workbook rather than interpreting ambiguous text as an en-US number.
+fn series_stop_text(app: &SheetApp, text: &str, date: bool) -> Option<f64> {
+    use gridcraft_engine::core::parse::{canonical_number_input, parse_input_in};
+    let wb = &app.session.active()?.wb;
+    let parsed = parse_input_in(text, wb.date_system, wb.region);
+    let gridcraft_engine::core::Value::Number(n) = parsed.value else { return None };
+    if canonical_number_input(text, wb.region).is_some() {
+        return Some(n);
+    }
+    if date {
+        let (calendar, _) = gridcraft_engine::display::number_format(parsed.format?).date_shape(n)?;
+        return calendar.then_some(n);
+    }
+    None
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
@@ -514,8 +549,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         confirm = false;
     }
     if confirm && let Some(cmd) = d.command {
-        let params = build_params(&d);
-        match d.validate_page_setup_target(app).and_then(|()| app.run(cmd, params)) {
+        let result = d.validate_page_setup_target(app).and_then(|()| confirm_params(app, &d)).and_then(|params| app.run(cmd, params));
+        match result {
             Ok(r) => {
                 open = false;
                 if d.name == "solver" {
@@ -792,6 +827,10 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     });
                 }
                 Field::Choice { key, label, options } => {
+                    // Date units apply only to Date series; switching back keeps the chosen unit.
+                    if d.name == "series" && key == "dateUnit" && d.values.get("type").and_then(Json::as_str) != Some("date") {
+                        continue;
+                    }
                     ui.vertical(|ui| {
                         let field_label = ui.label(egui::RichText::new(lang.tr(label)).strong());
                         let cur = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();

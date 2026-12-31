@@ -140,7 +140,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Series…",
             ["Home", "Editing", "Fill"],
             None,
-            "{range?, direction?: columns|rows, type?: linear|growth|date|autofill, step?: 1, stop?, dateUnit?: day|weekday|month|year}",
+            "{range?, direction?: columns|rows, type?: linear|growth|date|autofill, step?: 1, stop?, dateUnit?: day|weekday|month|year} (with a single starting cell and stop, numeric and date series fill up to that stop or the sheet edge)",
             has_doc,
             fill_series
         ),
