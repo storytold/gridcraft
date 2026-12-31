@@ -11,6 +11,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
         None => sh.tables.iter().position(|t| t.range.contains(d.selection.active)),
     }
     .ok_or_else(|| bad("table.resize", "select a cell in a table"))?;
+    crate::cmd::refuse_unless_allowed(s, si, "Changing tables", |_| false)?;
     edit(s, |cx| {
         let wb = &cx.wb;
         let sheet = wb.sheet(si).ok_or(EngineError::NoDocument)?;

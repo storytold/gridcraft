@@ -13,6 +13,7 @@ pub(super) fn compiled() -> bool {
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     let r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, sheet, "Changing tables", |_| false)?;
     let d = s.doc()?;
     if d.wb.sheet(sheet).is_some_and(|sh| sh.tables.iter().any(|t| t.range.intersects(&r))) {
         return Err(EngineError::Other("A table can't overlap another table.".into()));
@@ -170,6 +171,12 @@ fn find_table(s: &Session, p: &Json) -> Result<(usize, usize)> {
 
 pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
+    match which {
+        // Cells, which are checked after the edit like any others.
+        "totals" => {}
+        "header" => crate::cmd::refuse_unless_allowed(s, si, "Changing tables", |_| false)?,
+        _ => crate::cmd::refuse_unless_allowed(s, si, "Formatting cells", |p| p.format_cells)?,
+    }
     let on = bool_param(p, "on");
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
@@ -274,6 +281,7 @@ pub(super) fn table_total_fn(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn table_style(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, si, "Formatting cells", |p| p.format_cells)?;
     let style = str_param(p, "style").unwrap_or("TableStyleMedium2").to_string();
     edit(s, |cx| {
         if let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
@@ -349,6 +357,7 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn table_convert(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
+    crate::cmd::refuse_unless_allowed(s, si, "Changing tables", |_| false)?;
     edit(s, |cx| {
         let Some(t) = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).cloned() else { return Ok(Json::Null) };
         // Structured references to the table become ordinary cell references, as in Excel.
