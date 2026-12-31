@@ -365,6 +365,30 @@ fn amordegrc_does_not_accumulate_rounding() {
 }
 
 #[test]
+fn amor_rejects_basis_two() {
+    let args = |basis: f64| vec![n(1000.0), d(2023, 1, 1), d(2023, 7, 1), n(100.0), n(1.0), n(0.2), n(basis)];
+    is_err(ev("AMORLINC", args(2.0)), CellError::Num);
+    is_err(ev("AMORDEGRC", args(2.0)), CellError::Num);
+    close(ev("AMORLINC", args(0.0)), 200.0);
+    close(ev("AMORDEGRC", args(0.0)), 320.0);
+    for basis in [1.0, 3.0, 4.0] {
+        close(ev("AMORLINC", args(basis)), 200.0);
+    }
+    close(ev("AMORDEGRC", args(1.0)), 321.0);
+    close(ev("AMORDEGRC", args(3.0)), 321.0);
+    close(ev("AMORDEGRC", args(4.0)), 320.0);
+    close(ev("AMORLINC", vec![n(1000.0), d(2023, 1, 1), d(2023, 7, 1), n(100.0), n(1.0), n(0.2)]), 200.0);
+    close(ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2023, 7, 1), n(100.0), n(1.0), n(0.2)]), 320.0);
+    is_err(ev("AMORLINC", args(5.0)), CellError::Num);
+    is_err(ev("AMORDEGRC", args(5.0)), CellError::Num);
+    close_tol(
+        ev("ODDLPRICE", vec![d(2023, 2, 1), d(2023, 4, 1), d(2023, 1, 1), n(0.05), n(0.04), n(100.0), n(1.0), n(2.0)]),
+        100.157877308959,
+        1e-12,
+    );
+}
+
+#[test]
 fn amordegrc_first_period_stops_at_salvage() {
     // #3964: the first charge never takes the book value below salvage.
     close(ev("AMORDEGRC", vec![n(1000.0), d(2023, 1, 1), d(2024, 1, 1), n(900.0), n(0.0), n(0.1), n(3.0)]), 100.0);
