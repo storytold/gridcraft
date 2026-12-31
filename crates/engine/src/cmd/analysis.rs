@@ -78,12 +78,7 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------------------------------------------------------- parameters
 
 fn num(p: &Json, key: &str) -> Option<f64> {
-    match p.get(key)? {
-        Json::Number(n) => n.as_f64(),
-        Json::String(s) => s.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|v| v.is_finite())
+    opt_num(p, key).ok().flatten()
 }
 
 fn flag(p: &Json, key: &str) -> bool {
@@ -111,12 +106,20 @@ fn tool_id(t: &str) -> Option<&'static str> {
 
 /// Confidence level as a percentage in (0, 100): `95`, `"95%"` or `0.95`.
 fn confidence(p: &Json, key: &str) -> Result<Option<f64>> {
-    match num(p, key) {
+    match opt_num(p, key)? {
         None => Ok(None),
         Some(c) => {
             let c = if c > 0.0 && c < 1.0 { c * 100.0 } else { c };
             if c > 0.0 && c < 100.0 { Ok(Some(c)) } else { Err(bad(CMD, "the confidence level must be between 0 and 100")) }
         }
+    }
+}
+
+/// The k of the k-th largest or smallest value: 1 or more, `None` when absent or blank.
+fn position(p: &Json, key: &str) -> Result<Option<usize>> {
+    match opt_num(p, key)? {
+        Some(k) if k < 1.0 => Err(EngineError::Other(format!("`{key}` must be 1 or more."))),
+        k => Ok(k.map(|k| k as usize)),
     }
 }
 
@@ -331,8 +334,7 @@ fn descriptive(s: &Session, p: &Json) -> Result<Grid> {
     let (by_rows, labels) = (by_rows(p), flag(p, "labels"));
     let summary = p.get("summary").map(|_| flag(p, "summary")).unwrap_or(true);
     let conf = confidence(p, "confidence")?;
-    let kl = num(p, "kthLargest").filter(|k| *k >= 1.0).map(|k| k as usize);
-    let ks = num(p, "kthSmallest").filter(|k| *k >= 1.0).map(|k| k as usize);
+    let (kl, ks) = (position(p, "kthLargest")?, position(p, "kthSmallest")?);
     if !summary && conf.is_none() && kl.is_none() && ks.is_none() {
         return Err(bad(CMD, "choose at least one of summary, confidence, kthLargest or kthSmallest"));
     }
@@ -847,7 +849,7 @@ fn forecast_grid(x: &[f64], f: &[Option<f64>], se_window: usize, p: &Json) -> Gr
 
 fn moving_average(s: &Session, p: &Json) -> Result<Grid> {
     let x = series(s, p)?;
-    let interval = num(p, "interval").unwrap_or(3.0);
+    let interval = num_or(p, "interval", 3.0)?;
     if interval < 1.0 || interval.fract() != 0.0 || interval > x.len() as f64 {
         return Err(EngineError::Other("The interval must be a whole number from 1 to the number of data points.".into()));
     }
@@ -866,7 +868,7 @@ fn moving_average(s: &Session, p: &Json) -> Result<Grid> {
 
 fn exponential_smoothing(s: &Session, p: &Json) -> Result<Grid> {
     let x = series(s, p)?;
-    let damp = num(p, "damping").unwrap_or(0.3);
+    let damp = num_or(p, "damping", 0.3)?;
     if !(0.0..=1.0).contains(&damp) {
         return Err(EngineError::Other("The damping factor must be between 0 and 1.".into()));
     }
@@ -966,7 +968,7 @@ fn pair_row(g: &mut Grid, row: u32, label: &str, a: Value, b: Value) {
 
 fn t_test(s: &Session, p: &Json, kind: &str) -> Result<Grid> {
     let alpha = alpha(p)?;
-    let hmd = num(p, "hypothesizedDifference").or_else(|| num(p, "difference")).unwrap_or(0.0);
+    let hmd = hypothesized_difference(p)?;
     let paired = kind == "tTestPaired";
     let (a, b, x, y) = two_samples(s, p, !paired)?;
     let (n1, n2) = (x.len() as f64, y.len() as f64);
@@ -1189,7 +1191,7 @@ fn anova_two_factor_without(s: &Session, p: &Json) -> Result<Grid> {
 
 /// The number of rows in each sample of a two-factor Anova with replication.
 fn rows_per_sample(p: &Json, data_rows: usize) -> Result<usize> {
-    let per = num(p, "rowsPerSample").ok_or_else(|| bad(CMD, "missing `rowsPerSample` (the number of rows in each sample)"))?;
+    let per = opt_num(p, "rowsPerSample")?.ok_or_else(|| bad(CMD, "missing `rowsPerSample` (the number of rows in each sample)"))?;
     if per < 2.0 || per.fract() != 0.0 || per > data_rows as f64 || !data_rows.is_multiple_of(per as usize) {
         return Err(EngineError::Other("Rows per sample must be a whole number of at least 2 that divides the number of data rows.".into()));
     }
@@ -1283,6 +1285,14 @@ fn anova_two_factor_with(s: &Session, p: &Json) -> Result<Grid> {
     Ok(g)
 }
 
+/// The hypothesized mean difference of the two-sample tests, 0 when absent.
+fn hypothesized_difference(p: &Json) -> Result<f64> {
+    match opt_num(p, "hypothesizedDifference")? {
+        Some(d) => Ok(d),
+        None => num_or(p, "difference", 0.0),
+    }
+}
+
 /// A known variance parameter: a positive number.
 fn known_variance(p: &Json, key: &str) -> Result<f64> {
     match num(p, key) {
@@ -1294,10 +1304,7 @@ fn known_variance(p: &Json, key: &str) -> Result<f64> {
 /// z-Test: Two Sample for Means, for two samples whose population variances are known.
 fn z_test(s: &Session, p: &Json) -> Result<Grid> {
     let alpha = alpha(p)?;
-    let hmd = match opt_num(p, "hypothesizedDifference")? {
-        Some(d) => d,
-        None => num_or(p, "difference", 0.0)?,
-    };
+    let hmd = hypothesized_difference(p)?;
     let (v1, v2) = (known_variance(p, "variance1")?, known_variance(p, "variance2")?);
     let a = single(s, p, "range1", "Variable 1")?;
     let b = single(s, p, "range2", "Variable 2")?;
@@ -1492,14 +1499,21 @@ fn seed_of(p: &Json) -> Result<u64> {
     }
 }
 
-/// A number parameter: `None` when absent, null or blank; an error when present but not a
-/// finite number (a typed "0,3" or "abc" must not quietly become the default).
+/// A number parameter, its text read as a plain number with an optional percent sign.
 fn opt_num(p: &Json, key: &str) -> Result<Option<f64>> {
-    match p.get(key) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::String(t)) if t.trim().is_empty() => Ok(None),
-        Some(_) => num(p, key).map(Some).ok_or_else(|| EngineError::Other(format!("`{key}` must be a number."))),
-    }
+    optional_number(p, key, |t| t.trim().trim_end_matches('%').trim().parse().ok())
+}
+
+/// A number parameter whose text `read` reads: `None` when absent, null or blank; an error when
+/// present but not a finite number (a typed "0,3" or "abc" must not quietly become the default).
+pub(super) fn optional_number(p: &Json, key: &str, read: impl Fn(&str) -> Option<f64>) -> Result<Option<f64>> {
+    let number = match p.get(key) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::String(t)) if t.trim().is_empty() => return Ok(None),
+        Some(Json::String(t)) => read(t),
+        Some(v) => v.as_f64(),
+    };
+    number.filter(|v| v.is_finite()).map(Some).ok_or_else(|| EngineError::Other(format!("`{key}` must be a number.")))
 }
 
 /// A number parameter, `default` when absent or blank.
