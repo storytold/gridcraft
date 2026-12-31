@@ -107,12 +107,13 @@ fn shared_catalogs(checkout: &Path, languages: &str) -> Result<BTreeMap<String, 
         let code = match locale.as_str() {
             "pt-br" => "pt",
             "zh-hans" => "zh",
+            "zh-hant" => "zh_hant",
             "sr-latn" => "sr",
             "pt" | "zh" | "sr" => continue,
             other => other,
         };
         let Some(app) = app else { continue };
-        if !languages.contains(&format!("=> \"{code}\"")) {
+        if !languages.contains(&format!("=> \"{code}\"")) && !(code == "zh_hant" && languages.contains("=> \"zh-hant\"")) {
             continue;
         }
         let mut shared = Shared { common: common.clone().unwrap_or_default(), app: app.clone() };

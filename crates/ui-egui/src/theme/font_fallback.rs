@@ -115,13 +115,15 @@ pub(super) fn covers_arabic(bytes: &[u8], index: u32) -> bool {
 pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u32)>)> {
     let ja = ("sys-cjk-han-ja", cjk_han_japanese());
     let zh = ("sys-cjk-han-zh", cjk_han_simplified());
-    let (first, second) = match han {
-        HanOrder::Japanese => (ja, zh),
-        HanOrder::Chinese => (zh, ja),
+    let tw = ("sys-cjk-han-tw", cjk_han_traditional());
+    let han_faces = match han {
+        HanOrder::Japanese => vec![ja, zh],
+        HanOrder::Chinese => vec![zh, ja],
+        // Traditional shapes lead; Simplified and Japanese faces still catch glyphs it lacks.
+        HanOrder::Traditional => vec![tw, zh, ja],
     };
-    vec![
-        first,
-        second,
+    let mut faces = han_faces;
+    faces.extend([
         ("sys-cjk-hangul", cjk_hangul()),
         ("sys-thai", thai()),
         ("sys-lao", lao()),
@@ -138,7 +140,8 @@ pub(super) fn fallback_faces(han: HanOrder) -> Vec<(&'static str, Vec<(String, u
         ("sys-malayalam", indic(Indic::Malayalam)),
         ("sys-symbols", symbols()),
         ("sys-symbols-2", symbols_more()),
-    ]
+    ]);
+    faces
 }
 
 /// Linux directories that hold CJK fonts across distributions: Debian/Ubuntu (`opentype/noto`,
@@ -227,6 +230,22 @@ pub(super) fn cjk_han_simplified() -> Vec<(String, u32)> {
         v.push((format!("{d}/wenquanyi/wqy-microhei.ttc"), 0));
         v.push((format!("{d}/wqy-microhei.ttc"), 0));
     }
+    v
+}
+
+/// Traditional Chinese Han faces (Taiwan glyph shapes), ahead of the Simplified and Japanese
+/// ones for a Traditional interface so shared characters keep Taiwan forms.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn cjk_han_traditional() -> Vec<(String, u32)> {
+    let mac = "/System/Library/Fonts";
+    let win = windows_fonts();
+    let mut v: Vec<(String, u32)> = vec![
+        (format!("{win}\\msjh.ttc"), 0),    // Microsoft JhengHei
+        (format!("{win}\\mingliu.ttc"), 0), // MingLiU
+        (format!("{mac}/PingFang.ttc"), 0), // PingFang (TC on a Taiwan system)
+        (format!("{mac}/Hiragino Sans CNS.ttc"), 0),
+    ];
+    v.extend(noto_cjk("tc", 3));
     v
 }
 
