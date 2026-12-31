@@ -52,7 +52,8 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    for ev in events {
+    let mut events = events.into_iter();
+    while let Some(ev) = events.next() {
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
         if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
@@ -79,7 +80,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             // checkbox (#1951).
             egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
-                seed_editor(app, text);
+                start_typing(app, ctx, text, events);
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
@@ -169,6 +170,30 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             _ => {}
         }
     }
+}
+
+/// The editor gets focus after it draws. Seed it with the entire first run of text, without
+/// letting it see the arrows the grid just used to reach the cell.
+fn start_typing(app: &mut SheetApp, ctx: &egui::Context, mut text: String, rest: impl Iterator<Item = egui::Event>) {
+    use egui::{Event, Key};
+    let mut keys = rest.filter(super::is_edit_input);
+    while let Some(event) = keys.next() {
+        match event {
+            Event::Text(s) if !s.chars().any(char::is_control) => text.push_str(&s),
+            Event::Key { pressed: false, .. } => {}
+            Event::Key { key, modifiers, .. }
+                if (modifiers.is_none() || modifiers == egui::Modifiers::SHIFT)
+                    && (key == Key::Space || (Key::Colon..=Key::Z).contains(&key) && key != Key::NumpadEnter) => {}
+            other => {
+                app.grid.carried.push(other);
+                app.grid.carried.extend(keys);
+                ctx.request_repaint();
+                break;
+            }
+        }
+    }
+    ctx.input_mut(|i| i.events.retain(|e| !super::is_edit_input(e)));
+    seed_editor(app, text);
 }
 
 /// Open the in-cell editor with typed or committed text and put the caret after it.

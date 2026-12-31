@@ -310,6 +310,8 @@ pub struct ListPickerItems {
 
 #[derive(Default)]
 pub struct GridState {
+    /// Keyboard input waiting for this window's next cell or newly opened editor.
+    pub(crate) carried: Vec<egui::Event>,
     /// The active sheet's line positions and outlines, kept with a weak reference to the sheet
     /// they were built from: while it still upgrades to the very sheet shown, the sheet hasn't
     /// changed (every change goes through `Arc::make_mut`, which moves or copies a sheet that
@@ -484,7 +486,19 @@ impl SelectionMode {
     }
 }
 
+pub(crate) fn is_edit_input(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(event, Event::Key { .. } | Event::Text(_) | Event::Paste(_) | Event::PasteImage(_) | Event::Copy | Event::Cut | Event::Ime(_))
+}
+
 impl GridState {
+    pub(crate) fn replay_input(&mut self, events: &mut Vec<egui::Event>) {
+        if !self.carried.is_empty() {
+            self.carried.append(events);
+            *events = std::mem::take(&mut self.carried);
+        }
+    }
+
     /// Turns `mode` on, or off when it is already on (F8 / Shift+F8); the other mode ends.
     pub fn toggle_selection_mode(&mut self, mode: SelectionMode) {
         self.set_selection_mode(if self.selection_mode == mode { SelectionMode::Off } else { mode });
