@@ -27,6 +27,7 @@ mod ink_roundtrip;
 mod line_count_overflow;
 mod long_operator_chains;
 mod merged_selection_keys;
+mod object_edge_deleted_line;
 mod offset_overflow;
 mod percent_entry;
 mod pivot_header_spaces;

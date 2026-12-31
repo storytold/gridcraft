@@ -88,38 +88,83 @@ fn anchor_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
     (tc, tr, (x2 - sh.col_left(tc)) as f32, (y2 - sh.row_top(tr)) as f32)
 }
 
+/// Top-left line of an object and the offset of that corner inside it: the anchor's own cell,
+/// unless its offset (which can be negative) puts the corner in another one.
+fn near_corner(sh: &Sheet, a: &Anchor) -> (u32, u32, f32, f32) {
+    anchor_corner(sh, &Anchor { width: 0.0, height: 0.0, ..*a })
+}
+
 /// Repositions one floating object's anchor for a structural insert/delete, honouring its
 /// [`AnchorMode`]: absolute objects ("Don't move or size with cells") stay put; "move but don't
 /// size" follows its cell and keeps its size; "move and size" is re-fitted to the lines it lands
-/// on. `corner` is the pre-edit bottom-right line/offset (from [`anchor_corner`]); a line deleted
-/// out from under an edge collapses that edge onto `at`. `sh` is the post-edit grid, used to
+/// on. `near` and `corner` are the pre-edit top-left and bottom-right line/offset (from
+/// [`near_corner`] and [`anchor_corner`]); a line deleted
+/// out from under an edge moves that edge to the start of `at`, the line that takes its place, so
+/// the object loses the deleted lines' own size and no more. `sh` is the post-edit grid, used to
 /// measure the re-fitted size.
-fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis, at: u32, map_line: &impl Fn(u32) -> Option<u32>) -> Anchor {
+fn shift_anchor(
+    sh: &Sheet,
+    a: Anchor,
+    near: (u32, u32, f32, f32),
+    corner: (u32, u32, f32, f32),
+    axis: Axis,
+    at: u32,
+    map_line: &impl Fn(u32) -> Option<u32>,
+) -> Anchor {
     if a.mode == AnchorMode::Absolute {
         return a;
     }
     let main = if axis == Axis::Rows { a.cell.row } else { a.cell.col };
-    // A deleted anchor line collapses onto the line that takes its place.
+    // A deleted anchor line gives way to the line that takes its place.
     let nmain = map_line(main).unwrap_or(at);
-    let (nr, nc) = if axis == Axis::Rows { (nmain, a.cell.col) } else { (a.cell.row, nmain) };
+    let place = |line: u32| if axis == Axis::Rows { (line, a.cell.col) } else { (a.cell.row, line) };
+    let (mut nr, mut nc) = place(nmain);
     if a.mode == AnchorMode::MoveOnly {
-        return Anchor { cell: CellRef::new(nr, nc), ..a };
+        return on_sheet(sh, Anchor { cell: CellRef::new(nr, nc), ..a });
     }
-    // Move and size: re-fit to the lines the object lands on. A far edge whose line was deleted
-    // collapses onto the near cell, shrinking the object.
-    let (tc, tr, tdx, tdy) = corner;
+    // Move and size: re-fit to the lines the object lands on. An edge whose line was deleted has
+    // no place inside the line that follows, so it stands at that line's start.
+    let (tc, tr, mut tdx, mut tdy) = corner;
+    let (mut dx, mut dy) = (a.dx, a.dy);
     let far = if axis == Axis::Rows { tr } else { tc };
-    let nfar = map_line(far).unwrap_or(nmain);
+    let nfar = map_line(far).unwrap_or(at);
+    let (near_offset, far_offset) = if axis == Axis::Rows { (&mut dy, &mut tdy) } else { (&mut dx, &mut tdx) };
+    // The corner can stand in another line than the anchor's, above or below it, and it is that
+    // line it goes with. Where both lines move alike, the anchor says so already.
+    let (line, offset) = if axis == Axis::Rows { (near.1, near.3) } else { (near.0, near.2) };
+    let moved = |line: u32| map_line(line).map(|to| i64::from(to) - i64::from(line));
+    if moved(line).is_none() || moved(line) != moved(main) {
+        // An edge above or left of the sheet stands in no line, though line 0 is given for it: it stays.
+        let (line, offset) = map_line(line).map_or((at, offset.min(0.0)), |line| (line, offset));
+        (nr, nc) = place(line);
+        *near_offset = offset;
+    }
+    if map_line(far).is_none() {
+        *far_offset = far_offset.min(0.0);
+    }
     let (nbr, nbc) = if axis == Axis::Rows { (nfar, tc) } else { (tr, nfar) };
-    let x1 = sh.col_left(nc) + a.dx as f64;
-    let y1 = sh.row_top(nr) + a.dy as f64;
+    let x1 = sh.col_left(nc) + dx as f64;
+    let y1 = sh.row_top(nr) + dy as f64;
     let xn = sh.col_left(nbc) + tdx as f64;
     let yn = sh.row_top(nbr) + tdy as f64;
-    Anchor { cell: CellRef::new(nr, nc), dx: a.dx, dy: a.dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode }
+    on_sheet(sh, Anchor { cell: CellRef::new(nr, nc), dx, dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode })
 }
 
-/// Shifts everything that has a position on the sheet for an insert/delete.
-fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
+/// `a` with its cell on the sheet: past the last row or column, the last one, and the rest of the
+/// way in the offset.
+fn on_sheet(sh: &Sheet, a: Anchor) -> Anchor {
+    let cell = CellRef::new(a.cell.row.min(MAX_ROWS - 1), a.cell.col.min(MAX_COLS - 1));
+    if cell == a.cell {
+        return a;
+    }
+    let dx = a.dx + (sh.col_left(a.cell.col) - sh.col_left(cell.col)) as f32;
+    let dy = a.dy + (sh.row_top(a.cell.row) - sh.row_top(cell.row)) as f32;
+    Anchor { cell, dx, dy, ..a }
+}
+
+/// Shifts everything that has a position on the sheet for an insert/delete. `like_before`: inserted
+/// lines take the format of the line before them.
+fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool, like_before: bool) {
     let map_line = |v: u32| -> Option<u32> {
         if insert {
             if v >= at { v.checked_add(count) } else { Some(v) }
@@ -139,9 +184,9 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
             Axis::Cols => map_line(c.col).map(|x| CellRef::new(c.row, x)),
         }
     };
-    // Floating objects: snapshot their bottom-right corners against the pre-shift geometry, so a
+    // Floating objects: snapshot their corners against the pre-shift geometry, so a
     // re-fit after the shift measures against the grid the object actually lands on.
-    let obj_corners: Vec<(u32, u32, f32, f32)> = sh.object_anchors().map(|a| anchor_corner(sh, a)).collect();
+    let obj_corners: Vec<_> = sh.object_anchors().map(|a| (near_corner(sh, a), anchor_corner(sh, a))).collect();
     // Line info.
     let lines = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
     let old = std::mem::take(lines);
@@ -151,6 +196,10 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         {
             lines.insert(n, v);
         }
+    }
+    // Before the objects are fitted to the new lines.
+    if like_before {
+        inherit_line_format(sh, axis, at, count);
     }
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
@@ -196,7 +245,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     // computed against the post-shift grid first (the re-fit needs its sizes), then written back
     // in the same `object_anchors` order the corners were snapshotted in.
     let new_anchors: Vec<Anchor> =
-        sh.object_anchors().zip(&obj_corners).map(|(a, &corner)| shift_anchor(sh, *a, corner, axis, at, &map_line)).collect();
+        sh.object_anchors().zip(&obj_corners).map(|(a, &(near, corner))| shift_anchor(sh, *a, near, corner, axis, at, &map_line)).collect();
     for (a, n) in sh.object_anchors_mut().zip(new_anchors) {
         *a = n;
     }
@@ -312,9 +361,8 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
                     }
                 }
             }
-            shift_sheet_features(sh, axis, at, count, true);
             // New lines take the format of the line before (Excel's "Format Same As Above").
-            inherit_line_format(sh, axis, at, count);
+            shift_sheet_features(sh, axis, at, count, true, true);
         }
         rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
         cx.structural = true;
@@ -432,7 +480,7 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
             }
             // Last area first, so the earlier ones keep their positions.
             for &(at, count) in &areas {
-                shift_sheet_features(sh, axis, at, count, false);
+                shift_sheet_features(sh, axis, at, count, false, false);
             }
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
@@ -506,7 +554,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(before, count as i64);
-            shift_sheet_features(sh, Axis::Cols, before, count, true);
+            shift_sheet_features(sh, Axis::Cols, before, count, true, false);
         }
         rewrite(cx, &name, &insert)?;
 
@@ -553,7 +601,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
         {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(delete_at + count, -(count as i64));
-            shift_sheet_features(sh, Axis::Cols, delete_at, count, false);
+            shift_sheet_features(sh, Axis::Cols, delete_at, count, false, false);
         }
         rewrite(cx, &name, &Edit::Delete { axis: Axis::Cols, at: delete_at, count })?;
         *cx.sel = crate::Selection {
