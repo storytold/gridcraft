@@ -201,14 +201,15 @@ fn guessed_range(sh: &gridcraft_model::sheet::Sheet, at: CellRef) -> Option<Rang
 fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
     let func = str_param(p, "function").unwrap_or("SUM").to_ascii_uppercase();
     let d = s.doc()?;
-    let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
-    let sel = match str_param(p, "range") {
-        Some(_) => target_range(s, p)?,
-        None => d.selection.current(),
+    // A range can be on another sheet; the selection is on the active one.
+    let (sheet, sel) = match p.get("range") {
+        None | Some(Json::Null) => (d.wb.active_sheet(), d.selection.current()),
+        Some(Json::String(_)) => (target_sheet(s, p)?, target_range(s, p)?),
+        Some(v) => return Err(bad("range", format!("must be text such as \"A1:B2\", not `{v}`"))),
     };
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     if !sel.is_single() {
         let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
-        let sheet = d.wb.active_sheet();
         edit(s, |cx| {
             // The totals are entered as typed formulas are (one cell goes through `cell.set`).
             cx.entry = true;
@@ -223,18 +224,17 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Single cell: guess the range above, else to the left.
     let at = sel.start;
-    let text = match guessed_range(sh, at) {
-        Some(r) => format!("={func}({})", r.a1()),
-        None => {
-            s.ui_requests.push(crate::UiRequest::EditCell(Some(format!("={func}()"))));
-            return ok();
+    let guess = guessed_range(sh, at);
+    let text = format!("={func}({})", guess.map(|r| r.a1()).unwrap_or_default());
+    if guess.is_none() || p.get("enter").and_then(Json::as_bool) == Some(false) {
+        // The formula is left to be completed in the active cell, which a range need not be.
+        if p.get("range").is_some_and(|r| !r.is_null()) {
+            s.execute("selection.set", json!({"sheet": sheet, "range": at.a1()}))?;
         }
-    };
-    if p.get("enter").and_then(Json::as_bool) == Some(false) {
         s.ui_requests.push(crate::UiRequest::EditCell(Some(text.clone())));
-        return Ok(json!({"formula": text}));
+        return if guess.is_some() { Ok(json!({"formula": text})) } else { ok() };
     }
-    s.execute("cell.set", json!({"cell": at.a1(), "input": text}))?;
+    s.execute("cell.set", json!({"sheet": sheet, "cell": at.a1(), "input": text}))?;
     Ok(json!({"formula": text}))
 }
 
