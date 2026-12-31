@@ -3,6 +3,7 @@
 //! The dialog restores the grid selection it changed when it lets go of the grid (see
 //! [`restore_selection`], called from `ref_edit::end_pick`) and keeps the worksheet it opened on.
 
+use crate::controls::EditorUi as _;
 use gridcraft_engine::Selection;
 use gridcraft_engine::core::{CellRef, RangeRef, Value, col_to_letters};
 
@@ -238,7 +239,7 @@ pub(super) fn sort(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confir
             selected += 1;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.checkbox(&mut header, lang.tr("My list has headers"));
+            ui.check(&mut header, lang.tr("My list has headers"));
         });
     });
     d.values.insert("header".into(), json!(header));
@@ -298,13 +299,13 @@ fn levels_table(ui: &mut egui::Ui, levels: &mut [Json], selected: &mut usize, ch
     };
     ui.horizontal(|ui| {
         cell(ui, label_w + gap + w, 18.0, &mut |ui| {
-            ui.strong(lang.tr("Sort|Column"));
+            ui.caption(egui::RichText::new(lang.tr("Sort|Column")).strong());
         });
         cell(ui, w, 18.0, &mut |ui| {
-            ui.strong(lang.tr("Sort On"));
+            ui.caption(egui::RichText::new(lang.tr("Sort On")).strong());
         });
         cell(ui, w, 18.0, &mut |ui| {
-            ui.strong(lang.tr("Order"));
+            ui.caption(egui::RichText::new(lang.tr("Order")).strong());
         });
     });
     let accent = Tokens::get(ui.ctx()).accent;
@@ -321,7 +322,7 @@ fn levels_table(ui: &mut egui::Ui, levels: &mut [Json], selected: &mut usize, ch
         }
         ui.allocate_ui_with_layout(row_rect.size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             cell(ui, label_w, row_h, &mut |ui| {
-                ui.add(egui::Label::new(lang.tr(if i == 0 { "Sort by" } else { "Then by" })).selectable(false));
+                ui.add(crate::controls::Caption::new(lang.tr(if i == 0 { "Sort by" } else { "Then by" })));
             });
             let mut col = lv["column"].as_str().unwrap_or("A").to_string();
             // The closed box names the column as its open list does (#3446), whatever the case of the stored letter.
@@ -329,9 +330,9 @@ fn levels_table(ui: &mut egui::Ui, levels: &mut [Json], selected: &mut usize, ch
                 .iter()
                 .find(|(l, _, _)| l.eq_ignore_ascii_case(&col))
                 .map_or_else(|| column_label(lang, &col.to_ascii_uppercase()), |(_, t, _)| t.clone());
-            let r = egui::ComboBox::from_id_salt(("col", i)).selected_text(shown).width(w).show_ui(ui, |ui| {
+            let r = crate::controls::Picker::new(("col", i)).selected_text(shown).width(w).show_ui(ui, |ui| {
                 for (letters, label, _) in choices {
-                    ui.selectable_value(&mut col, letters.clone(), label);
+                    ui.choose(&mut col, letters.clone(), label);
                 }
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, lang.tr("Sort|Column")));
@@ -345,10 +346,10 @@ fn levels_table(ui: &mut egui::Ui, levels: &mut [Json], selected: &mut usize, ch
                 "fontColor" => "Font Color",
                 _ => "Cell Values",
             });
-            let r = egui::ComboBox::from_id_salt(("by", i)).selected_text(by_label).width(w).show_ui(ui, |ui| {
-                ui.selectable_value(&mut by, "values".into(), lang.tr("Cell Values"));
-                ui.selectable_value(&mut by, "cellColor".into(), lang.tr("Cell Color"));
-                ui.selectable_value(&mut by, "fontColor".into(), lang.tr("Font Color"));
+            let r = crate::controls::Picker::new(("by", i)).selected_text(by_label).width(w).show_ui(ui, |ui| {
+                ui.choose(&mut by, "values".into(), lang.tr("Cell Values"));
+                ui.choose(&mut by, "cellColor".into(), lang.tr("Cell Color"));
+                ui.choose(&mut by, "fontColor".into(), lang.tr("Font Color"));
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, lang.tr("Sort On")));
             if r.response.clicked() {
@@ -360,9 +361,9 @@ fn levels_table(ui: &mut egui::Ui, levels: &mut [Json], selected: &mut usize, ch
             let (asc_label, desc_label) = (lang.tr(asc_label), lang.tr(desc_label));
             let mut desc = lv["order"].as_str() == Some("desc");
             let order_label = if desc { desc_label } else { asc_label };
-            let r = egui::ComboBox::from_id_salt(("order", i)).selected_text(order_label).width(w).show_ui(ui, |ui| {
-                ui.selectable_value(&mut desc, false, asc_label);
-                ui.selectable_value(&mut desc, true, desc_label);
+            let r = crate::controls::Picker::new(("order", i)).selected_text(order_label).width(w).show_ui(ui, |ui| {
+                ui.choose(&mut desc, false, asc_label);
+                ui.choose(&mut desc, true, desc_label);
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, lang.tr("Order")));
             if r.response.clicked() {

@@ -1,6 +1,7 @@
 //! Original border diagrams: the menu items use the worksheet cell strokes, and the ribbon icon
 //! shares their edge styles at its own compact weights.
 
+use crate::controls::EditorUi as _;
 use egui::{Align2, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use gridcraft_engine::model::{BorderStyle, Borders, Theme};
 
@@ -10,7 +11,7 @@ use crate::theme::{self, Tokens};
 /// A labelled menu button with a two-by-two diagram to distinguish inside edges
 /// from the selection outline. Labels stay available to accessibility tools.
 pub(crate) fn preset_button(ui: &mut Ui, label: &str, preset: &str) -> Response {
-    let response = ui.add(egui::Button::new("").frame(false).min_size(vec2(254.0, 26.0)));
+    let response = ui.add(crate::controls::Action::new("").frame(false).min_size(vec2(254.0, 26.0)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let t = Tokens::get(ui.ctx());
     let rect = Rect::from_center_size(pos2(response.rect.left() + 16.0, response.rect.center().y), vec2(20.0, 16.0));
@@ -148,7 +149,7 @@ fn preset_diagonal_points(rect: Rect, preset: &str) -> Option<[egui::Pos2; 2]> {
 /// and explicit border colors faithful in both light and dark application themes.
 pub(crate) fn sample(ui: &mut Ui, borders: &Borders, theme: &Theme) {
     ui.add_space(8.0);
-    ui.label("Preview");
+    ui.caption("Preview");
     let (area, response) = ui.allocate_exact_size(vec2(248.0, 104.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, "Border preview"));
     let t = Tokens::get(ui.ctx());

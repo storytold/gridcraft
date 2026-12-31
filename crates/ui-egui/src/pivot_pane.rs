@@ -2,6 +2,7 @@
 //! report. Ticking a field adds it (text → Rows, numbers → Values); each area lists its fields
 //! with drag/drop and move/remove menus. Everything runs `pivot.*` commands.
 
+use crate::controls::EditorUi as _;
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
@@ -215,7 +216,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         ui,
         |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
+                ui.caption(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The pane closes from its corner; Field List (right-click, or PivotTable Analyze) shows it again.
                     let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
@@ -225,7 +226,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     }
                 });
             });
-            ui.label(egui::RichText::new(lang.tr("Choose fields to add to report:")).small().color(t.text_dim));
+            ui.caption(egui::RichText::new(lang.tr("Choose fields to add to report:")).small().color(t.text_dim));
             ui.add_space(4.0);
             let fields = info["fields"].as_array().cloned().unwrap_or_default();
             // Reserve the four area boxes and footer before allocating the source list.
@@ -239,7 +240,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             f["areas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
                         let mut on = !areas.is_empty();
                         let numeric = f["numeric"].as_bool().unwrap_or(false);
-                        let r = ui.checkbox(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)));
+                        let r = ui.push_id(&fname, |ui| ui.check(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)))).inner;
                         // Keep the checkbox's changed flag; `interact` returns a new response.
                         field_source(
                             &r.interact(Sense::click_and_drag()),
@@ -266,13 +267,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     }
                 },
             );
-            ui.separator();
-            ui.label(egui::RichText::new(lang.tr("Use a field's menu to move it between areas:")).small().color(t.text_dim));
+            ui.rule();
+            ui.caption(egui::RichText::new(lang.tr("Use a field's menu to move it between areas:")).small().color(t.text_dim));
             let area_height = ((ui.available_height() - 110.0) * 0.5).clamp(48.0, 140.0);
             ui.columns(2, |cols| {
                 for (i, (key, label)) in [("filters", "Filters"), ("columns", "Columns"), ("rows", "Rows"), ("values", "Values")].iter().enumerate() {
                     let ui = &mut cols[i % 2];
-                    ui.label(egui::RichText::new(lang.tr(label)).strong());
+                    ui.caption(egui::RichText::new(lang.tr(label)).strong());
                     let mut items = Vec::<Rect>::new();
                     let frame = egui::Frame::NONE.fill(t.window).corner_radius(4.0).inner_margin(4.0).show(ui, |ui| {
                         ui.set_min_size(vec2(ui.available_width(), area_height.min(60.0)));
@@ -296,7 +297,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                         ("filters", "Move to Report Filter"),
                                         ("values", "Move to Values"),
                                     ] {
-                                        if to != *key && (!f.virtual_values || matches!(to, "rows" | "columns")) && ui.button(lang.tr(l)).clicked() {
+                                        if to != *key && (!f.virtual_values || matches!(to, "rows" | "columns")) && ui.action(lang.tr(l)).clicked() {
                                             app.run_or_alert("pivot.moveField", json!({"pivot": name, "field": f.name, "from": key, "to": to}));
                                         }
                                     }
@@ -304,7 +305,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                         return;
                                     }
                                     if *key == "values" {
-                                        ui.separator();
+                                        ui.rule();
                                         for (func, l) in [
                                             ("sum", "Summarize by Sum"),
                                             ("count", "Summarize by Count"),
@@ -316,7 +317,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                             if calculated && func == "distinctCount" {
                                                 continue;
                                             }
-                                            if ui.button(lang.tr(l)).clicked() {
+                                            if ui.action(lang.tr(l)).clicked() {
                                                 app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f.name, "func": func}));
                                             }
                                         }
@@ -326,14 +327,14 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                             ("runningTotal", "Show as Running Total"),
                                             ("rank", "Show as Rank"),
                                         ] {
-                                            if ui.button(lang.tr(l)).clicked() {
+                                            if ui.action(lang.tr(l)).clicked() {
                                                 app.run_or_alert("pivot.valueSettings", json!({"pivot": name, "field": f.name, "showAs": sa}));
                                             }
                                         }
                                     } else {
-                                        ui.separator();
+                                        ui.rule();
                                         for (o, l) in [("asc", "Sort A to Z"), ("desc", "Sort Z to A")] {
-                                            if ui.button(lang.tr(l)).clicked() {
+                                            if ui.action(lang.tr(l)).clicked() {
                                                 app.run_or_alert("pivot.sort", json!({"pivot": name, "field": f.name, "order": o}));
                                             }
                                         }
@@ -343,13 +344,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                                             ("months", "Group by Months"),
                                             ("none", "Ungroup"),
                                         ] {
-                                            if ui.button(lang.tr(l)).clicked() {
+                                            if ui.action(lang.tr(l)).clicked() {
                                                 app.run_or_alert("pivot.group", json!({"pivot": name, "field": f.name, "by": g}));
                                             }
                                         }
                                     }
-                                    ui.separator();
-                                    if ui.button(lang.tr("Remove Field")).clicked() {
+                                    ui.rule();
+                                    if ui.action(lang.tr("Remove Field")).clicked() {
                                         app.run_or_alert("pivot.removeField", json!({"pivot": name, "field": f.name, "area": key}));
                                     }
                                 });
@@ -382,19 +383,19 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     }
                 }
             });
-            ui.separator();
+            ui.rule();
             ui.horizontal(|ui| {
-                if ui.button(lang.tr("Refresh")).clicked() {
+                if ui.action(lang.tr("Refresh")).clicked() {
                     app.run_or_alert("pivot.refresh", json!({"pivot": name}));
                 }
-                if ui.button(lang.tr("Calculated Field…")).clicked() {
+                if ui.action(lang.tr("Calculated Field…")).clicked() {
                     app.run_or_alert("pivot.calculatedField", json!({"pivot": name}));
                 }
-                egui::ComboBox::from_id_salt("pv_layout")
+                crate::controls::Picker::new("pv_layout")
                     .selected_text(lang.tr("Report Layout"))
                     .show_ui(ui, |ui| {
                         for (l, v) in [("Compact", "compact"), ("Outline", "outline"), ("Tabular", "tabular")] {
-                            if ui.button(lang.tr(l)).clicked() {
+                            if ui.action(lang.tr(l)).clicked() {
                                 app.run_or_alert("pivot.layout", json!({"pivot": name, "layout": v}));
                             }
                         }
@@ -439,7 +440,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 .show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.set_min_width(140.0);
-                        ui.label(&drag.field);
+                        ui.caption(&drag.field);
                     });
                 });
         }

@@ -38,16 +38,20 @@ use gridcraft_model::{
     Workbook,
 };
 
-use crate::IoError;
 use crate::read::Ctx;
 use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
 use crate::xml::{El, esc_attr};
+use crate::{CellText, IoError};
 
+mod names;
 mod read;
 mod write;
 
+#[cfg(test)]
+pub(crate) use names::cached_names;
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use write::PivotWriter;
+pub use write::{PivotWriter, recover_cache_texts};
+
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
