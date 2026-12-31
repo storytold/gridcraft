@@ -427,3 +427,69 @@ fn large_values_criteria_preserve_unicode_case_and_blank_matching() {
     expected.extend([("blank row".into(), true), ("unicode case folded".into(), true), ("unicode exact".into(), true)]);
     assert_eq!(choices, expected);
 }
+
+#[test]
+fn full_table_filter_keeps_totals_out_of_choices_and_rankings() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","values":[["Item","Amount"],["a",10],["b",20]]})).unwrap();
+    s.execute("insert.table", json!({"range":"A1:B3","header":true,"name":"Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    s.execute("table.totalFunction", json!({"table":"Orders","column":"Amount","function":"sum"})).unwrap();
+    // A stored filter can span the totals row even though a new filter stops above it.
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.autofilter = Some(gridcraft_engine::model::AutoFilter { range: sh.tables[0].range, criteria: vec![] });
+    s.execute("data.filterBy", json!({"column":"A","values":["b"]})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.autofilter.as_ref().unwrap().range, sh.tables[0].range);
+    assert!(sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(2));
+    assert!(!sh.is_row_hidden(3));
+
+    s.execute("data.filterBy", json!({"column":"A"})).unwrap();
+    assert_eq!(filter_values(&s.doc().unwrap().wb, 0, 1), vec![("10".into(), true), ("20".into(), true)]);
+    for criterion in [json!({"column":"B","top":{"count":1}}), json!({"column":"B","aboveAverage":true})] {
+        // Restore the full subtotal before computing each threshold.
+        s.execute("data.clearFilter", json!({})).unwrap();
+        s.execute("data.filterBy", criterion).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1));
+        assert!(!sh.is_row_hidden(2));
+        assert!(!sh.is_row_hidden(3));
+    }
+
+    // A legacy filter hide and a manual hide have the same stored flag.
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    sh.rows.entry(3).or_default().hidden = true;
+    s.execute("edit.clearContents", json!({"range":"B2:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::new(2, 1)), Value::Empty);
+    assert!(sh.cell(CellRef::new(3, 1)).is_some_and(|c| c.formula.is_some()));
+
+    // Turning the filter off should reveal the excluded item but preserve a manual hide.
+    s.execute("data.filter", json!({"range":"A1:B4"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(sh.is_row_hidden(3));
+}
+
+#[test]
+fn slicer_does_not_hide_the_vacated_row_when_totals_are_toggled() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"A1","values":[["Item","Amount"],["a",10],["b",20],["c",30]]})).unwrap();
+    s.execute("insert.table", json!({"range":"A1:B4","header":true,"name":"Orders"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    let id = s.execute("insert.slicer", json!({"table":"Orders","column":"Item"})).unwrap()["slicer"].as_u64().unwrap();
+    s.execute("slicer.toggle", json!({"slicer":id,"value":"b"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":false})).unwrap();
+    s.execute("slicer.toggle", json!({"slicer":id,"value":"c"})).unwrap();
+    s.execute("table.totalRow", json!({"table":"Orders","on":true})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(4));
+    s.execute("slicer.clear", json!({"slicer":id})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(!sh.is_row_hidden(1));
+    assert!(!sh.is_row_hidden(4));
+}

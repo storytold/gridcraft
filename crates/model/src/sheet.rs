@@ -564,6 +564,20 @@ impl Sheet {
     pub fn is_row_hidden(&self, row: u32) -> bool {
         self.rows.get(&row).is_some_and(|r| r.hidden)
     }
+    /// Header and data covered by a sheet AutoFilter, excluding a host table's totals row.
+    pub fn effective_filter_range(&self, mut range: RangeRef) -> RangeRef {
+        if let Some(t) = self.table_at(range.start)
+            && t.header_row
+            && t.totals_row
+            && range.start.row == t.range.start.row
+            && range.end.row == t.range.end.row
+            && range.end.col <= t.range.end.col
+            && range.end.row > range.start.row
+        {
+            range.end.row -= 1;
+        }
+        range
+    }
     /// Whether `row` is hidden by an applied filter: a hidden row below the header of the
     /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table.
     /// Other hidden rows were hidden by hand.
@@ -573,7 +587,10 @@ impl Sheet {
     /// The row spans (first, last) an applied filter can hide: the data rows of the sheet
     /// AutoFilter while it has criteria, and of each filtered table.
     pub fn filter_row_spans(&self) -> Vec<(u32, u32)> {
-        let sheet = self.autofilter.as_ref().filter(|af| !af.criteria.is_empty()).map(|af| (af.range.start.row.saturating_add(1), af.range.end.row));
+        let sheet = self.autofilter.as_ref().filter(|af| !af.criteria.is_empty()).and_then(|af| {
+            let range = self.effective_filter_range(af.range);
+            (range.start.row < range.end.row).then(|| (range.start.row + 1, range.end.row))
+        });
         let tables = self.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.data_range()).map(|r| (r.start.row, r.end.row));
         sheet.into_iter().chain(tables).collect()
     }

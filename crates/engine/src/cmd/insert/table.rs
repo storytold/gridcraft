@@ -195,6 +195,17 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
                         }
                     } else {
                         let row = t.range.end.row;
+                        // Otherwise a slicer can filter the vacated row as blank and
+                        // leave the total hidden when it is switched back on.
+                        if let Some(af) = &mut sh.autofilter
+                            && t.header_row
+                            && t.range.contains_range(&af.range)
+                            && af.range.start.row == t.range.start.row
+                            && af.range.end.row == row
+                            && row > af.range.start.row
+                        {
+                            af.range.end.row -= 1;
+                        }
                         t.range.end.row = t.range.end.row.saturating_sub(1);
                         let (c0, c1) = (t.range.start.col, t.range.end.col);
                         for c in c0..=c1 {
