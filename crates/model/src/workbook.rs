@@ -386,6 +386,10 @@ pub struct DocProps {
     pub company: String,
     pub keywords: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub manager: String,
     /// Exact custom document property XML. Missing in older native workbooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_properties: Option<crate::CustomProperties>,
