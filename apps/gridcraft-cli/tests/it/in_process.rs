@@ -144,6 +144,22 @@ fn a_closed_pipe_ends_quietly_and_another_write_error_is_an_error() {
     assert!(String::from_utf8(err).unwrap().starts_with("error:"));
 }
 
+#[test]
+fn convert_csv_as_text_preserves_identifiers_after_reopening() {
+    let dir = Dir::new("csv-as-text");
+    let book = dir.file("codes.xlsx");
+    let codes = "00123,123456789012345678,1E3";
+    for (name, delimiter) in [("codes.csv", ","), ("codes.tsv", "\t")] {
+        let input = dir.file(name);
+        std::fs::write(&input, codes.replace(',', delimiter)).unwrap();
+        let (code, _, err) = run(&["convert", &input, &book, "--csv-as-text"]);
+        assert_eq!(code, 0, "{err}");
+        let (code, out, err) = run(&["cat", &book, "--csv"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out.trim_end(), codes);
+    }
+}
+
 /// `convert` and `run --out` refuse to replace the input without `--overwrite`.
 #[test]
 fn convert_and_run_refuse_to_replace_the_input() {
