@@ -41,12 +41,13 @@ pub(crate) enum PopupKeyNav {
     TabOnly,
 }
 
-/// Per-pass state tracking whether a focused radio or checkbox forwarded Enter this pass and
-/// per-popup keyboard navigation overrides for open host popups.
+/// Per-pass state tracking whether a focused radio, checkbox, or Format Cells button forwarded
+/// Enter this pass and per-popup keyboard navigation overrides for open host popups.
 #[derive(Clone, Default)]
 struct PassKeyState {
     pass: u64,
     enter_forwarded: bool,
+    enter_forwarded_for: Option<egui::Id>,
     popup_nav_prev: egui::IdMap<PopupKeyNav>,
     popup_nav_cur: egui::IdMap<PopupKeyNav>,
 }
@@ -203,14 +204,153 @@ pub(super) fn in_close_on_escape_scope(ctx: &egui::Context) -> bool {
 
 /// Claims plain Enter on `id` so the framework neither toggles the control nor emits a submit
 /// intent; [`forward_claimed_keys`] hands the press back to egui's dialog confirmation handlers.
-pub(crate) fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) {
+///
+/// Returns `true` on a pass where a plain non-repeat Enter was forwarded from `id` and has not
+/// already been consumed by a higher overlay (such as a modal message box), so action buttons like
+/// Format Cells presets and border choices can apply their value right before `ok_cancel` confirms.
+pub(crate) fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) -> bool {
     if craft_ui::runtime::measure::active(ctx) {
-        return;
+        return false;
     }
     craft_ui::runtime::keys::claim(ctx, id, ENTER);
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<EnterPassThrough>(egui::Id::NULL).0.insert(id);
     });
+    let forwarded_here = ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+        if state.enter_forwarded_for == Some(id) {
+            state.enter_forwarded_for = None;
+            true
+        } else {
+            false
+        }
+    });
+    forwarded_here
+        && ctx.input(|i| {
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none()
+                )
+            })
+        })
+}
+
+/// Result of resolving a single-select dialog Craft [`List`](craft_ui::list::List).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DialogListOutcome {
+    /// Keyboard or assistive-technology lead move (without necessarily changing the selection).
+    pub keyboard_lead: Option<usize>,
+    /// Row committed on this pass (by keyboard, assistive technology, completed primary click, or
+    /// confirmed activation).
+    pub chosen: Option<usize>,
+    /// Whether this pass activated the row to confirm the dialog (`Enter` always; mouse
+    /// double-click only when `confirm_on_double_click` is `true`).
+    pub confirm: bool,
+    /// Whether a primary pointer click (plain or Shift/Ctrl/Cmd) completed on a row on this pass.
+    pub completed_primary_click: bool,
+}
+
+/// In-flight primary pointer press on a single-select dialog list row, kept until release so
+/// modifier-held presses (`Shift`, `Ctrl`/`Cmd`) commit only when released on the same row.
+#[derive(Clone, Copy, Debug, Default)]
+struct PendingDialogListPress {
+    row: usize,
+}
+
+fn single_selection_key(change: &craft_behavior::SelectionChange<usize>, selected: &craft_behavior::Selection<usize>) -> Option<usize> {
+    match change {
+        craft_behavior::SelectionChange::Set(keys) => keys.last().copied(),
+        _ => selected.lead,
+    }
+}
+
+/// Resolves events from a single-select dialog Craft [`List`](craft_ui::list::List) configured
+/// with `primary_picks(true)`.
+///
+/// Craft `List` picks on press when `Shift` or `Ctrl`/`Cmd` is held, while plain presses wait for
+/// release. This helper defers any press-time pointer choice until the primary button is released
+/// over the same row (cancelling on drag-away or cancel), reports `completed_primary_click` on
+/// both plain and modifier-held primary clicks, and gates double-click confirmation on
+/// `confirm_on_double_click` (keeping keyboard `Enter` confirming whenever `Activate` fires with
+/// `activation_clicks == 0`).
+pub(crate) fn resolve_dialog_list<E>(
+    ctx: &egui::Context,
+    selected: &craft_behavior::Selection<usize>,
+    out: craft_ui::contract::CollectionResponse<usize, E>,
+    confirm_on_double_click: bool,
+) -> DialogListOutcome {
+    use craft_ui::contract::{CollectionEvent, LeadSource};
+
+    if craft_ui::runtime::measure::active(ctx) {
+        return DialogListOutcome::default();
+    }
+
+    let pending_key = out.response.id.with("gridcraft.dialog_list_press");
+    let pointer_down = out.response.flags.contains(egui::response::Flags::IS_POINTER_BUTTON_DOWN_ON);
+    let pointer_clicked = out.response.flags.contains(egui::response::Flags::CLICKED);
+    let list_clip = out.response.interact_rect;
+
+    let mut keyboard_lead = None;
+    let mut pointer_lead = None;
+    let mut key_selection = None;
+    let mut pointer_selection = None;
+    let mut picked = None;
+    let mut activated = None;
+
+    for event in &out.events {
+        match event {
+            CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => keyboard_lead = Some(*key),
+            CollectionEvent::LeadMoved { key, by: LeadSource::Pointer } => pointer_lead = Some(*key),
+            CollectionEvent::Selection { change, by: LeadSource::Keys, .. } => {
+                key_selection = single_selection_key(change, selected);
+            }
+            CollectionEvent::Selection { change, by: LeadSource::Pointer, .. } => {
+                pointer_selection = single_selection_key(change, selected);
+            }
+            CollectionEvent::Picked { key, .. } => picked = Some(*key),
+            CollectionEvent::Activate(row) => activated = Some(*row),
+            _ => {}
+        }
+    }
+
+    let confirm_activation = activated.filter(|_| out.activation_clicks == 0 || confirm_on_double_click);
+
+    if pointer_down {
+        if let Some(row) = confirm_activation {
+            ctx.data_mut(|data| {
+                data.remove_temp::<PendingDialogListPress>(pending_key);
+            });
+            return DialogListOutcome { keyboard_lead, chosen: Some(row), confirm: true, completed_primary_click: false };
+        }
+        let primary_active = ctx.input(|i| i.pointer.primary_pressed() || i.pointer.primary_down());
+        if primary_active && let Some(row) = pointer_lead {
+            ctx.data_mut(|data| {
+                if data.get_temp::<PendingDialogListPress>(pending_key).is_none() {
+                    data.insert_temp(pending_key, PendingDialogListPress { row });
+                }
+            });
+        }
+        return DialogListOutcome { keyboard_lead, chosen: key_selection, confirm: false, completed_primary_click: false };
+    }
+
+    let pending = ctx.data_mut(|data| data.remove_temp::<PendingDialogListPress>(pending_key));
+    if let Some(row) = confirm_activation {
+        return DialogListOutcome { keyboard_lead, chosen: Some(row), confirm: true, completed_primary_click: false };
+    }
+
+    if let Some(PendingDialogListPress { row }) = pending {
+        let release_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
+        let on_same_row =
+            release_pos.is_some_and(|pos| out.shown.iter().any(|shown| shown.key == row && shown.rect.intersect(list_clip).contains(pos)));
+        if pointer_clicked && on_same_row {
+            return DialogListOutcome { keyboard_lead, chosen: Some(row), confirm: false, completed_primary_click: true };
+        }
+        return DialogListOutcome { keyboard_lead, chosen: key_selection, confirm: false, completed_primary_click: false };
+    }
+
+    let chosen = key_selection.or(pointer_selection).or(picked);
+    DialogListOutcome { keyboard_lead, chosen, confirm: false, completed_primary_click: false }
 }
 
 /// Claims plain Escape on `id` so the framework hands it back to the enclosing window or dialog
@@ -248,6 +388,7 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
         } else {
             state.pass = pass;
             state.enter_forwarded = false;
+            state.enter_forwarded_for = None;
             state.popup_nav_prev = std::mem::take(&mut state.popup_nav_cur);
             (false, state.popup_nav_prev.clone())
         }
@@ -325,7 +466,9 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
     if owns_enter && let Some((_, place)) = craft_ui::runtime::keys::take_first_claimed_placed(ctx, focused, &[ENTER]) {
         let repeat = place.is_some_and(|p| craft_ui::runtime::keys::key_repeat_at(ctx, p) == Some(true));
         ctx.data_mut(|data| {
-            data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL).enter_forwarded = !repeat;
+            let state = data.get_temp_mut_or_default::<PassKeyState>(egui::Id::NULL);
+            state.enter_forwarded = !repeat;
+            state.enter_forwarded_for = (!repeat).then_some(focused);
         });
         ctx.input_mut(|i| {
             i.events.push(egui::Event::Key {

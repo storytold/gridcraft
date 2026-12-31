@@ -319,6 +319,43 @@ fn clicking_a_name_in_go_to_focuses_reference_for_appending_while_keyboard_and_a
     h.run_steps(3);
     assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local,C3"));
 
+    // Shift+click and Cmd/Ctrl+click on unselected and already-selected names also focus Reference: for appending.
+    let click_with_mods = |h: &mut Harness, pos: Pos2, mods: Modifiers| {
+        for pressed in [true, false] {
+            h.input_mut()
+                .events
+                .extend([Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods }]);
+            h.step();
+        }
+        h.run_steps(3);
+    };
+    let sheet2_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").rect().center();
+    click_with_mods(&mut h, sheet2_pos, Modifiers::SHIFT);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "Shift+click focuses Reference:");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Sheet2!Local"));
+    h.input_mut().events.push(Event::Text(",D4".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Sheet2!Local,D4"));
+
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    click_with_mods(&mut h, price_pos, Modifiers::COMMAND);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "Cmd/Ctrl+click focuses Reference:");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    h.input_mut().events.push(Event::Text(",E5".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price,E5"));
+
+    // Shift+click on an already-selected name (outside the double-click window) also focuses Reference:.
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    click_with_mods(&mut h, local_pos, Modifiers::NONE);
+    h.run_steps(40);
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    click_with_mods(&mut h, local_pos, Modifiers::SHIFT);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "Shift+click on selected name focuses Reference:");
+    h.input_mut().events.push(Event::Text(",F6".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local,F6"));
+
     // Keyboard navigation (ArrowDown, Space) and screen-reader Action::Focus leave focus in the list.
     h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     h.run_steps(2);
@@ -394,7 +431,7 @@ fn go_to_drag_away_and_right_click_do_not_change_the_chosen_reference() {
     control(&mut h, "ui.dialog", json!({"name": "goTo"}));
     h.run_steps(2);
 
-    // Pick "Local" first, then press on "Price", drag off the list, and release.
+    // Pick "Local" first, then drag off the list (plain, Shift, Cmd/Ctrl) or onto another row (Shift).
     let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
     button(&mut h, local_pos, true);
     button(&mut h, local_pos, false);
@@ -403,13 +440,26 @@ fn go_to_drag_away_and_right_click_do_not_change_the_chosen_reference() {
 
     let list_rect = h.get_by_role_and_label(Role::ListBox, "Named ranges and recent references").rect();
     let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    let other_row_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").rect().center();
     let outside = egui::pos2(list_rect.right() + 40.0, price_pos.y);
-    button(&mut h, price_pos, true);
-    h.input_mut().events.push(Event::PointerMoved(outside));
-    h.step();
-    button(&mut h, outside, false);
-    h.run_steps(3);
-    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "drag-away leaves Reference unchanged");
+
+    for (mods, release_pos) in
+        [(Modifiers::NONE, outside), (Modifiers::SHIFT, outside), (Modifiers::COMMAND, outside), (Modifiers::SHIFT, other_row_pos)]
+    {
+        h.input_mut().events.extend([
+            Event::PointerMoved(price_pos),
+            Event::PointerButton { pos: price_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
+        ]);
+        h.step();
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "held press ({mods:?}) leaves Reference unchanged");
+        h.input_mut().events.push(Event::PointerMoved(release_pos));
+        h.step();
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "mid-drag ({mods:?}) leaves Reference unchanged");
+        h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
+        h.step();
+        h.run_steps(3);
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "drag-away ({mods:?}) leaves Reference unchanged");
+    }
 
     // Right-click on "Price" leaves Reference unchanged too.
     let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();

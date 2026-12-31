@@ -76,7 +76,7 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             use craft_behavior::{Selection, keyed};
-            use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+            use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
             use craft_ui::list::{List, ListRow};
 
             ui.set_width(190.0);
@@ -108,16 +108,10 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
                             })
                     })
                     .inner;
-                let mut next = selected.lead.unwrap_or(index);
-                for event in out.events {
-                    match event {
-                        CollectionEvent::LeadMoved { key, by: LeadSource::Keys } | CollectionEvent::Picked { key, .. } => next = key,
-                        CollectionEvent::Activate(i) => {
-                            next = i;
-                            *confirm = true;
-                        }
-                        _ => {}
-                    }
+                let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+                let next = list.chosen.or(list.keyboard_lead).unwrap_or(index);
+                if list.confirm {
+                    *confirm = true;
                 }
                 if next != index || *confirm {
                     select_chart(d, next);

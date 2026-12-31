@@ -1268,6 +1268,222 @@ fn format_cells_category_presets_and_borders_space_selects_and_enter_confirms() 
 }
 
 #[test]
+fn format_cells_enter_on_unselected_preset_border_outline_and_none_applies_and_confirms() {
+    use egui::accesskit::Role;
+    use gridcraft_engine::core::CellRef;
+    use gridcraft_engine::model::BorderStyle;
+
+    let mut h = harness();
+    h.state_mut().session.execute("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    h.run_steps(2);
+
+    let sheet_fmt = |h: &Harness| {
+        let d = h.state().session.active().unwrap();
+        let sh = d.wb.active().unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).num_fmt.as_str().to_string()
+    };
+    let borders = |h: &Harness| {
+        let d = h.state().session.active().unwrap();
+        let sh = d.wb.active().unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).borders
+    };
+
+    // 1. Tab to unselected number preset "0.00%" on a General cell and press ONLY Enter (no Space).
+    assert_eq!(sheet_fmt(&h), "General");
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(4);
+    let mut reached_preset = false;
+    for _ in 0..30 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_by_role_and_label(Role::Button, "0.00%").is_some_and(|n| n.is_focused()) {
+            reached_preset = true;
+            break;
+        }
+    }
+    assert!(reached_preset, "Tab reaches unselected preset 0.00%");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on unselected preset confirms and closes Format Cells");
+    assert_eq!(sheet_fmt(&h), "0.00%", "Enter on unselected preset applies 0.00% before confirming");
+
+    // 2. Focus unselected "Top thick" border style and press ONLY Enter (no Space).
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Top thick").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on unselected border style confirms and closes Format Cells");
+    assert_eq!(borders(&h).top.style, BorderStyle::Thick, "Enter on unselected Top thick applies Thick before confirming");
+
+    // 3. Border tab None: Space applies without closing; Enter applies AND confirms.
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "None").focus();
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Space on None keeps Format Cells open");
+    assert_eq!(borders(&h).top.style, BorderStyle::Thick, "Space on None does not commit to sheet yet");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on None confirms Format Cells");
+    assert_eq!(borders(&h).top.style, BorderStyle::None, "Enter on None clears borders");
+
+    // 4. Border tab Outline: Space applies without closing; Tab + Enter applies outline AND closes.
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Outline").focus();
+    h.run_steps(2);
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Space on Outline keeps Format Cells open");
+    assert_eq!(borders(&h).left.style, BorderStyle::None, "Space on Outline does not commit to sheet yet");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(4);
+    let mut reached_outline = false;
+    for _ in 0..12 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_by_role_and_label(Role::Button, "Outline").is_some_and(|n| n.is_focused()) {
+            reached_outline = true;
+            break;
+        }
+    }
+    assert!(reached_outline, "Tab reaches Outline on the Border tab");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on Outline confirms and closes Format Cells");
+    let outlined = borders(&h);
+    assert_eq!(
+        (outlined.top.style, outlined.bottom.style, outlined.left.style, outlined.right.style),
+        (BorderStyle::Thin, BorderStyle::Thin, BorderStyle::Thin, BorderStyle::Thin),
+        "Enter on Outline applies Thin to all four sides"
+    );
+
+    // 5. Reopen with outline present, focus None and press ONLY Enter (clears all four sides & closes).
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "None").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter on None confirms and closes Format Cells");
+    let cleared = borders(&h);
+    assert_eq!(
+        (cleared.top.style, cleared.bottom.style, cleared.left.style, cleared.right.style),
+        (BorderStyle::None, BorderStyle::None, BorderStyle::None, BorderStyle::None),
+        "Enter on None clears all four sides"
+    );
+}
+
+#[test]
+fn double_clicking_format_cells_category_or_new_formatting_rule_selects_without_closing() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+    use gridcraft_engine::core::CellRef;
+
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+
+    let double_click_option = |h: &mut Harness, label: &str| {
+        let pos = h.get_by_role_and_label(Role::ListBoxOption, label).rect().center();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.input_mut().events.extend([
+                    Event::PointerMoved(pos),
+                    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+                ]);
+                h.step();
+            }
+        }
+        h.run_steps(3);
+    };
+
+    // 1. Format Cells Category: double-clicking Currency selects it and keeps Format Cells open.
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(4);
+    double_click_option(&mut h, "Currency");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "double-click on Category keeps Format Cells open");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], json!(gridcraft_engine::cmd::format::format_code_for("Currency")));
+    let sheet_fmt = {
+        let d = h.state().session.active().unwrap();
+        let sh = d.wb.active().unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).num_fmt.as_str().to_string()
+    };
+    assert_eq!(sheet_fmt, "General", "double-click on Category does not commit format to sheet");
+    // Double-clicking an already-selected Category also keeps Format Cells open.
+    h.run_steps(40);
+    double_click_option(&mut h, "Currency");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"));
+    h.key_press(Key::Escape);
+    h.run_steps(40);
+    assert!(h.state().dialog.is_none());
+
+    // 2. New Formatting Rule: double-clicking a rule type selects it without closing,
+    // even when OK is enabled (Color Scale or Formula with a formula filled in).
+    h.state_mut().open_dialog("newFormattingRule", json!({}));
+    h.run_steps(4);
+    double_click_option(&mut h, "Format all cells based on their values");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("newFormattingRule"), "double-click on Color Scale keeps dialog open");
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().cond_formats.is_empty());
+
+    // Double-clicking an unselected rule type selects it without closing.
+    h.get_by_role_and_label(Role::ListBoxOption, "Format only cells that contain").click();
+    h.run_steps(40);
+    double_click_option(&mut h, "Format only top or bottom ranked values");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("newFormattingRule"), "double-click on unselected rule type keeps dialog open");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["ruleType"], json!("topBottom"));
+
+    // Select Formula with a valid formula so OK is enabled, then double-click Formula.
+    h.state_mut().dialog.as_mut().unwrap().values.insert("formula".into(), json!("=A1>1"));
+    h.get_by_role_and_label(Role::ListBoxOption, "Use a formula to determine which cells to format").click();
+    h.run_steps(40);
+    double_click_option(&mut h, "Use a formula to determine which cells to format");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("newFormattingRule"), "double-click on Formula keeps dialog open");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["ruleType"], json!("formula"));
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().cond_formats.is_empty());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // 3. Data Analysis and Recommended Charts still confirm on double-click.
+    h.run_steps(40);
+    h.state_mut().open_dialog("analysisToolPak", json!({}));
+    h.run_steps(4);
+    double_click_option(&mut h, "Descriptive Statistics");
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Descriptive Statistics", "double-click opens Data Analysis tool form");
+    h.key_press(Key::Escape);
+    h.run_steps(40);
+
+    h.state_mut()
+        .session
+        .execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3], ["Plums", 2]]}))
+        .unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
+    h.state_mut().open_dialog("recommendedCharts", json!({}));
+    h.run_steps(4);
+    double_click_option(&mut h, "Pie");
+    assert!(h.state().dialog.is_none(), "double-click confirms Recommended Charts");
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::Pie]);
+}
+
+#[test]
 fn new_formatting_rule_list_tab_space_enter_and_accessibility_focus() {
     use egui::accesskit::{Action, ActionRequest, Role};
     use egui_kittest::kittest::NodeT as _;
@@ -1330,36 +1546,59 @@ fn new_formatting_rule_list_tab_space_enter_and_accessibility_focus() {
 #[test]
 fn dialog_lists_ignore_drag_away_and_right_click() {
     use egui::{Modifiers, PointerButton, accesskit::Role};
+    use egui_kittest::kittest::NodeT as _;
 
-    let drag_away = |h: &mut Harness, list_name: &str, target_label: &str| {
+    #[derive(Clone, Copy, Debug)]
+    enum Gesture {
+        DragOff(Modifiers),
+        DragToOtherRow(Modifiers),
+        RightClick,
+    }
+    let gestures = [
+        Gesture::DragOff(Modifiers::NONE),
+        Gesture::DragOff(Modifiers::SHIFT),
+        Gesture::DragOff(Modifiers::COMMAND),
+        Gesture::DragToOtherRow(Modifiers::SHIFT),
+        Gesture::RightClick,
+    ];
+    let run_gesture = |h: &mut Harness, list_name: &str, target_label: &str, other_label: &str, gesture: Gesture, check_held: &dyn Fn(&Harness)| {
         let list_rect = h.get_by_role_and_label(Role::ListBox, list_name).rect();
         let target = h.get_by_role_and_label(Role::ListBoxOption, target_label).rect().center();
-        let outside = egui::pos2(list_rect.right() + 40.0, target.y);
-        h.input_mut().events.extend([
-            Event::PointerMoved(target),
-            Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-        ]);
-        h.step();
-        h.input_mut().events.push(Event::PointerMoved(outside));
-        h.step();
-        h.input_mut().events.push(Event::PointerButton { pos: outside, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
-        h.step();
-        h.run_steps(3);
-    };
-    let right_click = |h: &mut Harness, target_label: &str| {
-        let target = h.get_by_role_and_label(Role::ListBoxOption, target_label).rect().center();
-        for pressed in [true, false] {
-            h.input_mut().events.extend([
-                Event::PointerMoved(target),
-                Event::PointerButton { pos: target, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
-            ]);
-            h.step();
+        match gesture {
+            Gesture::DragOff(mods) | Gesture::DragToOtherRow(mods) => {
+                let release_pos = match gesture {
+                    Gesture::DragOff(_) => egui::pos2(list_rect.right() + 40.0, target.y),
+                    Gesture::DragToOtherRow(_) => h.get_by_role_and_label(Role::ListBoxOption, other_label).rect().center(),
+                    Gesture::RightClick => unreachable!(),
+                };
+                h.input_mut().events.extend([
+                    Event::PointerMoved(target),
+                    Event::PointerButton { pos: target, button: PointerButton::Primary, pressed: true, modifiers: mods },
+                ]);
+                h.step();
+                check_held(h);
+                h.input_mut().events.push(Event::PointerMoved(release_pos));
+                h.step();
+                check_held(h);
+                h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
+                h.step();
+                h.run_steps(3);
+            }
+            Gesture::RightClick => {
+                for pressed in [true, false] {
+                    h.input_mut().events.extend([
+                        Event::PointerMoved(target),
+                        Event::PointerButton { pos: target, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                    ]);
+                    h.step();
+                }
+                h.run_steps(3);
+            }
         }
-        h.run_steps(3);
     };
 
-    // 1. Recommended Charts: drag-away and right-click on Pie leave initial Clustered Column chosen for OK.
-    for secondary in [false, true] {
+    // 1. Recommended Charts: drag-away (plain/Shift/Cmd, off-list or onto another row) and right-click on Pie leave initial chart chosen for OK.
+    for gesture in gestures {
         let mut h = harness();
         h.state_mut()
             .session
@@ -1370,50 +1609,51 @@ fn dialog_lists_ignore_drag_away_and_right_click() {
         h.run_steps(4);
         let initial_type = h.state().dialog.as_ref().unwrap().values["type"].clone();
         assert_ne!(initial_type, json!("pie"));
-        if secondary {
-            right_click(&mut h, "Pie");
-        } else {
-            drag_away(&mut h, "Chart types", "Pie");
-        }
+        let other =
+            h.query_all_by_role(Role::ListBoxOption).find_map(|n| n.value().or_else(|| n.accesskit_node().label()).filter(|l| l != "Pie")).unwrap();
+        run_gesture(&mut h, "Chart types", "Pie", &other, gesture, &|h| {
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["type"], initial_type, "{gesture:?}: held press must not change chart");
+        });
         assert_eq!(h.state().dialog.as_ref().unwrap().values["type"], initial_type);
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(4);
         assert!(h.state().dialog.is_none());
         let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
         assert_eq!(kinds.len(), 1);
-        assert_ne!(kinds[0], gridcraft_engine::model::ChartKind::Pie, "secondary={secondary} must not pick Pie");
+        assert_ne!(kinds[0], gridcraft_engine::model::ChartKind::Pie, "{gesture:?} must not pick Pie");
     }
 
-    // 2. Data Analysis: drag-away and right-click on Descriptive Statistics leave Anova: Single Factor chosen for OK.
-    for secondary in [false, true] {
+    // 2. Data Analysis: drag-away (plain/Shift/Cmd) and right-click on Descriptive Statistics leave Anova: Single Factor chosen for OK.
+    for gesture in gestures {
         let mut h = harness();
         h.state_mut().open_dialog("analysisToolPak", json!({}));
         h.run_steps(4);
         h.get_by_role_and_label(Role::ListBoxOption, "Anova: Single Factor").click();
         h.run_steps(3);
         assert_eq!(h.state().dialog.as_ref().unwrap().values["pick"], json!("anovaSingle"));
-        if secondary {
-            right_click(&mut h, "Descriptive Statistics");
-        } else {
-            drag_away(&mut h, "Analysis Tools", "Descriptive Statistics");
-        }
+        run_gesture(&mut h, "Analysis Tools", "Descriptive Statistics", "Correlation", gesture, &|h| {
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["pick"], json!("anovaSingle"), "{gesture:?}: held press must not change tool");
+        });
         assert_eq!(h.state().dialog.as_ref().unwrap().values["pick"], json!("anovaSingle"));
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(4);
-        assert_eq!(h.state().dialog.as_ref().unwrap().title, "Anova: Single Factor", "secondary={secondary} keeps Anova");
+        assert_eq!(h.state().dialog.as_ref().unwrap().title, "Anova: Single Factor", "{gesture:?} keeps Anova");
     }
 
-    // 3. Format Cells Category: drag-away and right-click on Currency leave General chosen for OK.
-    for secondary in [false, true] {
+    // 3. Format Cells Category: drag-away (plain/Shift/Cmd) and right-click on Currency leave General chosen for OK,
+    // while a completed Shift+click on Currency commits on release.
+    for gesture in gestures {
         let mut h = harness();
         h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
         h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
         h.run_steps(4);
-        if secondary {
-            right_click(&mut h, "Currency");
-        } else {
-            drag_away(&mut h, "Category:", "Currency");
-        }
+        run_gesture(&mut h, "Category:", "Currency", "Percentage", gesture, &|h| {
+            assert_eq!(
+                h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
+                json!("General"),
+                "{gesture:?}: held press must not change Category"
+            );
+        });
         assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], json!("General"));
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(4);
@@ -1422,18 +1662,43 @@ fn dialog_lists_ignore_drag_away_and_right_click() {
         let sh = d.wb.active().unwrap();
         assert_eq!(d.wb.styles.get(sh.style_id(gridcraft_engine::core::CellRef::new(0, 0))).num_fmt.as_str(), "General");
     }
+    {
+        let mut h = harness();
+        h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+        h.run_steps(4);
+        let currency = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect().center();
+        h.input_mut().events.extend([
+            Event::PointerMoved(currency),
+            Event::PointerButton { pos: currency, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        ]);
+        h.step();
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"], json!("General"), "Shift+press waits for release");
+        h.input_mut().events.push(Event::PointerButton {
+            pos: currency,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::SHIFT,
+        });
+        h.step();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
+            json!(gridcraft_engine::cmd::format::format_code_for("Currency")),
+            "Shift+release on Currency commits Currency"
+        );
+    }
 
-    // 4. New Formatting Rule: drag-away and right-click on Formula leave Color Scale chosen for OK.
-    for secondary in [false, true] {
+    // 4. New Formatting Rule: drag-away (plain/Shift/Cmd) and right-click on Formula leave Color Scale chosen for OK.
+    for gesture in gestures {
         let mut h = harness();
         h.state_mut().open_dialog("newFormattingRule", json!({}));
         h.run_steps(4);
         let formula_label = "Use a formula to determine which cells to format";
-        if secondary {
-            right_click(&mut h, formula_label);
-        } else {
-            drag_away(&mut h, "Select a Rule Type", formula_label);
-        }
+        let other_label = "Format only cells that contain";
+        run_gesture(&mut h, "Select a Rule Type", formula_label, other_label, gesture, &|h| {
+            assert_eq!(h.state().dialog.as_ref().unwrap().values["ruleType"], json!("allCells"), "{gesture:?}: held press must not change rule");
+        });
         assert_eq!(h.state().dialog.as_ref().unwrap().values["ruleType"], json!("allCells"));
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(4);

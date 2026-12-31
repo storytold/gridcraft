@@ -239,7 +239,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     let mut focus_reference = false;
     if !entries.is_empty() {
         use craft_behavior::{Selection, keyed};
-        use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
         use craft_ui::list::{List, ListRow};
 
         let current_idx = entries.iter().position(|n| *n == current);
@@ -254,7 +254,6 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         let mut lead = Some(d.list_index.min(entries.len() - 1));
         let rows: Vec<usize> = (0..entries.len()).collect();
         let source = keyed(&rows, |&i| i);
-        let primary_released = ui.input(|i| i.pointer.primary_released());
         let out = ui
             .push_id("go-to-references-list", |ui| {
                 let mut list = List::new(list_label)
@@ -272,35 +271,18 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
                 list.show_items(ui, &source, &mut |&i, _| ListRow::new(entries[i].clone()).option())
             })
             .inner;
-        let mut clicked_row = false;
-        if selected.lead != current_idx
-            && let Some(i) = selected.lead
-        {
+        let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+        if let Some(i) = list.keyboard_lead {
+            d.list_index = i;
+        }
+        if let Some(i) = list.chosen {
             d.list_index = i;
             d.values.insert("reference".into(), json!(entries[i]));
         }
-        for event in out.events {
-            match event {
-                CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
-                CollectionEvent::Selection { by: LeadSource::Pointer, .. } if primary_released => {
-                    clicked_row = true;
-                }
-                CollectionEvent::Picked { key, .. } => {
-                    d.list_index = key;
-                    d.values.insert("reference".into(), json!(entries[key]));
-                    if primary_released {
-                        clicked_row = true;
-                    }
-                }
-                CollectionEvent::Activate(i) => {
-                    d.list_index = i;
-                    d.values.insert("reference".into(), json!(entries[i]));
-                    *confirm = true;
-                }
-                _ => {}
-            }
+        if list.confirm {
+            *confirm = true;
         }
-        focus_reference = clicked_row && !*confirm;
+        focus_reference = list.completed_primary_click && !*confirm;
     }
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     ui.data_mut(|data| data.insert_temp(prev_ref_id, r.clone()));

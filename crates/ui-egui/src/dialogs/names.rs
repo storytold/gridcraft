@@ -112,7 +112,7 @@ pub(crate) fn insert_name(app: &mut SheetApp, name: &str) {
 /// refers to from the active cell.
 pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     use craft_behavior::{Selection, keyed};
-    use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+    use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
     use craft_ui::list::{List, ListRow};
     use craft_ui::runtime::keys;
 
@@ -166,16 +166,10 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         }
         let source = keyed(&rows, |&(i, _)| i);
         let out = ui.push_id("paste-names-list", |ui| list.show_items(ui, &source, &mut |i, _| ListRow::new(rows[*i].1.to_owned()).option())).inner;
-        d.list_index = selected.lead.unwrap_or(index);
-        for event in out.events {
-            match event {
-                CollectionEvent::LeadMoved { key, by: LeadSource::Keys } | CollectionEvent::Picked { key, .. } => d.list_index = key,
-                CollectionEvent::Activate(i) => {
-                    d.list_index = i;
-                    *confirm = true;
-                }
-                _ => {}
-            }
+        let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+        d.list_index = list.chosen.or(list.keyboard_lead).unwrap_or(index);
+        if list.confirm {
+            *confirm = true;
         }
         d.values.insert("name".into(), json!(rows[d.list_index].1));
     }

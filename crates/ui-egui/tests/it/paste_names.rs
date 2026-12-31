@@ -267,7 +267,20 @@ fn paste_list_writes_the_names_from_the_active_cell() {
 fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
     use egui::{Modifiers, PointerButton, accesskit::Role};
 
-    for right_click in [false, true] {
+    #[derive(Clone, Copy, Debug)]
+    enum Gesture {
+        DragOff(Modifiers),
+        DragToOtherRow(Modifiers),
+        RightClick,
+    }
+
+    for gesture in [
+        Gesture::DragOff(Modifiers::NONE),
+        Gesture::DragOff(Modifiers::SHIFT),
+        Gesture::DragOff(Modifiers::COMMAND),
+        Gesture::DragToOtherRow(Modifiers::SHIFT),
+        Gesture::RightClick,
+    ] {
         let mut h = harness(true);
         press(&mut h, Key::F3);
         assert_eq!(dialog(&h), Some("pasteName"));
@@ -275,40 +288,69 @@ fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
 
         let list_rect = h.get_by_role_and_label(Role::ListBox, "Paste name").rect();
         let sales_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sales").rect().center();
-        if right_click {
-            for pressed in [true, false] {
+        let rate_pos = h.get_by_role_and_label(Role::ListBoxOption, "Rate").rect().center();
+        match gesture {
+            Gesture::RightClick => {
+                for pressed in [true, false] {
+                    h.input_mut().events.extend([
+                        Event::PointerMoved(sales_pos),
+                        Event::PointerButton { pos: sales_pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                    ]);
+                    h.step();
+                }
+            }
+            Gesture::DragOff(mods) | Gesture::DragToOtherRow(mods) => {
+                let release_pos = match gesture {
+                    Gesture::DragOff(_) => egui::pos2(list_rect.right() + 40.0, sales_pos.y),
+                    Gesture::DragToOtherRow(_) => rate_pos,
+                    Gesture::RightClick => unreachable!(),
+                };
                 h.input_mut().events.extend([
                     Event::PointerMoved(sales_pos),
-                    Event::PointerButton { pos: sales_pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                    Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
                 ]);
                 h.step();
+                assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: held press must keep Rate");
+                h.input_mut().events.push(Event::PointerMoved(release_pos));
+                h.step();
+                assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: mid-drag must keep Rate");
+                h.input_mut().events.push(Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods });
+                h.step();
             }
-        } else {
-            let outside = egui::pos2(list_rect.right() + 40.0, sales_pos.y);
-            h.input_mut().events.extend([
-                Event::PointerMoved(sales_pos),
-                Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-            ]);
-            h.step();
-            h.input_mut().events.push(Event::PointerMoved(outside));
-            h.step();
-            h.input_mut().events.push(Event::PointerButton {
-                pos: outside,
-                button: PointerButton::Primary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            });
-            h.step();
         }
         h.run_steps(3);
-        assert_eq!(
-            h.state().dialog.as_ref().unwrap().values["name"],
-            json!("Rate"),
-            "right_click={right_click} must not switch Paste Name from Rate to Sales"
-        );
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?} must not switch Paste Name from Rate to Sales");
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(3);
         assert_eq!(dialog(&h), None);
-        assert_eq!(editor_text(&h).as_deref(), Some("=Rate"), "right_click={right_click}: OK inserts Rate, not Sales");
+        assert_eq!(editor_text(&h).as_deref(), Some("=Rate"), "{gesture:?}: OK inserts Rate, not Sales");
     }
+
+    // Double-clicking Sales still confirms and inserts Sales.
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("formulas.defineName", json!({"name": "Sales", "refersTo": "=Sheet1!$A$1:$A$3"})).unwrap();
+    session.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=0.07"})).unwrap();
+    let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    press(&mut h, Key::F3);
+    let sales_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sales").rect().center();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(sales_pos),
+                Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            ]);
+            h.step();
+        }
+    }
+    h.run_steps(3);
+    assert_eq!(dialog(&h), None, "double-click confirms Paste Name");
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"));
 }

@@ -64,7 +64,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[0].caption(egui::RichText::new(category_label).strong());
                 {
                     use craft_behavior::{Selection, keyed};
-                    use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+                    use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
                     use craft_ui::list::{List, ListRow};
 
                     let mut selected = selected_idx.map_or_else(Selection::default, Selection::single);
@@ -85,29 +85,17 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                                 .show_items(ui, &source, &mut |&i, _| ListRow::new(lang.tr(NUMBER_CATEGORIES[i]).to_owned()).option())
                         })
                         .inner;
-                    if selected.lead != selected_idx
-                        && let Some(i) = selected.lead
-                    {
+                    let list = crate::controls::resolve_dialog_list(cols[0].ctx(), &selected, out, false);
+                    if let Some(i) = list.keyboard_lead {
+                        d.list_index = i;
+                    }
+                    if let Some(i) = list.chosen {
                         d.list_index = i;
                         code = category_code(NUMBER_CATEGORIES[i], &app.session.prefs);
                         number_format_edited = true;
                     }
-                    for event in out.events {
-                        match event {
-                            CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
-                            CollectionEvent::Picked { key, .. } => {
-                                d.list_index = key;
-                                code = category_code(NUMBER_CATEGORIES[key], &app.session.prefs);
-                                number_format_edited = true;
-                            }
-                            CollectionEvent::Activate(i) => {
-                                d.list_index = i;
-                                code = category_code(NUMBER_CATEGORIES[i], &app.session.prefs);
-                                number_format_edited = true;
-                                *confirm = true;
-                            }
-                            _ => {}
-                        }
+                    if list.confirm {
+                        *confirm = true;
                     }
                 }
                 cols[1].caption(egui::RichText::new(lang.tr("Sample")).strong());
@@ -139,11 +127,11 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                             "@",
                         ] {
                             let resp = ui.compact_action(c);
-                            crate::controls::pass_enter_to_dialog(ui.ctx(), resp.id);
+                            let entered = crate::controls::pass_enter_to_dialog(ui.ctx(), resp.id);
                             if resp.gained_focus() {
                                 resp.scroll_to_me(None);
                             }
-                            if resp.clicked() {
+                            if resp.clicked() || entered {
                                 code = c.to_string();
                                 right_edited = true;
                             }
@@ -267,10 +255,14 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             use gridcraft_engine::model::{BorderLine, BorderStyle};
             let line = BorderLine { style: BorderStyle::Thin, color: gridcraft_engine::model::Color::Auto };
             ui.horizontal(|ui| {
-                if ui.action(lang.tr("None")).clicked() {
+                let none = ui.action(lang.tr("None"));
+                let none_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), none.id);
+                if none.clicked() || none_entered {
                     st.borders = Default::default();
                 }
-                if ui.action(lang.tr("Outline")).clicked() {
+                let outline = ui.action(lang.tr("Outline"));
+                let outline_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), outline.id);
+                if outline.clicked() || outline_entered {
                     st.borders.top = line;
                     st.borders.bottom = line;
                     st.borders.left = line;
@@ -299,12 +291,12 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ] {
                         let label = lang.tr(label);
                         let response = ui.choice(slot.style == s, label);
-                        crate::controls::pass_enter_to_dialog(ui.ctx(), response.id);
-                        let selected = slot.style == s;
-                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
-                        if response.clicked() {
+                        let entered = crate::controls::pass_enter_to_dialog(ui.ctx(), response.id);
+                        if response.clicked() || entered {
                             slot.style = s;
                         }
+                        let selected = slot.style == s;
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
                     }
                 });
             }

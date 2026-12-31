@@ -248,7 +248,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
     let tool = d.values.get("tool").and_then(Json::as_str).unwrap_or("").to_string();
     let Some((_, label)) = TOOLS.iter().find(|(id, _)| *id == tool) else {
         use craft_behavior::{Selection, keyed};
-        use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
         use craft_ui::list::{List, ListRow};
 
         ui.caption(egui::RichText::new("Analysis Tools").strong());
@@ -272,28 +272,15 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
                     .show_items(ui, &source, &mut |&i, _| ListRow::new(TOOLS[i].1.to_owned()).option())
             })
             .inner;
-        let mut chosen = false;
-        if selected.lead != picked
-            && let Some(i) = selected.lead
-        {
+        let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+        if let Some(i) = list.keyboard_lead {
+            d.list_index = i;
+        }
+        if let Some(i) = list.chosen {
             d.list_index = i;
             d.values.insert("pick".into(), json!(TOOLS[i].0));
         }
-        for event in out.events {
-            match event {
-                CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
-                CollectionEvent::Picked { key, .. } => {
-                    d.list_index = key;
-                    d.values.insert("pick".into(), json!(TOOLS[key].0));
-                }
-                CollectionEvent::Activate(i) => {
-                    d.list_index = i;
-                    d.values.insert("pick".into(), json!(TOOLS[i].0));
-                    chosen = true;
-                }
-                _ => {}
-            }
-        }
+        let chosen = list.confirm;
         let mut ok = false;
         ok_cancel(ui, &mut ok, open);
         let pick = d.values.get("pick").and_then(Json::as_str).unwrap_or("").to_string();

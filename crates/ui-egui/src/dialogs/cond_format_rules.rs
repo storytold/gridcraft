@@ -144,7 +144,7 @@ pub(super) fn rule_params(d: &Dialog) -> Json {
 /// type this PR does not implement yet).
 pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     use craft_behavior::{Selection, keyed};
-    use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+    use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
     use craft_ui::display::Text;
     use craft_ui::list::{List, ListRow};
 
@@ -186,28 +186,15 @@ pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
                 })
         })
         .inner;
-    let mut activated = false;
-    if selected.lead != Some(current_idx)
-        && let Some(i) = selected.lead
-    {
+    let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, false);
+    if let Some(i) = list.keyboard_lead {
+        d.list_index = i;
+    }
+    if let Some(i) = list.chosen {
         d.list_index = i;
         rule_type = RULE_TYPES[i].0.to_string();
     }
-    for event in out.events {
-        match event {
-            CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
-            CollectionEvent::Picked { key, .. } => {
-                d.list_index = key;
-                rule_type = RULE_TYPES[key].0.to_string();
-            }
-            CollectionEvent::Activate(i) => {
-                d.list_index = i;
-                rule_type = RULE_TYPES[i].0.to_string();
-                activated = true;
-            }
-            _ => {}
-        }
-    }
+    let activated = list.confirm;
     ui.data_mut(|data| data.insert_temp(prev_type_id, rule_type.clone()));
     d.values.insert("ruleType".into(), json!(rule_type));
     // Only a formula rule's box takes grid references, and it keeps the sheet and "Applies to"
