@@ -511,6 +511,8 @@ impl Dialog {
                     Check { key: "deleteRows", label: "Delete rows" },
                     Check { key: "sort", label: "Sort" },
                     Check { key: "autofilter", label: "Use AutoFilter" },
+                    Check { key: "editObjects", label: "Edit objects" },
+                    Check { key: "editScenarios", label: "Edit scenarios" },
                 ],
                 json!({"selectLockedCells": true, "selectUnlockedCells": true}),
             ),

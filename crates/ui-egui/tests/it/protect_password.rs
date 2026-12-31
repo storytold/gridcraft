@@ -75,3 +75,18 @@ fn protect_sheet_entry_unprotects_a_protected_sheet() {
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("unprotectSheet"));
     assert!(h.state().active_sheet_protected());
 }
+
+#[test]
+fn protect_sheet_offers_editing_objects_and_scenarios() {
+    for (label, rights) in [("Edit objects", (true, false)), ("Edit scenarios", (false, true))] {
+        let mut h = harness();
+        h.state_mut().open_dialog("protectSheet", json!({}));
+        h.run_steps(3);
+        h.get_by_label(label).click();
+        h.run_steps(3);
+        h.get_by_label("   OK   ").click();
+        h.run_steps(3);
+        let protection = h.state().session.active().unwrap().wb.active().unwrap().protection.clone().unwrap();
+        assert_eq!((protection.edit_objects, protection.edit_scenarios), rights, "{label}");
+    }
+}
