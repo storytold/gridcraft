@@ -79,6 +79,35 @@ fn print_settings_are_visible_in_a_narrow_window() {
 }
 
 #[test]
+/// The Print button closes File > Print once the desktop job is submitted, and the sheet reports it.
+fn the_print_button_closes_the_print_view_after_submitting() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = crate::common::prepare(SheetApp::new(five_pages(), Services::default()));
+    app.printing.printers.push(Printer::new("Queue").is_default(true));
+    app.run("ui.printSettings", json!({"printer":"Queue"})).unwrap();
+    app.services.print_native = Some(Box::new(|_, _| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        sender.send(Ok("queued".into())).unwrap();
+        receiver
+    }));
+    app.run("ui.backstage", json!({"page":"print"})).unwrap();
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 900.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    // The square Print button is right of the navigation entry of the same name.
+    h.get_all_by_role_and_label(Role::Button, "Print").max_by(|a, b| a.rect().left().total_cmp(&b.rect().left())).unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().backstage.is_none(), "a submitted job returns to the sheet");
+    assert!(h.state().toast.as_ref().is_some_and(|t| t.0.contains("queued")), "{:?}", h.state().message);
+}
+
+#[test]
 /// Every malformed print-settings request errors and leaves the prior settings unchanged.
 fn invalid_print_settings_are_rejected_without_partial_changes() {
     let mut session = Session::new();

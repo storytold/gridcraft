@@ -38,15 +38,15 @@ impl SheetApp {
     }
 
     /// Builds the selected sheets' print-ready PDF and hands it to the desktop worker or the
-    /// browser. Rendering errors use the usual alert; asynchronous spooler errors stay visible
-    /// on the Print page. The engine command still returns PDF bytes without submitting.
+    /// browser. Rendering errors use the usual alert, as do asynchronous spooler errors (see
+    /// [`Self::poll_printing`]). The engine command still returns PDF bytes without submitting.
     pub fn print_now(&mut self, params: Json) {
         if let Err(error) = self.submit_print(params) {
             self.alert(error);
         }
     }
 
-    pub(super) fn submit_print(&mut self, params: Json) -> Result<Json, String> {
+    pub(crate) fn submit_print(&mut self, params: Json) -> Result<Json, String> {
         if self.services.print_native.is_some() && !self.printing.ready() {
             return Err("Select an available printer in File > Print before submitting.".into());
         }
