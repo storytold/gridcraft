@@ -29,33 +29,36 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut selected = ranges.first().copied().unwrap_or_default();
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let (wb, range, areas, chart_pack_shifts, raw_wb, packed_full_lines) = if ranges.len() > 1 {
-        let areas: Vec<RangeRef> = ranges.iter().map(|r| trim_clipboard_range(sh, *r)).collect();
-        let packed_full_lines = if ranges.iter().all(|r| r.is_full_rows() && !r.is_full_cols()) {
-            Some(gridcraft_formula::adjust::Axis::Rows)
-        } else if ranges.iter().all(|r| r.is_full_cols() && !r.is_full_rows()) {
-            Some(gridcraft_formula::adjust::Axis::Cols)
-        } else {
-            None
-        };
-        let packed = slide_together(&d.wb, sheet, &areas, packed_full_lines).ok_or_else(multiple)?;
-        (std::sync::Arc::new(packed.wb), packed.block, areas, packed.chart_pack_shifts, Some(d.wb.clone()), packed_full_lines)
+    let (wb, range, areas, chart_pack_shifts, raw_wb, charts_packed) = if ranges.len() > 1 {
+        let packed = pack_multi_area(&d.wb, sheet, &ranges).ok_or_else(multiple)?;
+        (std::sync::Arc::new(packed.wb), packed.block, packed.areas, packed.chart_pack_shifts, Some(d.wb.clone()), true)
     } else {
-        let range = trim_clipboard_range(sh, ranges.first().copied().unwrap_or_default());
+        let raw_selected = ranges.first().copied().unwrap_or_default();
+        let range = trim_clipboard_range(sh, raw_selected);
         // A copied range with rows a filter hides takes only the rows showing: they are copied
         // like a multi-area selection stacked top to bottom (formulas as values), as in Excel.
         // A cut still takes every row.
-        let hidden = if cut { Default::default() } else { super::filtered_rows(sh, range) };
+        let hidden = if cut { Default::default() } else { super::filtered_rows(sh, raw_selected) };
         let visible = if hidden.is_empty() { Vec::new() } else { visible_row_runs(range, &hidden) };
         let any_visible = !visible.is_empty();
-        let packed = match visible.as_slice() {
-            [] => (d.wb.clone(), range, Vec::new(), Vec::new(), None, None),
-            [only] => (d.wb.clone(), *only, Vec::new(), Vec::new(), None, None),
-            _ => {
-                let packed_full_lines = selected.is_full_rows().then_some(gridcraft_formula::adjust::Axis::Rows);
-                let packed = slide_together(&d.wb, sheet, &visible, packed_full_lines).ok_or_else(multiple)?;
-                (std::sync::Arc::new(packed.wb), packed.block, visible, packed.chart_pack_shifts, Some(d.wb.clone()), packed_full_lines)
-            }
+        let packed = if hidden.is_empty() {
+            (d.wb.clone(), range, Vec::new(), Vec::new(), None, false)
+        } else {
+            let (mut out, block, areas) = match visible.as_slice() {
+                [] => ((*d.wb).clone(), range, Vec::new()),
+                [only] => ((*d.wb).clone(), *only, Vec::new()),
+                _ => {
+                    let pairs: Vec<(RangeRef, RangeRef)> = visible.iter().map(|&v| (v, v)).collect();
+                    let packed = slide_together(&d.wb, sheet, &pairs, &hidden).ok_or_else(multiple)?;
+                    (packed.wb, packed.block, visible)
+                }
+            };
+            let shifts = if let (Some(src), Some(dst)) = (d.wb.sheet(sheet), out.sheet_mut(sheet)) {
+                pack_filtered_single_range_charts(src, dst, raw_selected, block.start.row, &hidden)
+            } else {
+                Vec::new()
+            };
+            (std::sync::Arc::new(out), block, areas, shifts, Some(d.wb.clone()), true)
         };
         // Whole rows copied with some hidden by a filter come as the block of rows showing, so
         // Insert Copied Cells makes room for those rows, not for the hidden ones too.
@@ -78,7 +81,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         areas,
         chart_pack_shifts,
         raw_wb,
-        packed_full_lines,
+        charts_packed,
         selected,
         trust: d.trust,
     };
@@ -143,41 +146,32 @@ fn pack_validations(src: &gridcraft_model::Sheet, sorted: &[RangeRef], shifts: &
 struct PackedClipboard {
     wb: gridcraft_model::Workbook,
     block: RangeRef,
+    areas: Vec<RangeRef>,
     chart_pack_shifts: Vec<(u32, i64, i64)>,
 }
 
 fn pack_charts(
     src: &gridcraft_model::Sheet,
     dst: &mut gridcraft_model::Sheet,
-    sorted: &[RangeRef],
+    sorted: &[(RangeRef, RangeRef)],
     shifts: &[(i64, i64)],
     across: bool,
-    packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
+    hidden: &std::collections::BTreeSet<u32>,
 ) -> Vec<(u32, i64, i64)> {
-    use gridcraft_formula::adjust::Axis;
-    let key = |c: CellRef| if across { c.col } else { c.row };
     dst.charts.clear();
     let mut chart_pack_shifts = Vec::new();
     for ch in &src.charts {
-        if ch.anchor.mode == gridcraft_model::AnchorMode::Absolute {
+        if ch.anchor.mode == gridcraft_model::AnchorMode::Absolute || hidden.contains(&ch.anchor.cell.row) {
             continue;
         }
-        let area_idx = match (packed_full_lines, across) {
-            (Some(Axis::Rows), false) => {
-                sorted.partition_point(|a| a.start.row <= ch.anchor.cell.row).checked_sub(1).filter(|&idx| ch.anchor.cell.row <= sorted[idx].end.row)
-            }
-            (Some(Axis::Cols), true) => {
-                sorted.partition_point(|a| a.start.col <= ch.anchor.cell.col).checked_sub(1).filter(|&idx| ch.anchor.cell.col <= sorted[idx].end.col)
-            }
-            _ => sorted
-                .partition_point(|a| key(a.start) <= key(ch.anchor.cell))
-                .checked_sub(1)
-                .filter(|&idx| sorted.get(idx).is_some_and(|a| a.contains(ch.anchor.cell))),
+        let Some(i) = sorted.iter().position(|(_, chart_area)| chart_area.contains(ch.anchor.cell)) else {
+            continue;
         };
-        if let Some(i) = area_idx
-            && let (dr, dc) = shifts[i]
-            && let Some(to) = ch.anchor.cell.offset(dr, dc)
-        {
+        let (mut dr, dc) = shifts[i];
+        if !across && ch.anchor.cell.row > sorted[i].0.end.row {
+            dr -= hidden.range((sorted[i].0.end.row + 1)..ch.anchor.cell.row).count() as i64;
+        }
+        if let Some(to) = ch.anchor.cell.offset(dr, dc) {
             let mut packed_chart = ch.clone();
             packed_chart.anchor.cell = to;
             chart_pack_shifts.push((ch.id, dr, dc));
@@ -185,6 +179,79 @@ fn pack_charts(
         }
     }
     chart_pack_shifts
+}
+
+fn pack_filtered_single_range_charts(
+    src: &gridcraft_model::Sheet,
+    dst: &mut gridcraft_model::Sheet,
+    raw_selected: RangeRef,
+    block_start_row: u32,
+    hidden: &std::collections::BTreeSet<u32>,
+) -> Vec<(u32, i64, i64)> {
+    dst.charts.clear();
+    let mut chart_pack_shifts = Vec::new();
+    for ch in &src.charts {
+        if ch.anchor.mode == gridcraft_model::AnchorMode::Absolute || !raw_selected.contains(ch.anchor.cell) || hidden.contains(&ch.anchor.cell.row) {
+            continue;
+        }
+        let pack_dr = if ch.anchor.cell.row > block_start_row { -(hidden.range(block_start_row..ch.anchor.cell.row).count() as i64) } else { 0 };
+        if let Some(to) = ch.anchor.cell.offset(pack_dr, 0) {
+            let mut packed_chart = ch.clone();
+            packed_chart.anchor.cell = to;
+            chart_pack_shifts.push((ch.id, pack_dr, 0));
+            dst.charts.push(packed_chart);
+        }
+    }
+    chart_pack_shifts
+}
+
+fn pack_multi_area(wb: &gridcraft_model::Workbook, sheet: usize, ranges: &[RangeRef]) -> Option<PackedClipboard> {
+    let sh = wb.sheet(sheet)?;
+    let mut pairs: Vec<(RangeRef, RangeRef)> = ranges.iter().map(|&r| (trim_clipboard_range(sh, r), r)).collect();
+    let first = pairs.first()?.0;
+    let across = pairs.iter().all(|(a, _)| a.start.row == first.start.row && a.end.row == first.end.row);
+    let down = pairs.iter().all(|(a, _)| a.start.col == first.start.col && a.end.col == first.end.col);
+    if across {
+        pairs.sort_by_key(|(a, _)| a.start.col);
+    } else if down {
+        pairs.sort_by_key(|(a, _)| a.start.row);
+    } else {
+        return None;
+    }
+    if pairs.windows(2).any(|w| w[0].0.intersects(&w[1].0)) {
+        return None;
+    }
+    let mut hidden = std::collections::BTreeSet::new();
+    for &r in ranges {
+        hidden.extend(super::filtered_rows(sh, r));
+    }
+    if !hidden.is_empty() && down && !across {
+        let mut visible_pairs = Vec::new();
+        for &(trimmed, raw) in &pairs {
+            let runs = visible_row_runs(trimmed, &hidden);
+            let last = runs.len().saturating_sub(1);
+            for (idx, v) in runs.into_iter().enumerate() {
+                let chart_area = if raw.is_full_rows() {
+                    let end_row = if idx == last { raw.end.row } else { v.end.row };
+                    RangeRef::rows(v.start.row, end_row)
+                } else {
+                    v
+                };
+                visible_pairs.push((v, chart_area));
+            }
+        }
+        if visible_pairs.len() == 1 {
+            let block = visible_pairs[0].0;
+            let mut out = wb.clone();
+            let dst = out.sheet_mut(sheet)?;
+            let chart_pack_shifts = pack_charts(sh, dst, &visible_pairs, &[(0, 0)], false, &hidden);
+            return Some(PackedClipboard { wb: out, block, areas: vec![block], chart_pack_shifts });
+        }
+        if !visible_pairs.is_empty() {
+            return slide_together(wb, sheet, &visible_pairs, &hidden);
+        }
+    }
+    slide_together(wb, sheet, &pairs, &hidden)
 }
 
 /// Excel copies a multi-area selection only when the areas line up: all cover the same rows (they
@@ -195,23 +262,24 @@ fn pack_charts(
 fn slide_together(
     wb: &gridcraft_model::Workbook,
     sheet: usize,
-    areas: &[RangeRef],
-    packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
+    pairs: &[(RangeRef, RangeRef)],
+    hidden: &std::collections::BTreeSet<u32>,
 ) -> Option<PackedClipboard> {
-    let first = *areas.first()?;
-    let across = areas.iter().all(|a| a.start.row == first.start.row && a.end.row == first.end.row);
-    let down = areas.iter().all(|a| a.start.col == first.start.col && a.end.col == first.end.col);
-    let mut sorted = areas.to_vec();
+    let first = pairs.first()?.0;
+    let across = pairs.iter().all(|(a, _)| a.start.row == first.start.row && a.end.row == first.end.row);
+    let down = pairs.iter().all(|(a, _)| a.start.col == first.start.col && a.end.col == first.end.col);
+    let mut sorted_pairs = pairs.to_vec();
     if across {
-        sorted.sort_by_key(|a| a.start.col);
+        sorted_pairs.sort_by_key(|(a, _)| a.start.col);
     } else if down {
-        sorted.sort_by_key(|a| a.start.row);
+        sorted_pairs.sort_by_key(|(a, _)| a.start.row);
     } else {
         return None;
     }
-    if sorted.windows(2).any(|w| matches!(w, [a, b] if a.intersects(b))) {
+    if sorted_pairs.windows(2).any(|w| w[0].0.intersects(&w[1].0)) {
         return None;
     }
+    let sorted: Vec<RangeRef> = sorted_pairs.iter().map(|(a, _)| *a).collect();
     let anchor = sorted.first()?.start;
     let (h, w) = if across {
         (first.height(), sorted.iter().map(RangeRef::width).fold(0u32, u32::saturating_add))
@@ -306,8 +374,8 @@ fn slide_together(
         next = next.saturating_add(if across { a.width() } else { a.height() });
     }
     dst.validations.extend(packed_rules);
-    let chart_pack_shifts = pack_charts(src, dst, &sorted, &shifts, across, packed_full_lines);
-    Some(PackedClipboard { wb: out, block, chart_pack_shifts })
+    let chart_pack_shifts = pack_charts(src, dst, &sorted_pairs, &shifts, across, hidden);
+    Some(PackedClipboard { wb: out, block, areas: sorted, chart_pack_shifts })
 }
 
 pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {

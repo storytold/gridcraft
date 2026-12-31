@@ -154,8 +154,9 @@ pub struct Clipboard {
     /// Pre-pack snapshot of the source workbook when `slide_together` mutated `wb`, so
     /// cross-workbook chart snapshotting reads original unshifted cells (including hidden rows).
     pub raw_wb: Option<Arc<Workbook>>,
-    /// When `areas` was packed from whole rows or whole columns, which axis spans the full sheet.
-    pub packed_full_lines: Option<gridcraft_formula::adjust::Axis>,
+    /// True when `wb`'s source sheet already holds the exact pre-filtered, pre-shifted charts for
+    /// this copy (multi-area or filtered copies, including fully-filtered copies with 0 charts).
+    pub charts_packed: bool,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }
