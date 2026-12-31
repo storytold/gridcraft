@@ -523,6 +523,200 @@ fn single_line_wrapped_top_text_with_descenders_visible_in_short_row() {
     }
 }
 
+/// The shape that paints `text` in the column of `cell`, and the rect it is clipped to.
+fn painted_in(h: &Harness, cell: &str, text: &str) -> (egui::epaint::TextShape, Rect) {
+    let column = cell_rect(h, cell).x_range();
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.job.text == text && column.contains(t.pos.x) => Some((t.clone(), s.clip_rect)),
+            _ => None,
+        })
+        .expect("the cell's text is painted")
+}
+
+/// Give row 3 a height of `points` on the screen, whatever the display scale, and draw it.
+fn set_row_3_height(h: &mut Harness, points: f32) {
+    let app = h.state_mut();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let z = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).z;
+    app.run("home.rowHeight", json!({"rows": "3:3", "height": points / z})).unwrap();
+    h.run_steps(4);
+}
+
+/// Several wrapped lines have no complete line to fall back on either when
+/// not even the first one's line box fits. That line shows while the
+/// baseline of its letters is inside the cell, and nothing of the second.
+#[test]
+fn first_wrapped_line_visible_in_row_lower_than_its_line_box() {
+    const TEXT: &str = "Boxes for the quay\nand jugs for the gym";
+
+    let mut h = harness(|s| {
+        s.execute("home.columnWidth", json!({"cols": "B:B", "chars": 30})).unwrap();
+        s.execute("cell.set", json!({"cell": "B3", "input": TEXT})).unwrap();
+        s.execute("home.wrapText", json!({"range": "B3", "on": true})).unwrap();
+        s.execute("home.formatCells", json!({"range": "B3", "style": {"align": {"v": "Top"}}})).unwrap();
+    });
+
+    // 90% of the way down the first line box is below the baseline.
+    let (text, _) = painted_in(&h, "B3", TEXT);
+    let line_bottom = text.pos.y + text.galley.rows[0].rect().bottom() - cell_rect(&h, "B3").top();
+    set_row_3_height(&mut h, line_bottom * 0.9);
+
+    let cell = cell_rect(&h, "B3");
+    let (text, clip) = painted_in(&h, "B3", TEXT);
+    let [first, second] = text.galley.rows.as_slice() else { panic!("text must be two lines") };
+    assert!(text.pos.y + first.rect().bottom() > cell.bottom() + 0.01, "test setup must cross the cell bottom with the first line box");
+
+    let baseline = text.pos.y + first.pos.y + first.glyphs[0].pos.y;
+    let first_top = text.pos.y + first.pos.y + first.visuals.mesh_bounds.top();
+    let second_top = text.pos.y + second.pos.y + second.visuals.mesh_bounds.top();
+    assert!(clip.top() <= first_top && clip.bottom() >= baseline, "the first line's letters must be visible: clip={clip:?}, baseline={baseline:.2}");
+    assert!(clip.bottom() <= second_top, "nothing of the second line may be visible: clip={clip:?}, second line from {second_top:.2}");
+}
+
+/// A centered fallback can sit above or below the letters it shares a line with.
+/// Moving it to the front must not change when the line becomes visible.
+#[test]
+fn first_wrapped_line_clips_at_the_letters_baseline_even_with_a_leading_symbol() {
+    const ALONE: &str = "😀\nNext";
+    const LEADING: &str = "😀Hello\nNext";
+    const TRAILING: &str = "Hello😀\nNext";
+    let mut h = harness(|s| {
+        s.execute("home.columnWidth", json!({"cols": "A:C", "chars": 30})).unwrap();
+        s.execute("range.setValues", json!({"range": "A3:C3", "values": [[ALONE, LEADING, TRAILING]]})).unwrap();
+        let style = json!({"font": {"name": "Monospace", "size": 24}, "align": {"wrap": true, "v": "Top"}});
+        s.execute("home.formatCells", json!({"range": "A3:C3", "style": style})).unwrap();
+    });
+
+    // With no letters on the first line, the symbol's own baseline still counts.
+    let (probe, _) = painted_in(&h, "A3", ALONE);
+    let first = &probe.galley.rows[0];
+    let baseline = first.pos.y + first.glyphs[0].pos.y;
+    let height = probe.pos.y + (baseline + first.rect().bottom()) / 2.0 - cell_rect(&h, "A3").top();
+    set_row_3_height(&mut h, height);
+    let (text, clip) = painted_in(&h, "A3", ALONE);
+    let [row, _] = text.galley.rows.as_slice() else { panic!("expected two lines") };
+    let [symbol] = row.glyphs.as_slice() else { panic!("expected a single symbol") };
+    assert_eq!(symbol.font_face_align, egui::epaint::text::FallbackAlign::Center);
+    assert_ne!((symbol.font_face_ascent, symbol.font_face_height), (symbol.font_ascent, symbol.font_height));
+    let y = text.pos.y + row.pos.y + symbol.pos.y;
+    let edge = cell_rect(&h, "A3").bottom();
+    assert!(y <= edge && edge + 0.01 < text.pos.y + row.rect().bottom());
+    assert!(clip.top() <= y && y <= clip.bottom() && clip.bottom() <= edge, "A3: symbol={y}, clip={clip:?}");
+
+    let (probe, _) = painted_in(&h, "B3", LEADING);
+    let first = &probe.galley.rows[0];
+    let symbol = &first.glyphs[0];
+    let letter = &first.glyphs[1];
+    assert_eq!(symbol.chr, '😀');
+    assert_eq!(symbol.font_face_align, egui::epaint::text::FallbackAlign::Center);
+    assert_ne!((symbol.font_face_ascent, symbol.font_face_height), (symbol.font_ascent, symbol.font_height));
+    assert_eq!(letter.chr, 'H');
+    assert_eq!((letter.font_face_ascent, letter.font_face_height), (letter.font_ascent, letter.font_height));
+    let baseline = probe.pos.y + first.pos.y + letter.pos.y - cell_rect(&h, "B3").top();
+    let offset = symbol.pos.y - letter.pos.y;
+    assert!(offset.abs() > 0.0, "the symbol must sit off the primary baseline");
+
+    // Put the edge halfway between the two baselines, then the same distance on the other side of H.
+    for delta in [offset / 2.0, -offset / 2.0] {
+        let height = baseline + delta;
+        let visible = delta > 0.0;
+        set_row_3_height(&mut h, height);
+        for (cell, value) in [("C3", TRAILING), ("B3", LEADING)] {
+            let rect = cell_rect(&h, cell);
+            let (text, clip) = painted_in(&h, cell, value);
+            let [row, _] = text.galley.rows.as_slice() else { panic!("expected two lines") };
+            let primary = row.glyphs.iter().find(|g| g.chr == 'H').unwrap();
+            let y = text.pos.y + row.pos.y + primary.pos.y;
+            let symbol_y = text.pos.y + row.pos.y + row.glyphs.iter().find(|g| g.chr == '😀').unwrap().pos.y;
+            assert!(text.pos.y + row.rect().bottom() > rect.bottom() + 0.01, "the first line box must not fit");
+            assert_eq!(y <= rect.bottom(), visible, "{cell}: baseline={y}, cell={rect:?}");
+            assert_eq!(symbol_y <= rect.bottom(), offset < 0.0, "{cell}: symbol={symbol_y}, cell={rect:?}");
+            assert_eq!(clip.is_positive(), visible, "{cell}: baseline={y}, symbol={symbol_y}, cell={rect:?}, clip={clip:?}");
+            if visible {
+                assert!(clip.top() <= y && y <= clip.bottom() && clip.bottom() <= rect.bottom());
+            }
+        }
+    }
+}
+
+const JOLLY: &str = "Jolly gypsy";
+
+/// Row 3 is lower than the line box of its text. Besides the grid's insets
+/// it holds `held` of the letters' height; the box has blank room besides.
+/// A3 and D3 are aligned to the bottom, B3 to the centre and C3 to the top;
+/// D3 has no descenders. Fonts differ in how much of the blank room is over
+/// the letters and how much is under them: `raised` draws the letters
+/// higher in the line by that share of the font size.
+fn harness_with_low_row(held: f32, raised: f32) -> Harness {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.columnWidth", json!({"cols": "A:D", "width": 250})).unwrap();
+    s.execute("range.setValues", json!({"range": "A3:D3", "values": [[JOLLY, JOLLY, JOLLY, "Cave"]]})).unwrap();
+    for (cell, v) in [("A3", "Bottom"), ("B3", "Center"), ("C3", "Top"), ("D3", "Bottom")] {
+        s.execute("home.formatCells", json!({"range": cell, "style": {"font": {"size": 36}, "align": {"v": v}}})).unwrap();
+    }
+    s.execute("home.rowHeight", json!({"rows": "3:3", "height": 200})).unwrap();
+    let builder = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).with_context_setup(move |ctx| {
+        gridcraft_ui_egui::framework::install_headless(ctx);
+        let mut fonts = gridcraft_ui_egui::theme::pinned_font_definitions();
+        for font in fonts.font_data.values_mut() {
+            std::sync::Arc::make_mut(font).tweak.y_offset_factor = -raised;
+        }
+        craft_ui::fonts::load(ctx, fonts);
+        gridcraft_ui_egui::theme::apply(ctx, false);
+    });
+    let mut h = crate::common::harness_with(builder, crate::common::app(s), 4);
+
+    let (tall, _) = painted_in(&h, "A3", JOLLY);
+    let height = tall.visual_bounding_rect().height() * held + 2.0;
+    assert!(height < tall.galley.rows[0].rect().height(), "test setup must make the row lower than the line box");
+    set_row_3_height(&mut h, height);
+    h
+}
+
+/// A row that holds the letters shows them whole. Neither the top inset nor
+/// the whole line box at the bottom is the place for that: the first would
+/// cut the descenders, the second the tops of the letters.
+#[test]
+fn bottom_and_centre_aligned_letters_are_whole_in_row_lower_than_their_line_box() {
+    let h = harness_with_low_row(1.0, 0.08);
+    let cell = cell_rect(&h, "A3");
+    let [bottom, centre, top] = ["A3", "B3", "C3"].map(|cell| painted_in(&h, cell, JOLLY).0);
+    let box_at_bottom = cell.bottom() - bottom.galley.rows[0].rect().height();
+    assert!(top.visual_bounding_rect().bottom() > cell.bottom(), "test setup must cut the descenders at the top inset");
+    assert!(box_at_bottom + bottom.galley.mesh_bounds.top() < cell.top(), "test setup must cut the tops with the line box at the bottom");
+
+    for (align, text) in [("bottom", bottom), ("centre", centre)] {
+        let letters = text.visual_bounding_rect();
+        assert!(letters.top() >= cell.top() && letters.bottom() <= cell.bottom(), "{align}: letters={letters:?}, cell={cell:?}");
+    }
+}
+
+/// A row too low for the letters cuts them on the side that their alignment
+/// leaves: the tops at the bottom, the descenders at the top, both between.
+#[test]
+fn row_lower_than_the_letters_cuts_the_side_away_from_their_alignment() {
+    let h = harness_with_low_row(0.6, 0.0);
+    let cell = cell_rect(&h, "A3");
+    let cut = ["A3", "B3", "C3"].map(|c| {
+        let letters = painted_in(&h, c, JOLLY).0.visual_bounding_rect();
+        (letters.top() < cell.top(), letters.bottom() > cell.bottom())
+    });
+    assert_eq!(cut, [(true, false), (true, true), (false, true)], "(tops, descenders) cut for bottom, centre and top");
+}
+
+/// The place of a line goes by its font, not by the letters it happens to
+/// have, so that the cells of a row keep one baseline.
+#[test]
+fn text_without_descenders_shares_the_baseline_in_row_lower_than_its_line_box() {
+    let h = harness_with_low_row(1.0, 0.0);
+    let [with, without] = [("A3", JOLLY), ("D3", "Cave")].map(|(cell, text)| painted_in(&h, cell, text).0.pos.y);
+    assert!((with - without).abs() < 0.01, "with descenders={with:.2}, without={without:.2}");
+}
+
 /// Issue #2752: the viewport bottom can cut through a line
 /// that otherwise fits fully inside a wrapped cell.
 #[test]

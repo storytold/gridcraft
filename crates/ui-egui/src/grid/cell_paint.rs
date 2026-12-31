@@ -144,29 +144,42 @@ pub(crate) fn wrapped_cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -
     }
 }
 
+/// Placement and clipping must agree on the baseline, even when a centered symbol comes first.
+pub(super) fn row_baseline_glyph(row: &egui::epaint::text::PlacedRow) -> Option<&egui::epaint::text::Glyph> {
+    row.glyphs.iter().find(|glyph| {
+        glyph.font_face_align == egui::epaint::text::FallbackAlign::Baseline
+            || (glyph.font_face_ascent == glyph.font_ascent && glyph.font_face_height == glyph.font_height)
+    })
+}
+
 /// Bounds of the primary font's line boxes, excluding extra row height added only for fallbacks.
 /// Centered fallbacks do not identify that baseline; empty or centered-only rows use their layout bounds.
 pub(crate) fn galley_baseline_bounds(galley: &egui::Galley) -> (f32, f32) {
     let row_bounds = |row: &egui::epaint::text::PlacedRow| {
-        row.glyphs
-            .iter()
-            .find(|glyph| {
-                glyph.font_face_align == egui::epaint::text::FallbackAlign::Baseline
-                    || (glyph.font_face_ascent == glyph.font_ascent && glyph.font_face_height == glyph.font_height)
-            })
-            .map_or((row.rect().top(), row.rect().bottom()), |glyph| {
-                let top = row.pos.y + glyph.pos.y - glyph.font_ascent;
-                (top, top + glyph.font_height)
-            })
+        row_baseline_glyph(row).map_or((row.rect().top(), row.rect().bottom()), |glyph| {
+            let top = row.pos.y + glyph.pos.y - glyph.font_ascent;
+            (top, top + glyph.font_height)
+        })
     };
     let first = galley.rows.first().map(|row| row_bounds(row).0);
     let last = galley.rows.last().map(|row| row_bounds(row).1);
     first.zip(last).unwrap_or((0.0, galley.size().y))
 }
 
-pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32) -> f32 {
+/// Where the line box of a single line starts. The box has blank room over or under the letters, so
+/// a row lower than the box may still hold them. Bottom and Center then keep the top inset while the
+/// letters fit under it, and else go up as far as the descenders need. A row too low for the letters
+/// can cut their tops for Bottom or both ends for Center. `letters` measures where the letters of the
+/// font start and end in the box; it is asked only for a row lower than the box.
+pub(crate) fn cell_text_y(valign: VAlign, rect: Rect, gh: f32, z: f32, letters: impl FnOnce() -> (f32, f32)) -> f32 {
     let y_top = wrapped_cell_text_y(VAlign::Top, rect, gh, z);
-    wrapped_cell_text_y(valign, rect, gh, z).max(y_top)
+    let y = wrapped_cell_text_y(valign, rect, gh, z);
+    if y >= y_top {
+        return y;
+    }
+    let (top, bottom) = letters();
+    let y_letters = |valign| wrapped_cell_text_y(valign, rect, bottom - top, z) - top;
+    y_letters(valign).max(y_letters(VAlign::Bottom)).min(y_top)
 }
 
 /// Where to put a `TextShape` holding a galley of `size` turned by `angle` (egui radians, so
