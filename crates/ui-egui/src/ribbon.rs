@@ -176,6 +176,13 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 });
                 scroll_arrows(ui, &t, tab.as_str(), scroll);
             });
+            // The card is painted rather than allocated: reserve its full height in the panel so
+            // the bottom edge (and the 6 px frame margin below it) is never clipped.
+            let card_bottom = card.bottom();
+            let reserved_bottom = ui.cursor().min.y;
+            if card_bottom > reserved_bottom {
+                ui.allocate_space(vec2(0.0, card_bottom - reserved_bottom));
+            }
         },
     );
 }

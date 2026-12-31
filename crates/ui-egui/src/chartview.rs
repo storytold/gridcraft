@@ -171,24 +171,16 @@ pub(crate) fn select_element(ctx: &egui::Context, id: u32, element: ChartElement
     });
 }
 
-/// Remaps every window's selection on chart `id` after series `removed` was deleted: selections
-/// above it shift down with their series, the removed series becomes the non-destructive
-/// out-of-range sentinel, and other elements and workbooks stay untouched.
-pub(crate) fn remap_removed_series(ctx: &egui::Context, id: u32, removed: usize) {
-    if removed == usize::MAX {
-        return;
-    }
-    let wb = element_scope(ctx).0;
-    let generation = element_generation(ctx, id);
+/// Maps every window's series selection on chart `id` through `map`; `None` parks the selection
+/// on the non-destructive out-of-range sentinel and drops its cached bounds. Other elements,
+/// windows and workbooks stay untouched.
+fn remap_series_selections(ctx: &egui::Context, wb: u64, id: u32, generation: u64, map: impl Fn(usize) -> Option<usize>) {
     let key = selections_key(wb, id, generation);
-    let mut selections = ctx.data_mut(|d| d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key)).unwrap_or_default();
+    let Some(mut selections) = ctx.data_mut(|d| d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key)) else { return };
     let mut changed_windows = Vec::new();
     for (window, element) in &mut selections {
-        let next = match *element {
-            ChartElement::Series(index) if index == removed => ChartElement::Series(usize::MAX),
-            ChartElement::Series(index) if index != usize::MAX && index > removed => ChartElement::Series(index - 1),
-            other => other,
-        };
+        let ChartElement::Series(index) = *element else { continue };
+        let next = if index == usize::MAX { ChartElement::Series(usize::MAX) } else { ChartElement::Series(map(index).unwrap_or(usize::MAX)) };
         if next != *element {
             *element = next;
             changed_windows.push(*window);
@@ -205,26 +197,47 @@ pub(crate) fn remap_removed_series(ctx: &egui::Context, id: u32, removed: usize)
     });
 }
 
-/// Invalidates every window's series selection on chart `id` while keeping other elements.
-fn invalidate_series_selections(ctx: &egui::Context, wb: u64, id: u32, generation: u64) {
-    let key = selections_key(wb, id, generation);
-    let Some(mut selections) = ctx.data_mut(|d| d.get_temp::<std::collections::BTreeMap<u64, ChartElement>>(key)) else { return };
-    let mut changed = Vec::new();
-    for (window, element) in &mut selections {
-        if matches!(element, ChartElement::Series(_)) && *element != ChartElement::Series(usize::MAX) {
-            *element = ChartElement::Series(usize::MAX);
-            changed.push(*window);
-        }
-    }
-    if changed.is_empty() {
+/// Remaps every window's selection on chart `id` after series `removed` was deleted: selections
+/// above it shift down with their series, the removed series becomes the non-destructive
+/// out-of-range sentinel, and other elements and workbooks stay untouched.
+pub(crate) fn remap_removed_series(ctx: &egui::Context, id: u32, removed: usize) {
+    if removed == usize::MAX {
         return;
     }
-    ctx.data_mut(|d| {
-        for window in changed {
-            d.remove::<(ChartElement, Rect)>(bounds_id_for(wb, window, id, generation));
-        }
-        d.insert_temp(key, selections);
+    let wb = element_scope(ctx).0;
+    let generation = element_generation(ctx, id);
+    remap_series_selections(ctx, wb, id, generation, |index| match index.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(index),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(index - 1),
     });
+}
+
+/// Invalidates every window's series selection on chart `id` while keeping other elements.
+fn invalidate_series_selections(ctx: &egui::Context, wb: u64, id: u32, generation: u64) {
+    remap_series_selections(ctx, wb, id, generation, |_| None);
+}
+
+/// Reconciles every window's series selection on `id` after a structural change that was not an
+/// Undo/Redo: a selection follows the same series identity to its new index, or becomes the
+/// sentinel when that series no longer exists.
+fn reconcile_series_selections(
+    ctx: &egui::Context,
+    wb: u64,
+    id: u32,
+    generation: u64,
+    previous: &[ChartSeriesIdentity],
+    current: &[ChartSeriesIdentity],
+) {
+    let single_removal = (previous.len() == current.len() + 1)
+        .then(|| (0..previous.len()).find(|&i| i <= current.len() && previous[..i] == current[..i] && previous[i + 1..] == current[i..]))
+        .flatten();
+    if let Some(removed) = single_removal {
+        // The keyboard-delete path also uses this exact index remap.
+        remap_removed_series(ctx, id, removed);
+        return;
+    }
+    remap_series_selections(ctx, wb, id, generation, |index| previous.get(index).and_then(|old| current.iter().position(|new| new == old)));
 }
 
 /// Clears the element selection of every chart that began a new lifetime since the last sync:
@@ -250,9 +263,10 @@ pub(crate) fn sync_chart_lifetimes(ctx: &egui::Context, doc: &mut gridcraft_engi
     }
 }
 
-/// Records every chart's series identity in `wb`. With `invalidate`, a chart whose series list
-/// changed since the last record (Undo or Redo) has its series selections invalidated in every
-/// window, so a following Delete cannot remove a different series.
+/// Records every chart's series identity in `wb`. A structural change reconciles every window's
+/// series selection before the new identities are recorded: Undo/Redo invalidate it (so a
+/// following Delete cannot remove a different series), while other structural changes (Select
+/// Data) remap it by series identity or invalidate it when that series is gone.
 pub(crate) fn sync_series_identity(ctx: &egui::Context, wb: &Workbook, invalidate: bool) {
     let wb_id = element_scope(ctx).0;
     for sheet in &wb.sheets {
@@ -261,8 +275,14 @@ pub(crate) fn sync_series_identity(ctx: &egui::Context, wb: &Workbook, invalidat
             let key = egui::Id::unique(("chart_series_identity", wb_id, chart.id, generation));
             let current = series_identity(chart);
             let previous = ctx.data_mut(|d| d.get_temp::<Vec<ChartSeriesIdentity>>(key));
-            if invalidate && previous.as_ref().is_some_and(|previous| *previous != current) {
-                invalidate_series_selections(ctx, wb_id, chart.id, generation);
+            if let Some(previous) = previous.as_ref()
+                && *previous != current
+            {
+                if invalidate {
+                    invalidate_series_selections(ctx, wb_id, chart.id, generation);
+                } else {
+                    reconcile_series_selections(ctx, wb_id, chart.id, generation, previous, &current);
+                }
             }
             ctx.data_mut(|d| d.insert_temp(key, current));
         }
@@ -280,6 +300,12 @@ pub(crate) fn surface_focus_target(ctx: &egui::Context, id: u32) -> Option<egui:
     ctx.data_mut(|d| d.get_temp::<egui::Id>(surface_focus_key(wb, window, id)))
 }
 
+/// The visible screen rectangle of a chart's accessibility surface: both the chart rect and the
+/// cell area are mirrored into screen coordinates on a right-to-left sheet.
+fn accessible_surface_rect(geo: &Geo, rect: Rect) -> Rect {
+    geo.mirror_rect(rect).intersect(geo.mirror_rect(geo.cells))
+}
+
 /// Gives the selected chart a focusable accessible surface whose name carries its selected
 /// element, so arrow-key cycling reaches the accessibility tree even with the pane closed.
 pub(crate) fn register_accessible_chart(app: &SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &Sheet) {
@@ -289,7 +315,7 @@ pub(crate) fn register_accessible_chart(app: &SheetApp, ui: &mut egui::Ui, geo: 
     let visible = !app.session.active().is_some_and(|d| objects_hidden(&d.wb))
         && sh.charts.iter().any(|chart| chart.id == id)
         && object_rect(geo, sh, ObjRef::new(ObjKind::Chart, id)).is_some_and(|rect| {
-            let visible = geo.mirror_rect(rect).intersect(geo.cells);
+            let visible = accessible_surface_rect(geo, rect);
             if visible.width() <= 0.0 || visible.height() <= 0.0 {
                 false
             } else {
@@ -2210,6 +2236,20 @@ mod hit_tests {
 
     fn chart_rect(chart: &gridcraft_engine::model::Chart) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(chart.anchor.width, chart.anchor.height))
+    }
+
+    #[test]
+    fn rtl_accessibility_surface_intersects_the_mirrored_cell_area() {
+        let mut sh = gridcraft_engine::model::Sheet::new("S");
+        sh.right_to_left = true;
+        let geo = Geo::new(&sh, Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0)), vec2(0.0, 0.0));
+        // A chart at the logical right edge maps to the screen left edge, next to the mirrored
+        // row-header boundary; intersecting with the unmirrored cells makes it vanish.
+        let chart = Rect::from_min_max(pos2(geo.cells.right() - 20.0, 30.0), pos2(geo.cells.right(), 80.0));
+        let visible = accessible_surface_rect(&geo, chart);
+        assert!(visible.width() > 0.0 && visible.height() > 0.0, "the mirrored intersection is visible: {visible:?}");
+        assert!((visible.left() - geo.mirror_rect(geo.cells).left()).abs() < 0.01);
+        assert!(geo.mirror_rect(chart).intersect(geo.cells).width() <= 0.0, "mixing screen and logical cells has no overlap");
     }
 
     #[test]

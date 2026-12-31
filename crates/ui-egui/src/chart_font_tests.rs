@@ -159,3 +159,27 @@ fn explicit_cell_font_target_stays_a_cell_command_when_chart_is_selected() {
     assert_ne!(serde_json::to_value(&sheet.cells).unwrap(), before_cells);
     assert_eq!(sheet.charts[0].format, before_format);
 }
+
+#[test]
+fn an_invalidated_series_selection_rejects_chart_font_commands() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1", "values": [["Q", "A", "B"], ["Q1", 1, 2], ["Q2", 2, 1]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:C3", "type":"column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    app.select_object_id(Some(id));
+    let before_cells = serde_json::to_value(&app.session.active().unwrap().wb.active().unwrap().cells).unwrap();
+    let before_format = app.session.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+    for element in [chartview::ChartElement::Series(usize::MAX), chartview::ChartElement::Series(9)] {
+        chartview::select_element(&ctx, id, element);
+        let error = app.run("home.bold", json!({"on": true})).expect_err("an invalidated series selection is refused");
+        assert!(error.contains("series"), "{error}");
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.charts[0].format, before_format, "the chart-wide labels are not changed via an invalid selection");
+        assert_eq!(serde_json::to_value(&sheet.cells).unwrap(), before_cells, "the command does not fall through to cells");
+    }
+}

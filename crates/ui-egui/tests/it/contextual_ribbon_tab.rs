@@ -401,6 +401,24 @@ fn format_tab_paints_its_seven_group_labels_in_order() {
     assert!(xs.windows(2).all(|pair| pair[0].1 < pair[1].1), "group labels run left to right: {xs:?}");
 }
 
+#[test]
+fn the_ribbon_panel_reserves_the_full_active_card_height() {
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.run_steps(2);
+    let home_top = h.state().grid.rect.expect("the grid is laid out").top();
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    let format_top = h.state().grid.rect.expect("the grid is laid out").top();
+    // Format's card is 147 px and Home's 88 px; the panel must reserve the whole card plus its
+    // margin, not just the controls' content height.
+    assert!(
+        (format_top - home_top - (147.0 - 88.0)).abs() < 0.5,
+        "the panel reserves each card's full height: Home grid top {home_top}, Format grid top {format_top}"
+    );
+}
+
 /// Excel's Size group: two labelled spinners in points and the Size and Properties launcher. One
 /// width edit is one undoable `chart.set`, carrying the other field's current value with it.
 #[test]
@@ -437,6 +455,33 @@ fn size_group_shows_both_fields_and_commits_one_width_edit() {
     assert!(edits[0].1.get("height").is_none(), "a Width-only edit omits Height");
     let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
     assert_eq!(anchor.height, 200.0, "the stored Height is unchanged");
+}
+
+/// Typing the displayed value one character per frame must not re-parse each keystroke into a
+/// new point value: re-entering 4.17" leaves the 300-point width unchanged and sends no chart.set.
+#[test]
+fn typing_a_size_one_character_at_a_time_does_not_drift_the_dimension() {
+    use egui::{Event, Key};
+
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    for ch in "4.17".chars() {
+        h.input_mut().events.push(Event::Text(ch.to_string()));
+        h.run_steps(1);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    assert!(edits.is_empty(), "re-typing the displayed Width leaves it unchanged: {edits:?}");
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert_eq!(anchor.width, 300.0, "typing 4.17\" one character at a time keeps the exact 300 point width");
 }
 
 /// Typing the displayed hundredths of an inch keeps the chart's exact point width; a new inch

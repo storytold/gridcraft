@@ -4,11 +4,15 @@ use super::{Json, SheetApp, json};
 
 impl SheetApp {
     /// The target's chart id, text role, and whether it edits chart-wide data labels. Data labels
-    /// edit `data_label_options.text` (the slot the renderer applies over the role).
-    fn chart_font_target(&self) -> Option<(u32, &'static str, bool)> {
+    /// edit `data_label_options.text` (the slot the renderer applies over the role). An
+    /// invalidated series selection is an error so a font command cannot silently retarget the
+    /// surviving series or fall through to the cells.
+    fn chart_font_target(&self) -> std::result::Result<Option<(u32, &'static str, bool)>, String> {
         use crate::chartview::ChartElement;
-        let id = self.selected_chart()?;
-        self.session.active()?.wb.active()?.charts.iter().find(|c| c.id == id)?;
+        let Some(id) = self.selected_chart() else { return Ok(None) };
+        let Some(chart) = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| sh.charts.iter().find(|c| c.id == id)) else {
+            return Ok(None);
+        };
         let element = self.chart_context.as_ref().map(|ctx| crate::chartview::selected_element(ctx, id)).unwrap_or_default();
         let (role, data_labels) = match element {
             ChartElement::Title => ("title", false),
@@ -18,11 +22,12 @@ impl SheetApp {
             ChartElement::YAxisTitle => ("y_axis_title", false),
             ChartElement::Legend => ("legend", false),
             ChartElement::DataLabels => ("data_labels", true),
-            ChartElement::Series(_) => ("data_labels", true),
+            ChartElement::Series(i) if i < chart.series.len() => ("data_labels", true),
+            ChartElement::Series(_) => return Err("The selected chart series is no longer available".into()),
             ChartElement::TrendlineText => ("trendline", false),
             _ => ("chart", false),
         };
-        Some((id, role, data_labels))
+        Ok(Some((id, role, data_labels)))
     }
 
     /// The rendered default size for a chart text role, shared with Home's size controls.
@@ -35,7 +40,7 @@ impl SheetApp {
     }
 
     pub(crate) fn selected_chart_font(&self) -> Option<gridcraft_engine::model::ChartTextFormat> {
-        let (id, role, data_labels) = self.chart_font_target()?;
+        let (id, role, data_labels) = self.chart_font_target().ok().flatten()?;
         let doc = self.session.active()?;
         let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;
         let mut style = if data_labels { chart.format.data_label_style() } else { chart.format.text_style(role) };
@@ -62,7 +67,11 @@ impl SheetApp {
         if ["range", "cell", "sheet"].iter().any(|key| p.get(*key).is_some_and(|value| !value.is_null())) {
             return None;
         }
-        let (id, role, data_labels) = self.chart_font_target()?;
+        let (id, role, data_labels) = match self.chart_font_target() {
+            Ok(Some(target)) => target,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error)),
+        };
         let doc = self.session.active()?;
         let theme = doc.wb.theme.clone();
         let chart = doc.wb.active()?.charts.iter().find(|c| c.id == id)?;

@@ -96,6 +96,7 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
                 .fixed_decimals(2)
                 .custom_formatter(formatter)
                 .custom_parser(parser)
+                .update_while_editing(false)
                 .min_size(text_rect.size()),
         );
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(label));

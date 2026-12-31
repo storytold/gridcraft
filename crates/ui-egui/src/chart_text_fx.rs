@@ -761,6 +761,67 @@ fn expand(mask: &Mask, border: usize) -> Mask {
     Mask { w, h, alpha }
 }
 
+/// The strongest atlas-ink sample inside a triangle's UV region, with its barycentric weights.
+/// Point-sampling the output pixels misses this ink when the mask density is coarse.
+fn atlas_ink_in_triangle(uvs: &[Pos2; 3], pixels: &[Color32], aw: usize, ah: usize) -> Option<([f32; 3], f32)> {
+    let area = (uvs[1].x - uvs[0].x) * (uvs[2].y - uvs[0].y) - (uvs[2].x - uvs[0].x) * (uvs[1].y - uvs[0].y);
+    if area.abs() < 1e-6 {
+        return None;
+    }
+    let uv_min_x = uvs.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let uv_max_x = uvs.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max);
+    let uv_min_y = uvs.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let uv_max_y = uvs.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
+    let x0 = uv_min_x.floor().clamp(0.0, aw as f32) as usize;
+    let x1 = uv_max_x.ceil().clamp(0.0, aw as f32) as usize;
+    let y0 = uv_min_y.floor().clamp(0.0, ah as f32) as usize;
+    let y1 = uv_max_y.ceil().clamp(0.0, ah as f32) as usize;
+    let mut best: Option<([f32; 3], f32)> = None;
+    for sy in y0..y1 {
+        for sx in x0..x1 {
+            let px = [sx as f32 + 0.5, sy as f32 + 0.5];
+            let b0 = ((uvs[1].x - px[0]) * (uvs[2].y - px[1]) - (uvs[2].x - px[0]) * (uvs[1].y - px[1])) / area;
+            let b1 = ((uvs[2].x - px[0]) * (uvs[0].y - px[1]) - (uvs[0].x - px[0]) * (uvs[2].y - px[1])) / area;
+            let b2 = 1.0 - b0 - b1;
+            if b0 < -0.02 || b1 < -0.02 || b2 < -0.02 {
+                continue;
+            }
+            let cov = pixels[sy * aw + sx].a() as f32 / 255.0;
+            if cov > best.map_or(0.0, |(_, c)| c) {
+                best = Some(([b0, b1, b2], cov));
+            }
+        }
+    }
+    if best.is_none() {
+        // A sub-pixel UV triangle can still cover part of an atlas pixel; sample its centroid.
+        let u = (uvs[0].x + uvs[1].x + uvs[2].x) / 3.0;
+        let v = (uvs[0].y + uvs[1].y + uvs[2].y) / 3.0;
+        let sx = (u.floor() as i64).clamp(0, aw as i64 - 1) as usize;
+        let sy = (v.floor() as i64).clamp(0, ah as i64 - 1) as usize;
+        let cov = pixels[sy * aw + sx].a() as f32 / 255.0;
+        if cov > 0.0 {
+            best = Some(([1.0 / 3.0; 3], cov));
+        }
+    }
+    best.filter(|(_, cov)| *cov > 0.0)
+}
+
+/// Writes one barycentric ink sample at its output position, refusing positions outside the mask.
+fn place_glyph_ink(alpha: &mut [f32], w: usize, h: usize, pts: &[Pos2; 3], b: [f32; 3], cov: f32) -> bool {
+    let x = b[0] * pts[0].x + b[1] * pts[1].x + b[2] * pts[2].x;
+    let y = b[0] * pts[0].y + b[1] * pts[1].y + b[2] * pts[2].y;
+    if !x.is_finite() || !y.is_finite() || x < -0.5 || y < -0.5 || x > w as f32 + 0.5 || y > h as f32 + 0.5 {
+        return false;
+    }
+    let xi = x.floor().clamp(0.0, w.saturating_sub(1) as f32) as usize;
+    let yi = y.floor().clamp(0.0, h.saturating_sub(1) as f32) as usize;
+    let i = yi * w + xi;
+    if cov > alpha[i] {
+        alpha[i] = cov;
+    }
+    cov > 0.0
+}
+
 /// Samples the galley's glyph quads out of egui's font atlas into a coverage mask.
 fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f32) -> Option<(Mask, Pos2)> {
     let atlas = p.ctx().fonts(|f| f.image());
@@ -799,6 +860,8 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
             if area.abs() < 1e-6 {
                 continue;
             }
+            let mut sampled_center = false;
+            let mut tri_any = false;
             for y in min_y..max_y {
                 for x in min_x..max_x {
                     let px = pos2(x as f32 + 0.5, y as f32 + 0.5);
@@ -808,6 +871,7 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
                     if b0 < -0.02 || b1 < -0.02 || b2 < -0.02 {
                         continue;
                     }
+                    sampled_center = true;
                     let uv = pos2(b0 * uvs[0].x + b1 * uvs[1].x + b2 * uvs[2].x, b0 * uvs[0].y + b1 * uvs[1].y + b2 * uvs[2].y);
                     // `galley.rows[*].row.visuals.mesh` stores raw atlas-pixel UVs; the pinned
                     // egui tessellator multiplies them by 1/atlas_size only when emitting shapes.
@@ -819,6 +883,40 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
                         alpha[i] = cov;
                     }
                     any |= cov > 0.0;
+                    tri_any |= cov > 0.0;
+                }
+            }
+            // A sub-pixel triangle can miss every pixel center: take the atlas ink by coverage
+            // so a narrowed/coarsely sampled label still keeps its blur coverage.
+            if !tri_any
+                && (!sampled_center || area.abs() < 2.0)
+                && let Some((b, cov)) = atlas_ink_in_triangle(&uvs, &atlas.pixels, aw, ah)
+                && place_glyph_ink(&mut alpha, w, h, &pts, b, cov)
+            {
+                any = true;
+            }
+        }
+    }
+    if !any {
+        // Guarantee at least one covered sample whenever the mesh holds non-empty ink, even if
+        // every triangle was larger than the coarse-scan gate above.
+        'outer: for placed in &galley.rows {
+            let mesh = &placed.row.visuals.mesh;
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let Some(v0) = mesh.vertices.get(tri[0] as usize) else { continue };
+                let Some(v1) = mesh.vertices.get(tri[1] as usize) else { continue };
+                let Some(v2) = mesh.vertices.get(tri[2] as usize) else { continue };
+                let pts = [v0, v1, v2].map(|v| {
+                    let chart = top_left + placed.pos.to_vec2() + v.pos.to_vec2();
+                    let local = chart - origin;
+                    pos2(local.x * scale, local.y * scale)
+                });
+                let uvs = [v0, v1, v2].map(|v| v.uv);
+                if let Some((b, cov)) = atlas_ink_in_triangle(&uvs, &atlas.pixels, aw, ah)
+                    && place_glyph_ink(&mut alpha, w, h, &pts, b, cov)
+                {
+                    any = true;
+                    break 'outer;
                 }
             }
         }
@@ -993,6 +1091,21 @@ mod tests {
         out.textures_delta.clear();
         assert_eq!(results, vec![(true, true)], "the oversized blur paints at a bounded resolution instead of staying plain");
         assert_eq!(BLUR_CALLS.with(|calls| calls.get()), 1, "the second paint reuses the cached layer");
+    }
+
+    #[test]
+    fn a_narrow_label_keeps_a_covered_mask_at_the_coarsest_scale() {
+        let ctx = egui::Context::default();
+        let mut mask = None;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let galley = p.layout_no_wrap(".".into(), egui::FontId::proportional(20.0), Color32::WHITE);
+            mask = glyph_mask(&p, &galley, Pos2::ZERO, MIN_SCALE);
+        });
+        out.textures_delta.clear();
+        let (mask, _) = mask.expect("a narrow label still produces a mask at the coarsest density");
+        assert!(mask.alpha.iter().any(|&alpha| alpha > 0.0), "non-empty ink keeps at least one covered sample");
     }
 
     #[test]

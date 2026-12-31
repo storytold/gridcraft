@@ -118,6 +118,39 @@ fn undoing_a_series_delete_invalidates_other_windows_series_selections() {
 }
 
 #[test]
+fn select_data_removing_an_earlier_series_keeps_the_selected_series() {
+    use super::interact::delete_selected_object;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Q","A","B","C"],["Q1",1,2,3],["Q2",2,3,1],["Q3",3,1,2]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:D4","type":"column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    app.select_object_id(Some(id));
+    crate::chartview::sync_series_identity(&ctx, &app.session.active().unwrap().wb, false);
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    app.run("chart.selectData", json!({"chart": id, "removeSeries": [0]})).unwrap();
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(0),
+        "the selected series B follows its shifted index after A is removed"
+    );
+    let surviving = app.session.active().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(surviving.series.len(), 2);
+    let selected_values = surviving.series[0].values.clone();
+    let other_values = surviving.series[1].values.clone();
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    let left = app.session.active().unwrap().wb.active().unwrap().charts[0].clone();
+    assert_eq!(left.series.len(), 1, "Delete removes the selected surviving series, not another one");
+    assert_eq!(left.series[0].values, other_values, "the series after B stays");
+    assert_ne!(left.series[0].values, selected_values);
+}
+
+#[test]
 fn a_label_drag_stops_when_its_chart_is_replaced_under_the_same_id() {
     use super::interact::label_drag_target;
     let mut session = gridcraft_engine::Session::new();

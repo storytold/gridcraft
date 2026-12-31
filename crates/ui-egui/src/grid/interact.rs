@@ -1429,12 +1429,13 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
             ChartElement::Series(i) if i < chart.series.len() && chart.series.len() > 1 => {
                 match app.run("chart.selectData", json!({"chart":id,"removeSeries":[i]})) {
                     Ok(_) => {
-                        // The remaining series each shifted down one index: remap every
-                        // window's selection so it keeps its series identity, and park the
-                        // removed one beyond every index so a repeated Delete is consumed by the
-                        // out-of-range arm instead of removing the series that just moved into
-                        // its place.
-                        crate::chartview::remap_removed_series(ctx, id, i);
+                        // `after_engine` reconciles every window centrally after Select Data:
+                        // surviving series keep their identity and the removed one becomes the
+                        // out-of-range sentinel, so a repeated Delete is consumed there. Without
+                        // an attached chart context (headless callers) apply the same remap here.
+                        if app.chart_context.is_none() {
+                            crate::chartview::remap_removed_series(ctx, id, i);
+                        }
                     }
                     Err(e) => app.alert(e), // the command failed: keep the series selected
                 }
