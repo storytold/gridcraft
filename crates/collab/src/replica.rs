@@ -413,6 +413,12 @@ fn tombstone_ids<R: ReadTxn>(root: Option<&MapRef>, txn: &R, key: &str) -> HashS
     m.iter(txn).filter_map(|(k, v)| matches!(v, Out::Any(Any::Bool(true))).then(|| Arc::from(k.to_string().as_str()))).collect()
 }
 
+/// The deleted ids of one axis: they stay in the shared array, so an index lookup must skip
+/// them the way the projection does.
+fn hidden_ids<R: ReadTxn>(root: &MapRef, txn: &R, axis: Axis) -> HashSet<Arc<str>> {
+    tombstone_ids(Some(root), txn, if axis == Axis::Rows { "rowTombstones" } else { "colTombstones" })
+}
+
 fn ensure_map(root: &MapRef, txn: &mut TransactionMut, key: &str) -> MapRef {
     match sub_map(root, txn, key) {
         Some(m) => m,
@@ -437,14 +443,19 @@ fn read_ids<R: ReadTxn>(a: Option<&ArrayRef>, txn: &R) -> Vec<Arc<str>> {
         .collect()
 }
 
-/// The Y index of the `p`-th distinct id of `a` (its length when `p` is past the end).
-fn y_index<R: ReadTxn>(a: &ArrayRef, txn: &R, p: u32) -> u32 {
+/// The Y index of the `p`-th live distinct id of `a` (its length when `p` is past the end).
+///
+/// A tombstoned id stays in the shared array but is hidden from the projection, so it must not
+/// count here either: a later insertion would land at a different row than the writer's own
+/// projection.
+fn y_index<R: ReadTxn>(a: &ArrayRef, txn: &R, p: u32, hidden: &HashSet<Arc<str>>) -> u32 {
     let mut seen = HashSet::new();
     for (i, v) in a.iter(txn).enumerate() {
-        if let Out::Any(Any::String(s)) = v
-            && seen.insert(s)
-            && seen.len() as u32 > p
-        {
+        let Out::Any(Any::String(s)) = v else { continue };
+        if hidden.contains(&s) || !seen.insert(s) {
+            continue;
+        }
+        if seen.len() as u32 > p {
             return i as u32;
         }
     }
@@ -1262,7 +1273,7 @@ impl Replica {
                 self.proj.iter().enumerate().filter(|(j, _)| !kept.contains(j)).map(|(_, p)| Arc::from(p.id.as_str())).collect();
             remove_ids(&sheets, &mut txn, &gone);
             let desired: Vec<Arc<str>> = new_proj.iter().map(|p| Arc::from(p.id.as_str())).collect();
-            reorder(&sheets, &mut txn, &desired);
+            reorder(&sheets, &mut txn, &desired, &HashSet::new());
             // Each kept sheet: its own changes.
             let normal_changed = base.styles.get(StyleId::DEFAULT) != cur.styles.get(StyleId::DEFAULT);
             for (i, m) in matches.iter().enumerate() {
@@ -1353,7 +1364,7 @@ impl Replica {
                         desired.splice(at..at, moved);
                         line.ids = desired;
                         line.reindex();
-                        move_block(arr, txn, &line.ids, at, moved_count);
+                        move_block(arr, txn, &line.ids, at, moved_count, &hidden_ids(root, txn, op.axis));
                     }
                 }
                 continue;
@@ -1362,7 +1373,7 @@ impl Replica {
                 // Materialise the implicit lines up to the insertion point: an insertion past the
                 // materialised prefix must shift the lines after it, not be dropped.
                 if op.count > 0 && op.at < limit && self.ensure_line(txn, root, arr, line, op.at, limit) {
-                    let yi = y_index(arr, txn, op.at);
+                    let yi = y_index(arr, txn, op.at, &hidden_ids(root, txn, op.axis));
                     let mut new = Vec::new();
                     let mut fresh: Vec<Arc<str>> = Vec::new();
                     let mut fresh_ids = HashSet::new();
@@ -2492,22 +2503,22 @@ fn match_sheets(base: &Workbook, cur: &Workbook) -> Vec<Option<usize>> {
 
 /// Moves the source block `desired[to..to + count]` in `a` to `to`, leaving every intervening
 /// id untouched. Falls back to [`reorder`] if `desired` isn't that single block move.
-fn move_block(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], to: usize, count: usize) {
+fn move_block(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], to: usize, count: usize, hidden: &HashSet<Arc<str>>) {
     let distinct = |a: &ArrayRef, txn: &TransactionMut| -> Vec<Arc<str>> {
         let mut seen = HashSet::new();
-        read_ids(Some(a), txn).into_iter().filter(|s| seen.insert(s.clone())).collect()
+        read_ids(Some(a), txn).into_iter().filter(|s| !hidden.contains(s)).filter(|s| seen.insert(s.clone())).collect()
     };
     let have = distinct(a, txn);
     if have == desired {
         return;
     }
     let Some(moved) = desired.get(to..to.saturating_add(count)) else {
-        reorder(a, txn, desired);
+        reorder(a, txn, desired, hidden);
         return;
     };
     let have_ids: HashSet<&Arc<str>> = have.iter().collect();
     if count == 0 || moved.iter().any(|id| !have_ids.contains(id)) {
-        reorder(a, txn, desired);
+        reorder(a, txn, desired, hidden);
         return;
     }
     let moved_set: HashSet<Arc<str>> = moved.iter().cloned().collect();
@@ -2515,19 +2526,19 @@ fn move_block(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], to: 
     let rest_want: Vec<Arc<str>> =
         desired.iter().enumerate().filter(|(i, _)| *i < to || *i >= to.saturating_add(count)).map(|(_, x)| x.clone()).collect();
     if rest_have != rest_want {
-        reorder(a, txn, desired);
+        reorder(a, txn, desired, hidden);
         return;
     }
     remove_ids(a, txn, &moved_set);
-    let yi = y_index(a, txn, to as u32);
+    let yi = y_index(a, txn, to as u32, hidden);
     a.insert_range(txn, yi, moved.iter().cloned().map(Any::String).collect::<Vec<_>>());
 }
 
 /// Makes the distinct ids of `a` read `desired`, moving and inserting as needed.
-fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
+fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>], hidden: &HashSet<Arc<str>>) {
     let distinct = |a: &ArrayRef, txn: &TransactionMut| -> Vec<Arc<str>> {
         let mut seen = HashSet::new();
-        read_ids(Some(a), txn).into_iter().filter(|s| seen.insert(s.clone())).collect()
+        read_ids(Some(a), txn).into_iter().filter(|s| !hidden.contains(s)).filter(|s| seen.insert(s.clone())).collect()
     };
     let have = distinct(a, txn);
     if have == desired {
@@ -2553,13 +2564,13 @@ fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
                 let moved: Vec<Arc<str>> = have_mid[..k].to_vec();
                 let gone: HashSet<Arc<str>> = moved.iter().cloned().collect();
                 remove_ids(a, txn, &gone);
-                let yi = y_index(a, txn, (pre + m - k) as u32);
+                let yi = y_index(a, txn, (pre + m - k) as u32, hidden);
                 a.insert_range(txn, yi, moved.into_iter().map(Any::String).collect::<Vec<_>>());
             } else {
                 let moved: Vec<Arc<str>> = have_mid[k..].to_vec();
                 let gone: HashSet<Arc<str>> = moved.iter().cloned().collect();
                 remove_ids(a, txn, &gone);
-                let yi = y_index(a, txn, pre as u32);
+                let yi = y_index(a, txn, pre as u32, hidden);
                 a.insert_range(txn, yi, moved.into_iter().map(Any::String).collect::<Vec<_>>());
             }
             return;
@@ -2570,7 +2581,7 @@ fn reorder(a: &ArrayRef, txn: &mut TransactionMut, desired: &[Arc<str>]) {
     remove_ids(a, txn, &gone);
     let ins: Vec<Any> = want_mid.iter().cloned().map(Any::String).collect();
     if !ins.is_empty() {
-        let yi = y_index(a, txn, pre as u32);
+        let yi = y_index(a, txn, pre as u32, hidden);
         a.insert_range(txn, yi, ins);
     }
 }
@@ -2659,7 +2670,7 @@ mod move_block_tests {
         let before = doc.transact().state_vector();
         {
             let mut txn = doc.transact_mut();
-            move_block(&cols, &mut txn, &desired, 2, 2);
+            move_block(&cols, &mut txn, &desired, 2, 2, &HashSet::new());
         }
         let txn = doc.transact();
         assert_eq!(read_ids(Some(&cols), &txn), desired);

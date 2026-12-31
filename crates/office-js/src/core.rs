@@ -242,8 +242,11 @@ pub struct Ctx {
     /// A proxy created before later renames keeps the name its own active sheet followed.
     active_sheet_renames: Vec<(String, String, u64)>,
     /// Resolved worksheet identity for `getActiveWorksheet` proxies, keyed by the proxy id JS
-    /// stamped at creation: `(name, rename epoch when resolved)`. A proxy follows only renames
-    /// of that worksheet, never the next active rename of another sheet.
+    /// stamped at creation: `(the name the host reported, the rename epoch the report was
+    /// captured at)`. The name the proxy sees now is that name with the renames queued since
+    /// replayed onto it, so a rename the host refuses later leaves the proxy on the worksheet
+    /// it was observed on. A proxy follows only renames of that worksheet, never the next
+    /// active rename of another sheet.
     active_proxy_names: HashMap<u64, (String, u64)>,
     /// Next id for an active-worksheet proxy.
     next_sheet_proxy: u64,
@@ -286,6 +289,22 @@ pub struct Ctx {
     /// Active proxies for which this batch already queued a load of the worksheet's name.
     batch_proxy_loads: HashSet<u64>,
     cache: HashMap<String, Map<String, Json>>,
+}
+
+/// The name a worksheet had once the renames queued at or after `captured` are replayed
+/// onto `name`. `skip` leaves out one rename (the one being applied), so the name before
+/// that rename is what remains.
+fn replayed_name(renames: &[(String, String, u64)], name: &str, captured: u64, skip: Option<u64>) -> String {
+    let mut current = name.to_string();
+    for (from, to, id) in renames {
+        if Some(*id) == skip {
+            continue;
+        }
+        if *id >= captured && from.eq_ignore_ascii_case(&current) {
+            current = to.clone();
+        }
+    }
+    current
 }
 
 impl Ctx {
@@ -702,6 +721,8 @@ impl Ctx {
     /// client did not move speculatively.
     fn move_sheet_cache(&mut self, old: &str, new: &str, active: bool, renaming_proxy: Option<u64>, rename_id: u64) {
         let new_lower = new.to_ascii_lowercase();
+        let active_proxy_names = &self.active_proxy_names;
+        let sheet_renames = &self.sheet_renames;
         let rewrite = |k: &str| -> Option<String> {
             let mut path: Vec<Json> = serde_json::from_str(k).ok()?;
             let mut changed = false;
@@ -719,8 +740,14 @@ impl Ctx {
                         let follows = match owner {
                             None => true,
                             Some(owner) if Some(owner) == renaming_proxy => true,
-                            Some(owner) => match self.active_proxy_names.get(&owner) {
-                                Some((known, captured)) => known.eq_ignore_ascii_case(old) && rename_id >= *captured,
+                            Some(owner) => match active_proxy_names.get(&owner) {
+                                // The proxy follows the rename when it was on that worksheet
+                                // before it: the name it had, with the renames after its own
+                                // observation replayed onto it.
+                                Some((known, captured)) => {
+                                    replayed_name(sheet_renames, known, *captured, Some(rename_id)).eq_ignore_ascii_case(old)
+                                        && rename_id >= *captured
+                                }
                                 None => rename_id >= path[i].get("epoch").and_then(Json::as_u64).unwrap_or(0),
                             },
                         };
@@ -969,18 +996,27 @@ impl Ctx {
     /// rename epoch the observation was queued at: the reported name already includes renames
     /// completed before it, and renames queued after it (id >= captured) are replayed to the
     /// worksheet's final name. Later renames are followed from that final name.
+    ///
+    /// The binding keeps the *reported* name and the epoch it was captured at, not the name
+    /// those renames lead to: a rename the host refuses later must leave the proxy on the
+    /// worksheet it was actually observed on. The name they lead to is only the destination
+    /// the cached values move to.
     fn bind_proxy_name(&mut self, proxy: u64, name: &str, captured: u64) {
-        let mut current = name.to_string();
+        let reported = name.to_string();
+        let mut current = reported.clone();
         for (from, to, id) in &self.sheet_renames {
             if *id >= captured && from.eq_ignore_ascii_case(&current) {
                 current = to.clone();
             }
         }
-        if self.active_proxy_names.get(&proxy).is_some_and(|(known, _)| known.eq_ignore_ascii_case(&current)) {
+        // A proxy already bound to this name keeps its binding: its cached values are already
+        // where they belong, and the renames must not be replayed a second time.
+        if let Some((known, known_captured)) = self.active_proxy_names.get(&proxy)
+            && self.replayed_name(known, *known_captured, None).eq_ignore_ascii_case(&current)
+        {
             return;
         }
-        let boundary = self.next_rename_id;
-        self.active_proxy_names.insert(proxy, (current.clone(), boundary));
+        self.active_proxy_names.insert(proxy, (reported, captured));
         let lower = current.to_ascii_lowercase();
         // The values cached under the active-worksheet path belong to the worksheet it names.
         let rewrite = |k: &str| -> Option<String> {
@@ -1054,15 +1090,13 @@ impl Ctx {
     fn active_proxy_name(&self, proxy: Option<u64>, epoch: u64) -> Option<String> {
         if let Some((name, captured)) = proxy.and_then(|id| self.active_proxy_names.get(&id)) {
             // The proxy's own worksheet: only its renames move it.
-            let mut current = name.clone();
-            for (from, to, id) in &self.sheet_renames {
-                if *id >= *captured && from.eq_ignore_ascii_case(&current) {
-                    current = to.clone();
-                }
-            }
-            return Some(current);
+            return Some(self.replayed_name(name, *captured, None));
         }
         self.active_name_at(epoch)
+    }
+
+    fn replayed_name(&self, name: &str, captured: u64, skip: Option<u64>) -> String {
+        replayed_name(&self.sheet_renames, name, captured, skip)
     }
 
     /// Rewrites a lookup only for renames that happened after the proxy was obtained.
@@ -2674,6 +2708,34 @@ fn a_name_load_uses_its_queue_time_rename_epoch() {
         child(&child(&sheets, method("getItem", vec![json!("B")])), method("getRange", vec![json!("A1")])),
         "completed renames before the load are not replayed"
     );
+}
+
+#[test]
+fn a_refused_rename_leaves_the_active_proxy_on_the_worksheet_it_was_observed_on() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    let mut p_step = method("getActiveWorksheet", vec![]);
+    p_step["epoch"] = json!(c.rename_epoch());
+    p_step["proxy"] = json!(c.allocate_sheet_proxy());
+    let active = child(&sheets, p_step);
+    // The proxy loads its name; the answer is still on its way.
+    c.load(&active, &["name".into()]);
+    let (_, pending) = c.take();
+    // Before the answer arrives, the worksheet is renamed to a name that is already taken.
+    let sheet1 = child(&sheets, method("getItem", vec![json!("Sheet1")]));
+    c.set(&sheet1, "name", json!("Sheet2"));
+    // The answer reports the worksheet the proxy resolved to.
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}], "active": ["Sheet1"]})).unwrap();
+    // The host refuses the duplicate name: nothing was renamed.
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate worksheet name"}})).unwrap_err();
+    // The proxy still identifies the worksheet it was observed on.
+    let range = child(&active, method("getRange", vec![json!("A1")]));
+    c.set(&range, "values", json!([[1]]));
+    let (queue, _) = c.take();
+    let wire = serde_json::to_string(&queue).unwrap();
+    assert!(wire.contains("\"Sheet1\""), "the write targets the observed worksheet: {wire}");
+    assert!(!wire.contains("\"Sheet2\""), "the refused rename must not move the proxy: {wire}");
 }
 
 #[test]
