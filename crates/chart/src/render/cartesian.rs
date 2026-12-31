@@ -306,6 +306,23 @@ fn column_slots(fams: &[Fam], sec: &[bool]) -> (Vec<usize>, f32) {
     (slot_of, slot_keys.len().max(1) as f32)
 }
 
+/// Draw every value label, or just the final real point of a line.
+fn draw_line_labels(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], s: &SeriesData, fmt: &Fmt, area: Bx, last: bool, all: bool) {
+    if last {
+        if let Some((p, v)) = pts.iter().zip(&s.values).rev().find_map(|(p, v)| p.as_ref().zip(v.as_ref()).filter(|(_, v)| v.is_finite())) {
+            let text = fmt.format(*v, None);
+            let half = (ctx.tw(&text, LABEL_SIZE) / 2.0).min(area.w / 2.0);
+            let x = p[0].min(area.right() - half).max(area.x + half);
+            ctx.text(x, p[1] - 5.0, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+        }
+    } else if all {
+        for (j, p) in pts.iter().enumerate() {
+            if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten()) {
+                ctx.text(p[0], p[1] - 5.0, &fmt.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+            }
+        }
+    }
+}
 /// Renders Cartesian column, bar, line, area, and combination charts.
 ///
 /// Resolves series families and their axes, calculates stacking and
@@ -455,13 +472,15 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     if has_markers(k) && cw >= 3.0 {
                         draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
                     }
-                    if labels_on {
-                        for (j, p) in pts.iter().enumerate() {
-                            if let (Some(p), Some(v)) = (p, s.values.get(j).copied().flatten()) {
-                                ctx.text(p[0], p[1] - 5.0, &fmt.format(v, None), LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
-                            }
-                        }
-                    }
+                    draw_line_labels(
+                        ctx,
+                        &pts,
+                        s,
+                        &fmt,
+                        area,
+                        chart.data_labels && chart.data_labels_last && chart.supports_last_data_labels(),
+                        labels_on,
+                    );
                 }
             }
         }

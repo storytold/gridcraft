@@ -42,7 +42,10 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                 }
             }
-            "dataLabels" => c.data_labels = on,
+            "dataLabels" => {
+                c.data_labels = on;
+                c.data_labels_last = false;
+            }
             "dataTable" => crate::cmd::insert::update_data_table(c, p, Some(on))?,
             "gridlines" => c.gridlines = on,
             "axisTitles" => {
@@ -132,6 +135,7 @@ pub(super) fn quick_layout(s: &mut Session, p: &Json) -> Result<Json> {
         };
         c.legend = legend;
         c.data_labels = labels;
+        c.data_labels_last = false;
         c.gridlines = grid;
         if axes {
             c.x_title.get_or_insert_with(|| "Axis Title".into());

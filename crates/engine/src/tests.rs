@@ -5689,6 +5689,26 @@ fn pareto_chart_has_no_legend() {
 }
 
 #[test]
+fn chart_last_value_label_mode_is_undoable_and_line_only() {
+    let mut s = s();
+    chart_data(&mut s);
+    s.execute("insert.chart", json!({"type": "line", "range": "A1:B7"})).unwrap();
+    s.execute("chart.set", json!({"dataLabelsLast": true})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.data_labels && c.data_labels_last);
+    s.execute("chart.set", json!({"dataLabels": true})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.data_labels && !c.data_labels_last);
+    s.execute("edit.undo", json!({})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(c.data_labels && c.data_labels_last);
+    s.execute("chart.set", json!({"type": "pie"})).unwrap();
+    let c = &s.doc().unwrap().wb.active().unwrap().charts[0];
+    assert!(!c.data_labels_last);
+    assert!(s.execute("chart.set", json!({"dataLabelsLast": true})).is_err());
+}
+
+#[test]
 fn chart_set_doughnut_hole_and_angle() {
     let mut s = s();
     chart_data(&mut s);
@@ -8517,6 +8537,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         }],
         legend: LegendPos::Bottom,
         data_labels: false,
+        data_labels_last: false,
         data_table: None,
         gridlines: true,
         style: 2,

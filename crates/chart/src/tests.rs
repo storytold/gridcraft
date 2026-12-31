@@ -51,6 +51,7 @@ fn chart(kind: ChartKind) -> Chart {
         series: vec![],
         legend: LegendPos::Bottom,
         data_labels: true,
+        data_labels_last: false,
         data_table: None,
         gridlines: true,
         style: 0,
@@ -131,6 +132,27 @@ fn texts(prims: &[Prim]) -> Vec<&str> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn last_value_only_labels_each_line_and_skips_trailing_gaps() {
+    let kind = ChartKind::LineMarkers;
+    let mut c = chart(kind);
+    c.data_labels_last = true;
+    let mut d = sample(kind);
+    d.series.truncate(2);
+    d.series[0].values = vec![Some(0.13), Some(0.2468), None];
+    d.series[1].values = vec![Some(0.21), Some(0.35), Some(0.5678)];
+    for s in &mut d.series {
+        s.number_format = "0.00%".into();
+    }
+    let p = render(&c, &d, 800.0, 400.0, &ApproxMeasure);
+    let shown = texts(&p);
+    assert!(shown.contains(&"24.68%") && shown.contains(&"56.78%"));
+    assert!(!shown.contains(&"13.00%") && !shown.contains(&"21.00%") && !shown.contains(&"35.00%"));
+    c.data_labels_last = false;
+    let all = render(&c, &d, 800.0, 400.0, &ApproxMeasure);
+    assert!(texts(&all).contains(&"13.00%"));
 }
 
 #[test]

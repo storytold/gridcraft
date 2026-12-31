@@ -736,6 +736,9 @@ pub struct Chart {
     pub series: Vec<Series>,
     pub legend: LegendPos,
     pub data_labels: bool,
+    /// When labels are enabled, only label the last valid point of each line.
+    #[serde(default)]
+    pub data_labels_last: bool,
     #[serde(default)]
     pub data_table: Option<ChartDataTable>,
     pub gridlines: bool,
@@ -929,6 +932,14 @@ impl Chart {
                 s.kind = Some(k);
             }
         }
+    }
+
+    /// Last-value labels are available on line charts (including stacked lines).
+    pub fn supports_last_data_labels(&self) -> bool {
+        matches!(
+            self.kind,
+            ChartKind::Line | ChartKind::LineMarkers | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::LineStacked100Markers
+        )
     }
 
     /// Data tables belong to category-axis column, bar, line and area charts.
@@ -1508,6 +1519,7 @@ mod series_kind_tests {
             series: own.iter().map(|k| Series { kind: *k, ..Series::default() }).collect(),
             legend: Default::default(),
             data_labels: false,
+            data_labels_last: false,
             data_table: None,
             gridlines: true,
             style: 2,
@@ -1671,6 +1683,7 @@ mod tests {
             series: vec![],
             legend: LegendPos::Right,
             data_labels: false,
+            data_labels_last: false,
             data_table: None,
             gridlines: false,
             style: 1,

@@ -182,6 +182,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         series,
         legend,
         data_labels: dc.data_labels,
+        data_labels_last: false,
         data_table: None,
         gridlines: dc.gridlines,
         style: 2,

@@ -54,6 +54,29 @@ fn chart_xml(pivot: bool, plot: &str, title: &str) -> String {
 }
 
 #[test]
+fn last_value_labels_round_trip_and_follow_trailing_gaps() {
+    let wb = book("Graph", &[("B2", Value::Number(0.1)), ("B3", Value::Number(0.2468))]);
+    let line =
+        ser("<c:v>Example</c:v>", &str_cache("Graph!$A$2:$A$4", &["a", "b", "c"]), &num_cache("Graph!$B$2:$B$4", 3, &[(0, "0.1"), (1, "0.2468")]));
+    let plot = format!(r#"<c:lineChart><c:grouping val="standard"/>{line}<c:axId val="1"/><c:axId val="2"/></c:lineChart>"#);
+    let mut c = read_in(&wb, &chart_xml(false, &plot, ""));
+    c.data_labels = true;
+    c.data_labels_last = true;
+    let xml = crate::chart::write_chart(&wb, 0, &c, "Book.xlsx");
+    assert!(xml.contains(r#"<c:dLbl><c:idx val="1"/><c:showVal val="1"/>"#));
+    assert_eq!(xml.matches("<c:dLbl>").count(), 1);
+    let back = read_in(&wb, &xml);
+    assert!(back.data_labels && back.data_labels_last);
+    let grown = book("Graph", &[("B2", Value::Number(0.1)), ("B3", Value::Number(0.2468)), ("B4", Value::Number(0.5678))]);
+    let updated = crate::chart::write_chart(&grown, 0, &back, "Book.xlsx");
+    assert!(updated.contains(r#"<c:dLbl><c:idx val="2"/><c:showVal val="1"/>"#));
+    c.data_labels_last = false;
+    let xml = crate::chart::write_chart(&wb, 0, &c, "Book.xlsx");
+    assert!(!xml.contains("lastDataLabels"));
+    assert!(!read_in(&wb, &xml).data_labels_last);
+}
+
+#[test]
 fn pivot_charts_plot_their_cached_points_when_the_references_do_not_cover_them() {
     // Excel points every formula of this combo PivotChart at the PivotTable's corner cell and
     // draws it from the PivotTable; the cached points are what it shows.
