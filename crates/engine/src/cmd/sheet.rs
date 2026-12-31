@@ -592,6 +592,7 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let right = shift == "right";
     let out = edit(s, |cx| {
+        check_sparkline_shift(cx, sheet, &e)?;
         let sh = cx.sheet_mut(sheet)?;
         if right {
             sh.cells.shift_cols_in_rows(r.start.row, r.end.row, r.start.col, r.width() as i64);
@@ -606,6 +607,22 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
     })?;
     cancel_copy_mode(s);
     Ok(out)
+}
+
+/// Refuses to shift cells when a locked one would lose its sparkline, or one would be pushed off the
+/// sheet: the checks of the cells' contents don't see a sparkline in an empty cell.
+pub(super) fn check_sparkline_shift(cx: &Ctx, sheet: usize, e: &Edit) -> Result<()> {
+    for sp in cx.wb.sheet(sheet).into_iter().flat_map(|sh| &sh.sparklines) {
+        let cell = RangeRef::cell(sp.cell);
+        let to = map_range(cell, e);
+        if to != Some(cell) {
+            cx.require_cell_editable(sheet, sp.cell)?;
+        }
+        if to.is_none() && matches!(e, Edit::InsertCells { .. }) {
+            return Err(EngineError::Other("To prevent possible loss of data, GridCraft cannot shift nonblank cells off of the worksheet.".into()));
+        }
+    }
+    Ok(())
 }
 
 fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
@@ -623,6 +640,7 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let left = shift == "left";
     let out = edit(s, |cx| {
+        check_sparkline_shift(cx, sheet, &e)?;
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         {
             let sh = cx.sheet_mut(sheet)?;
@@ -998,11 +1016,13 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         std::mem::take(&mut sh.cell_pictures).into_iter().filter_map(|(c, v)| map_cell(c).filter(CellRef::is_valid).map(|c| (c, v))).collect();
     sh.comments = std::mem::take(&mut sh.comments).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
     sh.hyperlinks = std::mem::take(&mut sh.hyperlinks).into_iter().filter_map(|(c, v)| map_cell(c).map(|c| (c, v))).collect();
-    for sp in sh.sparklines.iter_mut() {
-        if let Some(c) = map_cell(sp.cell) {
+    sh.sparklines.retain_mut(|sp| match map_cell(sp.cell) {
+        Some(c) => {
             sp.cell = c;
+            true
         }
-    }
+        None => false,
+    });
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa, e);
     }
