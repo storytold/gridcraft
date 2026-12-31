@@ -117,7 +117,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             value_settings
         ),
-        cmd!("pivot.filter", "Filter Items", [], None, "{pivot?, field, selected: [\"East\", ..] | null (all), replace?}", has_doc, filter),
+        cmd!(
+            "pivot.filter",
+            "Filter Items",
+            [],
+            None,
+            "{pivot?, field, selected: [\"East\", ..] | null (all), fileNames?, replace?}",
+            has_doc,
+            filter
+        ),
         cmd!(
             "pivot.sort",
             "Sort Field",
@@ -141,7 +149,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Expand/Collapse Field",
             ["PivotTable Analyze", "Active Field"],
             None,
-            "{pivot?, field, items?: [labels] (default: all), collapse?: true, replace?}",
+            "{pivot?, field, items?: [labels] (default: all), fileNames?: false, collapse?: true, replace?}",
             has_doc,
             collapse
         ),

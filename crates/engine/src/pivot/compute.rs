@@ -1,10 +1,11 @@
-use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags, is_collapsed, item_label};
+use super::items::{Acc, ByValue, FieldItems, build_tree, collect_siblings, date_flags};
 use super::output::{
     AggMap, CellKind, ColKind, ColSpec, Ctx, Grid, Line, LineKind, Output, RowKind, ValSrc, caption, data_cols_exceed_sheet, flatten_cols,
 };
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, item_name,
+    read_source, shown_selection,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -109,10 +110,11 @@ fn aggregate_record(
     ri: usize,
     rec: &[Value],
 ) -> Result<(), String> {
-    for (((c, _, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
+    for (((c, filter, group, _), fmt), selected) in input.filters.iter().zip(input.filter_fmts).zip(input.filter_sets) {
         if let Some(selected) = selected {
-            let label = item_label(input.wb, rec.get(*c).unwrap_or(&Value::Empty), *group, fmt);
-            if !selected.contains(&label.to_ascii_lowercase()) {
+            let v = rec.get(*c).unwrap_or(&Value::Empty);
+            let name = item_name(input.wb, v, *group, fmt, filter.file_names);
+            if !selected.contains(&name.to_ascii_lowercase()) {
                 return Ok(());
             }
         }
@@ -150,13 +152,8 @@ fn aggregate_record(
             }
         }
     }
-    let shown_depth = input
-        .cols
-        .iter()
-        .zip(data.col_items.iter())
-        .zip(col_path.iter())
-        .position(|(((_, field), items), &item)| !field.collapsed_items.is_empty() && is_collapsed(field, &items.label(item)))
-        .map_or(col_path.len(), |depth| depth + 1);
+    let shown_depth =
+        data.col_items.iter().zip(col_path.iter()).position(|(items, &item)| items.is_collapsed(item)).map_or(col_path.len(), |depth| depth + 1);
     data.col_leaves.insert(col_path[..shown_depth].to_vec());
     if let Some(paths) = probe.as_deref_mut().and_then(|value| value.paths.as_mut()) {
         paths.push((ri, row_path.clone(), col_path.clone()));
@@ -176,8 +173,8 @@ fn aggregate_record(
 
 fn aggregate_source(input: AggregateInput<'_>, probe: &mut Option<&mut Probe>) -> Result<AggregateData, String> {
     let mut data = AggregateData {
-        row_items: input.rows.iter().map(|_| FieldItems::default()).collect(),
-        col_items: input.cols.iter().map(|_| FieldItems::default()).collect(),
+        row_items: input.rows.iter().map(|(_, f)| FieldItems::of(f)).collect(),
+        col_items: input.cols.iter().map(|(_, f)| FieldItems::of(f)).collect(),
         ..AggregateData::default()
     };
     for (ri, record) in input.src.rows.iter().enumerate() {
@@ -727,13 +724,12 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
     let mut g = Grid { rows: vec![], kinds: vec![], width };
 
     // ---- report filters
-    for (c, f, _, _) in &shown_filters {
+    for (c, f, group, _) in &shown_filters {
         let r = g.push_row(RowKind::Filter)?;
         let name = src.headers.get(*c).cloned().unwrap_or_default();
         let shown = match &f.selected {
             None => "(All)".to_string(),
-            Some(v) if v.len() == 1 => v.first().cloned().unwrap_or_default(),
-            Some(_) => "(Multiple Items)".to_string(),
+            Some(names) => shown_selection(wb, src, *c, *group, f, names).unwrap_or_else(|| "(Multiple Items)".to_string()),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);
         g.set(r, 1, Value::text(shown), CellKind::Filter, 0, None);

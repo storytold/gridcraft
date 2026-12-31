@@ -37,6 +37,9 @@ impl Item {
 pub(super) struct FieldItems {
     items: Vec<Item>,
     index: HashMap<String, u32>,
+    /// The names of the field's collapsed items, ASCII-lowercased.
+    collapsed: HashSet<String>,
+    file_names: bool,
 }
 
 /// Sort classes: numbers, text, logicals, errors, dates (a number whose own cell has a date
@@ -92,6 +95,20 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
 }
 
 impl FieldItems {
+    /// Items for the report on `field`, which knows which are collapsed.
+    pub(super) fn of(field: &PivotField) -> FieldItems {
+        let collapsed = field.collapsed_items.iter().map(|c| c.to_ascii_lowercase()).collect();
+        FieldItems { collapsed, file_names: field.file_names, ..FieldItems::default() }
+    }
+
+    pub(super) fn is_collapsed(&self, item: u32) -> bool {
+        !self.collapsed.is_empty()
+            && self.get(item).is_some_and(|it| {
+                let number = (self.file_names && it.formatted).then(|| number_to_text(it.num));
+                self.collapsed.contains(&number.as_deref().unwrap_or(&it.label).to_ascii_lowercase())
+            })
+    }
+
     pub(super) fn intern(&mut self, wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: bool, first: usize) -> u32 {
         let (key, item) = make_item(wb, v, group, fmt, date, first);
         if let Some(i) = self.index.get(&key) {
@@ -104,9 +121,6 @@ impl FieldItems {
     }
     pub(super) fn get(&self, i: u32) -> Option<&Item> {
         self.items.get(i as usize)
-    }
-    pub(super) fn label(&self, i: u32) -> String {
-        self.get(i).map(|x| x.label.clone()).unwrap_or_default()
     }
     pub(super) fn shown_label(&self, i: u32) -> String {
         self.get(i).map(|x| x.shown_label().to_string()).unwrap_or_default()
@@ -146,8 +160,17 @@ pub fn item_label(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str) ->
 
 /// Distinct item labels of a source column, sorted like the field list shows them.
 pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, limit: usize) -> Vec<String> {
-    let mut fi = FieldItems::default();
     let fmt = src.formats.get(col).map(String::as_str).unwrap_or("General");
+    labels_in(wb, src, col, group, fmt, limit)
+}
+
+/// [`distinct_labels`] as the report shows them for an axis field, which can have its own format.
+pub(crate) fn field_labels(wb: &Workbook, src: &Source, col: usize, f: &PivotField, limit: usize) -> Vec<String> {
+    labels_in(wb, src, col, f.date_group, super::file_names::format_of(src, col, Some(f)), limit)
+}
+
+fn labels_in(wb: &Workbook, src: &Source, col: usize, group: PivotDateGroup, fmt: &str, limit: usize) -> Vec<String> {
+    let mut fi = FieldItems::default();
     let dates = date_flags(wb, src, col, group);
     for (i, r) in src.rows.iter().enumerate() {
         if let Some(v) = r.get(col) {
@@ -363,10 +386,6 @@ pub(super) fn build_tree(paths: &[&[u32]], depth: usize, fields: &[&PivotField],
     };
     nodes.sort_by(|(ka, a), (kb, b)| by_key(ka, kb).then_with(|| by_label(a, b)));
     nodes.into_iter().map(|(_, n)| n).collect()
-}
-
-pub(super) fn is_collapsed(field: &PivotField, label: &str) -> bool {
-    field.collapsed_items.iter().any(|c| c.eq_ignore_ascii_case(label))
 }
 
 pub(super) fn collect_siblings(nodes: &[Node], prefix: &mut Vec<u32>, out: &mut HashMap<Vec<u32>, Vec<u32>>) {

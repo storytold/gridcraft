@@ -66,6 +66,9 @@ pub struct PivotField {
     pub date_group: PivotDateGroup,
     /// Item labels whose detail is hidden (collapsed).
     pub collapsed_items: Vec<String>,
+    /// `collapsed_items` names items as [`PivotFilter::file_names`] says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub file_names: bool,
     /// Custom name shown in the field's header (Field Settings > Custom Name); `None` = the
     /// source column name.
     pub caption: Option<String>,
@@ -150,6 +153,10 @@ pub struct PivotFilter {
     pub source_col: String,
     /// Item labels shown; `None` = all.
     pub selected: Option<Vec<String>>,
+    /// `selected` names items as an XLSX file does, a number by its unformatted text (`1250`),
+    /// instead of by the label the report shows (`$1,250.00`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub file_names: bool,
 }
 
 /// A PivotTable: its definition, where its output was last written, and the source header names
