@@ -123,6 +123,25 @@ fn go_to_special_current_array_can_be_selected_from_the_keyboard() {
 }
 
 #[test]
+fn go_to_special_differences_can_be_selected_from_the_keyboard() {
+    let mut h = harness();
+    h.state_mut().run("range.setValues", json!({"range": "A1", "values": [[1, 1], [1, 2], [3, 3]]})).unwrap();
+    for (label, expected) in [("Row differences", "B2"), ("Column differences", "A3,B2:B3")] {
+        h.state_mut().run("selection.set", json!({"range": "A1:B3", "active": "A1"})).unwrap();
+        control(&mut h, "ui.dialog", json!({"name": "goToSpecial"}));
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::RadioButton, label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().dialog.is_none(), "{label}");
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), expected, "{label}");
+    }
+}
+
+#[test]
 fn confirming_text_to_columns_splits_on_the_ticked_delimiter() {
     let mut h = harness();
     h.state_mut().run("range.setValues", json!({"range": "A1", "values": [["a;b"], ["c;d"]]})).unwrap();

@@ -1,6 +1,10 @@
 use super::selection::{select_region, selection_set};
 use super::{CellRef, EngineError, Json, RangeRef, Result, Session, Value, bad, bool_param, coalesce, json, split_sheet, str_param};
 
+mod differences;
+
+use differences::{Line, select_differences};
+
 /// How many references the Go To dialog keeps for going back to.
 pub(super) const GO_TO_RECENT: usize = 10;
 
@@ -221,6 +225,9 @@ pub fn go_to_names(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> 
     out
 }
 
+/// The most cells one Go To Special looks at.
+const MAX_SPECIAL_CELLS: u64 = 4_000_000;
+
 const SPECIAL_NUMBERS: u8 = 1;
 const SPECIAL_TEXT: u8 = 2;
 const SPECIAL_LOGICALS: u8 = 4;
@@ -294,8 +301,13 @@ pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
     if kind == "currentRegion" {
         return select_region(s, &json!({}));
     }
+    match kind {
+        "rowDifferences" => return select_differences(s, Line::Row),
+        "columnDifferences" => return select_differences(s, Line::Column),
+        _ => {}
+    }
     let mut hits: Vec<CellRef> = Vec::new();
-    if scope.count() > 4_000_000 {
+    if scope.count() > MAX_SPECIAL_CELLS {
         return Err(bad("edit.goToSpecial", "range too large"));
     }
     for c in scope.iter() {
@@ -318,11 +330,16 @@ pub(super) fn go_to_special(s: &mut Session, p: &Json) -> Result<Json> {
             hits.push(c);
         }
     }
-    if hits.is_empty() {
-        return Err(EngineError::Other("No cells were found.".into()));
-    }
-    let ranges = coalesce(&hits);
+    select_cells(s, &hits)
+}
+
+/// Selects the found cells, the first one active.
+fn select_cells(s: &mut Session, hits: &[CellRef]) -> Result<Json> {
+    let Some(&first) = hits.first() else { return Err(EngineError::Other("No cells were found.".into())) };
+    let ranges = coalesce(hits);
     let d = s.doc_mut()?;
-    d.selection = crate::Selection { active: hits[0], anchor: hits[0], ranges };
+    // Past the limit on areas the first cell may be in one that is left out.
+    let active = if ranges.iter().any(|r| r.contains(first)) { first } else { ranges.first().map_or(first, |r| r.start) };
+    d.selection = crate::Selection { active, anchor: active, ranges };
     Ok(json!({"selection": d.selection.a1(), "count": hits.len()}))
 }
