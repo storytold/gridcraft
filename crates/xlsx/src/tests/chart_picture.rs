@@ -438,3 +438,32 @@ fn a_missing_chart_picture_media_part_is_reported_and_skipped() {
         report.warnings
     );
 }
+
+#[test]
+fn a_damaged_chart_relationship_part_does_not_spend_the_package_budget() {
+    let mut first = chart();
+    first.format.chart_area.picture = Some(picture());
+    let mut second = chart();
+    second.id = 2;
+    let bytes = write_xlsx(&workbook(vec![first, second])).unwrap();
+    let rels_name = "xl/charts/_rels/chart1.xml.rels";
+    let idx = names(&bytes).iter().position(|name| name == rels_name).expect("the pictured chart has a relationship part");
+    let (start, len) = {
+        let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let entry = source.by_index(idx).unwrap();
+        (entry.data_start().expect("the entry has data"), entry.compressed_size())
+    };
+    // Damage the compressed relationship part as a corrupt archive would deliver it.
+    let mut broken = bytes.clone();
+    for byte in &mut broken[start as usize..(start + len) as usize] {
+        *byte ^= 0xff;
+    }
+    let (wb, report) = read_xlsx(&broken).expect("a damaged chart rels part must not stop the workbook import");
+    assert_eq!(wb.sheets[0].charts.len(), 2, "both charts still load");
+    assert!(wb.sheets[0].charts[0].format.chart_area.picture.is_none(), "the chart loads without its pictures");
+    assert!(
+        report.warnings.iter().any(|w| w.contains("chart relationships") && w.contains("xl/charts/chart1.xml")),
+        "the damaged chart relationship part is reported with the chart part named: {:?}",
+        report.warnings
+    );
+}

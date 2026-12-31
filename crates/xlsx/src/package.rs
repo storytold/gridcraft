@@ -114,6 +114,24 @@ impl<'a> Package<'a> {
             })
             .collect())
     }
+
+    /// Relationships of an optional part read with its own allowance: a damaged or oversized
+    /// relationships part fails without spending the package's shared decompression budget.
+    pub fn rels_optional_limited(&mut self, part: &str, maximum: u64) -> Result<Vec<Rel>, IoError> {
+        let rels_part = craft_opc::rels_path(part);
+        let Some(bytes) = self.read_optional_limited(&rels_part, maximum)? else {
+            return Ok(Vec::new());
+        };
+        let rels = craft_opc::Rels::parse_in(&bytes, part, |name| self.opc.canonical(name));
+        Ok(rels
+            .list
+            .into_iter()
+            .map(|r| {
+                let kind = r.kind().to_string();
+                Rel { id: r.id, kind, target: r.target, external: r.external }
+            })
+            .collect())
+    }
 }
 
 /// The first part whose declared unpacked size is over [`MAX_PART`], with that size.

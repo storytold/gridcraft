@@ -193,10 +193,20 @@ impl MissingPictures {
     }
 }
 
+/// Most bytes a chart's relationship part may inflate to; a broken or hostile chart rels part
+/// costs only this allowance instead of the package's shared decompression budget.
+const MAX_CHART_RELS_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The embedded pictures a chart part's relationships point at, by relationship id.
 fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
     let mut pictures = std::collections::HashMap::new();
-    let Ok(rels) = cx.pkg.rels(part) else { return pictures };
+    let rels = match cx.pkg.rels_optional_limited(part, MAX_CHART_RELS_BYTES) {
+        Ok(rels) => rels,
+        Err(e) => {
+            cx.warn(format!("skipped chart relationships for {part}: {e}"));
+            return pictures;
+        }
+    };
     for rel in rels {
         if rel.external || !(rel.kind == "image" || rel.kind.ends_with("/image")) {
             continue;
