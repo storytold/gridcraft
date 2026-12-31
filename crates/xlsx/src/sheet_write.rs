@@ -229,6 +229,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &ext_xml);
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
+    show_col_readings(&mut xml, &part.columns, sheet);
     if !notes_frag.is_empty() {
         let after_data = xml
             .find("</sheetData>")
@@ -293,6 +294,22 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
         push_run(&mut cols, r);
     }
     cols
+}
+
+/// Marks the columns of a written sheet whose cells show their phonetic readings, which
+/// craft-xlsx's columns don't hold.
+fn show_col_readings(xml: &mut String, columns: &[CraftColumn], sheet: &Sheet) {
+    let shown = |c: &CraftColumn| sheet.cols.get(&c.first).is_some_and(|i| i.phonetic);
+    let Some(end) = xml.find("</cols>").filter(|_| columns.iter().any(shown)) else { return };
+    let mut head = String::new();
+    let mut rest = xml.get(..end).unwrap_or_default();
+    for c in columns {
+        let Some((before, after)) = rest.split_once("<col ") else { break };
+        let _ = write!(head, "{before}<col {}", if shown(c) { "phonetic=\"1\" " } else { "" });
+        rest = after;
+    }
+    head.push_str(rest);
+    xml.replace_range(..end, &head);
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
@@ -363,6 +380,8 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
 struct CellWriteInput<'a> {
     reference: CellRef,
     cell: Option<&'a Cell>,
+    /// Whether the cell shows its text's phonetic reading.
+    phonetic: bool,
     picture: Option<&'a std::sync::Arc<gridcraft_model::CellPicture>>,
     header_override: Option<&'a String>,
     spill_value: Option<&'a Value>,
@@ -826,6 +845,7 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
                 CellWriteInput {
                     reference: cell_ref,
                     cell,
+                    phonetic: cell.is_some_and(|x| workbook.styles.get(x.style).phonetic),
                     picture: sheet.cell_pictures.get(&cell_ref),
                     header_override: ov,
                     spill_value: ex,
@@ -844,19 +864,19 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             collapsed: info.collapsed,
             style: info.style.map(sid),
             cells: craft_cells,
-            attrs: Vec::new(),
+            attrs: info.phonetic.then(|| ("ph".to_string(), "1".to_string())).into_iter().collect(),
         });
     }
     rows
 }
 
 fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::StyleId) -> u32, out: &mut Out) -> CraftCell {
-    let CellWriteInput { reference: c, cell, picture, header_override: ov, spill_value: extra, dynamic_range: dynamic } = input;
+    let CellWriteInput { reference: c, cell, phonetic, picture, header_override: ov, spill_value: extra, dynamic_range: dynamic } = input;
     let style = cell.map(|x| sid(x.style)).unwrap_or(0);
     let at = to_craft_cell_ref(c);
     if let Some(picture) = picture {
         let vm = out.cell_pictures.index(picture);
-        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), ..Default::default() };
+        return CraftCell { at, style, value: CraftValue::Error(CraftCellError::Value), value_metadata: Some(vm), phonetic, ..Default::default() };
     }
     let formula = if ov.is_some() { None } else { cell.and_then(|x| x.formula.as_ref()) };
     let py_text = if ov.is_some() || formula.is_some() {
@@ -915,7 +935,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
             formula: Some(CraftFormula { kind, text, shared_index: None, range, attrs: Vec::new() }),
             value_metadata: None,
             cell_metadata,
-            phonetic: false,
+            phonetic,
         };
     }
     let craft_val = match &value {
@@ -926,7 +946,7 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Bool(b) => CraftValue::Bool(*b),
         Value::Error(e) => CraftValue::Error(to_craft_error(*e)),
     };
-    CraftCell { at, style, value: craft_val, ..Default::default() }
+    CraftCell { at, style, value: craft_val, phonetic, ..Default::default() }
 }
 
 const X14_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";

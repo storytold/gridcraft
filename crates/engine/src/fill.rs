@@ -177,6 +177,20 @@ pub fn fill(cx: &mut Ctx, sheet: usize, src: RangeRef, target: RangeRef, mode: F
     fill_except(cx, sheet, src, target, mode, &std::collections::BTreeSet::new())
 }
 
+/// Formats filled into cells leave what is the cells' own and not their format (whether a cell
+/// shows its phonetic reading).
+fn keep_targets_own(cx: &mut Ctx, sheet: usize, mode: FillMode, writes: &mut [(CellRef, Option<Cell>)]) {
+    if mode != FillMode::Formats {
+        return;
+    }
+    for (c, cell) in writes.iter_mut() {
+        if let Some(x) = cell {
+            let old = cx.wb.sheet(sheet).map(|sh| sh.style_id(*c)).unwrap_or_default();
+            x.style = cx.wb.styles.format_for(x.style, old);
+        }
+    }
+}
+
 /// [`fill`], leaving the rows in `skip_rows` untouched (Fill Down over a filtered range).
 pub fn fill_except(
     cx: &mut Ctx,
@@ -320,6 +334,7 @@ pub fn fill_except(
             writes.push((*t, if cell.is_blank() { None } else { Some(cell) }));
         }
     }
+    keep_targets_own(cx, sheet, mode, &mut writes);
     let sh = cx.sheet_mut(sheet)?;
     for (c, cell) in &writes {
         match cell {

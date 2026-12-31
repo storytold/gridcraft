@@ -425,6 +425,10 @@ pub struct Style {
     #[serde(flatten)]
     pub num_fmt: NumFmt,
     pub protection: Protection,
+    /// The cell shows its text's phonetic reading (furigana) over the text: XLSX `<c ph="1">`,
+    /// which a file keeps by the cell and not in its format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phonetic: bool,
     /// Differential formats only.
     #[serde(default)]
     pub dxf_stated: DxfStated,
@@ -562,6 +566,12 @@ impl StyleTable {
         let mut s = self.get(id).clone();
         f(&mut s);
         self.intern(s)
+    }
+    /// The format `new` given to a cell whose style was `old`, keeping what belongs to the cell and
+    /// not to its format ([`Style::phonetic`]): for commands that replace a cell's format only.
+    pub fn format_for(&mut self, new: StyleId, old: StyleId) -> StyleId {
+        let shown = self.get(old).phonetic;
+        if self.get(new).phonetic == shown { new } else { self.derive(new, |s| s.phonetic = shown) }
     }
     pub fn len(&self) -> usize {
         self.styles.len()

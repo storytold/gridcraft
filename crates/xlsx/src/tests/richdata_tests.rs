@@ -404,3 +404,17 @@ fn wide_structures_and_repeated_relationship_ids_are_resolved_through_indexes() 
     assert!(!wb.sheet(0).unwrap().cell_pictures.contains_key(&at("A1")));
     assert!(report.warnings.iter().any(|w| w.contains("invalid image relationship")), "{:?}", report.warnings);
 }
+
+#[test]
+fn a_picture_in_a_cell_that_shows_its_reading_keeps_the_setting() {
+    let mut wb = Workbook::new();
+    let shown = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| s.phonetic = true);
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.cells.set(at("B2"), Cell { value: Value::text("x"), formula: None, style: shown, py: None });
+    sheet.set_picture(at("B2"), Arc::new(picture(png(), "image/png", "red")));
+    let bytes = write_xlsx(&wb).unwrap();
+    let mut package = Package::open(&bytes).unwrap();
+    let xml = String::from_utf8(package.read("xl/worksheets/sheet1.xml").unwrap().unwrap()).unwrap();
+    let cell = xml.split("<c ").find(|c| c.starts_with(r#"r="B2""#)).unwrap().split('>').next().unwrap();
+    assert!(cell.contains(r#"ph="1""#), "{cell}");
+}

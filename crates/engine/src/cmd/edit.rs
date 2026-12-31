@@ -349,8 +349,13 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                 })
                 .unwrap_or_default();
             cx.changed.extend(metadata.into_iter().map(|c| (sheet, c)));
+            // Clearing formats leaves what is the cell's own (whether it shows its reading).
+            let cleared_style: Vec<StyleId> = cells
+                .iter()
+                .map(|(_, cell)| if what == "formats" { cx.wb.styles.format_for(StyleId::DEFAULT, cell.style) } else { cell.style })
+                .collect();
             let sh = cx.sheet_mut(sheet)?;
-            for (c, mut cell) in cells {
+            for ((c, mut cell), cleared_style) in cells.into_iter().zip(cleared_style) {
                 match what {
                     "all" => {
                         sh.remove_cell(c);
@@ -359,7 +364,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                         sh.set_cell(c, cell);
                     }
                     "formats" => {
-                        cell.style = StyleId::DEFAULT;
+                        cell.style = cleared_style;
                         sh.cells.set(c, cell);
                     }
                     _ => {}
@@ -431,6 +436,8 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                         Some(src_sheet.style_id(at(0)))
                     };
                     let line_style = line_style.map(|st| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) });
+                    // A line's format carries no cell's own setting: a line's readings are its line info's.
+                    let line_style = line_style.map(|st| cx.wb.styles.format_for(st, StyleId::DEFAULT));
                     let (dest_line, src_line) = if rows {
                         (RangeRef::rows(line, line), RangeRef::rows(sl, sl))
                     } else {
@@ -461,6 +468,8 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
                         let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                        let old = cx.wb.sheet(dest_sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                        let st = cx.wb.styles.format_for(st, old);
                         cx.sheet_mut(dest_sheet)?.set_style(c, st);
                         cx.touch(dest_sheet, c);
                     }
@@ -472,6 +481,8 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
                 let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let old = cx.wb.sheet(dest_sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
+                let st = cx.wb.styles.format_for(st, old);
                 cx.sheet_mut(dest_sheet)?.set_style(c, st);
                 cx.touch(dest_sheet, c);
             }
