@@ -201,7 +201,7 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
                             sh.remove_cell(CellRef::new(row, c));
                         }
                     }
-                    write_totals(sh, ti);
+                    write_totals(sh, ti, None);
                     cx.structural = true;
                 }
             }
@@ -221,14 +221,14 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
     })
 }
 
-/// Writes the totals row cells (labels and SUBTOTAL formulas).
-fn write_totals(sh: &mut Sheet, ti: usize) {
+/// Writes the totals row cells (labels and SUBTOTAL formulas) of all columns, or of `only` one.
+fn write_totals(sh: &mut Sheet, ti: usize, only: Option<usize>) {
     let Some(t) = sh.tables.get(ti).cloned() else { return };
     if !t.totals_row {
         return;
     }
     let row = t.range.end.row;
-    for (i, col) in t.columns.iter().enumerate() {
+    for (i, col) in t.columns.iter().enumerate().filter(|(i, _)| only.is_none_or(|only| only == *i)) {
         let c = CellRef::new(row, t.range.start.col + i as u32);
         if let Some(code) = col.totals.subtotal_code() {
             let f = format!("=SUBTOTAL({code},{}[{}])", t.name, col.name);
@@ -246,27 +246,33 @@ fn write_totals(sh: &mut Sheet, ti: usize) {
 
 pub(super) fn table_total_fn(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
-    let col = str_param(p, "column").ok_or_else(|| bad("table.totalFunction", "missing `column`"))?.to_string();
-    let f = match str_param(p, "function").unwrap_or("sum") {
-        "average" => TotalsFn::Average,
-        "count" => TotalsFn::Count,
-        "countNums" => TotalsFn::CountNums,
-        "max" => TotalsFn::Max,
-        "min" => TotalsFn::Min,
-        "stdDev" => TotalsFn::StdDev,
-        "var" => TotalsFn::Var,
-        "none" => TotalsFn::None,
-        _ => TotalsFn::Sum,
+    let name = str_param(p, "column").ok_or_else(|| bad("table.totalFunction", "missing `column`"))?;
+    let column = s.doc()?.wb.sheet(si).and_then(|sh| sh.tables.get(ti)?.column_index(name));
+    let i = column.ok_or_else(|| bad("table.totalFunction", format!("the table has no column named `{name}`")))?;
+    let function = p.get("function").filter(|f| !f.is_null()).cloned().unwrap_or_else(|| json!("sum"));
+    let f = match function.as_str() {
+        Some("sum") => TotalsFn::Sum,
+        Some("average") => TotalsFn::Average,
+        Some("count") => TotalsFn::Count,
+        Some("countNums") => TotalsFn::CountNums,
+        Some("max") => TotalsFn::Max,
+        Some("min") => TotalsFn::Min,
+        Some("stdDev") => TotalsFn::StdDev,
+        Some("var") => TotalsFn::Var,
+        Some("none") => TotalsFn::None,
+        _ => return Err(bad("table.totalFunction", format!("function {function}: sum, average, count, countNums, max, min, stdDev, var or none"))),
     };
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
-        if let Some(t) = sh.tables.get_mut(ti)
-            && let Some(i) = t.column_index(&col)
-            && let Some(c) = t.columns.get_mut(i)
-        {
+        let Some(t) = sh.tables.get_mut(ti) else { return Ok(Json::Null) };
+        let at = CellRef::new(t.range.end.row, t.range.start.col + i as u32);
+        if let Some(c) = t.columns.get_mut(i) {
             c.totals = f;
         }
-        write_totals(sh, ti);
+        // `none` takes a calculation away, not a label that was typed.
+        if f != TotalsFn::None || sh.cell(at).is_some_and(|c| c.formula.is_some()) {
+            write_totals(sh, ti, Some(i));
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
