@@ -283,3 +283,148 @@ fn go_to_list_tab_space_enter_and_accessibility_focus() {
     assert!(h.state().dialog.is_none());
     assert_eq!(place(&h), (1, "C3".to_string()));
 }
+
+#[test]
+fn clicking_a_name_in_go_to_focuses_reference_for_appending_while_keyboard_and_a11y_keep_list_focus() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+
+    // Clicking a name focuses Reference: with the caret at the end so typing appends to it.
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    button(&mut h, price_pos, true);
+    button(&mut h, price_pos, false);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "clicking a name focuses Reference:");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    h.input_mut().events.push(Event::Text(",B2".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price,B2"));
+
+    // Clicking an already-selected name (outside the double-click window) also focuses Reference: for appending.
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    button(&mut h, local_pos, true);
+    button(&mut h, local_pos, false);
+    h.run_steps(40);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"));
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    button(&mut h, local_pos, true);
+    button(&mut h, local_pos, false);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+    h.input_mut().events.push(Event::Text(",C3".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local,C3"));
+
+    // Keyboard navigation (ArrowDown, Space) and screen-reader Action::Focus leave focus in the list.
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(2);
+    assert!(h.query_all_by_role(Role::ListBoxOption).any(|n| n.is_focused()));
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Price").is_focused(), "ArrowDown keeps focus in the list");
+    assert!(!h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Price").is_focused(), "Space keeps focus in the list");
+    assert!(!h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").is_focused(), "Action::Focus keeps focus in the list");
+    assert!(!h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+}
+
+#[test]
+fn typing_the_fourth_name_in_go_to_starts_list_navigation_from_that_row() {
+    use egui::accesskit::Role;
+
+    let mut session = Session::new();
+    session.new_workbook();
+    for (name, cell) in [("Alpha", "$A$1"), ("Beta", "$B$2"), ("Delta", "$C$3"), ("Gamma", "$D$4"), ("Omega", "$E$5")] {
+        session.execute("formulas.defineName", json!({"name": name, "refersTo": format!("=Sheet1!{cell}"), "scope": "Workbook"})).unwrap();
+    }
+    let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+
+    // Type the 4th name in alphabetical order ("Gamma", index 3).
+    h.input_mut().events.push(Event::Text("Gamma".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Gamma"));
+
+    // Shift+Tab into the list should focus the highlighted 4th row ("Gamma"), not row 0 ("Alpha").
+    let mut reached_list = false;
+    for _ in 0..8 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        h.run_steps(2);
+        if h.query_all_by_role(Role::ListBoxOption).any(|n| n.is_focused()) {
+            reached_list = true;
+            break;
+        }
+    }
+    assert!(reached_list, "Shift+Tab reaches the Go To list");
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Gamma").is_focused(), "list starts at the highlighted 4th row Gamma");
+
+    // Pressing Down advances from the 4th row (Gamma) to the 5th row (Omega), not row 1 (Beta).
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Omega").is_focused(), "Down advances from Gamma to Omega");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Omega"));
+}
+
+#[test]
+fn go_to_drag_away_and_right_click_do_not_change_the_chosen_reference() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+
+    // Pick "Local" first, then press on "Price", drag off the list, and release.
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    button(&mut h, local_pos, true);
+    button(&mut h, local_pos, false);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"));
+
+    let list_rect = h.get_by_role_and_label(Role::ListBox, "Named ranges and recent references").rect();
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    let outside = egui::pos2(list_rect.right() + 40.0, price_pos.y);
+    button(&mut h, price_pos, true);
+    h.input_mut().events.push(Event::PointerMoved(outside));
+    h.step();
+    button(&mut h, outside, false);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "drag-away leaves Reference unchanged");
+
+    // Right-click on "Price" leaves Reference unchanged too.
+    let price_pos = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(price_pos),
+            Event::PointerButton { pos: price_pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"), "right-click leaves Reference unchanged");
+
+    h.get_by_role_and_label(Role::Button, "   OK   ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(place(&h), (0, "E4".to_string()), "OK navigates to Local, not Price");
+}

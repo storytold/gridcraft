@@ -203,7 +203,7 @@ pub(super) fn in_close_on_escape_scope(ctx: &egui::Context) -> bool {
 
 /// Claims plain Enter on `id` so the framework neither toggles the control nor emits a submit
 /// intent; [`forward_claimed_keys`] hands the press back to egui's dialog confirmation handlers.
-fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) {
+pub(crate) fn pass_enter_to_dialog(ctx: &egui::Context, id: egui::Id) {
     if craft_ui::runtime::measure::active(ctx) {
         return;
     }

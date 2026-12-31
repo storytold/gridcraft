@@ -143,12 +143,72 @@ pub(super) fn rule_params(d: &Dialog) -> Json {
 /// while the rule description is incomplete (a formula stop or rule with no formula, or a rule
 /// type this PR does not implement yet).
 pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    use craft_behavior::{Selection, keyed};
+    use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+    use craft_ui::display::Text;
+    use craft_ui::list::{List, ListRow};
+
     let lang = crate::i18n::current(ui.ctx());
-    ui.caption(lang.tr("Select a Rule Type"));
+    let list_label = lang.tr("Select a Rule Type");
+    ui.caption(list_label);
     let mut rule_type = d.values.get("ruleType").and_then(Json::as_str).unwrap_or("allCells").to_string();
-    for (v, label) in RULE_TYPES {
-        ui.choose(&mut rule_type, (*v).to_string(), lang.tr(label));
+    let current_idx = RULE_TYPES.iter().position(|(v, _)| *v == rule_type).unwrap_or(0);
+    let prev_type_id = ui.make_persistent_id("new_rule_prev_type");
+    let prev_type = ui.data(|data| data.get_temp::<String>(prev_type_id));
+    if !d.focus_initialized || prev_type.as_deref() != Some(rule_type.as_str()) {
+        d.list_index = current_idx;
     }
+    d.focus_initialized = true;
+    let mut selected = Selection::single(current_idx);
+    let mut lead = Some(d.list_index.min(RULE_TYPES.len() - 1));
+    let rows: Vec<usize> = (0..RULE_TYPES.len()).collect();
+    let source = keyed(&rows, |&i| i);
+    let out = ui
+        .push_id("new-formatting-rule-types-list", |ui| {
+            List::new(list_label)
+                .id(ui.make_persistent_id("new_formatting_rule_types"))
+                .listbox()
+                .select(SelectMode::Single)
+                .primary_picks(true)
+                .sizing(Sizing::FillWidth)
+                .natural_height(true)
+                .selection(Bind::bound(&mut selected))
+                .keyboard_lead(Bind::bound(&mut lead))
+                .show_items(ui, &source, &mut |&i, _| {
+                    let text = lang.tr(RULE_TYPES[i].1).to_owned();
+                    ListRow::new(text.clone()).option().label_field(Text::new(text), |resp| {
+                        resp.ctx.accesskit_node_builder(resp.id, |node| {
+                            node.clear_label();
+                            node.clear_value();
+                            node.set_hidden();
+                        });
+                    })
+                })
+        })
+        .inner;
+    let mut activated = false;
+    if selected.lead != Some(current_idx)
+        && let Some(i) = selected.lead
+    {
+        d.list_index = i;
+        rule_type = RULE_TYPES[i].0.to_string();
+    }
+    for event in out.events {
+        match event {
+            CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
+            CollectionEvent::Picked { key, .. } => {
+                d.list_index = key;
+                rule_type = RULE_TYPES[key].0.to_string();
+            }
+            CollectionEvent::Activate(i) => {
+                d.list_index = i;
+                rule_type = RULE_TYPES[i].0.to_string();
+                activated = true;
+            }
+            _ => {}
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(prev_type_id, rule_type.clone()));
     d.values.insert("ruleType".into(), json!(rule_type));
     // Only a formula rule's box takes grid references, and it keeps the sheet and "Applies to"
     // range the dialog opened on.
@@ -189,6 +249,9 @@ pub(super) fn new_formatting_rule(ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
             false
         }
     };
+    if activated && supported {
+        *confirm = true;
+    }
     ok_cancel_enabled(ui, confirm, open, supported);
 }
 

@@ -2,6 +2,27 @@ use super::show::ok_cancel;
 use super::{Dialog, SheetApp, json, theme};
 use crate::controls::EditorUi as _;
 
+const NUMBER_CATEGORIES: [&str; 11] =
+    ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
+
+fn category_code(name: &str, prefs: &gridcraft_engine::Prefs) -> String {
+    if name == "Accounting" {
+        gridcraft_engine::cmd::format::preferred_accounting_format(prefs)
+    } else {
+        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+    }
+}
+
+fn matching_category(code: &str, prefs: &gridcraft_engine::Prefs) -> Option<usize> {
+    NUMBER_CATEGORIES.iter().position(|&name| {
+        let c = category_code(name, prefs);
+        // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+        // box, so a cell formatted before the default currency changed stays highlighted.
+        code == c
+            || (name == "Accounting" && gridcraft_engine::display::number_format(code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting)
+    })
+}
+
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     // `d.tab` stays the English name (it is what `open_dialog` and tests pass); only the drawn
@@ -29,24 +50,64 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         "Number" => {
             let mut code = st.num_fmt.as_str().to_string();
             let mut number_format_edited = false;
+            let prev_code_id = ui.make_persistent_id("format_cells_prev_code");
+            let prev_code = ui.data(|data| data.get_temp::<String>(prev_code_id));
+            let selected_idx = matching_category(&code, &app.session.prefs);
+            if (!d.focus_initialized || prev_code.as_deref() != Some(code.as_str()))
+                && let Some(i) = selected_idx
+            {
+                d.list_index = i;
+            }
+            d.focus_initialized = true;
             ui.columns(2, |cols| {
-                cols[0].caption(egui::RichText::new(lang.tr("Category:")).strong());
-                for name in
-                    ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
+                let category_label = lang.tr("Category:");
+                cols[0].caption(egui::RichText::new(category_label).strong());
                 {
-                    let c = if name == "Accounting" {
-                        gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
-                    } else {
-                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
-                    };
-                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
-                    // box, so a cell formatted before the default currency changed stays highlighted.
-                    let selected = code == c
-                        || (name == "Accounting"
-                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
-                    if cols[0].choice(selected, lang.tr(name)).clicked() {
-                        code = c;
+                    use craft_behavior::{Selection, keyed};
+                    use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
+                    use craft_ui::list::{List, ListRow};
+
+                    let mut selected = selected_idx.map_or_else(Selection::default, Selection::single);
+                    let mut lead = Some(d.list_index.min(NUMBER_CATEGORIES.len() - 1));
+                    let rows: Vec<usize> = (0..NUMBER_CATEGORIES.len()).collect();
+                    let source = keyed(&rows, |&i| i);
+                    let out = cols[0]
+                        .push_id("format-cells-categories-list", |ui| {
+                            List::new(category_label)
+                                .id(ui.make_persistent_id("format_cells_categories"))
+                                .listbox()
+                                .select(SelectMode::Single)
+                                .primary_picks(true)
+                                .sizing(Sizing::FillWidth)
+                                .max_rows(11)
+                                .selection(Bind::bound(&mut selected))
+                                .keyboard_lead(Bind::bound(&mut lead))
+                                .show_items(ui, &source, &mut |&i, _| ListRow::new(lang.tr(NUMBER_CATEGORIES[i]).to_owned()).option())
+                        })
+                        .inner;
+                    if selected.lead != selected_idx
+                        && let Some(i) = selected.lead
+                    {
+                        d.list_index = i;
+                        code = category_code(NUMBER_CATEGORIES[i], &app.session.prefs);
                         number_format_edited = true;
+                    }
+                    for event in out.events {
+                        match event {
+                            CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
+                            CollectionEvent::Picked { key, .. } => {
+                                d.list_index = key;
+                                code = category_code(NUMBER_CATEGORIES[key], &app.session.prefs);
+                                number_format_edited = true;
+                            }
+                            CollectionEvent::Activate(i) => {
+                                d.list_index = i;
+                                code = category_code(NUMBER_CATEGORIES[i], &app.session.prefs);
+                                number_format_edited = true;
+                                *confirm = true;
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 cols[1].caption(egui::RichText::new(lang.tr("Sample")).strong());
@@ -55,7 +116,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 cols[1].add_space(8.0);
                 let label = cols[1].caption(lang.tr("Type (custom format code):"));
                 let width = cols[1].available_width();
-                number_format_edited |= cols[1].add(crate::controls::Input::new(&mut code).desired_width(width)).labelled_by(label.id).changed();
+                let mut right_edited = cols[1].add(crate::controls::Input::new(&mut code).desired_width(width)).labelled_by(label.id).changed();
                 egui::ScrollArea::vertical().id_salt("format_cells_number_presets").max_height(170.0).auto_shrink([false, true]).show(
                     &mut cols[1],
                     |ui| {
@@ -78,17 +139,25 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                             "@",
                         ] {
                             let resp = ui.compact_action(c);
+                            crate::controls::pass_enter_to_dialog(ui.ctx(), resp.id);
                             if resp.gained_focus() {
                                 resp.scroll_to_me(None);
                             }
                             if resp.clicked() {
                                 code = c.to_string();
-                                number_format_edited = true;
+                                right_edited = true;
                             }
                         }
                     },
                 );
+                if right_edited {
+                    number_format_edited = true;
+                    if let Some(i) = matching_category(&code, &app.session.prefs) {
+                        d.list_index = i;
+                    }
+                }
             });
+            ui.data_mut(|data| data.insert_temp(prev_code_id, code.clone()));
             if number_format_edited {
                 st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);
             }
@@ -230,6 +299,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     ] {
                         let label = lang.tr(label);
                         let response = ui.choice(slot.style == s, label);
+                        crate::controls::pass_enter_to_dialog(ui.ctx(), response.id);
                         let selected = slot.style == s;
                         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
                         if response.clicked() {

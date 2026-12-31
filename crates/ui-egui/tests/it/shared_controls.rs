@@ -143,10 +143,12 @@ fn a_focused_ribbon_picker_regains_focus_on_escape() {
     h.run_steps(4);
     h.get_by_role_and_label(Role::ComboBox, "Format style").click();
     h.run_steps(3);
-    assert!(h.query_by_role(Role::ListBox).is_some());
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "2-Color Scale").is_some());
+    assert_eq!(h.query_all_by_role(Role::ListBox).count(), 2);
     h.key_press(Key::Escape);
     h.run_steps(3);
-    assert!(h.query_by_role(Role::ListBox).is_none());
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "2-Color Scale").is_none());
+    assert_eq!(h.query_all_by_role(Role::ListBox).count(), 1);
     assert!(h.get_by_role_and_label(Role::ComboBox, "Format style").is_focused());
 }
 
@@ -335,12 +337,34 @@ fn values_formulas_solver_results_and_about_version_are_selectable_and_copyable(
             .next()
             .unwrap_or_else(|| panic!("selectable label {text:?} inside {container:?}"))
     };
+    let cell_rect = watch_label(&h, "Sheet1!A1");
+    let copied_cell = drag_copy_text(&mut h, cell_rect).expect("Watch Window cell address is copyable");
+    assert!("Sheet1!A1".contains(&copied_cell), "copied Watch Window cell: {copied_cell:?}");
     let val_rect = watch_label(&h, "42");
     let copied_val = drag_copy_text(&mut h, val_rect).expect("Watch Window value is copyable");
     assert!(copied_val.contains("42"), "copied Watch Window value: {copied_val:?}");
     let formula_rect = watch_label(&h, "=20+22");
     let copied_formula = drag_copy_text(&mut h, formula_rect).expect("Watch Window formula is copyable");
     assert!("=20+22".contains(&copied_formula), "copied Watch Window formula: {copied_formula:?}");
+
+    // 1b. Format Chart series name
+    h.state_mut().session.execute("range.setValues", json!({"range": "B1", "values": [["Quarter", "Revenue"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "B1:C3"})).unwrap();
+    let chart_id = h.state_mut().session.execute("insert.chart", json!({"type": "column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    h.state_mut().select_object_id(Some(chart_id));
+    h.state_mut().grid.pane = Some("formatChart".into());
+    h.run_steps(4);
+    h.get_by_label("Series").click();
+    h.run_steps(3);
+    let series_rect = {
+        let heading = h.get_by_role_and_label(Role::Label, "Format Chart Area");
+        let pane = std::iter::successors(heading.parent(), NodeT::parent)
+            .find(|node| node.accesskit_node().role() == Role::Pane)
+            .expect("Format Chart Area task pane");
+        pane.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some("Revenue")).rect()
+    };
+    let copied_series = drag_copy_text(&mut h, series_rect).expect("Format Chart series name is copyable");
+    assert!("Revenue".contains(&copied_series), "copied Format Chart series name: {copied_series:?}");
 
     // 2. Name Manager Value & Refers To
     h.state_mut().grid.pane = None;

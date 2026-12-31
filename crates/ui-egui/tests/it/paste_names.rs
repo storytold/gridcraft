@@ -262,3 +262,53 @@ fn paste_list_writes_the_names_from_the_active_cell() {
     assert_eq!(value(&h, "D3"), Value::text("=Sheet1!$A$1:$A$3"));
     assert_eq!(editor_text(&h), None);
 }
+
+#[test]
+fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+
+    for right_click in [false, true] {
+        let mut h = harness(true);
+        press(&mut h, Key::F3);
+        assert_eq!(dialog(&h), Some("pasteName"));
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"));
+
+        let list_rect = h.get_by_role_and_label(Role::ListBox, "Paste name").rect();
+        let sales_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sales").rect().center();
+        if right_click {
+            for pressed in [true, false] {
+                h.input_mut().events.extend([
+                    Event::PointerMoved(sales_pos),
+                    Event::PointerButton { pos: sales_pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                ]);
+                h.step();
+            }
+        } else {
+            let outside = egui::pos2(list_rect.right() + 40.0, sales_pos.y);
+            h.input_mut().events.extend([
+                Event::PointerMoved(sales_pos),
+                Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ]);
+            h.step();
+            h.input_mut().events.push(Event::PointerMoved(outside));
+            h.step();
+            h.input_mut().events.push(Event::PointerButton {
+                pos: outside,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run_steps(3);
+        assert_eq!(
+            h.state().dialog.as_ref().unwrap().values["name"],
+            json!("Rate"),
+            "right_click={right_click} must not switch Paste Name from Rate to Sales"
+        );
+        h.get_by_role_and_label(Role::Button, "   OK   ").click();
+        h.run_steps(3);
+        assert_eq!(dialog(&h), None);
+        assert_eq!(editor_text(&h).as_deref(), Some("=Rate"), "right_click={right_click}: OK inserts Rate, not Sales");
+    }
+}

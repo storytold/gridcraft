@@ -76,7 +76,7 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             use craft_behavior::{Selection, keyed};
-            use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+            use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
             use craft_ui::list::{List, ListRow};
 
             ui.set_width(190.0);
@@ -92,6 +92,7 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
                             .id(ui.make_persistent_id(("chart_choices", d.tab.as_str())))
                             .listbox()
                             .select(SelectMode::Single)
+                            .primary_picks(true)
                             .sizing(Sizing::FillWidth)
                             .max_rows(12)
                             .selection(Bind::bound(&mut selected))
@@ -107,10 +108,10 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
                             })
                     })
                     .inner;
-                let mut next = lead.or(selected.lead).unwrap_or(index);
+                let mut next = selected.lead.unwrap_or(index);
                 for event in out.events {
                     match event {
-                        CollectionEvent::LeadMoved { key, .. } | CollectionEvent::Picked { key, .. } => next = key,
+                        CollectionEvent::LeadMoved { key, by: LeadSource::Keys } | CollectionEvent::Picked { key, .. } => next = key,
                         CollectionEvent::Activate(i) => {
                             next = i;
                             *confirm = true;

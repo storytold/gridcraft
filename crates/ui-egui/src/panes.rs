@@ -157,7 +157,7 @@ fn watch(app: &mut SheetApp, ui: &mut Ui) {
         ui.end_row();
         for w in list.as_array().cloned().unwrap_or_default() {
             let cell = w["cell"].as_str().unwrap_or("").to_string();
-            ui.caption(&cell);
+            ui.add(egui::Label::new(&cell).selectable(true));
             ui.add(egui::Label::new(w["value"].as_str().unwrap_or("")).selectable(true));
             ui.add(egui::Label::new(w["formula"].as_str().unwrap_or("")).selectable(true));
             if crate::widgets::icon_button(ui, crate::icons::Icon::Close, Tokens::get(ui.ctx()).text_dim, "Delete", vec2(18.0, 18.0)).clicked() {
@@ -323,7 +323,7 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
                 ui.painter().rect_filled(r, 2.0, col);
-                ui.caption(&name);
+                ui.add(egui::Label::new(&name).selectable(true));
                 ui.add(egui::Label::new(egui::RichText::new(&s.values).small().color(crate::theme::Tokens::get(ui.ctx()).text_dim)).selectable(true));
                 ui.menu_button("Fill…", |ui| {
                     if let Some(c) = crate::widgets::color_palette_fixed(ui, &theme.colors, "Automatic") {

@@ -12,7 +12,7 @@ pub(super) fn zoom_preset(percent: f64) -> &'static str {
 
 /// View › Zoom, laid out as Excel's: one Magnification column of 200% to 25%, Fit selection and
 /// Custom with its percentage box. The current zoom is pre-selected; typing a percentage
-/// selects Custom; Fit selection zooms so the selected cells fill the grid.
+/// selects its matching preset or Custom; Fit selection zooms so the selected cells fill the grid.
 pub(super) fn zoom(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let lang = crate::i18n::current(ui.ctx());
     let cur = d.values.get("preset").and_then(Json::as_str).unwrap_or("custom").to_string();
@@ -33,9 +33,7 @@ pub(super) fn zoom(ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: 
     });
     if percent != original {
         d.set_value("percent", json!(percent));
-        selected = "custom".into();
-    }
-    if selected != cur {
+    } else if selected != cur {
         d.set_value("preset", json!(selected));
     }
     ok_cancel(ui, confirm, open);

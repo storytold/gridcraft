@@ -224,7 +224,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                             f["areas"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
                         let mut on = !areas.is_empty();
                         let numeric = f["numeric"].as_bool().unwrap_or(false);
-                        let r = ui.check(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)));
+                        let r = ui.push_id(&fname, |ui| ui.check(&mut on, egui::RichText::new(&fname).font(theme::ui_font(13.0)))).inner;
                         // Keep the checkbox's changed flag; `interact` returns a new response.
                         field_source(
                             &r.interact(Sense::click_and_drag()),

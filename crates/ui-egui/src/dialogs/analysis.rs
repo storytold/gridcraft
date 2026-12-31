@@ -248,7 +248,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
     let tool = d.values.get("tool").and_then(Json::as_str).unwrap_or("").to_string();
     let Some((_, label)) = TOOLS.iter().find(|(id, _)| *id == tool) else {
         use craft_behavior::{Selection, keyed};
-        use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::contract::{Bind, CollectionEvent, LeadSource, Props as _, SelectMode, ShowCollection as _, Sizing};
         use craft_ui::list::{List, ListRow};
 
         ui.caption(egui::RichText::new("Analysis Tools").strong());
@@ -264,6 +264,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
                     .id(ui.make_persistent_id("analysis_tools"))
                     .listbox()
                     .select(SelectMode::Single)
+                    .primary_picks(true)
                     .sizing(Sizing::FillWidth)
                     .max_rows(10)
                     .selection(Bind::bound(&mut selected))
@@ -280,7 +281,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
         }
         for event in out.events {
             match event {
-                CollectionEvent::LeadMoved { key, .. } => d.list_index = key,
+                CollectionEvent::LeadMoved { key, by: LeadSource::Keys } => d.list_index = key,
                 CollectionEvent::Picked { key, .. } => {
                     d.list_index = key;
                     d.values.insert("pick".into(), json!(TOOLS[key].0));
