@@ -10,7 +10,7 @@ use crate::io::FileKind;
 const MAX_NAMES: usize = 10;
 
 /// What a format that can't hold a password says when the workbook has one.
-const PASSWORD_LOST: &str = "This workbook is password-protected, and this format can't keep the password: anyone can open the saved file. Save it as an Excel workbook (.xlsx) to keep the password.";
+pub const PASSWORD_LOST: &str = "This workbook is password-protected, and this format can't keep the password: anyone can open the saved file. Save it as an Excel workbook (.xlsx) to keep the password.";
 /// What a save says when the JSON file it writes becomes the workbook's file: the workbook has no
 /// password from then on.
 pub const PASSWORD_DROPPED: &str = "JSON files can't be encrypted: this workbook was saved without its password.";

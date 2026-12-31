@@ -26,7 +26,7 @@ pub(crate) enum SaveRequest {
     Command { id: String, params: serde_json::Value },
     /// Deliver the workbook, encoded as `format`, through the browser, keeping the format and the
     /// initiating action through a loss prompt.
-    Download { format: String, save_as: bool },
+    Download { format: String, save_as: bool, sheet: Option<String> },
 }
 
 /// What follows a save once it has written the workbook.

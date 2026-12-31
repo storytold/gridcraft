@@ -7,7 +7,7 @@ use crate::{DocState, EngineError};
 
 mod losses;
 pub(crate) use losses::reported;
-pub use losses::{PASSWORD_DROPPED, SaveLosses, save_losses};
+pub use losses::{PASSWORD_DROPPED, PASSWORD_LOST, SaveLosses, save_losses};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -15,7 +15,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook (kept: Save encrypts it with the same password again), {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html, sheet?} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         // Not journaled: the journal never keeps the password, and replaying without it fails.
         CommandSpec {
@@ -295,8 +295,17 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
+    // A named sheet is the one a single-sheet format (CSV/TSV) writes, even if another sheet
+    // was activated after the download was chosen.
+    let wb = if p.get("sheet").is_some() {
+        let mut wb = (*d.wb).clone();
+        wb.set_active_sheet(target_sheet(s, p)?);
+        std::borrow::Cow::Owned(wb)
+    } else {
+        std::borrow::Cow::Borrowed(&*d.wb)
+    };
     // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = encrypt_for_save(d, crate::io::FileKind::from_path(&name), crate::io::save_bytes(&d.wb, &name)?)?;
+    let bytes = encrypt_for_save(d, crate::io::FileKind::from_path(&name), crate::io::save_bytes(&wb, &name)?)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }

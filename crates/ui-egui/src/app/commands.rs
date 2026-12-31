@@ -570,8 +570,8 @@ impl SheetApp {
                     }
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
-                    if !self.hold_save(SaveRequest::Download { format: "xlsx".into(), save_as }) {
-                        self.download_workbook("xlsx", save_as);
+                    if !self.hold_save(SaveRequest::Download { format: "xlsx".into(), save_as, sheet: None }) {
+                        self.download_workbook("xlsx", save_as, None);
                     }
                 }
             }

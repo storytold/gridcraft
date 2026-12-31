@@ -885,7 +885,9 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
             }
         };
     }
-    app.hold_save(crate::state::SaveRequest::Download { format: fmt.into(), save_as: false }) || app.download_workbook(fmt, false)
+    let sheet = params.get("sheet").and_then(Json::as_str).map(str::to_string);
+    app.hold_save(crate::state::SaveRequest::Download { format: fmt.into(), save_as: false, sheet: sheet.clone() })
+        || app.download_workbook(fmt, false, sheet.as_deref())
 }
 
 /// Excel's File › Account: product information and the About window.

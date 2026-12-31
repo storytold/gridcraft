@@ -100,9 +100,9 @@ impl SheetApp {
         self.after_save = Some(after);
         match request {
             SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
-            SaveRequest::Download { format, save_as } => {
-                if !self.hold_save(SaveRequest::Download { format: format.clone(), save_as }) {
-                    self.download_workbook(&format, save_as);
+            SaveRequest::Download { format, save_as, sheet } => {
+                if !self.hold_save(SaveRequest::Download { format: format.clone(), save_as, sheet: sheet.clone() }) {
+                    self.download_workbook(&format, save_as, sheet.as_deref());
                 }
             }
         }
@@ -189,7 +189,7 @@ impl SheetApp {
                     let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.json") } else { path };
                     self.save_then(SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, pending.after, ctx);
                 } else if self.services.download.is_some() {
-                    self.download_workbook("json", false);
+                    self.download_workbook("json", false, None);
                     if pending.after.close {
                         self.close_if_saved(pending.after.quit, ctx);
                     }
@@ -204,8 +204,12 @@ impl SheetApp {
     }
 
     /// Hands the workbook, encoded as `format`, to the browser.
-    pub(crate) fn download_workbook(&mut self, format: &str, save_as: bool) -> bool {
-        match self.run("file.saveBytes", json!({"format": format})) {
+    pub(crate) fn download_workbook(&mut self, format: &str, save_as: bool, sheet: Option<&str>) -> bool {
+        let mut params = json!({"format": format});
+        if let Some(sheet) = sheet {
+            params["sheet"] = json!(sheet);
+        }
+        match self.run("file.saveBytes", params) {
             Ok(r) => {
                 let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
                 if let Some(deliver) = deliver
@@ -214,9 +218,11 @@ impl SheetApp {
                     deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
                     // What the download could not keep (its password, for a format that can't hold it)
                     // says so in the info bar, as a save does.
-                    if let Some(text) =
-                        r.get("warnings").and_then(Json::as_array).and_then(|w| w.iter().filter_map(Json::as_str).find(|t| t.contains("password")))
-                    {
+                    if let Some(text) = r.get("warnings").and_then(Json::as_array).and_then(|w| {
+                        w.iter()
+                            .filter_map(Json::as_str)
+                            .find(|t| *t == gridcraft_engine::cmd::file::PASSWORD_LOST || *t == gridcraft_engine::cmd::file::PASSWORD_DROPPED)
+                    }) {
                         self.notice = Some(Notice { text: text.to_string(), kind: NoticeKind::Warning, action: None });
                     }
                     return true;
