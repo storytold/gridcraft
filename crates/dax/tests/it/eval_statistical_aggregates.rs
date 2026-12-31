@@ -345,6 +345,40 @@ mod inner {
         }
     }
 
+    /// A column that mixes an `Integer` and a `Decimal` of the same magnitude above 2^53 with an
+    /// `Integer` one above them. Storage promotes such a column, so the evaluator keeps the
+    /// model's own scalars.
+    fn mixed_observation_model() -> DataModel {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "MixedInts".into(),
+                columns: vec![column("Value", "Any")],
+                rows: vec![
+                    vec![Scalar::Integer(9_007_199_254_740_992)],
+                    vec![Scalar::Decimal(9_007_199_254_740_992.0)],
+                    vec![Scalar::Integer(9_007_199_254_740_993)],
+                ],
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    #[test]
+    fn mixed_observations_keep_their_order() {
+        // The column holds 2^53 as an `Integer` and as a `Decimal`, and 2^53 + 1 as an `Integer`:
+        // the order must place the two 2^53 observations together and the integer one above them,
+        // even though the last two share an `f64`.
+        let model = mixed_observation_model();
+        assert_eq!(eval_model(&model, "MEDIANX(MixedInts, MixedInts[Value])"), Scalar::Decimal(9_007_199_254_740_992.0));
+        assert_eq!(eval_model(&model, "PERCENTILEX.INC(MixedInts, MixedInts[Value], 0)"), Scalar::Decimal(9_007_199_254_740_992.0));
+        // The population variance of the three observations is 2/9: the deviations are -1/3, -1/3
+        // and 2/3 around the exact mean 2^53 + 1/3.
+        assert_close(eval_model(&model, "VARX.P(MixedInts, MixedInts[Value])"), 2.0 / 9.0);
+    }
+
     #[test]
     fn average_keeps_the_exact_integer_total_above_2_53() {
         // Four rows whose exact mean is 2^53 + 2: widening each row to `f64` first rounds three of

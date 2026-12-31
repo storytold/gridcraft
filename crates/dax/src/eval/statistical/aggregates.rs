@@ -204,6 +204,18 @@ impl StatValue {
         }
     }
 
+    /// The observation as a scalar, so the shared total order compares it with the exact integer
+    /// semantics: an `Integer` or `Currency` payload keeps its exact value and a `Decimal`
+    /// observation is compared through its mantissa.
+    fn as_scalar(self) -> Scalar {
+        match self {
+            StatValue::Blank => Scalar::Blank,
+            StatValue::Integer(payload) => Scalar::Integer(payload),
+            StatValue::Currency(payload) => Scalar::Currency(payload),
+            StatValue::Number(number) => Scalar::Decimal(number),
+        }
+    }
+
     /// The observation in hundredths (the currency scale) when it carries an exact integer
     /// payload, so two values above 2^53 still compare and differ exactly.
     fn scaled(self) -> Option<i128> {
@@ -224,15 +236,18 @@ impl StatValue {
     }
 }
 
+/// The order of two observations.
+///
+/// The shared total order keeps the exact integer payload: an observation and the `f64` of the
+/// same magnitude tie, and an integer one above 2^53 stays above that `f64`. Comparing the
+/// widened doubles instead would report `9007199254740993` and `9007199254740992.0` as the same
+/// number, which breaks the order.
 fn stat_order(left: &StatValue, right: &StatValue) -> Ordering {
     match (left, right) {
         (StatValue::Blank, StatValue::Blank) => Ordering::Equal,
         (StatValue::Blank, _) => Ordering::Less,
         (_, StatValue::Blank) => Ordering::Greater,
-        _ => match (left.scaled(), right.scaled()) {
-            (Some(a), Some(b)) => a.cmp(&b),
-            _ => left.number().total_cmp(&right.number()),
-        },
+        _ => total_order(&left.as_scalar(), &right.as_scalar()),
     }
 }
 
@@ -850,5 +865,47 @@ fn constant_order(expr: &BoundExpr) -> Option<SortOrder> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The observations of a mixed column above 2^53: an `Integer` and a `Decimal` of the same
+    /// magnitude, and an `Integer` one above them.
+    fn mixed_observations() -> [StatValue; 3] {
+        [StatValue::Integer(9_007_199_254_740_992), StatValue::Number(9_007_199_254_740_992.0), StatValue::Integer(9_007_199_254_740_993)]
+    }
+
+    #[test]
+    fn mixed_observations_keep_a_total_order() {
+        let [a, b, c] = mixed_observations();
+        // `a` and `b` are the same number, and `c` is one above it even though `c` and `b` share
+        // an `f64`: widening the integers first would call all three equal.
+        assert_eq!(stat_order(&a, &b), Ordering::Equal);
+        assert_eq!(stat_order(&a, &c), Ordering::Less);
+        assert_eq!(stat_order(&b, &c), Ordering::Less);
+
+        // The comparison is antisymmetric and transitive, so sorting the observations is well
+        // defined instead of depending on the order the sort happens to visit them in.
+        let observations = mixed_observations();
+        for left in observations {
+            for right in observations {
+                assert_eq!(stat_order(&left, &right), stat_order(&right, &left).reverse(), "antisymmetry");
+            }
+        }
+        for left in observations {
+            for middle in observations {
+                for right in observations {
+                    if stat_order(&left, &middle) != Ordering::Greater && stat_order(&middle, &right) != Ordering::Greater {
+                        assert_ne!(stat_order(&left, &right), Ordering::Greater, "transitivity");
+                    }
+                }
+            }
+        }
+
+        // The integer pair keeps its exact difference: the population variance is 0.25.
+        assert_eq!(statistic_result(Statistic::VarP, vec![a, c]).expect("VARX.P"), Scalar::Decimal(0.25));
     }
 }
