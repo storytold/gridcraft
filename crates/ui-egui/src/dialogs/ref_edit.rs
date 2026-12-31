@@ -63,14 +63,15 @@ struct Home {
     uid: SheetUid,
     /// The ranges, active cell, and Shift anchor on the dialog's sheet from before picking began,
     /// taken when a box starts picking (from the sheet's kept selection when another sheet is shown
-    /// then), and put back once when the dialog runs its command or closes.
+    /// then), and put back once when the dialog runs its command or closes. For Data Validation,
+    /// keep the opening selection even after a failed OK so the rule stays on those cells.
     selection: Option<(String, String, gridcraft_engine::core::CellRef)>,
 }
 
-/// Whether the dialog has reference boxes: Goal Seek, Solver, Data Analysis, and any form with a
-/// [`Field::Ref`].
+/// Whether the dialog has reference boxes: Goal Seek, Solver, Data Analysis, Data Validation (its
+/// List source, shown once List is chosen), and any form with a [`Field::Ref`].
 fn has_reference_boxes(d: &Dialog) -> bool {
-    matches!(d.name.as_str(), "goalSeek" | "solver" | "analysisToolPak") || d.fields.iter().any(|f| matches!(f, Field::Ref { .. }))
+    matches!(d.name.as_str(), "goalSeek" | "solver" | "analysisToolPak" | "dataValidation") || d.fields.iter().any(|f| matches!(f, Field::Ref { .. }))
 }
 
 /// Records the sheet shown as the dialog's own when a dialog with reference boxes opens, from the
@@ -81,8 +82,14 @@ pub(super) fn record_home(app: &SheetApp, d: &mut Dialog) {
     if !has_reference_boxes(d) {
         return;
     }
-    if let Some(sheet) = app.session.active().and_then(|doc| doc.wb.active()) {
-        d.refs.home = Some(Home { uid: sheet.uid, selection: None });
+    if let Some(doc) = app.session.active()
+        && let Some(sheet) = doc.wb.active()
+    {
+        let mut home = Home { uid: sheet.uid, selection: None };
+        if acts_on_opening_selection(&d.name) {
+            home.selection = home_selection(doc, &home);
+        }
+        d.refs.home = Some(home);
     }
 }
 
@@ -149,6 +156,18 @@ fn ref_edit_id(key: &str) -> egui::Id {
 /// as a single reference.
 fn takes_several_areas(dialog: &str, key: &str) -> bool {
     dialog == "solver" && key == "variables"
+}
+
+/// Whether the dialog's command applies to the cells that were selected when it opened (Data
+/// Validation's rule): cells selected meanwhile only fill its boxes.
+fn acts_on_opening_selection(dialog: &str) -> bool {
+    dialog == "dataValidation"
+}
+
+/// Whether the reference box `key` of dialog `dialog` holds a formula, so a reference picked into
+/// it starts with `=`. Data Validation's Source does: it also takes a typed list (`Yes,No`).
+fn takes_formula(dialog: &str, key: &str) -> bool {
+    dialog == "dataValidation" && key == "formula1"
 }
 
 /// The grid selection as a reference, with the sheet name when the selection is on another sheet
@@ -341,7 +360,8 @@ fn active_sheet_name(app: &SheetApp) -> String {
 /// Fails when the sheet could not be shown again (the draft could not be saved): the person
 /// stays with their text, the selection waits for the next time the dialog lets go, and a
 /// dialog about to run its command must not, since references without a sheet name would be
-/// read against the sheet still shown.
+/// read against the sheet still shown. Fails too when the cells a dialog acts on can't be
+/// selected again: its command would act on the ones selected instead.
 pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String> {
     // Custom Sort puts back the selection it changed whenever it lets go of the grid.
     super::sort_dialog::restore_selection(app, d);
@@ -355,12 +375,26 @@ pub(super) fn end_pick(app: &mut SheetApp, d: &mut Dialog) -> Result<(), String>
     if !active_sheet_name(app).eq_ignore_ascii_case(&sheet) {
         app.run("sheet.activate", json!({"sheet": sheet}))?;
     }
-    if let Some((range, active, anchor)) = home.selection.take()
-        && app.run("selection.set", json!({"range": range, "active": active})).is_ok()
-        && let Some(doc) = app.session.active_mut()
-        && doc.wb.active().is_some_and(|s| s.uid.get() == home.uid.get())
-    {
-        doc.selection.anchor = anchor;
+    let acts_on_it = acts_on_opening_selection(&d.name);
+    if acts_on_it && app.session.active().and_then(|doc| home_selection(doc, home)) == home.selection {
+        return Ok(());
+    }
+    let selection = if acts_on_it { home.selection.clone() } else { home.selection.take() };
+    if let Some((range, active, anchor)) = selection {
+        let restored = app.run("selection.set", json!({"range": range, "active": active}));
+        if restored.is_ok()
+            && let Some(doc) = app.session.active_mut()
+            && doc.wb.active().is_some_and(|s| s.uid.get() == home.uid.get())
+        {
+            doc.selection.anchor = anchor;
+        }
+        if acts_on_it {
+            restored?;
+            // A merge across the opening range can expand even a successful selection.
+            if app.session.active().and_then(|doc| home_selection(doc, home)) != home.selection {
+                return Err(app.ui.language.tr("Cancel, select the cells again, then reopen Data Validation.").to_string());
+            }
+        }
     }
     Ok(())
 }
@@ -383,9 +417,14 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
         if !collapsed && super::show::first_focus_key(d) == Some(key) {
             super::show::take_first_focus(d, &r);
         }
-        // F4 cycles the anchors of the reference in the box, as in Excel's reference boxes.
+        // F4 cycles the anchors of the reference in the box. In a formula box it follows an `=`,
+        // or stands alone as a saved rule keeps it: the entries of a typed list stay as they are.
         if r.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F4)) {
-            s = cycle_anchors(&s);
+            let formula = takes_formula(&d.name, key);
+            let (eq, reference) = if formula && s.starts_with('=') { s.split_at(1) } else { ("", s.as_str()) };
+            if !formula || matches!(gridcraft_engine::formula::parse(reference), Ok(gridcraft_engine::formula::Expr::Ref(_))) {
+                s = format!("{eq}{}", cycle_anchors(reference));
+            }
         }
         if r.gained_focus() {
             begin_pick(app, d, key);
@@ -400,7 +439,7 @@ pub(super) fn ref_edit(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog, key: &
             } else if pressed || sel != d.refs.seen {
                 // The person selected on the grid, even the cell already selected: the selection
                 // becomes the reference.
-                s = sel.clone();
+                s = if takes_formula(&d.name, key) { format!("={sel}") } else { sel.clone() };
                 d.refs.seen = sel;
                 d.refs.seen_sheet = sheet;
                 d.refs.refocus = true;

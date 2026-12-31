@@ -258,7 +258,9 @@ or one undo step, is not taken for it: OK is refused and Cancel leaves the selec
 is; an undo that brings the sheet back makes it the dialog's again. The collapse button is
 reachable from the keyboard and named for screen readers. Goal Seek, Solver
 (objective, variable cells, both sides of a new constraint and the Model Range of Load/Save) and
-Data Analysis (input, variable, X and Y, bin and output ranges) use reference boxes; the other
+Data Analysis (input, variable, X and Y, bin and output ranges) use reference boxes, and so does
+the Source of a List in Data Validation: a pick there is written as a formula
+(`=Sheet1!$A$2:$A$5`), and the rule goes on the cells selected when the dialog opened. The other
 dialogs that take ranges (Forecast Sheet, Allow Edit Ranges, Define Name, Sparklines, Advanced
 Filter) still take typed references.
 
