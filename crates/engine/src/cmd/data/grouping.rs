@@ -293,8 +293,11 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         let lbl = CellRef::new(last, label_col).a1();
         s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", last + 1, last + 1)}))?;
         s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("Grand {label}")}))?;
+        // The final group summary sits immediately above the grand total. Keep it out of
+        // the formula even if its nested SUBTOTAL is later replaced with a plain value.
+        let last_detail = last.saturating_sub(2).max(first);
         for c in &cols {
-            let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last - 1, *c)).a1();
+            let range = RangeRef::new(CellRef::new(first, *c), CellRef::new(last_detail, *c)).a1();
             s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(last, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
         }
         // One outer group over every data and subtotal row, summarised by the grand total, as in

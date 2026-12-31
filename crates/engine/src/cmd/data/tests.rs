@@ -139,6 +139,21 @@ fn subtotal_clamps_bold_endpoint_at_last_column_and_keeps_overflow_refusal() {
 }
 
 #[test]
+fn subtotal_grand_total_stops_at_the_last_detail_row() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount"], ["A", 10], ["A", 20], ["B", 30]]})).unwrap();
+    s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "columns": ["B"], "function": "sum"})).unwrap();
+    let total = |s: &mut Session| s.execute("cell.get", json!({"cell": "B7"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B6", "input": "100"})).unwrap();
+    assert_eq!(total(&mut s)["value"], json!(60.0), "the final summary is outside the range");
+    s.execute("cell.set", json!({"cell": "B5", "input": "100"})).unwrap();
+    assert_eq!(total(&mut s)["value"], json!(130.0), "the final detail is still inside it");
+    s.execute("cell.set", json!({"cell": "B4", "input": "100"})).unwrap();
+    assert_eq!(total(&mut s)["value"], json!(230.0), "the earlier summary is still inside it");
+}
+
+#[test]
 fn subtotal_puts_summary_rows_below_their_detail() {
     let mut s = Session::new();
     s.new_workbook();
