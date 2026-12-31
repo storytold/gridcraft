@@ -179,5 +179,9 @@ added, a changed meaning bumps the version):
 }
 ```
 
+An incomplete package inspection adds `incompleteInspections` to the package category.
+Each entry gives the first reason for that side (`source` or `saved`) even when
+`--max-report 0` suppresses the examples.
+
 Values use the same JSON shapes as `eval --json`: numbers, strings, booleans, `null` (empty) and
 `{"error": "#N/A"}`. Mismatch lists are capped by `--max-report`; the counts are not.

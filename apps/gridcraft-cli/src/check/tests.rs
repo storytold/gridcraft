@@ -389,6 +389,97 @@ fn package_reports_relationship_kinds_the_output_lost() {
     assert!(check_bytes("t.xlsx", &plain(), &Options::default()).round_trip.is_clean());
 }
 
+#[test]
+fn package_reports_incomplete_relationship_inspection_on_either_side() {
+    let rels = format!("<Relationships>{MADE_UP}</Relationships>");
+    let target = format!("<madeUp><item/>{}</madeUp>", " ".repeat(2048));
+    let large = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", &target), ("xl/_rels/late.xml.rels", "<Relationships/>")]);
+    let empty = zip_of(&[]);
+    for (source, output, label) in [(large.as_slice(), empty.as_slice(), "source"), (empty.as_slice(), large.as_slice(), "saved")] {
+        let mut package = Diffs::new("package", 2);
+        fidelity::compare_relationships(source, output, 1024, &mut package);
+        assert_eq!(
+            package.done().examples,
+            [format!(
+                "could not check {label} workbook relationships: xl/_rels/late.xml.rels: relationship check stopped at its decompression limit"
+            )],
+        );
+    }
+}
+
+#[test]
+fn package_inspection_accepts_csv_input_without_a_zip() {
+    let report = check_bytes("input.csv", b"7\n", &Options::default());
+    assert_eq!(report.error, None);
+    assert!(report.round_trip.is_clean(), "{:?}", report.round_trip);
+}
+
+#[test]
+fn package_fidelity_handles_opaque_png_relationships() {
+    // The same synthetic red pixel with two ordinary PNG tEXt comments.
+    const ANGLE_COMMENT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAKXRFWHRDb21tZW50AEEgbGl0ZXJhbCBjbG9zaW5nIHRhZzogPC9leGFtcGxlPu50qUwAAAAMSURBVHicY/jPwAAAAwEBAMn+ku8AAAAASUVORK5CYII=";
+    const PLAIN_COMMENT: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAE3RFWHRDb21tZW50AEEgcmVkIHBpeGVs07YQGgAAAAxJREFUeJxj+M/AAAADAQEAyf6S7wAAAABJRU5ErkJggg==";
+
+    let save = |session: &mut gridcraft_engine::Session| {
+        let bytes = session.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        gridcraft_engine::io::base64_decode(bytes["base64"].as_str().unwrap()).unwrap()
+    };
+    let mut cases = Vec::new();
+    for (label, png) in [("angle comment", ANGLE_COMMENT), ("plain comment", PLAIN_COMMENT)] {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.execute("cell.set", json!({"cell": "A1", "input": "photo"})).unwrap();
+        let without_picture = save(&mut session);
+        session.execute("insert.picture", json!({"base64": png, "mime": "image/png", "placement": "overCells"})).unwrap();
+        let source = save(&mut session);
+        let (workbook, _) = gridcraft_engine::io::open_bytes("picture.xlsx", &source).unwrap();
+        let report = fidelity::round_trip(&workbook, &source, &Options::default());
+        assert!(report.error.is_none(), "{:?}", report.error);
+        let package = report.categories.into_iter().find(|cat| cat.name == "package").unwrap();
+        let mut lost = Diffs::new("package", 8);
+        fidelity::compare_relationships(&source, &without_picture, package::RELATIONSHIP_BUDGET, &mut lost);
+        let lost = lost.done();
+        eprintln!("{label}: retained {:?}, removed {:?}", package.examples, lost.examples);
+        cases.push((label, package, lost));
+    }
+    for (label, package, lost) in cases {
+        assert_eq!(package.diffs, 0, "{label}: {:?}", package.examples);
+        assert!(lost.examples.iter().any(|example| example == "lost relationship image"), "{label}: {:?}", lost.examples);
+        assert!(lost.incomplete_inspections.is_empty(), "{label}: {:?}", lost.incomplete_inspections);
+    }
+}
+
+#[test]
+fn interrupted_relationship_targets_retain_their_side_without_examples() {
+    let rels = format!("<Relationships>{MADE_UP}</Relationships>");
+    let unexamined = format!("<!--{}--><madeUp/>", " ".repeat(2048));
+    let unknown = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", &unexamined)]);
+    let confirmed = zip_of(&[("_rels/.rels", &rels), ("madeUp.xml", "<madeUp><item/></madeUp>")]);
+    let empty = zip_of(&[]);
+
+    for (source, output, side) in [(unknown.as_slice(), empty.as_slice(), "source"), (confirmed.as_slice(), unknown.as_slice(), "saved")] {
+        let mut package = Diffs::new("package", 0);
+        fidelity::compare_relationships(source, output, 1024, &mut package);
+        let category = package.done();
+        assert_eq!(category.diffs, 1);
+        assert!(category.examples.is_empty());
+        assert_eq!(category.incomplete_inspections.len(), 1);
+        assert_eq!(category.incomplete_inspections[0].side, side);
+        assert!(category.incomplete_inspections[0].message.contains("target content is unknown"));
+
+        let file = FileReport { round_trip: RoundTrip { categories: vec![category], ..Default::default() }, ..Default::default() };
+        let json = report_json(&[file], &Options { max_report: 0, ..Default::default() });
+        let package = &json["files"][0]["roundTrip"]["categories"]["package"];
+        assert_eq!(package["incompleteInspections"][0]["side"], side);
+        assert_eq!(package["examples"], json!([]));
+    }
+
+    let mut package = Diffs::new("package", 0);
+    fidelity::compare_relationships(&unknown, &confirmed, 1024, &mut package);
+    assert_eq!(package.done().diffs, 0);
+}
+
 // In the three tests below the made-up kind stays lost, so the comparison is known to run.
 
 #[test]
@@ -495,6 +586,7 @@ fn json_schema_keys() {
         ])
     );
     assert_eq!(keys(&f["roundTrip"]["categories"]["values"]), set(&["equal", "diffs", "examples"]));
+    assert_eq!(keys(&f["roundTrip"]["categories"]["package"]), set(&["equal", "diffs", "examples"]));
     assert_eq!(v["files"][1]["opened"], json!(false));
     assert_eq!(
         keys(&v["totals"]),

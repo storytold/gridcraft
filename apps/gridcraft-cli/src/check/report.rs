@@ -88,7 +88,14 @@ pub fn report_json(reports: &[FileReport], opts: &Options) -> Json {
                 .round_trip
                 .categories
                 .iter()
-                .map(|cat| (cat.name.to_string(), json!({"equal": cat.diffs == 0, "diffs": cat.diffs, "examples": cat.examples})))
+                .map(|cat| {
+                    let mut category = json!({"equal": cat.diffs == 0, "diffs": cat.diffs, "examples": cat.examples});
+                    if !cat.incomplete_inspections.is_empty() {
+                        let incomplete: Vec<_> = cat.incomplete_inspections.iter().map(|e| json!({"side": e.side, "message": e.message})).collect();
+                        category["incompleteInspections"] = json!(incomplete);
+                    }
+                    (cat.name.to_string(), category)
+                })
                 .collect();
             json!({
                 "path": r.path,
@@ -180,6 +187,11 @@ fn print_file_reports(io: &mut Io, reports: &[FileReport]) -> Result<(), CliErro
         }
         for cat in differing {
             outln!(io, "  round trip {}: {} difference(s)", cat.name, cat.diffs);
+            for issue in &cat.incomplete_inspections {
+                if !cat.examples.contains(&issue.message) {
+                    outln!(io, "    {} inspection incomplete: {}", issue.side, one_line(&issue.message));
+                }
+            }
             for e in &cat.examples {
                 outln!(io, "    {}", one_line(e));
             }
@@ -214,6 +226,7 @@ fn print_file_table(io: &mut Io, reports: &[FileReport]) -> Result<(), CliError>
         let rt = match (&r.round_trip.error, r.round_trip.differing()) {
             (Some(_), _) => "FAILED".to_string(),
             (None, d) if d.is_empty() => "ok".to_string(),
+            (None, d) if r.round_trip.categories.iter().any(|c| !c.incomplete_inspections.is_empty()) => format!("{} (incomplete)", d.join(",")),
             (None, d) => d.join(","),
         };
         outln!(

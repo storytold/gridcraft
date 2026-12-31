@@ -1,5 +1,5 @@
 use super::calc::formula_text;
-use super::package::{REBUILT_KINDS, relationship_kinds, validate_package};
+use super::package::{REBUILT_KINDS, RELATIONSHIP_BUDGET, TargetContent, relationship_kinds, validate_package};
 use super::{BTreeSet, Category, Cell, CellError, CellRef, Diffs, Options, RoundTrip, Sheet, Value, Workbook, number_text, quote_sheet};
 
 // ---------------------------------------------------------------- round trip
@@ -16,13 +16,7 @@ pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
         Ok(issues) => issues.into_iter().for_each(|i| package.push(|| i)),
         Err(e) => package.push(|| e),
     }
-    if let (Ok(before), Ok(after)) = (relationship_kinds(source), relationship_kinds(&bytes)) {
-        for (key, kind) in &before {
-            if !after.contains_key(key) && !REBUILT_KINDS.contains(&key.as_str()) {
-                package.push(|| format!("lost relationship {kind}"));
-            }
-        }
-    }
+    compare_relationships(source, &bytes, RELATIONSHIP_BUDGET, &mut package);
     let mut back = match gridcraft_engine::io::open_bytes("roundtrip.xlsx", &bytes) {
         Ok((b, _)) => b,
         Err(e) => return RoundTrip { error: Some(format!("reading the written file failed: {e}")), categories: vec![package.done()] },
@@ -31,6 +25,38 @@ pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
     let mut categories = diff_workbooks(wb, &back, opts);
     categories.push(package.done());
     RoundTrip { error: None, categories }
+}
+
+pub(super) fn compare_relationships(source: &[u8], output: &[u8], budget: u64, package: &mut Diffs) {
+    match (relationship_kinds(source, budget), relationship_kinds(output, budget)) {
+        (Ok(Some(before)), Ok(Some(after))) => {
+            if ["drawing", "vmldrawing", "ctrlprop"].iter().all(|kind| before.contains_key(*kind)) {
+                super::control_drawings::compare(source, output, package);
+            }
+            for (key, kind) in &before {
+                let saved = after.get(key).map(|entry| entry.content);
+                if saved == Some(TargetContent::Present) || REBUILT_KINDS.contains(&key.as_str()) {
+                    continue;
+                }
+                let name = &kind.name;
+                if kind.content == TargetContent::Unknown {
+                    package.incomplete("source", || format!("could not check source relationship {name}: target content is unknown"));
+                }
+                if saved == Some(TargetContent::Unknown) {
+                    package.incomplete("saved", || format!("could not check saved relationship {name}: target content is unknown"));
+                } else if kind.content == TargetContent::Present {
+                    package.push(|| format!("lost relationship {name}"));
+                }
+            }
+        }
+        (before, after) => {
+            for (result, label) in [(before, "source"), (after, "saved")] {
+                if let Err(error) = result {
+                    package.incomplete(label, || format!("could not check {label} workbook relationships: {error}"));
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn value_show(v: &Value) -> String {

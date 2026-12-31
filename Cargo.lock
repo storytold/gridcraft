@@ -3215,6 +3215,8 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "craft-control",
+ "craft-xlsx",
+ "craft-xml",
  "gridcraft-engine",
  "gridcraft-mcp",
  "gridcraft-sandbox",
