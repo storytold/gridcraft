@@ -1,5 +1,6 @@
 //! GridCraft number formats: Excel format codes (`#,##0.00;[Red](#,##0.00)`, dates, fractions,
-//! scientific…), the General display format and the `TEXT()` worksheet function.
+//! scientific…), the General display format and the `TEXT()` worksheet function. en-US, plus
+//! Japanese 和暦 date formats (`[$-411]`, era tokens, gannen 元年).
 //!
 //! Format codes are always the canonical en-US spelling. A [`Region`] changes only how a value
 //! is *shown*: the decimal and group separators (with Indian grouping), month and day names, AM/PM
