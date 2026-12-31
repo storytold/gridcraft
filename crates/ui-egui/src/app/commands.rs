@@ -200,9 +200,13 @@ impl SheetApp {
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
+        let asked = self.bound_to_selection(&params);
         match self.run(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
+            // A command that would replace data asks first; OK runs it again with `overwrite`, on
+            // the sheet and cells it asked about even if the selection moves meanwhile.
+            Err(e) if crate::macro_ui::ask(self, "GridCraft", id, &asked, &e) => {}
             Err(e) => self.alert(e),
             Ok(_) => {}
         }
@@ -224,6 +228,29 @@ impl SheetApp {
                 self.session.mode = gridcraft_engine::Mode::Point;
             }
         }
+    }
+
+    /// `params` with the active sheet and selection bound when they are left implicit, matching
+    /// `target_sheet` and `target_ranges`: the command run again later then acts where it was asked
+    /// about. Caller-supplied `sheet`, `range`, `cell`, and sheet prefixes are kept.
+    fn bound_to_selection(&self, params: &Json) -> Json {
+        let mut bound = params.clone();
+        if let (Some(m), Some(d)) = (bound.as_object_mut(), self.session.active())
+            && let Some(sh) = d.wb.active()
+        {
+            let target = m.get("range").and_then(Json::as_str).or_else(|| m.get("cell").and_then(Json::as_str));
+            let has_target = target.is_some();
+            let target_has_sheet = target.and_then(|r| gridcraft_engine::core::split_sheet(r).0).is_some();
+            if m.get("sheet").is_none_or(Json::is_null) && !target_has_sheet {
+                m.insert("sheet".into(), json!(sh.name));
+            }
+            if !has_target {
+                // The area a command takes from the selection (`target_range`): its first.
+                let area = d.selection.ranges.first().copied().unwrap_or_else(|| d.selection.current());
+                m.insert("range".into(), json!(area.a1()));
+            }
+        }
+        bound
     }
 
     /// Shows a command error: a toast for an unavailable command, else a message box.
