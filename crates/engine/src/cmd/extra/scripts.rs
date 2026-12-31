@@ -89,6 +89,9 @@ fn denied_script_step(id: &str, params: &Json) -> Option<String> {
     if id.starts_with("window.") || matches!(id, "view.switchWindows" | "view.newWindow" | "view.hideWindow" | "view.unhideWindow") {
         return Some(format!("scripts can't run `{id}`: it reaches outside the workbook"));
     }
+    if id == "query.allow" {
+        return Some("scripts can't decide which files a workbook reads".into());
+    }
     if params.get("path").is_some() {
         return Some(format!("scripts can't pass a file `path` to `{id}`"));
     }

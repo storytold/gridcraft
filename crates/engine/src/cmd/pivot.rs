@@ -4,12 +4,10 @@
 //! `pivot?` parameters name a PivotTable (name or numeric id); by default it is the pivot whose
 //! report contains the active cell, else the last pivot on the active sheet.
 
-use std::sync::Arc;
-
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{
     Anchor, Cell, Chart, ChartKind, LegendPos, NumFmt, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs,
-    PivotSort, PivotTable, PivotValue, Sheet, StyleId, Workbook,
+    PivotSort, PivotTable, PivotValue, StyleId, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -191,7 +189,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Refresh All",
             ["Data", "Queries & Connections"],
             Some("Cmd+Alt+F5"),
-            "{replace?} refreshes every PivotTable → {refreshed, errors}",
+            "{replace?} refreshes every query, then every PivotTable → {queries, refreshed, errors}",
             has_doc,
             refresh_all
         ),

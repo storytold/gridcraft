@@ -91,6 +91,29 @@ gridcraft-cli run --in book.xlsx \
 
 Command ids and parameters: `gridcraft-cli commands`.
 
+## Queries
+
+A query reads data from files, shapes it in steps and loads it as a table. The workbook keeps it, so
+`data.refreshAll` brings in whatever the files say now. This one puts the monthly CSV files of a
+folder one under the other, adds each customer's name and totals the amounts:
+
+```sh
+cat > sales.jsonl <<'EOF'
+{"command": "query.create", "params": {"name": "Customers", "source": {"kind": "csv", "path": "customers.csv"}, "load": "connectionOnly"}}
+{"command": "query.create", "params": {"name": "Sales", "source": {"kind": "folder", "path": "months"}, "steps": [{"op": "changeType", "columns": [{"column": "Amount", "type": "number"}]}, {"op": "mergeQueries", "query": "Customers", "left": ["Code"], "right": ["Code"], "columns": ["Name"]}, {"op": "groupBy", "keys": ["Name"], "aggregations": [{"name": "Total", "op": "sum", "column": "Amount"}]}]}}
+EOF
+gridcraft-cli run --script sales.jsonl --out sales.xlsx
+# Next month, with one more file in the folder:
+gridcraft-cli run --in sales.xlsx --cmd 'query.allow' --cmd 'data.refreshAll' --out sales.xlsx --overwrite
+```
+
+- `query.allow` is the consent an opened workbook needs before its queries read files; `query.list`
+  shows which files. Automation roots confine them either way.
+- Without `steps`, `query.create` finds the headers and the types by itself. `query.preview` shows
+  what a query gives without loading it, and `query.items` what a workbook offers to read.
+- A refresh keeps the columns added to the table, its totals row, filters and formats. One that
+  fails, or that would write over other cells, leaves the table as it was and says why.
+
 ## `check`
 
 ```sh

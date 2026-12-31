@@ -4,11 +4,16 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS as SHEET_COLS, MAX_ROWS as SHEET_ROWS, RangeRef, Value};
-use gridcraft_model::query::{ColType, LoadTo};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Table, TableColumn, TotalsFn};
+use gridcraft_formula::Expr;
+use gridcraft_formula::adjust::shift_relative;
+use gridcraft_model::query::{ColType, LoadTo, Query, QueryLoad};
+use gridcraft_model::{Cell, FilterCriterion, Formula, NumFmt, Sheet, StyleId, Table, TableColumn, TotalsFn};
 
 use super::{QResult, QTable};
 use crate::cmd::Ctx;
+
+/// Most characters a cell holds.
+const MAX_CELL_TEXT: usize = 32_767;
 
 /// Where a result was written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,184 +88,382 @@ fn table_headers(columns: &[String]) -> Vec<String> {
 }
 
 /// Removes the table `name` and clears its cells (values gone, formatting kept).
-pub fn remove_table(cx: &mut Ctx<'_>, name: &str) -> QResult<Option<(usize, RangeRef, Table)>> {
-    let Some((si, ti)) = cx.wb.table(name) else { return Ok(None) };
+pub fn remove_table(cx: &mut Ctx<'_>, name: &str) -> QResult<()> {
+    let Some((si, ti)) = cx.wb.table(name) else { return Ok(()) };
     let sh = cx.wb.sheet_mut(si).ok_or("The table's sheet is missing.")?;
-    if ti >= sh.tables.len() {
-        return Ok(None);
+    if sh.is_protected() {
+        return Err(crate::cmd::PROTECTED.into());
     }
-    let t = sh.tables.remove(ti);
-    clear_values(sh, t.range);
-    cx.structural = true;
-    Ok(Some((si, t.range, t)))
+    if ti < sh.tables.len() {
+        let t = sh.tables.remove(ti);
+        clear_values(sh, t.range);
+        cx.structural = true;
+    }
+    Ok(())
 }
 
 fn clear_values(sh: &mut Sheet, r: RangeRef) {
     let cells: Vec<(CellRef, StyleId)> = sh.cells.iter_range(r).map(|(c, cell)| (c, cell.style)).collect();
     for (c, style) in cells {
-        if style == StyleId::DEFAULT {
-            sh.remove_cell(c);
-        } else {
-            sh.set_cell(c, Cell { value: Value::Empty, formula: None, style });
-        }
+        put(sh, c, Value::Empty, style);
     }
 }
 
-/// Writes query `qi`'s result `t` as a worksheet table: over its previous table (same place,
-/// name and style), else at its Load To target (an existing sheet's cell, or a new worksheet).
-pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
-    let q = cx.wb.queries.get(qi).cloned().ok_or("The query is missing.")?;
-    if q.load.to == LoadTo::ConnectionOnly {
-        return Err("The query only creates a connection.".into());
+/// Stores a value with a style, or nothing at all where both are the default.
+fn put(sh: &mut Sheet, c: CellRef, value: Value, style: StyleId) {
+    if value.is_empty() && style == StyleId::DEFAULT {
+        sh.remove_cell(c);
+    } else {
+        sh.set_cell(c, Cell { value, formula: None, style, py: None });
     }
-    let previous = match q.load.table.as_deref() {
-        Some(name) => remove_table(cx, name)?,
-        None => None,
-    };
-    let mut new_sheet = None;
-    let (si, anchor) = match &previous {
-        Some((si, range, _)) => (*si, range.start),
-        None => match q.load.sheet.as_deref().and_then(|n| cx.wb.sheet_index(n)) {
-            Some(si) => {
-                let at = match q.load.cell.as_deref() {
-                    Some(c) => CellRef::parse(&c.replace('$', "")).ok_or_else(|| format!("'{c}' isn't a cell reference."))?,
-                    None => CellRef::new(0, 0),
-                };
-                (si, at)
-            }
-            None => {
-                if cx.wb.protected_structure {
-                    return Err("The workbook is protected and cannot be changed.".into());
+}
+
+/// What a column of the loaded table shows: a column of the query's result, or one the user added
+/// to the table, which a refresh keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Query(usize),
+    Added(usize),
+}
+
+/// The columns of a refreshed table, left to right, each with the old column it takes its place
+/// from. `old` are the table's headers now, `loaded` the ones the last load wrote and `new` the
+/// result's. Columns stay where the user has them; result columns the table doesn't have yet
+/// follow the last one of the query, and columns the query no longer gives go.
+fn layout(old: &[String], loaded: &[String], new: &[String]) -> Vec<(Slot, Option<usize>)> {
+    let at = |list: &[String], n: &str| list.iter().position(|x| x.to_lowercase() == n.to_lowercase());
+    let mut placed = vec![false; new.len()];
+    let mut out = Vec::new();
+    for (i, name) in old.iter().enumerate() {
+        // A header the user typed over is still the query's column when no column was added.
+        let source = if at(loaded, name).is_some() {
+            Some(name)
+        } else if old.len() == loaded.len() {
+            loaded.get(i).filter(|n| at(old, n).is_none())
+        } else {
+            None
+        };
+        match source {
+            Some(n) => {
+                if let Some(j) = at(new, n)
+                    && let Some(p) = placed.get_mut(j).filter(|p| !**p)
+                {
+                    *p = true;
+                    out.push((Slot::Query(j), Some(i)));
                 }
-                let name = sheet_name_for(&cx.wb, &q.name);
-                let at = (cx.wb.active_sheet + 1).min(cx.wb.sheets.len());
-                cx.wb.sheets.insert(at, Arc::new(Sheet::new(name)));
-                for n in cx.wb.names.iter_mut() {
-                    if let Some(sc) = n.scope.as_mut()
-                        && *sc >= at
-                    {
-                        *sc += 1;
-                    }
-                }
-                cx.wb.active_sheet = at;
-                *cx.sel = crate::Selection::default();
-                new_sheet = Some(at);
-                (at, CellRef::new(0, 0))
             }
-        },
-    };
-    let headers = if t.columns.is_empty() { vec!["Column1".to_string()] } else { table_headers(&t.columns) };
-    let width = headers.len() as u32;
-    let data_rows = t.rows.len().max(1) as u32;
-    let end_row = anchor.row.checked_add(data_rows).filter(|r| *r < SHEET_ROWS);
-    let end_col = anchor.col.checked_add(width - 1).filter(|c| *c < SHEET_COLS);
-    let (Some(end_row), Some(end_col)) = (end_row, end_col) else {
-        return Err("The query result doesn't fit on the worksheet from that cell.".into());
-    };
-    let range = RangeRef::new(anchor, CellRef::new(end_row, end_col));
-    let sh = cx.wb.sheet(si).ok_or("The sheet is missing.")?;
+            None => out.push((Slot::Added(i), Some(i))),
+        }
+    }
+    let end = out.iter().rposition(|(s, _)| matches!(s, Slot::Query(_))).map_or(0, |i| i + 1);
+    let fresh = placed.iter().enumerate().filter(|(_, p)| !**p).map(|(j, _)| (Slot::Query(j), None));
+    out.splice(end..end, fresh);
+    out
+}
+
+/// The table a refresh rewrites: its sheet, its place among the sheet's tables, and a copy.
+type Old = (usize, usize, Table);
+
+fn old_table(cx: &Ctx<'_>, load: &QueryLoad) -> QResult<Option<Old>> {
+    let Some(name) = load.table.as_deref() else { return Ok(None) };
+    let gone = || format!("The table '{name}' this query loaded into is gone. Choose again where to load the query.");
+    let (si, ti) = cx.wb.table(name).ok_or_else(gone)?;
+    let t = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).cloned().ok_or_else(gone)?;
+    // Another table made later under the same name isn't the query's to overwrite.
+    let ours = t.columns.iter().any(|c| load.columns.iter().any(|n| n.to_lowercase() == c.name.to_lowercase()));
+    if ours { Ok(Some((si, ti, t))) } else { Err(gone()) }
+}
+
+/// Where a first load goes: the sheet and cell chosen, else a new worksheet after the active one.
+fn first_place(cx: &mut Ctx<'_>, q: &Query) -> QResult<(usize, CellRef, Option<usize>)> {
+    if let Some(sheet) = q.load.sheet.as_deref() {
+        let si = cx.wb.sheet_index(sheet).ok_or_else(|| format!("There is no sheet named '{sheet}'."))?;
+        let at = q.load.cell.as_deref().unwrap_or("A1");
+        let at = CellRef::parse(&at.replace('$', "")).ok_or_else(|| format!("'{at}' isn't a cell reference."))?;
+        return Ok((si, at, None));
+    }
+    if cx.wb.protected_structure {
+        return Err("The workbook is protected and cannot be changed.".into());
+    }
+    let at = (cx.wb.active_sheet() + 1).min(cx.wb.sheets.len());
+    let name = sheet_name_for(&cx.wb, &q.name);
+    crate::cmd::sheet::insert_empty_sheet(&mut cx.wb, at, name);
+    cx.wb.set_active_sheet(at);
+    *cx.sel = crate::Selection::default();
+    Ok((at, CellRef::new(0, 0), Some(at)))
+}
+
+/// Refuses to write over anything the table doesn't hold already.
+fn check_free(sh: &Sheet, range: RangeRef, old: Option<(usize, RangeRef)>) -> QResult<()> {
     if sh.is_protected() {
         return Err(crate::cmd::PROTECTED.into());
     }
-    if sh.tables.iter().any(|x| x.range.intersects(&range)) {
+    if sh.tables.iter().enumerate().any(|(i, x)| old.is_none_or(|(ti, _)| ti != i) && x.range.intersects(&range)) {
         return Err("The query's table would overlap another table. Load it somewhere else.".into());
     }
     if sh.merges.iter().any(|m| m.intersects(&range)) {
         return Err("The query's table would overlap merged cells. Load it somewhere else.".into());
     }
-    let old = previous.as_ref().map(|(_, r, _)| *r);
-    let occupied =
-        sh.cells.iter_range(range).any(|(c, cell)| !old.is_some_and(|o| o.contains(c)) && (cell.formula.is_some() || !cell.value.is_empty()))
-            || sh.pivots.iter().any(|p| p.last_range.is_some_and(|r| r.intersects(&range)));
-    if occupied {
+    let taken =
+        |c: CellRef, cell: &Cell| !old.is_some_and(|(_, o)| o.contains(c)) && (cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty());
+    if sh.cells.iter_range(range).any(|(c, cell)| taken(c, cell)) || sh.pivots.iter().any(|p| p.last_range.is_some_and(|r| r.intersects(&range))) {
         return Err("The query's data would overwrite cells that hold data. Clear them or load the query somewhere else.".into());
     }
-    let id = cx.wb.next_object_id();
-    // Number formats per column type, interned once.
-    let mut formats: Vec<Option<StyleId>> = Vec::with_capacity(t.types.len());
-    for ty in &t.types {
-        formats.push(type_format(*ty).map(|f| cx.wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(f))));
+    Ok(())
+}
+
+/// The cells an old table's column gives the refreshed one: its data cells top to bottom, the
+/// totals cell, and the formula a calculated column fills new rows with.
+struct OldColumn {
+    data: Vec<Option<Cell>>,
+    totals: Option<Cell>,
+    fill: Option<Expr>,
+}
+
+impl OldColumn {
+    fn read(sh: &Sheet, t: &Table, i: usize) -> OldColumn {
+        let col = t.range.start.col.saturating_add(i as u32);
+        let data: Vec<Option<Cell>> =
+            t.data_range().map(|d| (d.start.row..=d.end.row).map(|r| sh.cell(CellRef::new(r, col)).cloned()).collect()).unwrap_or_default();
+        let totals = t.totals_row.then(|| sh.cell(CellRef::new(t.range.end.row, col)).cloned()).flatten();
+        // As when a table grows by typing: calculated when the last row holds the first row's
+        // formula, moved down.
+        let expr = |c: Option<&Option<Cell>>| c.and_then(Option::as_ref).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr());
+        let rows = data.len().saturating_sub(1) as i64;
+        let fill = expr(data.first()).filter(|first| expr(data.last()).is_some_and(|last| shift_relative(first.clone(), rows, 0) == last));
+        OldColumn { data, totals, fill }
     }
-    let sh = cx.wb.sheet_mut(si).ok_or("The sheet is missing.")?;
-    for (j, h) in headers.iter().enumerate() {
-        let c = CellRef::new(anchor.row, anchor.col + j as u32);
-        sh.set_value(c, Value::text(h.as_str()));
+    /// The style of data row `r`; rows past the old ones look like the last.
+    fn style(&self, r: usize) -> StyleId {
+        self.data.get(r).or(self.data.last()).and_then(Option::as_ref).map_or(StyleId::DEFAULT, |c| c.style)
     }
-    for (i, row) in t.rows.iter().enumerate() {
-        let r = anchor.row + 1 + i as u32;
-        for (j, v) in row.iter().enumerate().take(width as usize) {
-            let c = CellRef::new(r, anchor.col + j as u32);
-            let v = match v {
-                Value::Text(s) if s.chars().count() > 32_767 => Value::text(s.chars().take(32_767).collect::<String>()),
-                Value::Array(_) => Value::Error(gridcraft_core::CellError::Value),
-                v => v.clone(),
-            };
-            let style = match formats.get(j).copied().flatten() {
-                Some(f) if sh.style_id(c) == StyleId::DEFAULT => f,
-                _ => sh.style_id(c),
-            };
-            if v.is_empty() && style == StyleId::DEFAULT {
-                continue;
-            }
-            sh.set_cell(c, Cell { value: v, formula: None, style });
+    /// The cell a column the user added has in data row `r`.
+    fn cell(&self, r: usize) -> Option<Cell> {
+        if let Some(c) = self.data.get(r) {
+            return c.clone();
         }
+        let formula = self.fill.clone().map(|e| Arc::new(Formula::from_expr(shift_relative(e, r as i64, 0))));
+        let style = self.style(r);
+        (formula.is_some() || style != StyleId::DEFAULT).then_some(Cell { value: Value::Empty, formula, style, py: None })
     }
-    let (name, style, flags) = match previous {
-        Some((_, _, old)) => (old.name.clone(), old.style.clone(), Some(old)),
-        None => (q.load.table.clone().filter(|n| crate::cmd::insert::valid_table_name(n)).unwrap_or_default(), "TableStyleMedium2".to_string(), None),
+}
+
+/// Writes query `qi`'s result `t` as a worksheet table: over the table it loaded before (same
+/// place, name, style, filters and totals row, with the columns the user added), else at its Load
+/// To target (an existing sheet's cell, or a new worksheet).
+pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
+    let q = cx.wb.queries.get(qi).cloned().ok_or("The query is missing.")?;
+    if q.load.to == LoadTo::ConnectionOnly {
+        return Err("The query only creates a connection.".into());
+    }
+    let headers = if t.columns.is_empty() { vec!["Column1".to_string()] } else { table_headers(&t.columns) };
+    let old = old_table(cx, &q.load)?;
+    let (si, anchor, new_sheet) = match &old {
+        Some((si, _, t)) => (*si, t.range.start, None),
+        None => first_place(cx, &q)?,
     };
-    let name = if name.is_empty() || cx.wb.table(&name).is_some() { table_name_for(&cx.wb, &q.name) } else { name };
-    let sh = cx.wb.sheet_mut(si).ok_or("The sheet is missing.")?;
-    let columns = headers
+    let slots: Vec<(Slot, Option<usize>)> = match &old {
+        Some((.., o)) => layout(&o.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), &q.load.columns, &headers),
+        None => (0..headers.len()).map(|j| (Slot::Query(j), None)).collect(),
+    };
+    let (header, totals) = old.as_ref().map_or((true, false), |(.., o)| (o.header_row, o.totals_row));
+    let data_rows = t.rows.len().max(1);
+    let first = anchor.row.saturating_add(u32::from(header));
+    let last = u32::try_from(data_rows).ok().and_then(|n| first.checked_add(n - 1));
+    let end = CellRef::new(
+        last.and_then(|r| r.checked_add(u32::from(totals))).unwrap_or(u32::MAX),
+        u32::try_from(slots.len()).ok().and_then(|n| anchor.col.checked_add(n.saturating_sub(1))).unwrap_or(u32::MAX),
+    );
+    let (Some(last), true, true) = (last, end.row < SHEET_ROWS, end.col < SHEET_COLS) else {
+        return Err("The query result doesn't fit on the worksheet from that cell.".into());
+    };
+    let range = RangeRef::new(anchor, end);
+    let sh = cx.wb.sheet(si).ok_or("The sheet is missing.")?;
+    check_free(sh, range, old.as_ref().map(|(_, ti, o)| (*ti, o.range)))?;
+
+    let mut olds: Vec<Option<OldColumn>> = slots.iter().map(|(_, from)| Some(OldColumn::read(sh, &old.as_ref()?.2, (*from)?))).collect();
+    // Rows a filter hides show again: the filter is applied to the new values once they are in.
+    let filtered = if old.is_some() { crate::cmd::data::rows_hidden_by_filters(&cx.wb, si) } else { Default::default() };
+    // The number format each query column's type asks for.
+    let formats: Vec<StyleId> = slots
         .iter()
-        .map(|n| TableColumn { name: n.clone(), totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, xml: None })
+        .map(|(slot, _)| match slot {
+            Slot::Query(j) => t.types.get(*j).and_then(|ty| type_format(*ty)),
+            Slot::Added(_) => None,
+        })
+        .map(|f| f.map_or(StyleId::DEFAULT, |f| cx.wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(f))))
         .collect();
-    let table = match flags {
-        Some(old) => Table { id: old.id, name: name.clone(), range, columns, style, totals_row: false, filter: vec![], ..old },
-        None => Table {
-            id,
-            name: name.clone(),
-            range,
-            header_row: true,
-            totals_row: false,
-            columns,
-            style,
-            banded_rows: true,
-            banded_cols: false,
-            first_col: false,
-            last_col: false,
-            filter_button: true,
-            filter: vec![],
-            table_type: None,
-            connection_id: None,
-        },
+    let id = cx.wb.next_object_id();
+    let name = match &old {
+        Some((.., o)) => o.name.clone(),
+        None => table_name_for(&cx.wb, &q.name),
     };
-    sh.tables.push(table);
-    // Fit new columns to their content (a refresh keeps the widths the user set).
-    if new_sheet.is_some() || old.is_none() {
-        for (j, h) in headers.iter().enumerate() {
-            let col = anchor.col + j as u32;
-            let mut w = crate::cmd::format::approx_text_width(h, gridcraft_model::DEFAULT_FONT_SIZE, false) + 6.0 + 17.0;
-            for row in t.rows.iter().take(200) {
-                if let Some(v) = row.get(j) {
-                    let text = match (v, t.types.get(j)) {
-                        (Value::Number(_), Some(ColType::Date | ColType::DateTime)) => "00/00/0000 00:00".to_string(),
-                        (v, _) => v.display(),
-                    };
-                    w = w.max(crate::cmd::format::approx_text_width(&text, gridcraft_model::DEFAULT_FONT_SIZE, false) + 6.0);
+
+    let sh = cx.wb.sheet_mut(si).ok_or("The sheet is missing.")?;
+    if let Some((.., o)) = &old {
+        let below = o.range.start.row.saturating_add(u32::from(o.header_row));
+        if below <= o.range.end.row {
+            let body = RangeRef::new(CellRef::new(below, o.range.start.col), o.range.end);
+            let cells: Vec<CellRef> = sh.cells.iter_range(body).map(|(c, _)| c).collect();
+            for c in cells {
+                sh.remove_cell(c);
+            }
+        }
+        if let Some(d) = o.data_range() {
+            for row in (d.start.row..=d.end.row).filter(|r| filtered.contains(r)) {
+                if let Some(r) = sh.rows.get_mut(&row) {
+                    r.hidden = false;
                 }
             }
-            let e = sh.cols.entry(col).or_default();
-            if e.size.is_none() {
-                e.size = Some(w.clamp(24.0, 400.0).ceil());
+        }
+        // Header cells past the last column go; the others keep their look.
+        if o.header_row && o.range.end.col > end.col {
+            clear_values(sh, RangeRef::new(CellRef::new(anchor.row, end.col.saturating_add(1)), CellRef::new(anchor.row, o.range.end.col)));
+        }
+    }
+    let mut columns = Vec::with_capacity(slots.len());
+    for (k, (slot, from)) in slots.iter().enumerate() {
+        let col = anchor.col.saturating_add(k as u32);
+        let was = olds.get_mut(k).and_then(Option::take);
+        let kept = from.zip(old.as_ref()).and_then(|(i, (.., o))| o.columns.get(i).cloned());
+        let column = match (slot, kept) {
+            (Slot::Query(j), kept) => {
+                let name = headers.get(*j).cloned().unwrap_or_default();
+                match kept {
+                    Some(c) => TableColumn { name, ..c },
+                    None => TableColumn {
+                        name,
+                        totals: TotalsFn::None,
+                        totals_label: None,
+                        formula: None,
+                        unique_name: None,
+                        query_field_id: None,
+                        xml: None,
+                    },
+                }
             }
+            (Slot::Added(_), Some(c)) => c,
+            (Slot::Added(_), None) => continue,
+        };
+        if header {
+            let c = CellRef::new(anchor.row, col);
+            put(sh, c, Value::text(column.name.as_str()), sh.style_id(c));
+        }
+        let format = formats.get(k).copied().unwrap_or(StyleId::DEFAULT);
+        for r in 0..data_rows {
+            let c = CellRef::new(first.saturating_add(r as u32), col);
+            match slot {
+                Slot::Query(j) => {
+                    let style = match was.as_ref().map_or(StyleId::DEFAULT, |w| w.style(r)) {
+                        StyleId::DEFAULT => format,
+                        own => own,
+                    };
+                    put(sh, c, t.rows.get(r).and_then(|row| row.get(*j)).map(cell_value).unwrap_or_default(), style);
+                }
+                Slot::Added(_) => {
+                    if let Some(cell) = was.as_ref().and_then(|w| w.cell(r)) {
+                        sh.set_cell(c, cell);
+                    }
+                }
+            }
+        }
+        if let Some(cell) = was.and_then(|w| w.totals) {
+            sh.set_cell(CellRef::new(end.row, col), cell);
+        }
+        columns.push(column);
+    }
+    match &old {
+        Some((_, ti, o)) => {
+            // Criteria follow their column, and go with it.
+            let moved = |criteria: &[(u32, FilterCriterion)]| -> Vec<(u32, FilterCriterion)> {
+                let to = |i: u32| slots.iter().position(|(_, from)| *from == Some(i as usize)).map(|k| k as u32);
+                criteria.iter().filter_map(|(i, c)| Some((to(*i)?, c.clone()))).collect()
+            };
+            let filter = moved(&o.filter);
+            // Filtering a table here puts the criteria on the sheet's AutoFilter, over the table.
+            if let Some(af) = sh.autofilter.as_mut().filter(|af| af.range.start == o.range.start && o.range.contains(af.range.end)) {
+                af.criteria = moved(&af.criteria);
+                af.range = RangeRef::new(anchor, CellRef::new(last, end.col));
+            }
+            if let Some(slot) = sh.tables.get_mut(*ti) {
+                *slot = Table { range, columns, filter, ..o.clone() };
+            }
+            if let Some(d) = o.data_range() {
+                follow_rows(sh, d, last);
+            }
+            cx.filter_resorts.push((si, RangeRef::new(CellRef::new(first, anchor.col), CellRef::new(last, end.col)), filtered));
+        }
+        None => {
+            sh.tables.push(Table {
+                id,
+                name: name.clone(),
+                range,
+                header_row: true,
+                totals_row: false,
+                columns,
+                style: "TableStyleMedium2".to_string(),
+                banded_rows: true,
+                banded_cols: false,
+                first_col: false,
+                last_col: false,
+                filter_button: true,
+                filter: vec![],
+                table_type: None,
+                connection_id: None,
+                query_table: None,
+            });
+            fit_columns(sh, anchor.col, &headers, t);
         }
     }
     cx.structural = true;
     if let Some(q) = cx.wb.queries.get_mut(qi) {
         q.load.table = Some(name.clone());
+        q.load.columns = headers;
     }
     Ok(Loaded { sheet: si, table: name, range, new_sheet })
+}
+
+/// A result's value as a cell holds it.
+fn cell_value(v: &Value) -> Value {
+    match v {
+        Value::Text(s) if s.chars().count() > MAX_CELL_TEXT => Value::text(s.chars().take(MAX_CELL_TEXT).collect::<String>()),
+        Value::Array(_) => Value::Error(gridcraft_core::CellError::Value),
+        v => v.clone(),
+    }
+}
+
+/// Data validation and conditional formats that covered every data row of the table (`old`) cover
+/// every row it has now, down to row `last`.
+fn follow_rows(sh: &mut Sheet, old: RangeRef, last: u32) {
+    let ranges = sh.validations.iter_mut().flat_map(|v| v.ranges.iter_mut()).chain(sh.cond_formats.iter_mut().flat_map(|c| c.ranges.iter_mut()));
+    for r in ranges {
+        let inside = r.start.col >= old.start.col && r.end.col <= old.end.col;
+        if inside && r.start.row == old.start.row && r.end.row == old.end.row {
+            r.end.row = last;
+        }
+    }
+}
+
+/// Fits the columns of a table loaded for the first time to their content, except the ones whose
+/// width was set before; a refresh keeps the widths.
+fn fit_columns(sh: &mut Sheet, first: u32, headers: &[String], t: &QTable) {
+    let width = |text: &str| crate::cmd::format::approx_text_width(text, gridcraft_model::DEFAULT_FONT_SIZE, false) + 6.0;
+    for (j, h) in headers.iter().enumerate() {
+        // Room for the filter button.
+        let mut w = width(h) + 17.0;
+        for v in t.rows.iter().take(200).filter_map(|r| r.get(j)) {
+            let text = match (v, t.types.get(j)) {
+                (Value::Number(_), Some(ColType::Date)) => "00/00/0000".to_string(),
+                (Value::Number(_), Some(ColType::DateTime)) => "00/00/0000 00:00".to_string(),
+                _ => v.display(),
+            };
+            w = w.max(width(&text));
+        }
+        let e = sh.cols.entry(first.saturating_add(j as u32)).or_default();
+        if e.size.is_none() {
+            e.set_size(Some(w.clamp(24.0, 400.0).ceil()));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -277,8 +480,28 @@ mod tests {
         assert_eq!(table_name_for(&wb, "Sales Data"), "Sales_Data");
         assert_eq!(table_name_for(&wb, "2026 sales"), "_2026_sales");
         assert_eq!(table_name_for(&wb, "A1"), "_A1");
-        wb.names.push(gridcraft_model::DefinedName { name: "Taken".into(), scope: None, formula: "1".into(), comment: String::new(), hidden: false });
+        wb.names_mut().push(gridcraft_model::DefinedName {
+            name: "Taken".into(),
+            scope: None,
+            formula: "1".into(),
+            comment: String::new(),
+            hidden: false,
+        });
         assert_eq!(table_name_for(&wb, "Taken"), "Taken2");
         assert_eq!(table_headers(&["a".into(), "A".into(), String::new()]), vec!["a", "A2", "Column3"]);
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_columns_where_the_user_has_them() {
+        let list = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let slots =
+            |old: &str, loaded: &str, new: &str| layout(&list(old), &list(loaded), &list(new)).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
+        use Slot::{Added, Query};
+        // One added in the middle and one at the end, and the query's columns swapped by hand.
+        assert_eq!(slots("b mine a more", "a b", "a b"), [Query(1), Added(1), Query(0), Added(3)]);
+        // A new column of the result comes after the query's others; one it lost goes.
+        assert_eq!(slots("a b mine", "a b", "a c"), [Query(0), Query(1), Added(2)]);
+        // A header typed over is no added column.
+        assert_eq!(slots("a renamed", "a b", "a b"), [Query(0), Query(1)]);
     }
 }

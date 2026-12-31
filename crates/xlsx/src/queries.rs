@@ -21,7 +21,6 @@ use crate::xml::esc;
 pub const NS_QUERIES: &str = "urn:gridcraft:queries:1";
 const ROOT: &str = "gridcraftQueries";
 const PART: &str = "customXml/gridcraftQueries.xml";
-const PROPS_PART: &str = "customXml/gridcraftQueriesProps.xml";
 const CT_PROPS: &str = "application/vnd.openxmlformats-officedocument.customXmlProperties+xml";
 const REL_PROPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps";
 /// The data store item id of the part (fixed, so saves are reproducible).
@@ -40,7 +39,7 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> (Vec<Query>, Vec<String>) {
             continue;
         }
         let Ok(root) = crate::xml::parse(&bytes) else {
-            cx.warn("GridCraft's query definitions could not be read and were dropped");
+            cx.warn("this workbook's queries could not be read; they are kept as they are");
             continue;
         };
         if root.name != ROOT {
@@ -56,8 +55,9 @@ pub fn read(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> (Vec<Query>, Vec<String>) {
                 return (queries, parts);
             }
             Err(e) => {
-                cx.warn(format!("GridCraft's query definitions could not be read and were dropped: {e}"));
-                return (vec![], parts);
+                // Steps or sources of a later version: the part stays with the kept content, so
+                // saving here doesn't lose them.
+                cx.warn(format!("this workbook's queries could not be read; they are kept as they are: {e}"));
             }
         }
     }
@@ -87,13 +87,16 @@ pub fn write(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) {
     let mut x = String::from(XML_DECL);
     let _ = write!(x, "<{ROOT} xmlns=\"{NS_QUERIES}\" version=\"1\">{}</{ROOT}>", esc(&json));
     out.default_type("xml", "application/xml");
-    out.part(PART, None, x.into_bytes());
+    // Free unless definitions that couldn't be read were kept under that name.
+    let part = out.kept.claim(PART);
+    let stem = part.trim_start_matches("customXml/").trim_end_matches(".xml").to_string();
+    out.part(&part, None, x.into_bytes());
     let props = format!(
         "{XML_DECL}<ds:datastoreItem ds:itemID=\"{ITEM_ID}\" xmlns:ds=\"http://schemas.openxmlformats.org/officeDocument/2006/customXml\"><ds:schemaRefs><ds:schemaRef ds:uri=\"{NS_QUERIES}\"/></ds:schemaRefs></ds:datastoreItem>"
     );
-    out.part(PROPS_PART, Some(CT_PROPS), props.into_bytes());
+    out.part(&format!("customXml/{stem}Props.xml"), Some(CT_PROPS), props.into_bytes());
     let mut item_rels = Rels::default();
-    item_rels.add_uri(REL_PROPS, "gridcraftQueriesProps.xml");
-    out.part("customXml/_rels/gridcraftQueries.xml.rels", None, item_rels.xml().into_bytes());
-    wb_rels.add("customXml", "../customXml/gridcraftQueries.xml");
+    item_rels.add_uri(REL_PROPS, &format!("{stem}Props.xml"));
+    out.part(&format!("customXml/_rels/{stem}.xml.rels"), None, item_rels.xml().into_bytes());
+    wb_rels.add("customXml", &format!("../{part}"));
 }

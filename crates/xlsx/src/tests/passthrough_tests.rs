@@ -2557,10 +2557,10 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
 fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
     use gridcraft_model::query::{LoadTo, Query, QuerySource, QueryStep, StepOp};
     let (mut wb, _) = read_xlsx(&rich_package()).unwrap();
-    let mut q = Query::new("Sales & \"more\"", QuerySource::Web { url: "https://example.com/a?b=1&c=<2>".into(), item: Some("Table 1".into()) });
+    let mut q = Query::new("Sales & \"more\"", QuerySource::Text { text: "a&b,<c>\n1,2".into(), delimiter: None });
     q.steps = vec![QueryStep { name: "Promoted Headers".into(), op: StepOp::PromoteHeaders }];
     q.load.to = LoadTo::ConnectionOnly;
-    q.refresh.on_open = true;
+    q.refresh.in_refresh_all = false;
     wb.queries = vec![q.clone(), Query::new("Blank", QuerySource::Blank)];
     let out = write_xlsx(&wb).unwrap();
     let u = Unpacked::new(&out);
@@ -2568,7 +2568,7 @@ fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
     // Excel's own custom XML is kept byte for byte; GridCraft's part sits beside it.
     assert_eq!(u.find(CUSTOM_XML.as_bytes()).len(), 1);
     let part = u.text("customXml/gridcraftQueries.xml");
-    assert!(part.contains("urn:gridcraft:queries:1") && part.contains("&amp;c=&lt;2&gt;"), "{part}");
+    assert!(part.contains("urn:gridcraft:queries:1") && part.contains("a&amp;b,&lt;c&gt;"), "{part}");
     assert!(u.rels("customXml/gridcraftQueries.xml").iter().any(|r| r.1.ends_with("/customXmlProps")));
     // Read back: the queries are in the model, not kept a second time.
     let (back, rep) = read_xlsx(&out).unwrap();
@@ -2583,14 +2583,19 @@ fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
     none.queries.clear();
     let plain = Unpacked::new(&write_xlsx(&none).unwrap());
     assert!(!plain.parts.keys().any(|k| k.contains("gridcraftQueries")));
-    // A damaged query part is dropped with a warning; the workbook still opens.
+    // Queries of a later version (an unknown kind of source) can't be shown, but saving keeps
+    // them, also beside new ones.
     let mut parts = u.parts.clone();
-    parts.insert(
-        "customXml/gridcraftQueries.xml".into(),
-        format!(r#"<gridcraftQueries xmlns="urn:gridcraft:queries:1">[{{"name":</gridcraftQueries>"#).into_bytes(),
-    );
+    let later = r#"<gridcraftQueries xmlns="urn:gridcraft:queries:1">[{"name":"Later","source":{"kind":"telepathy"}}]</gridcraftQueries>"#;
+    parts.insert("customXml/gridcraftQueries.xml".into(), later.as_bytes().to_vec());
     let files: Vec<(&str, &[u8])> = parts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
-    let (broken, rep) = read_xlsx(&make_zip(&files)).unwrap();
-    assert!(broken.queries.is_empty());
-    assert!(rep.warnings.iter().any(|w| w.contains("query definitions")), "{:?}", rep.warnings);
+    let (mut newer, rep) = read_xlsx(&make_zip(&files)).unwrap();
+    assert!(newer.queries.is_empty());
+    assert!(rep.warnings.iter().any(|w| w.contains("queries could not be read")), "{:?}", rep.warnings);
+    newer.queries = vec![q];
+    let both = write_xlsx(&newer).unwrap();
+    let saved = Unpacked::new(&both);
+    saved.assert_valid();
+    assert_eq!(saved.find(later.as_bytes()).len(), 1);
+    assert_eq!(read_xlsx(&both).unwrap().0.queries, newer.queries);
 }

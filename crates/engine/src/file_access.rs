@@ -254,6 +254,47 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
     result.map_err(|e| format!("{path}: {e}"))
 }
 
+/// Deepest subfolder [`list_files`] looks in.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FOLDER_DEPTH: usize = 16;
+
+/// The files under the folder `path` whose names `wanted` accepts, as full paths: a folder's own
+/// files by name, then its subfolders'. Links are not followed, so nothing outside the folder is
+/// listed and no loop is entered. A subfolder that can't be read is an error, not a gap.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    let root = match current() {
+        Some(roots) => {
+            let (root, relative) = roots.checked(path, Access::Read)?;
+            // The root itself is an empty relative path.
+            if relative.as_os_str().is_empty() { root.dir.try_clone() } else { root.dir.open_dir(relative) }
+        }
+        None => cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()),
+    };
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(root.map_err(|e| format!("{path}: {e}"))?, PathBuf::from(path), 0)]);
+    while let Some((dir, at, depth)) = queue.pop_front() {
+        let failed = |e: std::io::Error| format!("{}: {e}", at.display());
+        let mut entries = dir.entries().map_err(failed)?.collect::<Result<Vec<_>, _>>().map_err(failed)?;
+        entries.sort_by_key(cap_std::fs::DirEntry::file_name);
+        for e in entries {
+            let (kind, name) = (e.file_type().map_err(failed)?, e.file_name());
+            if kind.is_dir() {
+                if depth >= MAX_FOLDER_DEPTH {
+                    return Err(format!("{path}: the subfolders go too deep"));
+                }
+                queue.push_back((e.open_dir().map_err(failed)?, at.join(name), depth + 1));
+            } else if kind.is_file() && name.to_str().is_some_and(&wanted) {
+                if out.len() >= max {
+                    return Err(format!("{path}: more than {max} files"));
+                }
+                out.push(at.join(name).to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Pin the save's parent directory before creating its temporary file. Both creation and
 /// rename are relative to this same handle, even if its ambient path is replaced meanwhile.
 #[cfg(not(target_arch = "wasm32"))]

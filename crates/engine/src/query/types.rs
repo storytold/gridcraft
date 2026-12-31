@@ -2,54 +2,15 @@
 //! values (Change Type, optionally Using Locale).
 
 use gridcraft_core::date::serial_from_ymd;
-use gridcraft_core::{CellError, DateSystem, Value};
+use gridcraft_core::region::DateOrder;
+use gridcraft_core::{CellError, DateSystem, Region, Value};
 use gridcraft_model::query::ColType;
 
 /// Rows looked at to detect a column's type.
 pub const DETECT_ROWS: usize = 200;
 
-/// Number and date conventions of a culture (Change Type › Using Locale).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Culture {
-    pub decimal: char,
-    pub group: char,
-    pub order: DateOrder,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DateOrder {
-    Mdy,
-    Dmy,
-    Ymd,
-}
-
-impl Culture {
-    /// The culture for a locale tag (`en-US`, `de-DE`, `fr`…); unknown tags read as `en-US`.
-    pub fn of(locale: Option<&str>) -> Culture {
-        let tag = locale.unwrap_or("en-US").trim().to_ascii_lowercase().replace('_', "-");
-        let lang = tag.split('-').next().unwrap_or("");
-        let us = Culture { decimal: '.', group: ',', order: DateOrder::Mdy };
-        match (lang, tag.as_str()) {
-            (_, "en-us" | "en-ph") | ("", _) => us,
-            ("en", _) => Culture { decimal: '.', group: ',', order: DateOrder::Dmy },
-            ("ja" | "zh" | "ko" | "hu" | "lt", _) => {
-                Culture { decimal: if lang == "hu" || lang == "lt" { ',' } else { '.' }, group: ',', order: DateOrder::Ymd }
-            }
-            ("de" | "nl" | "da" | "id" | "it" | "es" | "pt" | "tr" | "el" | "ro" | "sr" | "hr" | "sl", _) if tag != "de-ch" => {
-                Culture { decimal: ',', group: '.', order: DateOrder::Dmy }
-            }
-            (_, "de-ch") => Culture { decimal: '.', group: '\'', order: DateOrder::Dmy },
-            ("fr" | "ru" | "cs" | "pl" | "sv" | "fi" | "nb" | "no" | "uk" | "sk" | "bg" | "et" | "lv", _) => {
-                Culture { decimal: ',', group: '\u{a0}', order: DateOrder::Dmy }
-            }
-            _ => us,
-        }
-    }
-}
-
 /// The type a column's values suggest: the first [`DETECT_ROWS`] non-null values decide.
-pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, sys: DateSystem) -> ColType {
-    let cul = Culture::of(None);
+pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, region: &Region, sys: DateSystem) -> ColType {
     let mut seen = 0usize;
     // Candidates still possible, most specific first.
     let (mut whole, mut number, mut logical, mut date, mut datetime, mut time) = (true, true, true, true, true, true);
@@ -78,11 +39,14 @@ pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, sys: DateSystem) -> C
             Value::Text(t) => {
                 texts += 1;
                 let t = t.trim();
-                let n = parse_number(t, &cul);
+                // A code (`03001`, a 20-digit account) would lose digits as a number.
+                let digits = t.bytes().filter(u8::is_ascii_digit).count();
+                let code = digits > 15 || (t.starts_with('0') && t.len() > 1 && digits == t.len());
+                let n = parse_number(t, region).filter(|_| !code);
                 whole &= n.is_some_and(|n| n.fract() == 0.0 && n.abs() < 9.0e15) && !t.contains(['%', 'e', 'E']);
                 number &= n.is_some();
                 logical &= t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false");
-                let d = parse_datetime(t, &cul, sys);
+                let d = parse_datetime(t, region, sys);
                 date &= d.is_some_and(|(_, has_time)| !has_time);
                 datetime &= d.is_some_and(|(_, has_time)| has_time);
                 time &= parse_time(t).is_some();
@@ -122,7 +86,7 @@ pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, sys: DateSystem) -> C
 
 /// A value converted to `to`. Null stays null and errors stay errors; a value that can't be
 /// converted becomes an error value (`#VALUE!`), as Power Query shows `Error` in the cell.
-pub fn convert(v: &Value, to: ColType, cul: &Culture, sys: DateSystem) -> Value {
+pub fn convert(v: &Value, to: ColType, region: &Region, sys: DateSystem) -> Value {
     let fail = Value::Error(CellError::Value);
     match v {
         Value::Empty | Value::Error(_) => return v.clone(),
@@ -142,7 +106,7 @@ pub fn convert(v: &Value, to: ColType, cul: &Culture, sys: DateSystem) -> Value 
             let n = match v {
                 Value::Number(n) => Some(*n),
                 Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-                Value::Text(t) => parse_number(t.trim(), cul).or_else(|| parse_datetime(t.trim(), cul, sys).map(|(n, _)| n)),
+                Value::Text(t) => parse_number(t.trim(), region).or_else(|| parse_datetime(t.trim(), region, sys).map(|(n, _)| n)),
                 _ => None,
             };
             match n.filter(|n| n.is_finite()) {
@@ -168,9 +132,9 @@ pub fn convert(v: &Value, to: ColType, cul: &Culture, sys: DateSystem) -> Value 
                 Value::Text(t) => {
                     let t = t.trim();
                     if to == ColType::Time {
-                        parse_time(t).or_else(|| parse_datetime(t, cul, sys).map(|(n, _)| n.fract()))
+                        parse_time(t).or_else(|| parse_datetime(t, region, sys).map(|(n, _)| n.fract()))
                     } else {
-                        parse_datetime(t, cul, sys).map(|(n, _)| n)
+                        parse_datetime(t, region, sys).map(|(n, _)| n)
                     }
                 }
                 _ => None,
@@ -192,10 +156,10 @@ fn round_half_even(n: f64) -> f64 {
     if (n - n.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - n.signum() } else { r }
 }
 
-/// A number written in `cul`'s conventions: sign, group separators, decimal separator, a
+/// A number written in `region`'s conventions: sign, group separators, decimal separator, a
 /// currency symbol, a percent sign, parentheses for negatives, exponents.
-pub fn parse_number(t: &str, cul: &Culture) -> Option<f64> {
-    let mut s: String = t.chars().filter(|c| !c.is_whitespace() && *c != '\u{a0}' && *c != '\u{202f}').collect();
+pub fn parse_number(t: &str, region: &Region) -> Option<f64> {
+    let mut s = t.trim().to_string();
     if s.is_empty() || s.len() > 400 {
         return None;
     }
@@ -207,12 +171,14 @@ pub fn parse_number(t: &str, cul: &Culture) -> Option<f64> {
     let mut percent = false;
     if let Some(x) = s.strip_suffix('%') {
         percent = true;
-        s = x.to_string();
+        s = x.trim_end().to_string();
     }
-    s = s.trim_matches(['$', '€', '£', '¥']).to_string();
+    // The currency symbol, and the space that may part it from the number (`4,00 €`).
+    let symbol = |c: char| c.is_whitespace() || matches!(c, '$' | '€' | '£' | '¥');
+    s = s.trim_matches(symbol).to_string();
     if let Some(x) = s.strip_prefix('-') {
         neg = !neg;
-        s = x.trim_start_matches(['$', '€', '£', '¥']).to_string();
+        s = x.trim_start_matches(symbol).to_string();
     } else if let Some(x) = s.strip_prefix('+') {
         s = x.to_string();
     }
@@ -224,10 +190,10 @@ pub fn parse_number(t: &str, cul: &Culture) -> Option<f64> {
     for (i, c) in s.chars().enumerate() {
         if c.is_ascii_digit() {
             out.push(c);
-        } else if c == cul.decimal && !seen_decimal {
+        } else if c == region.decimal && !seen_decimal {
             seen_decimal = true;
             out.push('.');
-        } else if c == cul.group && !seen_decimal && i > 0 {
+        } else if region.is_group(c) && !seen_decimal && i > 0 {
             continue;
         } else if (c == 'e' || c == 'E') && !out.is_empty() {
             out.push('e');
@@ -278,12 +244,12 @@ pub fn parse_time(t: &str) -> Option<f64> {
 }
 
 /// A date or date-time: ISO 8601 (`2026-03-04`, `2026-03-04T10:30:00Z`), or day, month and year
-/// separated by `/`, `-` or `.` in `cul`'s order, with an optional time. Returns the serial and
+/// separated by `/`, `-` or `.` in `region`'s order, with an optional time. Returns the serial and
 /// whether a time was given.
-pub fn parse_datetime(t: &str, cul: &Culture, sys: DateSystem) -> Option<(f64, bool)> {
+pub fn parse_datetime(t: &str, region: &Region, sys: DateSystem) -> Option<(f64, bool)> {
     let t = t.trim();
     if t.len() < 6 || t.len() > 40 || !t.starts_with(|c: char| c.is_ascii_digit()) {
-        return month_name_date(t, cul, sys);
+        return month_name_date(t, region, sys);
     }
     let (date_part, time_part) = match t.find(['T', ' ']) {
         Some(i) => (t.get(..i)?, Some(t.get(i + 1..)?.trim())),
@@ -298,7 +264,7 @@ pub fn parse_datetime(t: &str, cul: &Culture, sys: DateSystem) -> Option<(f64, b
     let (y, m, d) = if parts.first()?.len() == 4 {
         (n(0)?, n(1)?, n(2)?)
     } else {
-        match cul.order {
+        match region.date_order {
             DateOrder::Mdy => (n(2)?, n(0)?, n(1)?),
             DateOrder::Dmy => (n(2)?, n(1)?, n(0)?),
             DateOrder::Ymd => (n(0)?, n(1)?, n(2)?),
@@ -332,13 +298,13 @@ pub fn parse_datetime(t: &str, cul: &Culture, sys: DateSystem) -> Option<(f64, b
     }
 }
 
-/// `Mar 4, 2026`, `4-Mar-2026`, `4 March 2026` (English month names), through the cell-input
-/// parser, which reads them for en-US.
-fn month_name_date(t: &str, cul: &Culture, sys: DateSystem) -> Option<(f64, bool)> {
-    if cul.decimal != '.' || !t.chars().any(|c| c.is_ascii_alphabetic()) || t.len() > 40 {
+/// `Mar 4, 2026`, `4-Mar-2026`, `4 marzo 2026`: dates with a month name, through the parser of
+/// what a person types in `region`.
+fn month_name_date(t: &str, region: &Region, sys: DateSystem) -> Option<(f64, bool)> {
+    if !t.chars().any(char::is_alphabetic) || t.len() > 40 {
         return None;
     }
-    let p = gridcraft_core::parse::parse_input(t, sys);
+    let p = gridcraft_core::parse::parse_input_in(t, sys, region);
     let f = p.format?;
     let has_date = f.contains('d') || f.contains('y');
     match p.value {
@@ -350,59 +316,62 @@ fn month_name_date(t: &str, cul: &Culture, sys: DateSystem) -> Option<(f64, bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gridcraft_core::region::{self, EN_US as US_REGION};
 
     const S: DateSystem = DateSystem::D1900;
+    const US: &Region = &US_REGION;
 
     #[test]
     fn numbers_parse_in_their_culture() {
-        let us = Culture::of(Some("en-US"));
-        let de = Culture::of(Some("de-DE"));
-        let fr = Culture::of(Some("fr-FR"));
-        assert_eq!(parse_number("1,234.5", &us), Some(1234.5));
-        assert_eq!(parse_number("1.234,5", &de), Some(1234.5));
-        assert_eq!(parse_number("1 234,5", &fr), Some(1234.5));
-        assert_eq!(parse_number("(12)", &us), Some(-12.0));
-        assert_eq!(parse_number("$-3.5", &us), Some(-3.5));
-        assert_eq!(parse_number("12%", &us), Some(0.12));
-        assert_eq!(parse_number("1e3", &us), Some(1000.0));
-        for bad in ["", "abc", "1.2.3", "--1", "1,2a", "e5", "."] {
-            assert_eq!(parse_number(bad, &us), None, "{bad}");
+        let us = region::lookup("en-US");
+        let de = region::lookup("de-DE");
+        let fr = region::lookup("fr-FR");
+        assert_eq!(parse_number("1,234.5", us), Some(1234.5));
+        assert_eq!(parse_number("1.234,5", de), Some(1234.5));
+        assert_eq!(parse_number("1 234,5", fr), Some(1234.5));
+        assert_eq!(parse_number("4,00 €", region::lookup("es-ES")), Some(4.0));
+        assert_eq!(parse_number("(12)", us), Some(-12.0));
+        assert_eq!(parse_number("$-3.5", us), Some(-3.5));
+        assert_eq!(parse_number("12%", us), Some(0.12));
+        assert_eq!(parse_number("1e3", us), Some(1000.0));
+        for bad in ["", "abc", "1.2.3", "--1", "1,2a", "e5", ".", "10 20"] {
+            assert_eq!(parse_number(bad, us), None, "{bad}");
         }
     }
 
     #[test]
     fn dates_parse_in_their_culture() {
-        let us = Culture::of(Some("en-US"));
-        let de = Culture::of(Some("de-DE"));
+        let us = region::lookup("en-US");
+        let de = region::lookup("de-DE");
         let d = serial_from_ymd(S, 2026, 3, 4).unwrap();
-        assert_eq!(parse_datetime("2026-03-04", &us, S), Some((d, false)));
-        assert_eq!(parse_datetime("3/4/2026", &us, S), Some((d, false)));
-        assert_eq!(parse_datetime("04.03.2026", &de, S), Some((d, false)));
-        assert_eq!(parse_datetime("Mar 4, 2026", &us, S), Some((d, false)));
-        let (dt, has_time) = parse_datetime("2026-03-04T12:00:00Z", &us, S).unwrap();
+        assert_eq!(parse_datetime("2026-03-04", us, S), Some((d, false)));
+        assert_eq!(parse_datetime("3/4/2026", us, S), Some((d, false)));
+        assert_eq!(parse_datetime("04.03.2026", de, S), Some((d, false)));
+        assert_eq!(parse_datetime("Mar 4, 2026", us, S), Some((d, false)));
+        let (dt, has_time) = parse_datetime("2026-03-04T12:00:00Z", us, S).unwrap();
         assert!(has_time && (dt - d - 0.5).abs() < 1e-9);
-        assert_eq!(parse_datetime("2026-02-30", &us, S), None);
-        assert_eq!(parse_datetime("13/13/2026", &us, S), None);
+        assert_eq!(parse_datetime("2026-02-30", us, S), None);
+        assert_eq!(parse_datetime("13/13/2026", us, S), None);
         assert_eq!(parse_time("6:30 PM"), Some(gridcraft_core::date::time_fraction(18.0, 30.0, 0.0)));
     }
 
     #[test]
     fn detection_and_conversion() {
         let col = |xs: &[&str]| xs.iter().map(|x| Value::text(*x)).collect::<Vec<_>>();
-        assert_eq!(detect(col(&["1", "2", "", "30"]).iter(), S), ColType::Whole);
-        assert_eq!(detect(col(&["1", "2.5"]).iter(), S), ColType::Number);
-        assert_eq!(detect(col(&["TRUE", "false"]).iter(), S), ColType::Logical);
-        assert_eq!(detect(col(&["2026-01-01", "2026-01-02"]).iter(), S), ColType::Date);
-        assert_eq!(detect(col(&["2026-01-01 10:00", "2026-01-02 11:00"]).iter(), S), ColType::DateTime);
-        assert_eq!(detect(col(&["North", "2"]).iter(), S), ColType::Text);
-        assert_eq!(detect([Value::number(1.5)].iter(), S), ColType::Number);
-        let us = Culture::of(None);
-        assert_eq!(convert(&Value::text("2.5"), ColType::Whole, &us, S), Value::number(2.0));
-        assert_eq!(convert(&Value::text("3.5"), ColType::Whole, &us, S), Value::number(4.0));
-        assert_eq!(convert(&Value::text("x"), ColType::Number, &us, S), Value::Error(CellError::Value));
-        assert_eq!(convert(&Value::text(""), ColType::Number, &us, S), Value::Empty);
-        assert_eq!(convert(&Value::number(1.0), ColType::Text, &us, S), Value::text("1"));
-        assert_eq!(convert(&Value::text("TRUE"), ColType::Logical, &us, S), Value::Bool(true));
-        assert_eq!(convert(&Value::text("1,5"), ColType::Number, &Culture::of(Some("de-DE")), S), Value::number(1.5));
+        assert_eq!(detect(col(&["1", "2", "", "30"]).iter(), US, S), ColType::Whole);
+        assert_eq!(detect(col(&["1", "2.5"]).iter(), US, S), ColType::Number);
+        assert_eq!(detect(col(&["TRUE", "false"]).iter(), US, S), ColType::Logical);
+        assert_eq!(detect(col(&["2026-01-01", "2026-01-02"]).iter(), US, S), ColType::Date);
+        assert_eq!(detect(col(&["2026-01-01 10:00", "2026-01-02 11:00"]).iter(), US, S), ColType::DateTime);
+        assert_eq!(detect(col(&["North", "2"]).iter(), US, S), ColType::Text);
+        assert_eq!(detect([Value::number(1.5)].iter(), US, S), ColType::Number);
+        let us = US;
+        assert_eq!(convert(&Value::text("2.5"), ColType::Whole, us, S), Value::number(2.0));
+        assert_eq!(convert(&Value::text("3.5"), ColType::Whole, us, S), Value::number(4.0));
+        assert_eq!(convert(&Value::text("x"), ColType::Number, us, S), Value::Error(CellError::Value));
+        assert_eq!(convert(&Value::text(""), ColType::Number, us, S), Value::Empty);
+        assert_eq!(convert(&Value::number(1.0), ColType::Text, us, S), Value::text("1"));
+        assert_eq!(convert(&Value::text("TRUE"), ColType::Logical, us, S), Value::Bool(true));
+        assert_eq!(convert(&Value::text("1,5"), ColType::Number, region::lookup("de-DE"), S), Value::number(1.5));
     }
 }

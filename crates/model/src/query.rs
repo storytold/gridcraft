@@ -2,8 +2,8 @@
 //! ordered transformation steps (Applied Steps), where the result is loaded and how it refreshes.
 //!
 //! The model only holds definitions and the facts of the last refresh; `gridcraft-engine`
-//! evaluates them. Steps are a typed list rather than M code: the engine shows an M-like text for
-//! transparency, but nothing here is ever parsed or executed as a script.
+//! evaluates them. Steps are a typed list rather than M code: nothing here is ever parsed or executed
+//! as a script.
 
 use serde::{Deserialize, Serialize};
 
@@ -63,8 +63,7 @@ pub enum QuerySource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         encoding: Option<String>,
     },
-    /// Delimited text held in the query itself (what `data.getData {text}` imports, and Enter
-    /// Data).
+    /// Delimited text held in the query itself (Enter Data).
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,50 +76,25 @@ pub enum QuerySource {
         #[serde(default)]
         item_kind: WorkbookItemKind,
     },
-    /// From XML: the repeating element `item` (a `/`-separated element path; `None` picks the
-    /// first table found).
-    Xml {
-        path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<String>,
-    },
-    /// From JSON: the array at `item` (a `.`-separated property path; `None` uses the document
-    /// itself, or the first array of records in it).
-    Json {
-        path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<String>,
-    },
-    /// From Folder: one row per file (subfolders included). With `combine`, the files' contents
-    /// (CSV/text, JSON or XML, chosen by `extension` or the first file) are appended instead.
+    /// From Folder: the files of a folder and its subfolders with one extension, read alike and put
+    /// one under the other with their columns matched by name, after a `Source.Name` column with
+    /// the file's name. Blank rows are left out. A refresh takes in the files added since.
     Folder {
         path: String,
-        #[serde(default)]
-        combine: bool,
+        /// `csv` (when absent), another extension of delimited text, or a workbook's (`xlsx`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         extension: Option<String>,
-    },
-    /// From Web: an HTTP(S) GET. HTML pages offer their tables (`item` = `Table 1`, `Table 2`…);
-    /// CSV, JSON and XML responses are read like the files.
-    Web {
-        url: String,
+        /// Whether the first row of each file holds the column names.
+        #[serde(default = "yes")]
+        headers: bool,
+        /// For text, as in `Csv`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<String>,
-    },
-    /// From OData Feed: the JSON feed at `url`; at a service root, `item` names the entity set.
-    OData {
-        url: String,
+        delimiter: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<String>,
-    },
-    /// From ODBC (and From SQL Server Database / From Microsoft Access Database through their ODBC
-    /// drivers): a table or a SQL statement.
-    Odbc {
-        connection: String,
+        encoding: Option<String>,
+        /// For workbooks, the sheet read in each one; `None` reads the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        table: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sql: Option<String>,
+        sheet: Option<String>,
     },
     /// From Table/Range: a table or defined name of this workbook (`Excel.CurrentWorkbook()`).
     CurrentWorkbook { name: String },
@@ -131,22 +105,16 @@ pub enum QuerySource {
 }
 
 impl QuerySource {
-    /// The file, folder, URL or connection the source reads from outside the workbook, if any.
+    /// The file or folder the source reads from outside the workbook, if any.
     pub fn location(&self) -> Option<&str> {
         match self {
-            QuerySource::Csv { path, .. }
-            | QuerySource::Workbook { path, .. }
-            | QuerySource::Xml { path, .. }
-            | QuerySource::Json { path, .. }
-            | QuerySource::Folder { path, .. } => Some(path),
-            QuerySource::Web { url, .. } | QuerySource::OData { url, .. } => Some(url),
-            QuerySource::Odbc { connection, .. } => Some(connection),
+            QuerySource::Csv { path, .. } | QuerySource::Workbook { path, .. } | QuerySource::Folder { path, .. } => Some(path),
             QuerySource::Text { .. } | QuerySource::CurrentWorkbook { .. } | QuerySource::Query { .. } | QuerySource::Blank => None,
         }
     }
 
-    /// Whether evaluating the source reaches outside the workbook (files, the network, a
-    /// database): such queries stay disabled until external content is enabled.
+    /// Whether evaluating the source reads a file outside the workbook: the queries of a workbook
+    /// that was opened from a file stay disabled until the user allows them.
     pub fn is_external(&self) -> bool {
         self.location().is_some()
     }
@@ -593,21 +561,16 @@ pub struct QueryLoad {
     /// The table the result was loaded into (kept while it exists; refresh rewrites it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
+    /// The headers the last load wrote in that table: its other columns are the user's, which a
+    /// refresh keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
 }
 
-/// Query Properties › Usage › Refresh control.
+/// When a query refreshes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshOptions {
-    /// Enable background refresh (kept for Excel; GridCraft refreshes in the foreground).
-    #[serde(default = "yes")]
-    pub background: bool,
-    /// Refresh every N minutes while the workbook is open (0 = off).
-    #[serde(default)]
-    pub every_minutes: u32,
-    /// Refresh data when opening the file (once external content is enabled).
-    #[serde(default)]
-    pub on_open: bool,
     /// Include in Refresh All.
     #[serde(default = "yes")]
     pub in_refresh_all: bool,
@@ -619,11 +582,11 @@ fn yes() -> bool {
 
 impl Default for RefreshOptions {
     fn default() -> Self {
-        RefreshOptions { background: true, every_minutes: 0, on_open: false, in_refresh_all: true }
+        RefreshOptions { in_refresh_all: true }
     }
 }
 
-/// The outcome of the last refresh (rows loaded, or the error), as Queries & Connections shows it.
+/// What the last refresh that worked produced. One that fails changes nothing in the workbook.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryStatus {
@@ -631,8 +594,6 @@ pub struct QueryStatus {
     pub rows: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[cfg(test)]

@@ -1,119 +1,74 @@
-//! Get & Transform: sources through a fake data access, every applied step, loading, refresh,
-//! the trust prompt and WEBSERVICE.
+//! Get & Transform: sources (files in a folder of their own, inline text, tables), every applied
+//! step, loading, and what a refresh keeps.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
-use gridcraft_core::{CellError, CellRef, Value};
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::query::{QuerySource, StepOp};
 use serde_json::{Value as Json, json};
 
-use super::access::{DataAccess, DbTable, FileEntry, HttpRequest, HttpResponse};
 use crate::Session;
 
-/// Files and web responses held in memory.
-#[derive(Default)]
-struct Fake {
-    files: Mutex<HashMap<String, Vec<u8>>>,
-    web: Mutex<HashMap<String, (u16, String, Vec<u8>)>>,
-    gets: AtomicUsize,
-}
+/// A folder for one test, removed when it ends.
+struct Dir(tempfile::TempDir);
 
-impl Fake {
-    fn file(&self, path: &str, body: &[u8]) {
-        self.files.lock().unwrap().insert(path.to_string(), body.to_vec());
+impl Dir {
+    fn new() -> Dir {
+        Dir(tempfile::tempdir().unwrap())
     }
-    fn page(&self, url: &str, ctype: &str, body: &str) {
-        self.web.lock().unwrap().insert(url.to_string(), (200, ctype.to_string(), body.as_bytes().to_vec()));
+    fn path(&self, name: &str) -> String {
+        self.0.path().join(name).to_str().unwrap().to_string()
     }
-}
-
-impl DataAccess for Fake {
-    fn read_file(&self, path: &str, max: usize) -> Result<Vec<u8>, String> {
-        let f = self.files.lock().unwrap().get(path).cloned().ok_or_else(|| format!("Couldn't open '{path}'"))?;
-        if f.len() > max { Err("too large".into()) } else { Ok(f) }
-    }
-    fn list_folder(&self, path: &str, max: usize) -> Result<Vec<FileEntry>, String> {
-        let prefix = format!("{}/", path.trim_end_matches('/'));
-        let files = self.files.lock().unwrap();
-        let mut names: Vec<&String> = files.keys().filter(|k| k.starts_with(&prefix)).collect();
-        names.sort();
-        Ok(names
-            .into_iter()
-            .take(max)
-            .map(|k| {
-                let name = k.trim_start_matches(&prefix).to_string();
-                let extension = name.rsplit_once('.').map(|(_, e)| format!(".{e}")).unwrap_or_default();
-                FileEntry {
-                    size: files.get(k).map_or(0, |b| b.len() as u64),
-                    name,
-                    extension,
-                    folder: prefix.clone(),
-                    modified: Some(46000.5),
-                    ..Default::default()
-                }
-            })
-            .collect())
-    }
-    fn web_available(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn odbc_available(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn odbc_tables(&self, connection: &str) -> Result<Vec<String>, String> {
-        if connection.contains("Nope") {
-            Err("Couldn't connect to the data source.".into())
-        } else {
-            Ok(vec!["dbo.Orders".into(), "Customers".into()])
-        }
-    }
-    fn odbc_table(&self, _connection: &str, table: &str, max_rows: usize) -> Result<DbTable, String> {
-        if table != "dbo.Orders" {
-            return Err(format!("unexpected table {table}"));
-        }
-        let rows = vec![
-            vec![Value::number(1.0), Value::text("2026-01-05"), Value::number(9.5)],
-            vec![Value::number(2.0), Value::text("2026-02-06"), Value::Empty],
-        ];
-        Ok(DbTable { columns: vec!["Id".into(), "Ordered".into(), "Amount".into()], rows: rows.into_iter().take(max_rows).collect() })
-    }
-    fn odbc_query(&self, _connection: &str, sql: &str, _max_rows: usize) -> Result<DbTable, String> {
-        if !sql.to_ascii_uppercase().starts_with("SELECT") {
-            return Err("The query failed.".into());
-        }
-        Ok(DbTable { columns: vec!["N".into(), "N".into()], rows: vec![vec![Value::number(7.0), Value::text("x")]] })
-    }
-    fn http_get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        self.gets.fetch_add(1, Ordering::SeqCst);
-        let (status, ctype, body) = self.web.lock().unwrap().get(&req.url).cloned().ok_or_else(|| format!("Couldn't reach {}", req.url))?;
-        if body.len() > req.max_bytes {
-            return Err("too large".into());
-        }
-        Ok(HttpResponse { status, content_type: Some(ctype), body })
+    fn write(&self, name: &str, body: &str) -> String {
+        let p = self.path(name);
+        std::fs::create_dir_all(std::path::Path::new(&p).parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        p
     }
 }
 
-const SALES: &str = "Region,Units,Price,Date\nNorth,10,2.5,2026-01-05\nSouth,7,3,2026-01-06\nNorth,3,2.5,2026-02-01\n,,,\nEast,4,1,2026-03-01\n";
-
-fn session(fake: &Arc<Fake>) -> Session {
+fn session() -> Session {
     let mut s = Session::new();
-    s.execute("file.new", json!({})).unwrap();
-    s.set_data_access(fake.clone());
+    s.new_workbook();
     s
 }
 
-fn cell(s: &Session, sheet: &str, a1: &str) -> Value {
-    let d = s.doc().unwrap();
-    let si = d.wb.sheet_index(sheet).unwrap_or_else(|| panic!("no sheet {sheet}"));
-    d.wb.sheet(si).unwrap().value(CellRef::parse(a1).unwrap())
+fn run(s: &mut Session, id: &str, p: Json) -> Json {
+    s.execute(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
 }
 
-/// Defines a query over inline CSV text (no external access) and returns its preview after all
-/// steps.
-fn preview(s: &mut Session, text: &str, steps: Json) -> Json {
-    let q = json!({"name": "T", "source": {"kind": "text", "text": text}, "steps": steps});
-    s.execute("query.preview", json!({"query": q})).unwrap()
+fn error(s: &mut Session, id: &str, p: Json) -> String {
+    let before = s.doc().unwrap().wb.clone();
+    let e = s.execute(id, p).unwrap_err().to_string();
+    assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().wb), "{id} failed and changed the workbook");
+    e
+}
+
+fn cell(s: &Session, sheet: &str, a1: &str) -> Value {
+    let wb = &s.doc().unwrap().wb;
+    let si = wb.sheet_index(sheet).unwrap_or_else(|| panic!("no sheet {sheet}"));
+    wb.sheet(si).unwrap().value(CellRef::parse(a1).unwrap())
+}
+
+fn set(s: &mut Session, a1: &str, input: &str) {
+    run(s, "cell.set", json!({"cell": a1, "input": input}));
+}
+
+fn table(s: &Session, name: &str) -> gridcraft_model::Table {
+    let wb = &s.doc().unwrap().wb;
+    let (si, ti) = wb.table(name).unwrap_or_else(|| panic!("no table {name}"));
+    wb.sheets[si].tables[ti].clone()
+}
+
+fn text(csv: &str) -> Json {
+    json!({"kind": "text", "text": csv})
+}
+
+/// The preview of inline CSV text after `steps`.
+fn preview(s: &mut Session, csv: &str, steps: Json) -> Json {
+    run(s, "query.preview", json!({"source": text(csv), "steps": steps}))
+}
+
+fn preview_error(s: &mut Session, csv: &str, steps: Json) -> String {
+    error(s, "query.preview", json!({"source": text(csv), "steps": steps}))
 }
 
 fn rows(p: &Json) -> Vec<Vec<Json>> {
@@ -125,75 +80,128 @@ fn cols(p: &Json) -> Vec<String> {
 }
 
 #[test]
-fn csv_query_promotes_headers_detects_types_and_loads_a_table() {
-    let fake = Arc::new(Fake::default());
-    fake.file("C:/data/sales.csv", SALES.as_bytes());
-    let mut s = session(&fake);
-    let r = s.execute("data.fromTextCsv", json!({"path": "C:/data/sales.csv"})).unwrap();
-    assert_eq!(r["query"], "sales");
-    assert_eq!(r["sheet"], "sales");
-    assert_eq!(r["table"], "sales");
-    let d = s.doc().unwrap();
-    let q = &d.wb.queries[0];
-    assert_eq!(q.steps.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Promoted Headers", "Changed Type"]);
+fn a_csv_file_loads_as_a_table_with_headers_and_types() {
+    let dir = Dir::new();
+    let path = dir.write("sales.csv", "Region,Units,Code,Date\nNorth,10.5,0301,2026-01-05\nSouth,7,0412,2026-01-06\n");
+    let mut s = session();
+    let r = run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": path}}));
+    assert_eq!((&r["query"], &r["sheet"], &r["table"], &r["range"]), (&json!("sales"), &json!("sales"), &json!("sales"), &json!("A1:D3")));
     assert_eq!(cell(&s, "sales", "A1"), Value::text("Region"));
-    assert_eq!(cell(&s, "sales", "B2"), Value::number(10.0));
-    // The blank line is a row of nulls (Remove Blank Rows would drop it).
-    assert_eq!(cell(&s, "sales", "B5"), Value::Empty);
-    assert_eq!(cell(&s, "sales", "B6"), Value::number(4.0));
-    assert_eq!(cell(&s, "sales", "C2"), Value::number(2.5));
-    // Dates are serials with a date format.
-    let d = s.doc().unwrap();
-    let sh = d.wb.sheet(d.wb.sheet_index("sales").unwrap()).unwrap();
-    assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::number(46027.0));
-    assert!(d.wb.styles.get(sh.style_id(CellRef::parse("D2").unwrap())).num_fmt.as_str().contains('y'));
-    assert_eq!(sh.tables[0].range.a1(), "A1:D6");
-    assert_eq!(d.wb.queries[0].status.rows, Some(5));
-    // Recent Sources remembers the file; the M text shows the steps.
-    assert_eq!(s.prefs.recent_sources, vec!["C:/data/sales.csv"]);
-    let m = s.execute("query.mText", json!({"name": "sales"})).unwrap();
-    assert!(m["m"].as_str().unwrap().contains("Table.PromoteHeaders(Source"), "{m}");
-    // One undo removes the query, the sheet and the table.
-    s.execute("edit.undo", json!({})).unwrap();
-    let d = s.doc().unwrap();
-    assert!(d.wb.queries.is_empty() && d.wb.sheet_index("sales").is_none());
+    assert_eq!(cell(&s, "sales", "B2"), Value::number(10.5));
+    assert_eq!(cell(&s, "sales", "C2"), Value::text("0301"), "a code keeps its leading zero");
+    assert!(matches!(cell(&s, "sales", "D2"), Value::Number(_)));
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.sheet(wb.sheet_index("sales").unwrap()).unwrap();
+    assert!(wb.styles.get(sh.style_id(CellRef::parse("D2").unwrap())).num_fmt.as_str().contains('y'), "dates look like dates");
+    // One undo takes back the query, the sheet and the table.
+    run(&mut s, "edit.undo", json!({}));
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.queries.is_empty() && wb.sheet_index("sales").is_none());
 }
 
 #[test]
-fn every_transform_step() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    let data = "Name,City,Sales\nAnn,Berlin,10\nBob,Paris,\nAnn,Berlin,10\nCy,,5\n,,\n";
-    let base = json!([{"op": "promoteHeaders"}, {"op": "changeType", "columns": [{"column": "Sales", "type": "number"}]}]);
-    let with = |extra: Json| {
-        let mut steps = base.as_array().unwrap().clone();
-        steps.extend(extra.as_array().unwrap().clone());
-        Json::Array(steps)
-    };
+fn text_is_read_by_the_conventions_of_the_region() {
+    let mut s = session();
+    run(&mut s, "app.region", json!({"region": "es-ES"}));
+    let r = run(&mut s, "query.create", json!({"source": text("Fecha;Importe\n31/12/2026;1.234,50\n"), "name": "Ventas"}));
+    assert_eq!(r["rows"], 1);
+    assert_eq!(cell(&s, "Ventas", "B2"), Value::number(1234.5));
+    let date = cell(&s, "Ventas", "A2");
+    assert!(matches!(date, Value::Number(_)));
+    // The query keeps the region it was made in: a refresh elsewhere reads the same.
+    run(&mut s, "app.region", json!({"region": "en-US"}));
+    run(&mut s, "query.refresh", json!({"name": "Ventas"}));
+    assert_eq!((cell(&s, "Ventas", "A2"), cell(&s, "Ventas", "B2")), (date, Value::number(1234.5)));
+}
+
+#[test]
+fn a_folder_puts_its_files_together_and_a_refresh_takes_in_new_ones() {
+    let dir = Dir::new();
+    dir.write("2026-01.csv", "Customer,Amount\nAnn,10\n,\nBob,20\n");
+    // Its columns come in another order, with one more.
+    dir.write("2026-02.CSV", "Amount,Customer,Note\n5,Ann,late\n");
+    dir.write("notes.txt", "not data");
+    dir.write("~$2026-02.csv", "left by an open file");
+    dir.write("old/2025-12.csv", "Customer,Amount\nCy,1\n");
+    let mut s = session();
+    let r = run(&mut s, "query.create", json!({"source": {"kind": "folder", "path": dir.path("")}, "name": "All"}));
+    assert_eq!((&r["rows"], &r["cols"]), (&json!(4), &json!(4)));
+    let row = |s: &Session, r: u32| ["A", "B", "C", "D"].map(|c| cell(s, "All", &format!("{c}{r}")));
+    assert_eq!(row(&s, 1), ["Source.Name", "Customer", "Amount", "Note"].map(Value::text));
+    assert_eq!(row(&s, 4), [Value::text("2026-02.CSV"), Value::text("Ann"), Value::number(5.0), Value::text("late")]);
+    assert_eq!(cell(&s, "All", "A5"), Value::text("2025-12.csv"));
+    dir.write("2026-03.csv", "Customer,Amount\nDee,7.5\n");
+    assert_eq!(run(&mut s, "data.refreshAll", json!({}))["queries"][0]["rows"], 5);
+    assert_eq!(cell(&s, "All", "C5"), Value::number(7.5));
+    // A folder without such files is an error, not an empty table over the data.
+    let e = error(&mut s, "query.edit", json!({"name": "All", "source": {"kind": "folder", "path": dir.path(""), "extension": "tsv"}}));
+    assert!(e.contains(".tsv"), "{e}");
+}
+
+#[test]
+fn a_folder_of_workbooks_leaves_out_the_one_with_the_query() {
+    let dir = Dir::new();
+    for (name, amount) in [("jan", 3), ("feb", 4)] {
+        let mut s = session();
+        run(&mut s, "range.setValues", json!({"range": "A1", "values": [["Customer", "Amount"], [name, amount]]}));
+        run(&mut s, "file.saveAs", json!({"path": dir.path(&format!("{name}.xlsx"))}));
+    }
+    let mut s = session();
+    run(&mut s, "file.saveAs", json!({"path": dir.path("summary.xlsx")}));
+    let source = json!({"kind": "folder", "path": dir.path(""), "extension": "xlsx"});
+    run(&mut s, "query.create", json!({"source": source, "name": "All"}));
+    run(&mut s, "file.save", json!({}));
+    assert_eq!(run(&mut s, "query.refresh", json!({"name": "All"}))["rows"], 2);
+    assert_eq!((cell(&s, "All", "B2"), cell(&s, "All", "C2")), (Value::text("feb"), Value::number(4.0)));
+    // One sheet, table or name of one workbook.
+    let book = json!({"kind": "workbook", "path": dir.path("jan.xlsx")});
+    let items = run(&mut s, "query.items", json!({"source": book}));
+    assert_eq!(items["items"][0]["name"], "Sheet1");
+    let r = run(&mut s, "query.create", json!({"source": {"kind": "workbook", "path": dir.path("jan.xlsx"), "item": "Sheet1"}, "name": "Jan"}));
+    assert_eq!((&r["rows"], &r["cols"]), (&json!(1), &json!(2)));
+}
+
+const DATA: &str = "Name,City,Sales\nAnn,Berlin,10\nBob,Paris,\nAnn,Berlin,10\nCy,,5\n,,\n";
+
+/// `extra` after the steps that give [`DATA`] its headers and a number column.
+fn with(extra: Json) -> Json {
+    let mut steps = vec![json!({"op": "promoteHeaders"}), json!({"op": "changeType", "columns": [{"column": "Sales", "type": "number"}]})];
+    steps.extend(extra.as_array().unwrap().iter().cloned());
+    Json::Array(steps)
+}
+
+#[test]
+fn steps_that_choose_columns() {
+    let mut s = session();
     // Remove / choose / rename / reorder / duplicate columns.
-    let p = preview(&mut s, data, with(json!([{"op": "removeColumns", "columns": ["City"]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "removeColumns", "columns": ["City"]}])));
     assert_eq!(cols(&p), vec!["Name", "Sales"]);
-    let p = preview(&mut s, data, with(json!([{"op": "chooseColumns", "columns": ["Sales", "Name"]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "chooseColumns", "columns": ["Sales", "Name"]}])));
     assert_eq!(cols(&p), vec!["Sales", "Name"]);
-    let p = preview(&mut s, data, with(json!([{"op": "renameColumns", "renames": [{"from": "City", "to": "Town"}]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "renameColumns", "renames": [{"from": "City", "to": "Town"}]}])));
     assert_eq!(cols(&p), vec!["Name", "Town", "Sales"]);
-    let p = preview(&mut s, data, with(json!([{"op": "renameColumns", "renames": [{"from": "City", "to": "Name"}]}])));
-    assert!(p["error"].as_str().unwrap().contains("already exists"), "{p}");
-    let p = preview(&mut s, data, with(json!([{"op": "reorderColumns", "columns": ["Sales"]}])));
+    let e = preview_error(&mut s, DATA, with(json!([{"op": "renameColumns", "renames": [{"from": "City", "to": "Name"}]}])));
+    assert!(e.contains("already exists"), "{e}");
+    let p = preview(&mut s, DATA, with(json!([{"op": "reorderColumns", "columns": ["Sales"]}])));
     assert_eq!(cols(&p), vec!["Sales", "Name", "City"]);
-    let p = preview(&mut s, data, with(json!([{"op": "duplicateColumn", "column": "Name"}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "duplicateColumn", "column": "Name"}])));
     assert_eq!(cols(&p)[3], "Name - Copy");
-    let p = preview(&mut s, data, with(json!([{"op": "removeColumns", "columns": ["Nope"]}])));
-    assert_eq!(p["error"], "Removed Columns: The column 'Nope' of the table wasn't found.");
+    let e = preview_error(&mut s, DATA, with(json!([{"op": "removeColumns", "columns": ["Nope"]}])));
+    assert!(e.contains("Removed Columns: The column 'Nope'"), "{e}");
+}
+
+#[test]
+fn steps_that_choose_rows() {
+    let mut s = session();
     // Keep / remove rows.
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "keepTopRows", "count": 2}])))["rowCount"], 2);
-    assert_eq!(rows(&preview(&mut s, data, with(json!([{"op": "keepBottomRows", "count": 1}]))))[0][0], "");
-    assert_eq!(rows(&preview(&mut s, data, with(json!([{"op": "keepRange", "first": 2, "count": 1}]))))[0][0], "Bob");
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "removeTopRows", "count": 4}])))["rowCount"], 1);
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "removeBottomRows", "count": 99}])))["rowCount"], 0);
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "removeDuplicates"}])))["rowCount"], 4);
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "removeDuplicates", "columns": ["Name"]}])))["rowCount"], 4);
-    assert_eq!(preview(&mut s, data, with(json!([{"op": "removeBlankRows"}])))["rowCount"], 4);
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "keepTopRows", "count": 2}])))["rowCount"], 2);
+    assert_eq!(rows(&preview(&mut s, DATA, with(json!([{"op": "keepBottomRows", "count": 1}]))))[0][0], "");
+    assert_eq!(rows(&preview(&mut s, DATA, with(json!([{"op": "keepRange", "first": 2, "count": 1}]))))[0][0], "Bob");
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "removeTopRows", "count": 4}])))["rowCount"], 1);
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "removeBottomRows", "count": 99}])))["rowCount"], 0);
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "removeDuplicates"}])))["rowCount"], 4);
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "removeDuplicates", "columns": ["Name"]}])))["rowCount"], 4);
+    assert_eq!(preview(&mut s, DATA, with(json!([{"op": "removeBlankRows"}])))["rowCount"], 4);
     let errs = "A\nx\n1\n";
     let p = preview(
         &mut s,
@@ -202,27 +210,32 @@ fn every_transform_step() {
     );
     assert_eq!(rows(&p), vec![vec![json!(1.0)]]);
     // Filter: a value list (with null), conditions joined by and / or.
-    let p = preview(&mut s, data, with(json!([{"op": "filterRows", "column": "Name", "values": ["Ann", null]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "filterRows", "column": "Name", "values": ["Ann", null]}])));
     assert_eq!(p["rowCount"], 3);
-    let p = preview(&mut s, data, with(json!([{"op": "filterRows", "column": "Sales", "conditions": [{"op": "greaterThan", "value": 6}]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "filterRows", "column": "Sales", "conditions": [{"op": "greaterThan", "value": 6}]}])));
     assert_eq!(p["rowCount"], 2);
     let p = preview(
         &mut s,
-        data,
+        DATA,
         with(
             json!([{"op": "filterRows", "column": "City", "conditions": [{"op": "beginsWith", "value": "Be"}, {"op": "equals", "value": "Paris"}], "or": true}]),
         ),
     );
     assert_eq!(p["rowCount"], 3);
-    let p = preview(&mut s, data, with(json!([{"op": "filterRows", "column": "Sales", "conditions": [{"op": "isNull"}]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "filterRows", "column": "Sales", "conditions": [{"op": "isNull"}]}])));
     assert_eq!(p["rowCount"], 2);
     // Sort: null first ascending; descending on a second key.
-    let p = preview(&mut s, data, with(json!([{"op": "sort", "keys": [{"column": "Name"}, {"column": "Sales", "descending": true}]}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "sort", "keys": [{"column": "Name"}, {"column": "Sales", "descending": true}]}])));
     assert_eq!(rows(&p).iter().map(|r| r[0].clone()).collect::<Vec<_>>(), vec![json!(""), json!("Ann"), json!("Ann"), json!("Bob"), json!("Cy")]);
+}
+
+#[test]
+fn steps_that_change_values() {
+    let mut s = session();
     // Replace text inside values, and whole values.
-    let p = preview(&mut s, data, with(json!([{"op": "replaceValues", "columns": ["City"], "find": "er", "replace": "ER"}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "replaceValues", "columns": ["City"], "find": "er", "replace": "ER"}])));
     assert_eq!(rows(&p)[0][1], "BERlin");
-    let p = preview(&mut s, data, with(json!([{"op": "replaceValues", "columns": ["Sales"], "find": null, "replace": 0}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "replaceValues", "columns": ["Sales"], "find": null, "replace": 0}])));
     assert_eq!(rows(&p)[1][2], 0.0);
     // Split by delimiter (each, left-most, right-most).
     let parts = "Full\na-b-c\nd\n";
@@ -255,10 +268,15 @@ fn every_transform_step() {
         json!([{"op": "promoteHeaders"}, {"op": "replaceValues", "columns": ["A"], "find": "", "replace": null, "whole": true}, {"op": "fillUp", "columns": ["A"]}]),
     );
     assert_eq!(rows(&p)[1][0], "2");
+}
+
+#[test]
+fn steps_that_reshape() {
+    let mut s = session();
     // Group By.
     let p = preview(
         &mut s,
-        data,
+        DATA,
         with(json!([{"op": "removeBlankRows"}, {"op": "groupBy", "keys": ["Name"], "aggregations": [
             {"name": "Rows", "op": "count"}, {"name": "Total", "op": "sum", "column": "Sales"},
             {"name": "Avg", "op": "average", "column": "Sales"}, {"name": "Max", "op": "max", "column": "Sales"},
@@ -280,12 +298,17 @@ fn every_transform_step() {
     assert_eq!(rows(&p)[1], vec![json!("5"), json!("6")]);
     let p = preview(&mut s, wide, json!([{"op": "promoteHeaders"}, {"op": "demoteHeaders"}]));
     assert_eq!(rows(&p)[0][1], "Q1");
+}
+
+#[test]
+fn steps_that_add_columns_and_convert() {
+    let mut s = session();
     // Index and conditional columns.
-    let p = preview(&mut s, data, with(json!([{"op": "addIndexColumn", "start": 1}])));
+    let p = preview(&mut s, DATA, with(json!([{"op": "addIndexColumn", "start": 1}])));
     assert_eq!(rows(&p).iter().map(|r| r[3].clone()).collect::<Vec<_>>(), vec![json!(1.0), json!(2.0), json!(3.0), json!(4.0), json!(5.0)]);
     let p = preview(
         &mut s,
-        data,
+        DATA,
         with(json!([{"op": "addConditionalColumn", "newColumn": "Size", "rules": [
             {"column": "Sales", "op": "greaterOrEqual", "value": 10, "output": {"value": "big"}},
             {"column": "City", "op": "equals", "value": "Paris", "output": {"column": "Name"}}],
@@ -311,443 +334,249 @@ fn every_transform_step() {
         json!([{"op": "promoteHeaders"}, {"op": "changeType", "columns": [{"column": "D", "type": "date"}]}, {"op": "filterRows", "column": "D", "conditions": [{"op": "greaterThan", "value": "2026-01-31"}]}]),
     );
     assert_eq!(p["rowCount"], 2);
-    // Preview of an earlier step, with its formula.
-    let q = json!({"name": "T", "source": {"kind": "text", "text": data}, "steps": base});
-    let p = s.execute("query.preview", json!({"query": q, "step": 0})).unwrap();
-    assert_eq!(cols(&p), vec!["Column1", "Column2", "Column3"]);
-    assert!(p["formula"].as_str().unwrap().starts_with("= Csv.Document("));
+    // The table as an earlier step leaves it.
+    let q = json!({"source": {"kind": "text", "text": DATA}, "steps": with(json!([])), "step": 0});
+    assert_eq!(cols(&s.execute("query.preview", q).unwrap()), vec!["Column1", "Column2", "Column3"]);
 }
 
 #[test]
-fn merge_and_append_queries() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    let left = json!({"name": "Orders", "source": {"kind": "text", "text": "Id,Cust\n1,a\n2,b\n3,z\n"}, "steps": [{"op": "promoteHeaders"}], "load": {"to": "connectionOnly"}});
-    let right = json!({"name": "Customers", "source": {"kind": "text", "text": "Cust,Name\na,Ann\nb,Bob\nc,Cy\n"}, "steps": [{"op": "promoteHeaders"}], "load": {"to": "connectionOnly"}});
-    s.execute("query.set", json!({"query": left})).unwrap();
-    s.execute("query.set", json!({"query": right})).unwrap();
-    let count = |s: &mut Session, join: &str| {
-        let q = json!({"name": "M", "source": {"kind": "query", "name": "Orders"}, "steps": [{"op": "mergeQueries", "query": "Customers", "left": ["Cust"], "right": ["Cust"], "join": join, "columns": ["Name"], "prefix": "Customers"}]});
-        s.execute("query.preview", json!({"query": q})).unwrap()
-    };
-    let p = count(&mut s, "leftOuter");
+fn queries_merge_and_append() {
+    let mut s = session();
+    for (name, csv) in [("Orders", "Id,Cust\n1,a\n2,b\n3,z\n"), ("Customers", "Cust,Name\na,Ann\nb,Bob\nc,Cy\n")] {
+        run(&mut s, "query.create", json!({"name": name, "source": text(csv), "load": "connectionOnly"}));
+    }
+    let orders = json!({"kind": "query", "name": "Orders"});
+    let merge = |join: &str| json!([{"op": "mergeQueries", "query": "Customers", "left": ["Cust"], "right": ["Cust"], "join": join, "columns": ["Name"], "prefix": "Customers"}]);
+    let mut count = |join: &str| run(&mut s, "query.preview", json!({"source": orders, "steps": merge(join)}));
+    let p = count("leftOuter");
     assert_eq!(cols(&p), vec!["Id", "Cust", "Customers.Name"]);
-    assert_eq!(rows(&p)[2], vec![json!("3"), json!("z"), Json::Null]);
-    assert_eq!(count(&mut s, "inner")["rowCount"], 2);
-    assert_eq!(count(&mut s, "rightOuter")["rowCount"], 3);
-    assert_eq!(count(&mut s, "fullOuter")["rowCount"], 4);
-    assert_eq!(count(&mut s, "leftAnti")["rowCount"], 1);
-    assert_eq!(count(&mut s, "rightAnti")["rowCount"], 1);
-    // Combine Queries › Merge and Append create new loaded queries.
-    let r = s
-        .execute(
-            "data.mergeQueries",
-            json!({"left": "Orders", "right": "Customers", "leftColumns": ["Cust"], "rightColumns": ["Cust"], "join": "inner"}),
-        )
-        .unwrap();
+    assert_eq!(rows(&p)[2], vec![json!(3.0), json!("z"), Json::Null]);
+    for (join, n) in [("inner", 2), ("rightOuter", 3), ("fullOuter", 4), ("leftAnti", 1), ("rightAnti", 1)] {
+        assert_eq!(count(join)["rowCount"], n, "{join}");
+    }
+    let r = run(&mut s, "query.create", json!({"source": orders, "steps": merge("inner"), "name": "Both"}));
     assert_eq!(r["rows"], 2);
-    let r = s.execute("data.appendQueries", json!({"queries": ["Orders", "Customers"]})).unwrap();
-    assert_eq!(r["rows"], 6);
-    assert_eq!(r["cols"], 3);
-    // A query that refers to itself is an error, not a hang.
-    s.execute("query.set", json!({"query": {"name": "Loop", "source": {"kind": "query", "name": "Loop"}}})).unwrap();
-    let p = s.execute("query.preview", json!({"name": "Loop"})).unwrap();
-    assert!(p["error"].as_str().unwrap().contains("cyclic"), "{p}");
-    // Renaming a query renames references to it.
-    s.execute("query.rename", json!({"name": "Customers", "newName": "Clients"})).unwrap();
-    let d = s.doc().unwrap();
-    let m = d.wb.queries.iter().find(|q| q.name == "Merge1").unwrap();
-    assert!(matches!(&m.steps[0].op, gridcraft_model::StepOp::MergeQueries { query, .. } if query == "Clients"));
+    let r = run(&mut s, "query.create", json!({"source": orders, "steps": [{"op": "appendQueries", "queries": ["Customers"]}], "name": "Stacked"}));
+    assert_eq!((&r["rows"], &r["cols"]), (&json!(6), &json!(3)));
+    // Queries that read a renamed one follow.
+    run(&mut s, "query.edit", json!({"name": "Customers", "newName": "Clients"}));
+    let q = s.doc().unwrap().wb.queries.iter().find(|q| q.name == "Both").unwrap().clone();
+    assert!(matches!(&q.steps[0].op, StepOp::MergeQueries { query, .. } if query == "Clients"));
+    // One that would read itself is refused, not a hang.
+    let e = error(&mut s, "query.edit", json!({"name": "Orders", "source": {"kind": "query", "name": "Both"}}));
+    assert!(e.contains("cyclic"), "{e}");
+}
+
+/// Each query reads the one before twice: read again every time, the last would take 2^30 reads.
+#[test]
+fn a_chain_of_queries_reads_each_one_once() {
+    let mut s = session();
+    run(&mut s, "query.create", json!({"name": "Q0", "source": text("A\n1\n"), "load": "connectionOnly"}));
+    for i in 1..30 {
+        let before = format!("Q{}", i - 1);
+        let steps = json!([{"op": "appendQueries", "queries": [before]}, {"op": "keepTopRows", "count": 1}]);
+        run(
+            &mut s,
+            "query.create",
+            json!({"name": format!("Q{i}"), "source": {"kind": "query", "name": before}, "steps": steps, "load": "connectionOnly"}),
+        );
+    }
+    assert_eq!(s.doc().unwrap().wb.queries.len(), 30);
 }
 
 #[test]
-fn applied_steps_can_be_added_removed_renamed_and_moved() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    s.execute("data.fromTextCsv", json!({"text": "A,B\n1,2\n3,4\n", "name": "Q"})).unwrap();
-    s.execute("query.addStep", json!({"name": "Q", "step": {"op": "removeColumns", "columns": ["B"]}})).unwrap();
-    s.execute("query.addStep", json!({"name": "Q", "step": {"op": "removeColumns", "columns": ["A"]}, "at": 3})).unwrap();
-    let names = |s: &Session| s.doc().unwrap().wb.queries[0].steps.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&s), vec!["Promoted Headers", "Changed Type", "Removed Columns1", "Removed Columns"]);
-    s.execute("query.renameStep", json!({"name": "Q", "step": "Removed Columns1", "newName": "Drop A"})).unwrap();
-    assert!(s.execute("query.renameStep", json!({"name": "Q", "step": 1, "newName": "Drop A"})).is_err());
-    s.execute("query.moveStep", json!({"name": "Q", "step": "Drop A", "to": 4})).unwrap();
-    assert_eq!(names(&s)[3], "Drop A");
-    s.execute("query.removeStep", json!({"name": "Q", "step": 4})).unwrap();
-    assert_eq!(names(&s).len(), 3);
-    assert!(s.execute("query.removeStep", json!({"name": "Q", "step": 9})).is_err());
-    // Refresh rewrites the loaded table with the new steps.
-    s.execute("data.refresh", json!({"query": "Q"})).unwrap();
-    assert_eq!(cell(&s, "Q", "A1"), Value::text("A"));
-    assert_eq!(cell(&s, "Q", "B1"), Value::Empty);
-    let g = s.execute("query.get", json!({"name": "Q"})).unwrap();
-    assert_eq!(g["steps"], json!(["Source", "Promoted Headers", "Changed Type", "Removed Columns"]));
+fn a_refresh_keeps_what_the_user_did_to_the_table() {
+    let dir = Dir::new();
+    let path = dir.write("a.csv", "Item,Price\nx,1\ny,20\n");
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": path}, "name": "Q"}));
+    // A calculated column of the user's, a totals row, a format and a filter.
+    set(&mut s, "C1", "Double");
+    set(&mut s, "C2", "=[@Price]*2");
+    set(&mut s, "C3", "=[@Price]*2");
+    run(&mut s, "home.numberFormat", json!({"range": "B2:B3", "code": "0.00"}));
+    run(&mut s, "table.totalRow", json!({"table": "Q", "on": true}));
+    run(&mut s, "table.totalFunction", json!({"table": "Q", "column": "Price", "function": "sum"}));
+    run(&mut s, "selection.set", json!({"range": "B2"}));
+    run(&mut s, "data.filterBy", json!({"column": "B", "custom": {"op": ">", "value": "5"}}));
+    let hidden = |s: &Session, row: u32| {
+        let wb = &s.doc().unwrap().wb;
+        wb.sheet(wb.sheet_index("Q").unwrap()).unwrap().is_row_hidden(row - 1)
+    };
+    assert!(hidden(&s, 2) && !hidden(&s, 3), "the filter works before the refresh");
+
+    dir.write("a.csv", "Item,Price\nx,30\ny,2\nz,40\nw,3\n");
+    run(&mut s, "query.refresh", json!({"name": "Q"}));
+    assert_eq!(table(&s, "Q").range.a1(), "A1:C6");
+    assert_eq!(cell(&s, "Q", "C5"), Value::number(6.0), "the user's formula fills the new rows");
+    assert_eq!([2, 3, 4, 5, 6].map(|r| hidden(&s, r)), [false, true, false, true, false], "the filter judges the new values");
+    assert_eq!(cell(&s, "Q", "B6"), Value::number(70.0), "the total covers the new rows it shows");
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.sheet(wb.sheet_index("Q").unwrap()).unwrap();
+    let style = |a1: &str| sh.style_id(CellRef::parse(a1).unwrap());
+    assert_eq!(style("B5"), style("B2"), "new rows look like the others");
+
+    // And it shrinks again, leaving nothing behind.
+    dir.write("a.csv", "Item,Price\nx,9\n");
+    run(&mut s, "query.refresh", json!({"name": "Q"}));
+    assert_eq!(table(&s, "Q").range.a1(), "A1:C3");
+    assert_eq!((cell(&s, "Q", "B3"), cell(&s, "Q", "B4"), cell(&s, "Q", "B6")), (Value::number(9.0), Value::Empty, Value::Empty));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(table(&s, "Q").range.a1(), "A1:C6");
 }
 
 #[test]
-fn refresh_is_deterministic_and_picks_up_changes() {
-    let fake = Arc::new(Fake::default());
-    fake.file("/d/a.csv", b"K,V\nx,1\ny,2\n");
-    let mut s = session(&fake);
-    s.execute("data.fromTextCsv", json!({"path": "/d/a.csv"})).unwrap();
-    s.execute("query.addStep", json!({"name": "a", "step": {"op": "sort", "keys": [{"column": "V", "descending": true}]}})).unwrap();
-    s.execute("data.refreshAll", json!({})).unwrap();
-    let first = s.doc().unwrap().wb.clone();
-    s.execute("data.refreshAll", json!({})).unwrap();
-    let second = s.doc().unwrap().wb.clone();
-    assert_eq!(first.sheets, second.sheets);
-    assert_eq!(first.queries, second.queries);
-    // The source grows: refresh reads it again and the table grows with it.
-    fake.file("/d/a.csv", b"K,V\nx,1\ny,2\nz,3\n");
-    let r = s.execute("data.refreshAll", json!({})).unwrap();
-    assert_eq!(r["queries"][0]["rows"], 3);
-    assert_eq!(cell(&s, "a", "A2"), Value::text("z"));
-    assert_eq!(s.doc().unwrap().wb.table("a").map(|(si, ti)| s.doc().unwrap().wb.sheets[si].tables[ti].range.a1()), Some("A1:B4".into()));
-    // A broken source keeps the old table and records the error.
-    fake.files.lock().unwrap().clear();
-    let r = s.execute("data.refresh", json!({"query": "a"})).unwrap();
-    assert!(r["queries"][0]["error"].as_str().unwrap().contains("Couldn't open"), "{r}");
-    assert_eq!(cell(&s, "a", "A2"), Value::text("z"));
-    assert!(s.doc().unwrap().wb.queries[0].status.error.is_some());
-    // Refresh is undoable.
-    let before = s.doc().unwrap().undo.len();
-    fake.file("/d/a.csv", b"K,V\nq,9\n");
-    s.execute("data.refreshAll", json!({})).unwrap();
-    assert_eq!(cell(&s, "a", "A2"), Value::text("q"));
-    assert_eq!(s.doc().unwrap().undo.len(), before + 1);
-    s.execute("edit.undo", json!({})).unwrap();
-    assert_eq!(cell(&s, "a", "A2"), Value::text("z"));
+fn a_refresh_never_overwrites_data_that_is_not_the_querys() {
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": text("A\n1\n"), "name": "Q", "sheet": "Sheet1", "cell": "B2"}));
+    assert_eq!(cell(&s, "Sheet1", "B3"), Value::number(1.0));
+    set(&mut s, "B5", "keep");
+    let longer = json!({"name": "Q", "source": text("A\n1\n2\n3\n4\n")});
+    assert!(error(&mut s, "query.edit", longer.clone()).contains("overwrite"));
+    // Renaming its table keeps it the query's.
+    run(&mut s, "table.rename", json!({"table": "Q", "name": "Mine"}));
+    set(&mut s, "B5", "");
+    run(&mut s, "query.edit", longer);
+    assert_eq!(cell(&s, "Sheet1", "B6"), Value::number(4.0));
+    // A table made later under that name isn't.
+    run(&mut s, "table.convertToRange", json!({"table": "Mine"}));
+    run(&mut s, "home.insertSheet", json!({"name": "Other"}));
+    run(&mut s, "range.setValues", json!({"range": "A1", "values": [["Precious"], [1]]}));
+    run(&mut s, "insert.table", json!({"range": "A1:A2", "header": true}));
+    let other = s.doc().unwrap().wb.active().unwrap().tables[0].name.clone();
+    run(&mut s, "table.rename", json!({"table": other, "name": "Mine"}));
+    assert!(error(&mut s, "query.refresh", json!({"name": "Q"})).contains("gone"));
 }
 
 #[test]
-fn load_targets() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    // An existing sheet at a cell.
-    let r = s.execute("data.fromTextCsv", json!({"text": "A\n1\n2\n", "name": "Here", "sheet": "Sheet1", "cell": "C3"})).unwrap();
-    assert_eq!(r["range"], "C3:C5");
-    assert_eq!(cell(&s, "Sheet1", "C4"), Value::number(1.0));
-    // Only Create Connection loads nothing.
-    let r = s.execute("data.fromTextCsv", json!({"text": "A\n1\n", "name": "Conn", "load": "connectionOnly"})).unwrap();
-    assert!(r.get("table").is_none());
-    assert_eq!(s.doc().unwrap().wb.sheets.len(), 1);
-    // Load To a new sheet later; then back to connection only removes the table.
-    s.execute("query.load", json!({"name": "Conn", "to": "table", "newSheet": true})).unwrap();
-    assert_eq!(cell(&s, "Conn", "A2"), Value::number(1.0));
-    s.execute("query.load", json!({"name": "Conn", "to": "connectionOnly"})).unwrap();
-    assert!(s.doc().unwrap().wb.table("Conn").is_none());
-    assert_eq!(cell(&s, "Conn", "A2"), Value::Empty);
-    // Data in the way is never overwritten.
-    s.execute("cell.set", json!({"cell": "Sheet1!E1", "input": "keep"})).unwrap();
-    let r = s.execute("data.fromTextCsv", json!({"text": "A\n1\n", "name": "Blocked", "sheet": "Sheet1", "cell": "E1"}));
-    assert!(r.unwrap_err().to_string().contains("overwrite"));
-    assert_eq!(cell(&s, "Sheet1", "E1"), Value::text("keep"));
-    // Data › Properties works on the query table at the active cell.
-    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
-    s.execute("selection.set", json!({"range": "C4"})).unwrap();
-    let p = s.execute("data.properties", json!({"refreshOnOpen": true, "everyMinutes": 5})).unwrap();
-    assert_eq!(p["query"], "Here");
-    assert_eq!(p["refreshOnOpen"], true);
-    assert_eq!(s.doc().unwrap().wb.queries[0].refresh.every_minutes, 5);
-    // A query not refreshed in this session starts its interval; it's due once it has passed.
-    assert!(
-        crate::cmd::query::due_refreshes(&mut s, 1e12).is_empty()
-            || crate::cmd::query::due_refreshes(&mut s, 1e12 + 300_001.0) == vec!["Here".to_string()]
-    );
+fn a_query_loads_where_it_is_told() {
+    let mut s = session();
+    let r = run(&mut s, "query.create", json!({"source": text("A\n1\n"), "name": "Q", "load": "connectionOnly"}));
+    assert!(r.get("table").is_none() && s.doc().unwrap().wb.sheets.len() == 1);
+    run(&mut s, "query.load", json!({"name": "Q"}));
+    assert_eq!(cell(&s, "Q", "A2"), Value::number(1.0));
+    // Moving the table empties the place it leaves.
+    run(&mut s, "query.load", json!({"name": "Q", "sheet": "Sheet1", "cell": "D4"}));
+    assert_eq!((cell(&s, "Q", "A2"), cell(&s, "Sheet1", "D5")), (Value::Empty, Value::number(1.0)));
+    run(&mut s, "query.load", json!({"name": "Q", "to": "connectionOnly"}));
+    assert_eq!(cell(&s, "Sheet1", "D5"), Value::Empty);
+    run(&mut s, "review.protectSheet", json!({"sheet": "Sheet1"}));
+    assert!(error(&mut s, "query.load", json!({"name": "Q", "sheet": "Sheet1"})).contains("protected"));
+}
+
+/// Refresh All goes from the file to the PivotTable: a table with a formula column of the user's,
+/// the query that reads it, and the report.
+#[test]
+fn refresh_all_follows_the_data_and_reports_what_fails() {
+    let dir = Dir::new();
+    let path = dir.write("a.csv", "Item,Price\nx,1\n");
+    let broken = dir.write("b.csv", "K\n1\n");
+    let mut s = session();
+    // Made first, and it reads what the other loads.
+    run(&mut s, "query.create", json!({"source": {"kind": "blank"}, "name": "Reader", "load": "connectionOnly"}));
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": path}, "name": "Data"}));
+    set(&mut s, "C1", "Double");
+    set(&mut s, "C2", "=[@Price]*2");
+    run(&mut s, "query.edit", json!({"name": "Reader", "source": {"kind": "currentWorkbook", "name": "Data"}}));
+    run(&mut s, "query.load", json!({"name": "Reader"}));
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": broken}, "name": "Broken"}));
+    dir.write("a.csv", "Item,Price\nx,1\ny,5\n");
+    std::fs::remove_file(&broken).unwrap();
+    let undo = s.doc().unwrap().undo.len();
+    let r = run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!(cell(&s, "Reader", "C3"), Value::number(10.0), "{r}");
+    assert_eq!(r["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(r["errors"][0]["query"], "Broken");
+    assert!(s.take_ui_requests().iter().any(|u| matches!(u, crate::UiRequest::Message(m) if m.contains("Broken"))), "the window says so too");
+    assert_eq!(cell(&s, "Broken", "A2"), Value::number(1.0), "its last data stays");
+    assert_eq!(s.doc().unwrap().undo.len(), undo + 1);
 }
 
 #[test]
-fn a_failed_load_keeps_the_old_table_and_table_renames_follow() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    s.execute("data.fromTextCsv", json!({"text": "A\n1\n", "name": "Q", "sheet": "Sheet1", "cell": "A1"})).unwrap();
-    s.execute("cell.set", json!({"cell": "Sheet1!A4", "input": "keep"})).unwrap();
-    // The source grows past the cell that holds data: the refresh fails, nothing is overwritten
-    // and the old table stays.
-    s.execute(
-        "query.set",
-        json!({"query": {"name": "Q", "source": {"kind": "text", "text": "A\n1\n2\n3\n4\n"}, "steps": [{"op": "promoteHeaders"}]}}),
-    )
-    .unwrap();
-    let r = s.execute("data.refresh", json!({"query": "Q"})).unwrap();
-    assert!(r["queries"][0]["error"].as_str().unwrap().contains("overwrite"), "{r}");
-    assert_eq!(cell(&s, "Sheet1", "A2"), Value::number(1.0));
-    assert_eq!(cell(&s, "Sheet1", "A4"), Value::text("keep"));
-    assert!(s.doc().unwrap().wb.table("Q").is_some());
-    // Renaming the table keeps it the query's table.
-    s.execute("table.rename", json!({"table": "Q", "name": "Renamed"})).unwrap();
-    assert_eq!(s.doc().unwrap().wb.queries[0].load.table.as_deref(), Some("Renamed"));
-    s.execute("cell.set", json!({"cell": "Sheet1!A4", "input": ""})).unwrap();
-    s.execute("data.refresh", json!({"query": "Q"})).unwrap();
-    assert_eq!(cell(&s, "Sheet1", "A5"), Value::text("4"));
-    assert_eq!(s.doc().unwrap().wb.sheets.len(), 1, "refreshed in place, no new sheet");
-}
-
-#[test]
-fn table_range_and_blank_query() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    s.execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Qty"], ["Apple", 3], ["Pear", 5]]})).unwrap();
-    s.execute("selection.set", json!({"range": "A2"})).unwrap();
-    let r = s.execute("data.fromTableRange", json!({})).unwrap();
-    // The range became Table1 and the query reads it.
-    assert_eq!(r["query"], "Table1");
-    assert_eq!(r["rows"], 2);
-    let d = s.doc().unwrap();
-    assert!(matches!(&d.wb.queries[0].source, gridcraft_model::QuerySource::CurrentWorkbook { name } if name == "Table1"));
-    assert_eq!(cell(&s, "Table1", "B3"), Value::number(5.0));
-    let r = s.execute("data.blankQuery", json!({})).unwrap();
-    assert_eq!(r["saved"], false);
-    assert_eq!(r["query"]["source"]["kind"], "blank");
-}
-
-#[test]
-fn web_sources_html_json_csv_and_errors() {
-    let fake = Arc::new(Fake::default());
-    fake.page(
-        "https://example.com/stats",
-        "text/html; charset=utf-8",
-        "<html><body><table><tr><td>menu</td></tr></table><table><caption>Prices</caption><tr><th>Item</th><th>Price</th></tr><tr><td>Tea</td><td>2.50</td></tr></table></body></html>",
-    );
-    fake.page("https://api.example.com/items", "application/json", r#"{"items":[{"id":1,"name":"A"},{"id":2,"name":"B"}]}"#);
-    fake.page("https://example.com/data.csv", "text/csv", "a,b\n1,2\n");
-    let mut s = session(&fake);
-    let nav = s.execute("query.navigator", json!({"source": {"kind": "web", "url": "https://example.com/stats"}})).unwrap();
-    assert_eq!(nav["items"][1]["name"], "Table 2");
-    assert_eq!(nav["items"][1]["detail"], "Prices");
-    let r = s.execute("data.fromWeb", json!({"url": "https://example.com/stats", "item": "Table 2"})).unwrap();
-    assert_eq!(r["query"], "Table 2");
-    assert_eq!(cell(&s, "Table 2", "B2"), Value::number(2.5));
-    // The navigator and the load read the page once (cached).
-    assert_eq!(fake.gets.load(Ordering::SeqCst), 1);
-    let r = s.execute("data.fromWeb", json!({"url": "https://api.example.com/items"})).unwrap();
-    assert_eq!(r["rows"], 2);
-    let r = s.execute("data.getData", json!({"url": "https://example.com/data.csv"})).unwrap();
-    assert_eq!(r["cols"], 2);
-    // Errors: not http(s), unreachable, an HTTP error status.
-    assert!(s.execute("data.fromWeb", json!({"url": "file:///etc/passwd"})).is_err());
-    assert!(s.execute("data.fromWeb", json!({"url": "https://nowhere.example/"})).unwrap_err().to_string().contains("Couldn't reach"));
-    fake.web.lock().unwrap().insert("https://example.com/gone".into(), (404, "text/html".into(), b"nope".to_vec()));
-    assert!(s.execute("data.fromWeb", json!({"url": "https://example.com/gone"})).unwrap_err().to_string().contains("404"));
-    // Programmatic calls never open dialogs.
-    assert!(s.execute_headless("data.fromWeb", json!({})).unwrap_err().to_string().contains("missing `url`"));
-    // Without web access (the default), the commands say why.
-    let mut plain = Session::new();
-    plain.execute("file.new", json!({})).unwrap();
-    let e = plain.execute("data.fromWeb", json!({"url": "https://example.com/stats"})).unwrap_err().to_string();
-    assert!(e.contains("desktop app"), "{e}");
-}
-
-#[test]
-fn odata_feed_service_root_and_paging() {
-    let fake = Arc::new(Fake::default());
-    fake.page(
-        "https://svc.example/odata",
-        "application/json",
-        r#"{"@odata.context":"https://svc.example/odata/$metadata","value":[{"name":"Products","kind":"EntitySet","url":"Products"}]}"#,
-    );
-    fake.page(
-        "https://svc.example/odata/Products",
-        "application/json",
-        r#"{"@odata.context":"x","value":[{"@odata.etag":"1","ID":1,"Name":"Bread"}],"@odata.nextLink":"https://svc.example/odata/Products?$skip=1"}"#,
-    );
-    fake.page("https://svc.example/odata/Products?$skip=1", "application/json", r#"{"value":[{"ID":2,"Name":"Milk"}]}"#);
-    let mut s = session(&fake);
-    let nav = s.execute("query.navigator", json!({"source": {"kind": "odata", "url": "https://svc.example/odata"}})).unwrap();
-    assert_eq!(nav["items"][0]["name"], "Products");
-    assert!(s.execute("data.fromODataFeed", json!({"url": "https://svc.example/odata"})).is_err());
-    let r = s.execute("data.fromODataFeed", json!({"url": "https://svc.example/odata", "item": "Products"})).unwrap();
-    assert_eq!(r["rows"], 2);
-    assert_eq!(r["cols"], 2);
-    assert_eq!(cell(&s, "Products", "B3"), Value::text("Milk"));
-}
-
-#[test]
-fn file_sources_folder_json_xml_and_excel() {
-    let fake = Arc::new(Fake::default());
-    fake.file("/in/jan.csv", b"Item,Qty\nA,1\n");
-    fake.file("/in/feb.csv", b"Item,Qty\nB,2\nC,3\n");
-    fake.file("/in/notes.txt", b"ignore me");
-    fake.file("/x/data.json", br#"{"rows":[{"a":1,"b":{"c":"deep"}}]}"#);
-    fake.file("/x/books.xml", br#"<catalog><book id="1"><title>T1</title></book><book id="2"><title>T2</title></book></catalog>"#);
-    let mut s = session(&fake);
-    let r = s.execute("data.fromFolder", json!({"path": "/in"})).unwrap();
-    assert_eq!(r["rows"], 3);
-    assert_eq!(cell(&s, "in", "A1"), Value::text("Name"));
-    assert_eq!(cell(&s, "in", "F1"), Value::text("Attributes.Size"));
-    assert_eq!(cell(&s, "in", "F2"), Value::number(17.0), "feb.csv's size");
-    let r = s.execute("data.fromFolder", json!({"path": "/in", "combine": true, "extension": "csv", "name": "Combined"})).unwrap();
-    assert_eq!(r["rows"], 3);
-    assert_eq!(cell(&s, "Combined", "A1"), Value::text("Source.Name"));
-    assert_eq!(cell(&s, "Combined", "A2"), Value::text("feb.csv"));
-    let r = s.execute("data.fromJson", json!({"path": "/x/data.json"})).unwrap();
-    assert_eq!(r["cols"], 2);
-    assert_eq!(cell(&s, "data", "B1"), Value::text("b.c"));
-    let r = s.execute("data.fromXml", json!({"path": "/x/books.xml"})).unwrap();
-    assert_eq!(r["query"], "books");
-    assert_eq!(cell(&s, "books", "B3"), Value::text("T2"));
-    // An Excel workbook built in code: a sheet and a table.
-    let mut other = Session::new();
-    other.execute("file.new", json!({})).unwrap();
-    other.execute("range.setValues", json!({"range": "A1", "values": [["P", "N"], ["x", 1], ["y", 2]]})).unwrap();
-    other.execute("insert.table", json!({"range": "A1:B3", "name": "Stock"})).unwrap();
-    let bytes = crate::io::save_bytes(&other.doc().unwrap().wb, "o.xlsx").unwrap();
-    fake.file("/x/other.xlsx", &bytes);
-    let e = s.execute("data.fromExcelWorkbook", json!({"path": "/x/other.xlsx"})).unwrap_err().to_string();
-    assert!(e.contains("Stock (table)") && e.contains("Sheet1 (sheet)"), "{e}");
-    let r = s.execute("data.fromExcelWorkbook", json!({"path": "/x/other.xlsx", "item": "Stock", "itemKind": "table"})).unwrap();
-    assert_eq!(r["rows"], 2);
-    let r = s.execute("data.fromExcelWorkbook", json!({"path": "/x/other.xlsx", "item": "Sheet1"})).unwrap();
-    // The sheet's first row is promoted to headers.
-    assert_eq!(r["rows"], 2);
-    let d = s.doc().unwrap();
-    assert_eq!(d.wb.queries.last().unwrap().steps[0].op, gridcraft_model::StepOp::PromoteHeaders);
-}
-
-#[test]
-fn odbc_sql_server_and_access_sources() {
-    let fake = Arc::new(Fake::default());
-    let mut s = session(&fake);
-    // The Navigator lists the tables; a table is read only when the connection lists it.
-    let nav = s.execute("query.navigator", json!({"source": {"kind": "odbc", "connection": "DSN=Shop"}})).unwrap();
-    assert_eq!(nav["items"][0]["name"], "dbo.Orders");
-    let e = s.execute("data.fromOdbc", json!({"connection": "DSN=Shop"})).unwrap_err().to_string();
-    assert!(e.contains("dbo.Orders"), "{e}");
-    assert!(s.execute("data.fromOdbc", json!({"connection": "DSN=Shop", "table": "x; DROP TABLE y"})).is_err());
-    let r = s.execute("data.fromOdbc", json!({"connection": "DSN=Shop", "table": "dbo.Orders"})).unwrap();
-    assert_eq!(r["query"], "dbo.Orders");
-    // Dates the driver gives as text are dates, typed like Power Query types them.
-    let d = s.doc().unwrap();
-    let q = d.wb.queries.last().unwrap();
-    assert!(q.steps.is_empty(), "typed sources get no Changed Type step");
-    let sheet = r["sheet"].as_str().unwrap().to_string();
-    assert_eq!(cell(&s, &sheet, "B2"), Value::number(46027.0));
-    assert_eq!(cell(&s, &sheet, "C3"), Value::Empty);
-    // A SQL statement; duplicate column names become unique.
-    let r = s.execute("data.fromOdbc", json!({"connection": "DSN=Shop", "sql": "SELECT 7, 'x'", "name": "Sql"})).unwrap();
-    assert_eq!(r["cols"], 2);
-    assert_eq!(cell(&s, "Sql", "B1"), Value::text("N_1"));
-    // SQL Server and Access build their ODBC connection strings.
-    assert_eq!(
-        crate::cmd::query::sql_server_connection("db01;x", Some("Sales")),
-        "Driver={SQL Server};Server={db01;x};Trusted_Connection=Yes;Database=Sales;"
-    );
-    assert_eq!(
-        crate::cmd::query::access_connection("C:\\data\\shop.accdb"),
-        "Driver={Microsoft Access Driver (*.mdb, *.accdb)};Dbq=C:\\data\\shop.accdb;"
-    );
-    let r = s.execute("data.fromSqlServer", json!({"server": "db01", "database": "Sales", "table": "dbo.Orders"})).unwrap();
-    assert_eq!(r["rows"], 2);
-    let r = s.execute("data.fromAccess", json!({"path": "C:/data/shop.accdb", "sql": "SELECT 1"})).unwrap();
-    assert_eq!(r["query"], "shop");
-    assert!(s.execute("data.fromOdbc", json!({"connection": "DSN=Nope", "table": "t"})).unwrap_err().to_string().contains("connect"));
-    // Connection strings may hold credentials: they aren't kept in Recent Sources.
-    assert!(!s.prefs.recent_sources.iter().any(|r| r.contains("DSN")));
-}
-
-/// A workbook saved with an external query and a WEBSERVICE formula, as bytes.
-fn saved_external_workbook(fake: &Arc<Fake>) -> Vec<u8> {
-    let mut s = session(fake);
-    s.execute("data.fromTextCsv", json!({"path": "/d/a.csv"})).unwrap();
-    s.execute("query.set", json!({"query": {"name": "a", "source": {"kind": "csv", "path": "/d/a.csv"}, "steps": [{"op": "promoteHeaders"}], "refresh": {"onOpen": true}}})).unwrap();
-    s.execute("cell.set", json!({"cell": "Sheet1!A1", "input": "=WEBSERVICE(\"https://api.example.com/v\")"})).unwrap();
-    crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap()
-}
-
-#[test]
-fn trust_prompt_blocks_external_content_until_enabled() {
-    let fake = Arc::new(Fake::default());
-    fake.file("/d/a.csv", b"K\nold\n");
-    fake.page("https://api.example.com/v", "text/plain", "42");
-    let bytes = saved_external_workbook(&fake);
-    fake.file("/d/a.csv", b"K\nnew\n");
+fn an_opened_workbook_reads_files_only_when_allowed() {
+    let dir = Dir::new();
+    let csv = dir.write("a.csv", "K\n1\n");
+    let book = dir.path("book.xlsx");
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": csv}, "name": "Q"}));
+    run(&mut s, "file.saveAs", json!({"path": book}));
     let mut s = Session::new();
-    s.set_data_access(fake.clone());
-    let r = s.execute("file.open", json!({"name": "book.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
-    assert_eq!(r["externalBlocked"], true);
-    // The query survived the save; refresh is refused while blocked; WEBSERVICE is #VALUE!.
-    assert_eq!(s.doc().unwrap().wb.queries.len(), 1);
-    let gets = fake.gets.load(Ordering::SeqCst);
-    let e = s.execute("data.refreshAll", json!({})).unwrap_err().to_string();
-    assert!(e.contains("Security Warning"), "{e}");
-    assert_eq!(cell(&s, "Sheet1", "A1"), Value::Error(CellError::Value));
-    assert_eq!(fake.gets.load(Ordering::SeqCst), gets, "nothing was fetched while blocked");
-    // A second window on the workbook doesn't get around the warning.
-    s.execute("view.newWindow", json!({})).unwrap();
-    assert!(s.doc().unwrap().external_blocked);
-    s.execute("file.close", json!({"force": true})).unwrap();
-    // Enable Content: WEBSERVICE fetches, refresh-on-open queries refresh.
-    s.execute("data.enableContent", json!({})).unwrap();
-    assert_eq!(cell(&s, "Sheet1", "A1"), Value::text("42"));
-    assert_eq!(cell(&s, "a", "A2"), Value::text("new"));
-    assert!(s.execute("data.enableContent", json!({})).is_err());
-    // Disable all data connections: refused even after enabling.
-    s.execute("file.trustCenter", json!({"externalContent": "disableAll"})).unwrap();
-    assert!(s.execute("data.refreshAll", json!({})).unwrap_err().to_string().contains("Trust Center"));
-    // Enable all: a workbook opens unblocked and refreshes on open.
-    s.execute("file.trustCenter", json!({"externalContent": "enableAll"})).unwrap();
-    fake.file("/d/a.csv", b"K\nnewest\n");
-    let r = s.execute("file.open", json!({"name": "book2.xlsx", "base64": crate::io::base64_encode(&bytes)})).unwrap();
-    assert_eq!(r["externalBlocked"], false);
-    assert_eq!(cell(&s, "a", "A2"), Value::text("newest"));
-    assert!(s.execute("file.trustCenter", json!({"externalContent": "sometimes"})).is_err());
+    run(&mut s, "file.open", json!({"path": book}));
+    dir.write("a.csv", "K\n2\n");
+    let listed = run(&mut s, "query.list", json!({}));
+    assert_eq!((&listed[0]["blocked"], &listed[0]["file"]), (&json!(true), &json!(csv)));
+    assert!(error(&mut s, "query.refresh", json!({"name": "Q"})).contains("query.allow"));
+    assert_eq!(run(&mut s, "data.refreshAll", json!({}))["errors"][0]["query"], "Q");
+    assert_eq!(cell(&s, "Q", "A2"), Value::number(1.0));
+    // A macro or a script can't give the consent.
+    let script = json!({"commands": [{"command": "query.allow", "params": {}}]});
+    assert!(s.execute("automate.runScript", script).is_err());
+    assert!(!s.doc().unwrap().queries_allowed);
+    run(&mut s, "query.allow", json!({}));
+    run(&mut s, "query.refresh", json!({"name": "Q"}));
+    assert_eq!(cell(&s, "Q", "A2"), Value::number(2.0));
 }
 
+/// The path is inside `source`, where the checks on a command's `path` don't look.
 #[test]
-fn webservice_and_filterxml_through_the_fetcher() {
-    let fake = Arc::new(Fake::default());
-    fake.page("https://api.example.com/xml", "application/xml", "<r><v>1</v><v>2</v><v>three</v></r>");
-    let mut s = session(&fake);
-    s.execute("cell.set", json!({"cell": "A1", "input": "=WEBSERVICE(\"https://api.example.com/xml\")"})).unwrap();
-    s.execute("cell.set", json!({"cell": "B1", "input": "=FILTERXML(A1,\"//v\")"})).unwrap();
-    s.execute("cell.set", json!({"cell": "C1", "input": "=FILTERXML(WEBSERVICE(\"https://api.example.com/xml\"),\"//v[2]\")"})).unwrap();
-    assert_eq!(cell(&s, "Sheet1", "B1"), Value::number(1.0));
-    assert_eq!(cell(&s, "Sheet1", "B3"), Value::text("three"));
-    assert_eq!(cell(&s, "Sheet1", "C1"), Value::number(2.0));
-    // Each URL is fetched once per recalculation.
-    let before = fake.gets.load(Ordering::SeqCst);
-    s.execute("formulas.calculateNow", json!({})).unwrap();
-    let after = fake.gets.load(Ordering::SeqCst);
-    assert!(after - before <= 1, "{before} → {after}");
-    // Errors and refusals are #VALUE!.
-    for f in ["=WEBSERVICE(\"ftp://x\")", "=WEBSERVICE(\"https://api.example.com/missing\")", "=WEBSERVICE(\"\")"] {
-        s.execute("cell.set", json!({"cell": "D1", "input": f})).unwrap();
-        assert_eq!(cell(&s, "Sheet1", "D1"), Value::Error(CellError::Value), "{f}");
+fn scripts_and_automation_roots_confine_queries() {
+    let dir = Dir::new();
+    let outside = dir.write("secret.csv", "K\n1\n");
+    let inside = dir.write("in/a.csv", "K\n1\n");
+    let mut s = session();
+    for source in [json!({"kind": "csv", "path": outside}), json!({"kind": "folder", "path": dir.path("")})] {
+        let step = json!({"commands": [{"command": "query.create", "params": {"source": source}}]});
+        let e = s.execute("automate.runScript", step).unwrap_err().to_string();
+        assert!(!e.contains("missing"), "{e}");
+        let roots = crate::file_access::AutomationRoots::new(Some(&dir.0.path().join("in")), None).unwrap().unwrap();
+        crate::file_access::confine(Some(&roots), || {
+            let e = error(&mut s, "query.create", json!({"source": source}));
+            assert!(e.contains("read root"), "{e}");
+        });
     }
-    let long = "x".repeat(40_000);
-    fake.page("https://api.example.com/long", "text/plain", &long);
-    s.execute("cell.set", json!({"cell": "D1", "input": "=WEBSERVICE(\"https://api.example.com/long\")"})).unwrap();
-    assert_eq!(cell(&s, "Sheet1", "D1"), Value::Error(CellError::Value));
+    let roots = crate::file_access::AutomationRoots::new(Some(&dir.0.path().join("in")), None).unwrap().unwrap();
+    crate::file_access::confine(Some(&roots), || {
+        run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": inside}}));
+        run(&mut s, "query.create", json!({"source": {"kind": "folder", "path": dir.path("in")}}));
+    });
 }
 
 #[test]
-fn hostile_params_and_sources_never_panic() {
-    let fake = Arc::new(Fake::default());
-    fake.file("/h/bad.json", b"[[[[[");
-    fake.file("/h/bad.xml", b"<a><b></a>");
-    fake.file("/h/empty.csv", b"");
-    fake.page("https://h.example/", "text/html", &"<table>".repeat(5000));
-    let mut s = session(&fake);
+fn hostile_parameters_are_errors_not_panics() {
+    let mut s = session();
+    let dir = Dir::new();
+    let empty = dir.write("empty.csv", "");
     for (id, p) in [
-        ("data.fromJson", json!({"path": "/h/bad.json"})),
-        ("data.fromXml", json!({"path": "/h/bad.xml"})),
-        ("data.fromTextCsv", json!({"path": "/h/empty.csv"})),
-        ("data.fromWeb", json!({"url": "https://h.example/"})),
-        ("data.fromTextCsv", json!({"text": "a", "delimiter": "toolong"})),
-        ("query.set", json!({"query": {"name": "", "source": {"kind": "blank"}}})),
-        ("query.set", json!({"query": {"name": "x", "source": {"kind": "nope"}}})),
-        ("query.set", json!({"query": "text"})),
-        ("query.addStep", json!({"name": "none", "step": {"op": "sort"}})),
-        (
-            "query.preview",
-            json!({"query": {"name": "x", "source": {"kind": "text", "text": "a\n1"}, "steps": [{"op": "keepTopRows", "count": 18446744073709551615u64}, {"op": "splitColumn", "column": "Column1", "delimiter": ",", "count": 4000000000u64}]}}),
-        ),
-        ("query.navigator", json!({"source": "A1:B2"})),
-        ("data.mergeQueries", json!({"left": 1})),
-        ("data.dataSourceSettings", json!({"from": "/nope", "to": "/x"})),
-        ("data.connectionProperties", json!({"query": "nope"})),
+        ("query.create", json!({})),
+        ("query.create", json!({"source": {"kind": "nope"}})),
+        ("query.create", json!({"source": {"kind": "csv", "path": dir.path("missing.csv")}})),
+        ("query.create", json!({"source": {"kind": "csv", "path": dir.path("")}})),
+        ("query.create", json!({"source": {"kind": "folder", "path": empty}})),
+        ("query.create", json!({"source": {"kind": "text", "text": "a", "delimiter": "toolong"}})),
+        ("query.create", json!({"source": text("a"), "cell": "A1"})),
+        ("query.create", json!({"source": text("a"), "sheet": "Sheet1", "cell": "XFE1"})),
+        ("query.create", json!({"source": text("a"), "sheet": "Sheet1", "cell": "A1048576"})),
+        ("query.create", json!({"source": text("a"), "name": "x".repeat(500)})),
+        ("query.edit", json!({"name": "none"})),
+        ("query.load", json!({})),
+        ("query.refresh", json!({})),
     ] {
-        let r = s.execute(id, p.clone());
-        assert!(!matches!(r, Err(crate::EngineError::Internal(..))), "{id} {p}: {r:?}");
+        error(&mut s, id, p);
     }
+    let big = u64::MAX;
+    for step in [
+        json!({"op": "keepRange", "first": big, "count": big}),
+        json!({"op": "removeTopRows", "count": big}),
+        json!({"op": "addIndexColumn", "start": i64::MAX, "step": i64::MAX}),
+        json!({"op": "splitColumn", "column": "Column1", "delimiter": ""}),
+        json!({"op": "splitColumn", "column": "Column1", "delimiter": ",", "count": u32::MAX}),
+        json!({"op": "groupBy", "keys": [], "aggregations": []}),
+        json!({"op": "transpose"}),
+        json!({"op": "chooseColumns", "columns": []}),
+    ] {
+        let _ = s.execute("query.preview", json!({"source": text("a\nb"), "steps": [step], "step": big}));
+    }
+    // A file with nothing in it loads as an empty table.
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": empty}}));
+    assert!(matches!(&s.doc().unwrap().wb.queries[0].source, QuerySource::Csv { .. }));
 }

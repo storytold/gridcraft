@@ -233,9 +233,16 @@ pub(super) fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
     let replace = bool_param(p, "replace").unwrap_or(false);
+    // Queries first: a PivotTable may read the table one loads.
+    let queries = crate::cmd::query::refresh_all(s)?;
+    let failed: Vec<Json> = queries.iter().filter(|q| q.get("error").is_some()).cloned().collect();
+    if !failed.is_empty() {
+        let lines = failed.iter().filter_map(|q| Some(format!("{}: {}", q["query"].as_str()?, q["error"].as_str()?)));
+        s.ui_requests.push(crate::UiRequest::Message(lines.collect::<Vec<_>>().join("\n")));
+    }
     edit(s, |cx| {
         let mut n = 0;
-        let mut errors = vec![];
+        let mut errors = failed;
         for si in 0..cx.wb.sheets.len() {
             let count = cx.wb.sheet(si).map(|sh| sh.pivots.len()).unwrap_or(0);
             for pi in 0..count {
@@ -247,7 +254,11 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         cx.structural = n > 0;
-        Ok(json!({"refreshed": n, "errors": errors}))
+        let mut out = json!({"refreshed": n, "errors": errors});
+        if !queries.is_empty() {
+            out["queries"] = json!(queries);
+        }
+        Ok(out)
     })
 }
 

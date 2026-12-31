@@ -1,28 +1,23 @@
-//! Get & Transform Data (Power Query): evaluating the queries a workbook keeps
-//! (`gridcraft_model::query`) into tables, and loading those into worksheets.
+//! Get & Transform: evaluating the queries a workbook keeps (`gridcraft_model::query`) into
+//! tables, and loading those into worksheets.
 //!
 //! A query is a source plus an ordered list of typed steps; evaluation runs the source, then
 //! each step, and is deterministic for the same inputs (no hash-order dependence, no clock).
-//! External sources (files, the web, databases) go through the injected [`DataAccess`] and are
-//! refused while the document's external content is disabled (the Security Warning bar).
+//! Files are read with [`crate::io::read_file_capped`], so automation roots and the macro sandbox
+//! hold, and only when the workbook's queries may read files (`DocState::queries_allowed`).
 
-pub mod access;
 pub mod formats;
-pub mod html;
 pub mod load;
-pub mod mtext;
-pub mod ojson;
 pub mod sources;
 pub mod steps;
 pub mod types;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gridcraft_core::Value;
 use gridcraft_model::Workbook;
 use gridcraft_model::query::{ColType, Query};
-
-pub use access::{DataAccess, DbTable, FileEntry, HttpRequest, HttpResponse, StdAccess, check_url};
 
 /// Most data rows a query table holds (what a worksheet can show under its header).
 pub const MAX_ROWS: usize = 1_048_575;
@@ -30,10 +25,6 @@ pub const MAX_ROWS: usize = 1_048_575;
 pub const MAX_COLUMNS: usize = 16_384;
 /// Deepest chain of queries referring to queries.
 pub const MAX_QUERY_DEPTH: usize = 32;
-/// Bytes of downloaded and read source content kept between previews.
-const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
-/// Sources kept between previews.
-const MAX_CACHE_ENTRIES: usize = 32;
 
 pub type QResult<T> = std::result::Result<T, String>;
 
@@ -74,8 +65,7 @@ impl QTable {
     }
 }
 
-/// Something a source offers in the Navigator: an HTML table (`Table 1`), a JSON array path, an
-/// XML element path, a sheet/table/name, an entity set or a database table.
+/// Something a source offers in the Navigator: a sheet, a table or a defined name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct NavItem {
     pub name: String,
@@ -83,23 +73,22 @@ pub struct NavItem {
     pub detail: String,
 }
 
-/// Makes column names unique the way Power Query does: a repeat of `Name` becomes `Name_1`.
+/// Makes column names unique: a repeat of `Name` becomes `Name_1`.
 pub fn unique_names(names: &mut [String]) {
-    let mut seen: Vec<String> = Vec::with_capacity(names.len());
     let mut taken: std::collections::HashSet<String> = names.iter().cloned().collect();
+    // The next suffix to try per name, so thousands of equal headers stay linear.
+    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for n in names.iter_mut() {
-        if seen.contains(n) {
-            let base = n.clone();
-            let mut k = 1usize;
-            let mut cand = format!("{base}_{k}");
-            while taken.contains(&cand) {
-                k += 1;
-                cand = format!("{base}_{k}");
-            }
-            taken.insert(cand.clone());
-            *n = cand;
+        let Some(k) = next.get_mut(n.as_str()) else {
+            next.insert(n.clone(), 1);
+            continue;
+        };
+        let mut cand = format!("{n}_{k}");
+        while !taken.insert(cand.clone()) {
+            *k += 1;
+            cand = format!("{n}_{k}");
         }
-        seen.push(n.clone());
+        *n = cand;
     }
 }
 
@@ -111,95 +100,49 @@ pub fn unique_name(existing: &[String], base: &str) -> String {
     (1..).map(|k| format!("{base}_{k}")).find(|c| !existing.contains(c)).unwrap_or_else(|| base.to_string())
 }
 
-/// Source content kept between previews, so browsing the Navigator or clicking through Applied
-/// Steps doesn't download or read a source again. Refresh clears it.
-#[derive(Clone, Default)]
-pub struct FetchCache {
-    entries: Vec<(String, Fetched)>,
-    bytes: usize,
-}
-
-impl std::fmt::Debug for FetchCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FetchCache").field("entries", &self.entries.len()).field("bytes", &self.bytes).finish()
-    }
-}
-
-/// Bytes read from a file or downloaded, with the response's content type.
-#[derive(Clone, Debug)]
-pub struct Fetched {
-    pub bytes: Arc<[u8]>,
-    pub content_type: Option<String>,
-}
-
-impl FetchCache {
-    pub fn get(&self, key: &str) -> Option<Fetched> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, f)| f.clone())
-    }
-    pub fn put(&mut self, key: String, f: Fetched) {
-        if f.bytes.len() > MAX_CACHE_BYTES {
-            return;
-        }
-        self.entries.retain(|(k, _)| *k != key);
-        self.bytes = self.entries.iter().map(|(_, f)| f.bytes.len()).sum();
-        while !self.entries.is_empty() && (self.bytes + f.bytes.len() > MAX_CACHE_BYTES || self.entries.len() >= MAX_CACHE_ENTRIES) {
-            let (_, old) = self.entries.remove(0);
-            self.bytes = self.bytes.saturating_sub(old.bytes.len());
-        }
-        self.bytes += f.bytes.len();
-        self.entries.push((key, f));
-    }
-    pub fn clear(&mut self) {
-        self.entries.clear();
-        self.bytes = 0;
-    }
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-}
-
-/// What evaluating queries needs: the workbook (for its tables and other queries), data access,
-/// whether external content is enabled, and the fetch cache.
+/// What evaluating queries needs: the workbook (for its tables and other queries) and whether files
+/// may be read.
 pub struct EvalCx<'a> {
     pub wb: &'a Workbook,
-    pub access: &'a dyn DataAccess,
-    /// `Ok` when this document may reach external sources; else the reason it may not.
-    pub external: Result<(), String>,
-    pub cache: &'a mut FetchCache,
-    /// Read sources again even when cached (Refresh).
-    pub fresh: bool,
-    /// Definitions that take precedence over the workbook's queries of the same name (the
-    /// Power Query Editor's unsaved drafts).
-    pub drafts: &'a [Query],
+    /// `Ok` when this workbook's queries may read files; else why not.
+    pub files: Result<(), String>,
+    /// A definition that takes precedence over the workbook's query of the same name (one being
+    /// previewed before it is saved).
+    pub draft: Option<&'a Query>,
     stack: Vec<String>,
+    /// Queries already evaluated, by lower-case name. Without it, a chain of queries that each
+    /// read the one before twice would take twice as long per link.
+    done: HashMap<String, Arc<QTable>>,
 }
 
 impl<'a> EvalCx<'a> {
-    pub fn new(wb: &'a Workbook, access: &'a dyn DataAccess, external: Result<(), String>, cache: &'a mut FetchCache) -> EvalCx<'a> {
-        EvalCx { wb, access, external, cache, fresh: false, drafts: &[], stack: vec![] }
-    }
-
-    /// A query by name: a draft first, then the workbook's.
-    pub fn find(&self, name: &str) -> Option<&'a Query> {
-        self.drafts.iter().find(|q| q.name.eq_ignore_ascii_case(name)).or_else(|| self.wb.queries.iter().find(|q| q.name.eq_ignore_ascii_case(name)))
+    pub fn new(wb: &'a Workbook, files: Result<(), String>) -> EvalCx<'a> {
+        EvalCx { wb, files, draft: None, stack: vec![], done: HashMap::new() }
     }
 
     /// Evaluates `q` through its first `steps` applied steps (all of them when `None`; 0 is the
     /// Source step alone).
-    pub fn evaluate(&mut self, q: &Query, steps: Option<usize>) -> QResult<QTable> {
+    pub fn evaluate(&mut self, q: &Query, steps: Option<usize>) -> QResult<Arc<QTable>> {
+        let key = q.name.to_lowercase();
+        if self.stack.contains(&key) {
+            return Err(format!("A cyclic reference was encountered: the query '{}' refers to itself.", q.name));
+        }
         if self.stack.len() >= MAX_QUERY_DEPTH {
             return Err("Queries refer to each other too deeply.".into());
         }
-        if self.stack.iter().any(|n| n.eq_ignore_ascii_case(&q.name)) {
-            return Err(format!("A cyclic reference was encountered: the query '{}' refers to itself.", q.name));
+        if steps.is_none()
+            && let Some(t) = self.done.get(&key)
+        {
+            return Ok(t.clone());
         }
-        self.stack.push(q.name.clone());
+        self.stack.push(key.clone());
         let r = self.run(q, steps);
         self.stack.pop();
-        r
+        let t = Arc::new(r?);
+        if steps.is_none() {
+            self.done.insert(key, t.clone());
+        }
+        Ok(t)
     }
 
     fn run(&mut self, q: &Query, steps: Option<usize>) -> QResult<QTable> {
@@ -212,29 +155,12 @@ impl<'a> EvalCx<'a> {
     }
 
     /// Evaluates the query called `name` (Reference, Merge and Append read other queries).
-    pub fn evaluate_named(&mut self, name: &str) -> QResult<QTable> {
-        let q = self.find(name).ok_or_else(|| format!("The query '{name}' wasn't found."))?;
+    pub fn evaluate_named(&mut self, name: &str) -> QResult<Arc<QTable>> {
+        let wb = self.wb;
+        let same = |q: &&Query| q.name.eq_ignore_ascii_case(name);
+        let q = self.draft.filter(same).or_else(|| wb.queries.iter().find(same)).ok_or_else(|| format!("The query '{name}' wasn't found."))?;
         self.evaluate(q, None)
     }
-
-    /// Whether external sources may be read.
-    pub fn check_external(&self) -> QResult<()> {
-        self.external.clone()
-    }
-}
-
-/// WEBSERVICE's fetcher over `access`: an http(s) GET with a short timeout and a small size
-/// cap, returning the text of a 2xx response.
-pub fn web_service_fetcher(access: Arc<dyn DataAccess>) -> gridcraft_calc::WebFetch {
-    gridcraft_calc::WebFetch(Arc::new(move |url: &str| {
-        check_url(url)?;
-        let req = HttpRequest { url: url.trim().to_string(), accept: None, timeout_ms: access::WEBSERVICE_TIMEOUT_MS, max_bytes: 256 * 1024 };
-        let resp = access.http_get(&req)?;
-        if !(200..300).contains(&resp.status) {
-            return Err(format!("HTTP status {}", resp.status));
-        }
-        Ok(formats::decode(&resp.body, None))
-    }))
 }
 
 #[cfg(test)]

@@ -5,12 +5,12 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use gridcraft_core::Value;
+use gridcraft_core::{Value, region};
 use gridcraft_model::query::{
     AggOp, ColType, ConditionalRule, FilterCondition, FilterOp, JoinKind, Literal, Output, SortKey, SplitMode, StepOp, TextFn,
 };
 
-use super::types::{Culture, convert};
+use super::types::convert;
 use super::{EvalCx, MAX_COLUMNS, MAX_ROWS, QResult, QTable, unique_name};
 
 /// Applies one step.
@@ -20,13 +20,13 @@ pub fn apply(cx: &mut EvalCx<'_>, t: QTable, op: &StepOp) -> QResult<QTable> {
         StepOp::PromoteHeaders => Ok(promote(t)),
         StepOp::DemoteHeaders => Ok(demote(t)),
         StepOp::ChangeType { columns, locale } => {
-            let cul = Culture::of(locale.as_deref());
+            let region = locale.as_deref().map_or_else(region::default_region, region::lookup);
             let mut t = t;
             for ct in columns {
                 let i = t.col(&ct.column)?;
                 for row in t.rows.iter_mut() {
                     if let Some(v) = row.get_mut(i) {
-                        *v = convert(v, ct.col_type, &cul, sys);
+                        *v = convert(v, ct.col_type, region, sys);
                     }
                 }
                 if let Some(ty) = t.types.get_mut(i) {
@@ -173,7 +173,7 @@ pub fn apply(cx: &mut EvalCx<'_>, t: QTable, op: &StepOp) -> QResult<QTable> {
             let mut t = t;
             for q in queries {
                 let other = cx.evaluate_named(q)?;
-                t = append(t, other)?;
+                t = append(t, &other)?;
             }
             Ok(t)
         }
@@ -251,7 +251,7 @@ fn literal_like(v: &Value, l: Option<&Literal>, sys: gridcraft_core::DateSystem)
             .trim()
             .parse::<f64>()
             .ok()
-            .or_else(|| super::types::parse_datetime(t.trim(), &super::types::Culture::of(None), sys).map(|(n, _)| n))
+            .or_else(|| super::types::parse_datetime(t.trim(), region::default_region(), sys).map(|(n, _)| n))
             .map(Value::number)
             .unwrap_or_else(|| Value::text(t.as_str())),
         (Value::Text(_), Some(Literal::Number(n))) => Value::text(gridcraft_core::number_to_text(*n)),
@@ -394,7 +394,7 @@ fn add_column(mut t: QTable, name: &str, ty: ColType, mut f: impl FnMut(&[Value]
     Ok(t)
 }
 
-fn promote(t: QTable) -> QTable {
+pub(super) fn promote(t: QTable) -> QTable {
     let mut rows = t.rows.into_iter();
     let Some(first) = rows.next() else {
         return QTable { columns: t.columns, types: vec![ColType::Any; t.types.len()], rows: vec![] };
@@ -709,7 +709,8 @@ fn merge(
     Ok(QTable { columns: names, types, rows })
 }
 
-fn append(mut t: QTable, other: QTable) -> QResult<QTable> {
+pub(super) fn append(mut t: QTable, other: &QTable) -> QResult<QTable> {
+    let before = t.columns.len();
     let map: Vec<usize> = other
         .columns
         .iter()
@@ -734,17 +735,19 @@ fn append(mut t: QTable, other: QTable) -> QResult<QTable> {
         return Err("The appended table has too many columns.".into());
     }
     let width = t.columns.len();
-    for row in t.rows.iter_mut() {
-        row.resize(width, Value::Empty);
+    if width > before {
+        for row in t.rows.iter_mut() {
+            row.resize(width, Value::Empty);
+        }
     }
-    for row in other.rows {
+    for row in &other.rows {
         if t.rows.len() >= MAX_ROWS {
             return Err("The appended table has more rows than a worksheet holds.".into());
         }
         let mut out = vec![Value::Empty; width];
-        for (v, &i) in row.into_iter().zip(&map) {
+        for (v, &i) in row.iter().zip(&map) {
             if let Some(slot) = out.get_mut(i) {
-                *slot = v;
+                slot.clone_from(v);
             }
         }
         t.rows.push(out);
