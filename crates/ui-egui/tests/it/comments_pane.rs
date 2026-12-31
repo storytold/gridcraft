@@ -9,8 +9,8 @@ use egui_kittest::{
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_engine::model::{Comment, CommentThread};
-use gridcraft_ui_egui::SheetApp;
-use serde_json::json;
+use gridcraft_ui_egui::{SheetApp, control};
+use serde_json::{Value as Json, json};
 
 type Harness = egui_kittest::Harness<'static, SheetApp>;
 
@@ -44,10 +44,14 @@ fn open_pane_on_long_comment(h: &mut Harness) {
 }
 
 fn comments_pane(h: &Harness) -> Node<'_> {
-    let heading = h.get_by_role_and_label(Role::Label, "Comments");
+    task_pane(h, "Comments")
+}
+
+fn task_pane<'a>(h: &'a Harness, title: &'a str) -> Node<'a> {
+    let heading = h.get_by_role_and_label(Role::Label, title);
     std::iter::successors(heading.parent(), NodeT::parent)
         .find(|node| node.accesskit_node().role() == Role::Pane)
-        .expect("the Comments heading is inside the task pane")
+        .expect("the heading is inside the task pane")
 }
 
 fn assert_pane_label(h: &Harness, text: &str, expected: usize) {
@@ -290,6 +294,55 @@ fn the_pane_does_not_grow_on_its_own_and_keeps_a_manual_resize() {
     let edge = pos2(resized + gutter, 450.0);
     drag(&mut h, edge, pos2(60.0, 450.0));
     assert!(grid_right(&h) > WIDTH / 2.0 - gutter - 30.0, "the pane is capped at half the window, grid edge {}", grid_right(&h));
+}
+
+fn control_call(h: &mut Harness, method: &str, params: Json) -> Json {
+    let ctx = h.ctx.clone();
+    let control::Outcome::Done(reply) = control::handle(h.state_mut(), &ctx, method, &params) else {
+        panic!("{method} must return immediately");
+    };
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["result"].clone()
+}
+
+#[test]
+fn inspect_reports_the_rendered_task_pane_without_changing_the_workbook() {
+    let mut h = harness();
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "baseline"})).unwrap();
+    h.state_mut().run("selection.set", json!({"range": "B2:C3,E5", "active": "B2"})).unwrap();
+    h.state_mut().begin_edit(Some("=1+2".into()), false);
+    h.run_steps(3);
+    let before = control_call(&mut h, "ui.inspect", json!({}));
+    let workbook = control_call(&mut h, "document.inspect", json!({}));
+    assert_eq!(before["editor"]["text"], "=1+2");
+    assert_eq!(before["taskPane"], Json::Null);
+    let closed_edge = grid_right(&h);
+
+    control_call(&mut h, "ui.dialog", json!({"name": "watch"}));
+    h.run_steps(3);
+    let opened = control_call(&mut h, "ui.inspect", json!({}));
+    assert_eq!(opened["taskPane"]["id"], "watch");
+    let width = opened["taskPane"]["width"].as_f64().unwrap();
+    let opened_edge = grid_right(&h);
+    assert!((width - f64::from(closed_edge - opened_edge)).abs() <= 1.0);
+
+    let gutter = WIDTH - closed_edge;
+    let edge = pos2(opened_edge + gutter, 450.0);
+    drag(&mut h, edge, edge - vec2(120.0, 0.0));
+    let resized = control_call(&mut h, "ui.inspect", json!({}));
+    let resized_width = resized["taskPane"]["width"].as_f64().unwrap();
+    assert!(resized_width > width);
+    assert!((resized_width - f64::from(closed_edge - grid_right(&h))).abs() <= 1.0);
+
+    task_pane(&h, "Watch Window").get_by_role_and_label(Role::Button, "Close").click_accesskit();
+    h.run_steps(3);
+    let after = control_call(&mut h, "ui.inspect", json!({}));
+    assert_eq!(after["taskPane"], Json::Null);
+    assert_eq!(after["editor"], before["editor"]);
+    let final_workbook = control_call(&mut h, "document.inspect", json!({}));
+    for field in ["selection", "activeCell", "dirty", "undo", "redo"] {
+        assert_eq!(final_workbook[field], workbook[field], "{field}");
+    }
 }
 
 /// How many separate ribbon buttons show `tip` when hovered, scanning the big-button row.
