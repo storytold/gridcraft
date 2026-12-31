@@ -268,24 +268,31 @@ pub(super) fn paint_worksheet_edge(p: &Painter, pts: [Pos2; 2], style: BorderSty
     if style == BorderStyle::Double {
         let pixels_per_point = p.ctx().pixels_per_point();
         let center_distance_px = (2.0 * pixels_per_point).round().max(2.0);
-        paint_double_border(p, pts, 0.5 * center_distance_px / pixels_per_point, col);
+        paint_double_border(p, pts, 0.5 * center_distance_px / pixels_per_point, 1.0, col);
     } else {
         paint_border(p, pts, style, col);
     }
 }
 
-fn paint_double_border(p: &Painter, [a, b]: [Pos2; 2], offset: f32, col: Color32) {
+fn paint_double_border(p: &Painter, [a, b]: [Pos2; 2], offset: f32, width: f32, col: Color32) {
     let horiz = (a.y - b.y).abs() < 0.5;
     let off = if horiz { vec2(0.0, offset) } else { vec2(offset, 0.0) };
-    p.line_segment([a - off, b - off], Stroke::new(1.0, col));
-    p.line_segment([a + off, b + off], Stroke::new(1.0, col));
+    p.line_segment([a - off, b - off], Stroke::new(width, col));
+    p.line_segment([a + off, b + off], Stroke::new(width, col));
 }
 
 pub(crate) fn paint_border(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32) {
-    let w = style.width();
+    paint_border_scaled(p, pts, style, col, 1.0);
+}
+
+/// [`paint_border`] at `k` screen units per sheet pixel: widths, dashes and the double-line gap
+/// shrink and grow with the drawing (the print preview's page scale). Lines stay at least half a
+/// unit wide so thin borders do not vanish at small scales.
+pub(crate) fn paint_border_scaled(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col: Color32, k: f32) {
+    let w = (style.width() * k).max(0.5);
     let (a, b) = (pts[0], pts[1]);
     match style {
-        BorderStyle::Double => paint_double_border(p, pts, 1.5, col),
+        BorderStyle::Double => paint_double_border(p, pts, 1.5 * k, k.clamp(0.5, 1.0), col),
         BorderStyle::Dashed
         | BorderStyle::MediumDashed
         | BorderStyle::DashDot
@@ -293,10 +300,10 @@ pub(crate) fn paint_border(p: &Painter, pts: [Pos2; 2], style: BorderStyle, col:
         | BorderStyle::DashDotDot
         | BorderStyle::MediumDashDotDot
         | BorderStyle::SlantDashDot => {
-            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(w, col), 4.0, 2.0));
+            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(w, col), (4.0 * k).max(1.0), (2.0 * k).max(1.0)));
         }
         BorderStyle::Dotted | BorderStyle::Hair => {
-            p.extend(egui::Shape::dotted_line(&[a, b], col, 2.0, w * 0.5));
+            p.extend(egui::Shape::dotted_line(&[a, b], col, (2.0 * k).max(1.0), w * 0.5));
         }
         _ => {
             p.line_segment([a, b], Stroke::new(w, col));

@@ -29,6 +29,38 @@ pub type FillTrendsCache = ((u64, u64, usize, RangeRef, RangeRef), Vec<(&'static
 mod active_row;
 pub use active_row::active_row_band;
 mod cell_paint;
+
+/// The print preview's look of one cell, as the sheet shows it: fill and borders, with table
+/// styles and conditional formats applied.
+pub(crate) fn preview_paint_cell_fill(p: &Painter, wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, rect: Rect, cf: &mut CfCache) {
+    if let Some(fill) = cell_paint::look(wb, si, sh, c, cf).0.fill {
+        p.rect_filled(rect, 0.0, fill);
+    }
+}
+
+/// The cell's own font colour for the print preview, or `None` for the automatic colour.
+pub(crate) fn preview_text_color(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut CfCache) -> Option<Color32> {
+    let lk = cell_paint::look(wb, si, sh, c, cf).0;
+    (lk.style.font.color != Color::Auto).then_some(lk.text_color)
+}
+
+/// Draws a cell's four edges and diagonals for the print preview, `k` preview units per sheet
+/// pixel.
+pub(crate) fn preview_paint_cell_borders(p: &Painter, wb: &Workbook, si: usize, sh: &Sheet, (c, rect): (CellRef, Rect), k: f32, cf: &mut CfCache) {
+    let b = cell_paint::look(wb, si, sh, c, cf).0.style.borders;
+    for (line, pts) in [
+        (b.top, [rect.left_top(), rect.right_top()]),
+        (b.bottom, [rect.left_bottom(), rect.right_bottom()]),
+        (b.left, [rect.left_top(), rect.left_bottom()]),
+        (b.right, [rect.right_top(), rect.right_bottom()]),
+        (b.diag_down, [rect.left_top(), rect.right_bottom()]),
+        (b.diag_up, [rect.left_bottom(), rect.right_top()]),
+    ] {
+        if !line.is_none() {
+            cell_paint::paint_border_scaled(p, pts, line.style, cell_paint::col32(line.color, wb, Color32::BLACK), k);
+        }
+    }
+}
 mod cursor;
 pub(crate) mod editor;
 mod geo;
