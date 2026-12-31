@@ -1,6 +1,6 @@
 //! VBA uses the same page model, renderer and application spooler as File > Print.
-use super::{Json, Result, Session, Target, bad, json};
-use crate::cmd::print::{self, PrintOptions};
+use super::{Json, Result, Session, bad, json};
+use crate::cmd::print;
 use gridcraft_model::{Orientation, PageOrder};
 fn argument(args: &Json) -> Result<&Json> {
     args.as_array()
@@ -186,7 +186,10 @@ pub(super) fn page_setup(s: &mut Session, si: usize, args: &Json) -> Result<Json
         }
     })
 }
-pub(super) fn print(s: &mut Session, t: Target, args: &Json) -> Result<Json> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn print(s: &mut Session, t: super::Target, args: &Json) -> Result<Json> {
+    use super::Target;
+    use print::PrintOptions;
     let p = argument(args)?;
     let preview = p.get("preview").and_then(Json::as_bool).unwrap_or(false);
     let to_file = p.get("toFile").and_then(Json::as_bool).unwrap_or(false);

@@ -126,6 +126,38 @@ fn review_5892_table_shrink_releases_only_obsolete_filter_hiding() {
     assert!(s.doc().unwrap().wb.active().unwrap().is_row_hidden(4));
 }
 
+#[test]
+fn review_5892_table_edits_respect_another_tables_filter_inside_the_shared_rows() {
+    for mut operation in [
+        json!({"op":"resize","range":path("A1:B4")}),
+        json!({"op":"columnAdd","index":1}),
+        json!({"op":"set","property":"showtablestylefirstcolumn","value":true}),
+        json!({"op":"applyfilter"}),
+        json!({"op":"showalldata"}),
+    ] {
+        let (mut s, uid) = filtered_table();
+        s.execute("range.setValues", json!({"range":"D1","values":[["Other","Value"],["drop",1],["keep",2],["keep",3],["keep",4]]})).unwrap();
+        s.execute("insert.table", json!({"range":"D1:E5","header":true,"name":"OtherTable"})).unwrap();
+        // Model an imported sheet with a second table filter independent of the active AutoFilter.
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.tables[1].filter = sh.autofilter.as_ref().unwrap().criteria.clone();
+        sh.rows.entry(1).or_default().hidden = true;
+        let before = s.doc().unwrap().wb.clone();
+        operation["uid"] = json!(uid);
+        s.grouped("Edit filtered table", |s| tables::call(s, 0, &json!([operation]))).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert!(sh.is_row_hidden(1), "row excluded only by the second table became visible after {operation}");
+        assert_eq!(sh.is_row_hidden(2), operation["op"] != "showalldata", "first table filter after {operation}");
+        assert!(!sh.is_row_hidden(3), "both tables accept this row after {operation}");
+        if operation["op"] != "applyfilter" {
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb, before);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn live_review_5892_disabled_events_do_not_plan_oversized_change_targets() {
     let mut s = session();
     s.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("matching runtime").into());
@@ -162,6 +194,7 @@ End Sub
     assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(0.));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
     crate::vba_runtime_tests::cases!(out;
         live_review_5892_disabled_events_do_not_plan_oversized_change_targets => [],

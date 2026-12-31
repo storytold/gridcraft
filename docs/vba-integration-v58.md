@@ -26,7 +26,12 @@ AI-origin VBA execution/grants are refused. Save XLSM to persist supported proje
 
 Fixture paths, required flags, filters and test commands are in
 [vba-test-resources.md](vba-test-resources.md). Original synthetic inputs remain in
-validation and examples/vba. These instructions are not checks rerun for this update.
+validation and examples/vba. With those resources configured, run the v58
+cases in the Portuguese locale through the host's live test group.
+
+```sh
+GRIDCRAFT_VBA_LOCALE=pt-BR GRIDCRAFT_VBA_REQUIRED=1 GRIDCRAFT_VBA_TEST_FILTER=advanced_v58 cargo test --locked -p gridcraft-engine --lib live_vba_runtime_regressions -- --nocapture
+```
 
 ## Evidence and acceptance
 

@@ -906,6 +906,7 @@ pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collec
 
 /// Rows hidden by an old filter, now accepted by every current filter. Independent
 /// manual hiding is retained by considering only rows excluded in the old snapshot.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(crate) fn released_filter_rows(before: &Workbook, after: &Workbook, sheet: usize) -> Vec<u32> {
     let Some(old) = before.sheet(sheet) else { return Vec::new() };
     let Some(current) = after.sheet(sheet) else { return Vec::new() };

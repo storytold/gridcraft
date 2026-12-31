@@ -114,7 +114,20 @@ On Linux the unfiltered required run passed all 139 host and 25 UI cases
 with the synthetic broker and form fixtures. The engine and UI library
 tests, shared runtime and bridge tests, Clippy, desktop and CLI builds,
 broker build, layers, assets, translation report and parity generation
-passed locally. The WebAssembly target was unavailable.
+passed locally. The WebAssembly target was unavailable during that run.
+
+### Follow-up on shared rows and WebAssembly
+
+Reapplying or clearing one table's filter now keeps rows hidden when a
+neighboring table excludes them. The regression covers resize, column
+insertion, a table style option, ApplyFilter and ShowAllData on two
+side-by-side tables. The engine library run passed 1,632 tests on Linux,
+including the required live group with all 139 cases passing.
+
+The engine's portable tests build with
+`cargo check --locked -p gridcraft-engine --tests --target wasm32-unknown-unknown`.
+That check completed with warnings. It checks compilation only. The process
+runner and workbook print queue still require a native target.
 
 ## Verification and remaining decisions
 

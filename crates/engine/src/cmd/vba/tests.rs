@@ -962,6 +962,7 @@ mod containers;
 mod objects_v29;
 mod range_v28;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod events_v30;
 mod review_5892;
 

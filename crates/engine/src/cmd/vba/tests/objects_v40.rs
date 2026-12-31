@@ -26,11 +26,12 @@ fn v40_palette_and_pagesetup_reject_bad_values_before_mutation() {
     assert!(Arc::ptr_eq(&before, &s.doc().unwrap().wb));
     palette::call(&mut s, &json!([{"index":5,"value":0x563412}])).unwrap();
     assert_eq!(s.doc().unwrap().wb.theme.indexed_color(12), Some(0x123456));
-    assert!(printing::print(&mut s, Target::Sheet(0), &json!([{}])).is_err());
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn v40_print_queue_commits_only_on_success_and_keeps_a_snapshot() {
     let mut s = session();
+    assert!(printing::print(&mut s, Target::Sheet(0), &json!([{}])).is_err());
     s.vba.print_available = true;
     s.vba.preview_available = true;
     s.execute("cell.set", json!({"cell":"A1","input":"original"})).unwrap();
@@ -83,8 +84,9 @@ fn live_v40_palette_print_and_pagesetup_persist_and_failed_macro_does_not_write_
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn v40_print_pages_ranges_and_palette_undo_are_bounded() {
+fn v40_print_pages_ranges_are_bounded() {
     let mut s = session();
     s.vba.preview_available = true;
     s.execute("range.setValues", json!({"range":"A1:B70","values":(0..70).map(|n|vec![json!(n),json!("row")]).collect::<Vec<_>>()})).unwrap();
@@ -98,6 +100,11 @@ fn v40_print_pages_ranges_and_palette_undo_are_bounded() {
     let crate::UiRequest::VbaPrint(job) = s.ui_requests.pop().unwrap() else { panic!("expected print") };
     assert_eq!(job.pages, 1);
     assert_eq!(job.preview_info()["pageList"][0]["range"], "A21:B40");
+}
+
+#[test]
+fn v40_palette_undo_restores_indexed_colors() {
+    let mut s = session();
     s.grouped("Palette", |s| {
         palette::call(s, &json!([{"value":vec![0x010203;56]}]))?;
         Ok(())

@@ -545,3 +545,5 @@ Upstream acceptance and cross-platform validation remain pending.
 The [December 30 review fixes](docs/vba-review-followup.md#december-30-corrections)
 cover VBA event dispatch, table filters, format transfer, queued saves, close
 cancellation and print preview. Native Windows and printer acceptance remain open.
+The follow-up preserves row visibility across adjacent filtered tables and
+checks the portable engine tests against WebAssembly.

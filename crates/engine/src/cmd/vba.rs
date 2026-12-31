@@ -1,6 +1,6 @@
 //! VBA commands. The interpreter is installed separately; workbook bytes never choose a program.
 use super::{CommandSpec, bad, cmd, has_doc, str_param};
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::UiRequest;
 use crate::{EngineError, Result, Session, vba};
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -531,7 +531,7 @@ fn request(s: &mut Session, method: &str, mut params: Json) -> Result<Json> {
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 fn host(s: &mut Session, method: &str, p: &Json) -> Result<Json> {
     match method {
         "host/vbaProject/get" => {
@@ -613,7 +613,7 @@ fn host(s: &mut Session, method: &str, p: &Json) -> Result<Json> {
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_actions(s: &mut Session, p: &Json, events_enabled: bool) -> Result<Json> {
     let actions = p.get("actions").and_then(Json::as_array).filter(|a| a.len() <= 1000).ok_or_else(|| bad("host/sync", "invalid action batch"))?;
     let mut results = Vec::new();
@@ -715,6 +715,7 @@ fn action(s: &mut Session, a: &Json) -> Result<Json> {
     match a.get("op").and_then(Json::as_str) {
         Some("load") => load(s, t, a.get("props").unwrap_or(&Json::Null)),
         Some("set") => match (t, a.get("prop").and_then(Json::as_str)) {
+            #[cfg(not(target_arch = "wasm32"))]
             (Target::Workbook, Some("saved")) => {
                 workbook::mark(s, a.get("value").and_then(Json::as_bool).ok_or_else(|| bad("host/sync", "Saved requires boolean"))?)
             }
@@ -756,12 +757,14 @@ fn action(s: &mut Session, a: &Json) -> Result<Json> {
                 }
                 s.execute("formulas.calculateRange", json!({"sheet":si,"range":range.a1()}))
             }
+            #[cfg(not(target_arch = "wasm32"))]
             (target @ (Target::Workbook | Target::Sheet(_) | Target::Range(..)), Some("printout")) => {
                 printing::print(s, target, a.get("args").unwrap_or(&Json::Null))
             }
             (Target::Sheet(si), Some("pagesetup")) => printing::page_setup(s, si, a.get("args").unwrap_or(&Json::Null)),
             (Target::Workbook, Some("palette")) => palette::call(s, a.get("args").unwrap_or(&Json::Null)),
             (Target::Workbook, Some("pivots")) => pivots::workbook_call(s, a.get("args").unwrap_or(&Json::Null)),
+            #[cfg(not(target_arch = "wasm32"))]
             (Target::Workbook, Some(method @ ("save" | "saveas" | "close"))) => workbook::call(s, method, a.get("args").unwrap_or(&Json::Null)),
             (Target::Sheet(si), Some(method @ ("copy" | "move" | "protect" | "unprotect"))) => {
                 sheet_objects::call(s, si, method, a.get("args").unwrap_or(&Json::Null))
@@ -844,8 +847,8 @@ fn load(s: &Session, t: Target, props: &Json) -> Result<Json> {
     for prop in props {
         let p = prop.as_str().ok_or_else(|| bad("host/sync", "invalid property"))?;
         let value = match (t, p) {
-            (Target::Workbook, "name") => workbook::load(s, "name")?,
-            (Target::Workbook, "saved" | "fullname" | "path" | "readonly") => workbook::load(s, p)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            (Target::Workbook, "name" | "saved" | "fullname" | "path" | "readonly") => workbook::load(s, p)?,
             (Target::Sheet(si), "visible" | "protectcontents" | "autofiltermode" | "filtermode") => sheet_objects::load(s, si, p)?,
             (Target::Sheets, "items") => json!(wb.sheets.iter().map(|sh| json!({"name":sh.name})).collect::<Vec<_>>()),
             (Target::Sheet(si), "name") => json!(wb.sheet(si).ok_or(EngineError::NoDocument)?.name),

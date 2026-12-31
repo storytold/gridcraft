@@ -635,6 +635,15 @@ pub(super) fn filter(s: &mut Session, si: usize, uid: u64, params: Option<Json>,
         let v = cx.sheet_mut(si)?.tables.get_mut(ti).ok_or(EngineError::NoDocument)?;
         v.filter = crit.clone();
         v.filter_button = t.filter_button;
+        // The sheet command just applied this table alone. Rows are shared with
+        // neighboring tables, so restore their exclusions without revealing any rows.
+        if cx.wb.sheet(si).is_some_and(|sh| sh.tables.iter().any(|other| other.uid.get() != uid && !other.filter.is_empty())) {
+            let hidden = crate::cmd::data::rows_hidden_by_filters(&cx.wb, si);
+            let sh = cx.sheet_mut(si)?;
+            for row in hidden {
+                sh.rows.entry(row).or_default().hidden = true;
+            }
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;
