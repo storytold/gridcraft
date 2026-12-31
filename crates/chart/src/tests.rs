@@ -4215,4 +4215,61 @@ fn followup_review_regressions_auto_smooth_nonbinary_clip_desc_area_x2_ticks_and
         let entries = legend_entries(&sz_ch, &sz_data);
         assert_eq!(entries.first().map(|e| e.2), Some(Swatch::LineMarker), "{kind:?} size-only marker should show Swatch::LineMarker: {entries:?}");
     }
+
+    // Promoted secondary-only scatter with show_x2_axis=true and default x2_axis uses automatic X2
+    // scaling rather than old primary x_axis limits (0..10).
+    let mut prom_x2 = chart(ChartKind::Scatter);
+    prom_x2.legend = LegendPos::None;
+    prom_x2.data_labels = false;
+    prom_x2.x_axis = ChartAxis { min: Some(0.0), max: Some(10.0), ..ChartAxis::default() };
+    prom_x2.show_x2_axis = true;
+    let prom_x2_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "SecOnly".into(),
+            values: vec![Some(3.0), Some(7.0)],
+            x: Some(vec![Some(120.0), Some(180.0)]),
+            color: c2,
+            kind: ChartKind::Scatter,
+            secondary: true,
+            marker: Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(8) },
+            ..SeriesData::default()
+        }],
+    };
+    let prom_x2_prims = render(&prom_x2, &prom_x2_data, 500.0, 300.0, &ApproxMeasure);
+    let prom_diamonds = prom_x2_prims.iter().filter(|p| matches!(p, Prim::Polygon { fill, pts, .. } if *fill == c2 && pts.len() == 4)).count();
+    assert_eq!(prom_diamonds, 2, "promoted visible automatic x2_axis must not fall back to old primary x_axis 0..10");
+
+    // Extreme steep segment (1, 0.5) -> (0, -1e20) on fixed [0,1]x[0,1] preserves visible span.
+    let mut steep_edge = chart(ChartKind::ScatterLines);
+    steep_edge.legend = LegendPos::None;
+    steep_edge.data_labels = false;
+    steep_edge.x_axis = ChartAxis { min: Some(0.0), max: Some(1.0), ..ChartAxis::default() };
+    steep_edge.y_axis = ChartAxis { min: Some(0.0), max: Some(1.0), ..ChartAxis::default() };
+    let steep_edge_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "SteepEdge".into(),
+            values: vec![Some(0.5), Some(-1e20)],
+            x: Some(vec![Some(1.0), Some(0.0)]),
+            color: c1,
+            kind: ChartKind::ScatterLines,
+            marker: Marker { symbol: Some(MarkerSymbol::None), size: None },
+            ..SeriesData::default()
+        }],
+    };
+    let se_prims = render(&steep_edge, &steep_edge_data, 500.0, 300.0, &ApproxMeasure);
+    let se_line = se_prims
+        .iter()
+        .find_map(|p| if let Prim::Line { pts, color, .. } = p { (*color == c1).then_some(pts) } else { None })
+        .expect("steep edge segment must remain visible");
+    assert!((se_line[1][1] - se_line[0][1]).abs() > 50.0, "segment (1, 0.5)->(0, -1e20) must not collapse to a point: {se_line:?}");
+
+    // Significant trailing whitespace in number format codes (e.g. "0\\ " or "0_ ") is preserved.
+    assert_eq!(format_number(42.0, "0\\ ", None), "42 ");
+    assert_eq!(format_number(42.0, "0_ ", None), "42 ");
 }

@@ -356,12 +356,12 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
                     series.kind = None;
                     series.marker = Default::default();
                 }
-                let is_xy = |k: ChartKind| matches!(k, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
-                if is_xy(kind) != is_xy(c.kind) {
-                    c.x_axis = Default::default();
-                    c.x2_axis = Default::default();
-                    c.show_x2_axis = false;
-                }
+            }
+            let is_xy = |k: ChartKind| matches!(k, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+            if kind != c.kind && is_xy(kind) != is_xy(c.kind) {
+                c.x_axis = Default::default();
+                c.x2_axis = Default::default();
+                c.show_x2_axis = false;
             }
             c.kind = kind;
             if !c.supports_data_table() {
@@ -562,5 +562,23 @@ mod tests {
         assert_eq!(ch.x_axis, gridcraft_model::ChartAxis::default());
         assert_eq!(ch.x2_axis, gridcraft_model::ChartAxis::default());
         assert!(!ch.show_x2_axis);
+
+        // Switching Scatter -> Combo also resets XY x_axis/x2_axis/show_x2_axis while keeping series markers.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        let keep_marker = Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(9) };
+        {
+            let ch = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+            ch.x_axis = gridcraft_model::ChartAxis { min: Some(590.0), max: Some(760.0), ..Default::default() };
+            ch.x2_axis = gridcraft_model::ChartAxis { min: Some(100.0), max: Some(200.0), ..Default::default() };
+            ch.show_x2_axis = true;
+            ch.series[0].marker = keep_marker;
+        }
+        s.run("chart.set", json!({"chart": id, "type": "combo"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Combo);
+        assert_eq!(ch.x_axis, gridcraft_model::ChartAxis::default());
+        assert_eq!(ch.x2_axis, gridcraft_model::ChartAxis::default());
+        assert!(!ch.show_x2_axis);
+        assert_eq!(ch.series[0].marker, keep_marker);
     }
 }

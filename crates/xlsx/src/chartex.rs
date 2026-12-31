@@ -197,15 +197,16 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         let major_unit = num_attr("majorUnit").filter(|v| *v > 0.0);
         let minor_unit = num_attr("minorUnit").filter(|v| *v > 0.0);
         let num_fmt = ax.child("numFmt").and_then(|nf| {
-            let code = nf.attr("formatCode")?.trim();
-            if code.is_empty() {
+            let raw = nf.attr("formatCode")?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
                 return None;
             }
             match nf.attr_bool("sourceLinked") {
                 Some(true) => None,
-                Some(false) => Some(code.to_string()),
-                None if code.eq_ignore_ascii_case("General") => None,
-                None => Some(code.to_string()),
+                Some(false) => Some(raw.to_string()),
+                None if trimmed.eq_ignore_ascii_case("General") => None,
+                None => Some(raw.to_string()),
             }
         });
         ChartAxis { min, max, major_unit, minor_unit, num_fmt, ..ChartAxis::default() }
@@ -381,8 +382,7 @@ fn write_chartex_val_axis(s: &mut String, ch: &Chart, title_xml: &str) {
         ch.y_axis
             .num_fmt
             .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
+            .filter(|c| !c.trim().is_empty())
             .map(|c| format!("<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(c)))
             .unwrap_or_default()
     } else {

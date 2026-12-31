@@ -115,6 +115,25 @@ fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Optio
     if !(t.starts_with('=') || t.contains('!') || is_defined) {
         return Some(t.to_string());
     }
+    let collect_range = |sh: &gridcraft_model::Sheet, rr: gridcraft_core::RangeRef| -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut seen = 0usize;
+        'outer: for row in rr.start.row..=rr.end.row {
+            for col in rr.start.col..=rr.end.col {
+                if seen >= 8 {
+                    break 'outer;
+                }
+                seen += 1;
+                let cell = CellRef::new(row, col);
+                let v = sh.value(cell);
+                if !v.is_empty() {
+                    let fmt = wb.styles.get(sh.style_id(cell)).num_fmt.as_str();
+                    parts.push(crate::display::format(&v, fmt, wb).text);
+                }
+            }
+        }
+        parts
+    };
     if let Ok(Expr::Ref(r)) = gridcraft_formula::parse(expr_text) {
         let target = match &r.sheet {
             SheetSel::Current => Some(sheet),
@@ -122,24 +141,26 @@ fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Optio
             SheetSel::Span(..) => None,
         };
         if let Some(sh) = target.and_then(|idx| wb.sheet(idx)) {
-            let rr = r.range();
-            let mut parts = Vec::new();
-            let mut seen = 0usize;
-            'outer: for row in rr.start.row..=rr.end.row {
-                for col in rr.start.col..=rr.end.col {
-                    if seen >= 8 {
-                        break 'outer;
-                    }
-                    seen += 1;
-                    let v = sh.value(CellRef::new(row, col));
-                    if !v.is_empty() {
-                        parts.push(v.display());
-                    }
-                }
-            }
+            let parts = collect_range(sh, r.range());
             if !parts.is_empty() {
                 return Some(parts.join(" - "));
             }
+        }
+    }
+    if is_defined && let Some(areas) = wb.reference_areas(sheet, expr_text) {
+        let mut parts = Vec::new();
+        for (si, rr) in areas {
+            if let Some(sh) = wb.sheet(si) {
+                for p in collect_range(sh, rr) {
+                    if parts.len() >= 8 {
+                        break;
+                    }
+                    parts.push(p);
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(" - "));
         }
     }
     if is_defined || t.starts_with('=') {
@@ -411,5 +432,28 @@ mod tests {
         let sers = &wb.sheet(0).unwrap().charts[0].series;
         assert_eq!(sers[0].marker, marker_q1, "bare literal Q1 must not read cell Q1");
         assert_eq!(sers[1].marker, marker_dn, "defined name RegionHdr must resolve to South");
+
+        // Formatted numeric PivotTable header cell (0.5 with "0%" -> "50%") preserves its marker.
+        let marker_pct = Marker { symbol: Some(MarkerSymbol::Triangle), size: Some(11) };
+        let pct_style = wb.styles.intern(gridcraft_model::Style { num_fmt: gridcraft_model::NumFmt::new("0%"), ..Default::default() });
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.set_value(CellRef::new(0, 4), gridcraft_core::Value::Number(0.5));
+            sh.set_style(CellRef::new(0, 4), pct_style);
+            sh.charts[0].series =
+                vec![Series { name: Some("Sheet1!$E$1".into()), values: "Sheet1!$E$2:$E$4".into(), marker: marker_pct, ..Series::default() }];
+        }
+        let pct_snap = snapshot_chart_markers(&wb, "Sheet1", "PT1");
+        let pct_out = Output {
+            grid: vec![],
+            row_kinds: vec![],
+            body_offset: 0,
+            width: 2,
+            chart_rows: vec![1, 2, 3],
+            chart_cols: vec![(1, "50%".into())],
+            label_col: Some(0),
+            data: vec![],
+        };
+        rebind_charts_with(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &pct_out, &pct_snap);
+        assert_eq!(wb.sheet(0).unwrap().charts[0].series[0].marker, marker_pct);
     }
 }

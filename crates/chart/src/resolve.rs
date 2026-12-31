@@ -475,9 +475,9 @@ enum AxisCatFmt {
 
 impl AxisCatFmt {
     fn parse(code: Option<&str>) -> Self {
-        match code.map(str::trim).filter(|c| !c.is_empty()) {
+        match code.filter(|c| !c.trim().is_empty()) {
             None => Self::Source,
-            Some(c) if c.eq_ignore_ascii_case("general") => Self::General,
+            Some(c) if c.trim().eq_ignore_ascii_case("general") => Self::General,
             Some(c) => Self::Custom(NumberFormat::parse_cached(c)),
         }
     }

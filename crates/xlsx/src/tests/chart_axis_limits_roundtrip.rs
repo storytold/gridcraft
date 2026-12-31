@@ -891,4 +891,46 @@ fn followup_review_xlsx_date_time_units_x2_visibility_axpos_order_and_picture_wa
     let (reopened, report) = crate::read_xlsx(&out_buf.into_inner()).unwrap();
     assert_eq!(reopened.sheets[0].charts[0].series[0].marker.symbol, None);
     assert!(report.warnings.iter().any(|w| w.contains("picture chart markers")), "expected picture marker warning in report: {:?}", report.warnings);
+
+    // CodeRabbit Item 2: Promoted secondary-only scatter with show_x2_axis=true and automatic
+    // (default) x2_axis exports x2_axis (auto scaling) on axId=1 rather than stale primary x_axis.
+    let mut prom_x2 = reopened.sheets[0].charts[0].clone();
+    prom_x2.series =
+        vec![Series { categories: Some("Data!$A$2:$A$3".into()), values: "Data!$B$2:$B$3".into(), secondary: true, ..Series::default() }];
+    prom_x2.x_axis = ChartAxis { min: Some(0.0), max: Some(10.0), ..ChartAxis::default() };
+    prom_x2.x2_axis = ChartAxis::default();
+    prom_x2.show_x2_axis = true;
+    let prom_x2_xml = write_chart(&wb, 0, &prom_x2, "Book1");
+    let prom_x2_back = read_chart(&parse(prom_x2_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(prom_x2_back.x_axis, ChartAxis::default(), "promoted visible auto x2_axis should not inherit stale x_axis: {prom_x2_xml}");
+
+    // CodeRabbit Item 6: Significant trailing whitespace in formatCode (e.g. "0\\ " or "0_ ")
+    // round-trips verbatim through both DrawingML and ChartEx (BoxWhisker).
+    let mut ws_dml = prom_x2.clone();
+    ws_dml.series[0].secondary = false;
+    ws_dml.show_x2_axis = false;
+    ws_dml.x_axis = ChartAxis { num_fmt: Some(r"0\ ".into()), ..ChartAxis::default() };
+    ws_dml.y_axis = ChartAxis { num_fmt: Some("0_ ".into()), ..ChartAxis::default() };
+    let ws_dml_xml = write_chart(&wb, 0, &ws_dml, "Book1");
+    assert!(ws_dml_xml.contains(r#"formatCode="0\ ""#), "{ws_dml_xml}");
+    assert!(ws_dml_xml.contains(r#"formatCode="0_ ""#), "{ws_dml_xml}");
+    let ws_dml_back = read_chart(&parse(ws_dml_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(ws_dml_back.x_axis.num_fmt.as_deref(), Some(r"0\ "));
+    assert_eq!(ws_dml_back.y_axis.num_fmt.as_deref(), Some("0_ "));
+
+    let mut wb_cx = Workbook::default();
+    let mut sh_cx = Sheet::new("Data");
+    for (r, v) in [10.0, 20.0, 30.0, 40.0].iter().enumerate() {
+        sh_cx.set_value(CellRef::new((r + 1) as u32, 0), Value::Number(*v));
+    }
+    let mut bw = ws_dml;
+    bw.kind = ChartKind::BoxWhisker;
+    bw.series = vec![Series { values: "Data!$A$2:$A$5".into(), ..Series::default() }];
+    bw.x_axis = ChartAxis::default();
+    bw.y_axis = ChartAxis { num_fmt: Some(r"0\ ".into()), ..ChartAxis::default() };
+    sh_cx.charts.push(bw);
+    wb_cx.sheets = vec![Arc::new(sh_cx)];
+    let cx_bytes = crate::write_xlsx(&wb_cx).unwrap();
+    let (cx_back, _) = crate::read_xlsx(&cx_bytes).unwrap();
+    assert_eq!(cx_back.sheets[0].charts[0].y_axis.num_fmt.as_deref(), Some(r"0\ "));
 }

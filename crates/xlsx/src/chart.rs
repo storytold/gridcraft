@@ -462,15 +462,16 @@ fn read_axis(ax: Option<&El>) -> ChartAxis {
     let major_unit = ax.child("majorUnit").and_then(|e| e.attr_f64("val")).filter(|v| *v > 0.0);
     let minor_unit = ax.child("minorUnit").and_then(|e| e.attr_f64("val")).filter(|v| *v > 0.0);
     let num_fmt = ax.child("numFmt").and_then(|nf| {
-        let code = nf.attr("formatCode")?.trim();
-        if code.is_empty() {
+        let raw = nf.attr("formatCode")?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
             return None;
         }
         match nf.attr_bool("sourceLinked") {
             Some(true) => None,
-            Some(false) => Some(code.to_string()),
-            None if code.eq_ignore_ascii_case("General") => None,
-            None => Some(code.to_string()),
+            Some(false) => Some(raw.to_string()),
+            None if trimmed.eq_ignore_ascii_case("General") => None,
+            None => Some(raw.to_string()),
         }
     });
     let date_axis = ax.name == "dateAx";
@@ -1433,7 +1434,7 @@ fn axis_xml(a: &Ax<'_>) -> String {
     if let Some(t) = a.title {
         s.push_str(&title_xml(t));
     }
-    match a.axis.num_fmt.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+    match a.axis.num_fmt.as_deref().filter(|c| !c.trim().is_empty()) {
         Some(code) => {
             let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(code));
         }
@@ -1595,6 +1596,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Horizontal => (true, "l", "b"),
         Axes::Category => (true, "b", "l"),
     };
+    let x2_vis = ch.show_x2_axis || !ch.x2_axis.is_default();
     if primary_axes != Axes::None {
         s.push_str(&axis_xml(&Ax {
             cat,
@@ -1605,7 +1607,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             grid: false,
             title: ch.x_title.as_deref(),
             crosses_max: false,
-            axis: if promoted_secondary && !ch.x2_axis.is_default() { &ch.x2_axis } else { &ch.x_axis },
+            axis: if promoted_secondary && x2_vis { &ch.x2_axis } else { &ch.x_axis },
         }));
         s.push_str(&axis_xml(&Ax {
             cat: false,
@@ -1622,7 +1624,6 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // The secondary axes: their categories (or x values) hidden unless x2_axis is configured,
     // their values on the far side.
     let sec_axes = family(&sec);
-    let x2_vis = ch.show_x2_axis || !ch.x2_axis.is_default();
     let (cat, cat_pos, val_pos) = match sec_axes {
         Axes::None => (true, "", ""),
         Axes::Values => (false, if x2_vis { "t" } else { "b" }, "r"),

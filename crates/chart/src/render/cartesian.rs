@@ -731,7 +731,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         } else {
             let lines = s.kind == ChartKind::ScatterLines;
             if lines {
-                let x_cfg = if (is_sec && sc.x2_pair.is_some()) || (sc.promoted_secondary && !chart.x2_axis.is_default()) {
+                let x_cfg = if (is_sec && sc.x2_pair.is_some()) || (sc.promoted_secondary && (chart.show_x2_axis || !chart.x2_axis.is_default())) {
                     &chart.x2_axis
                 } else {
                     &chart.x_axis
@@ -819,7 +819,7 @@ fn scatter_scales(chart: &Chart, data: &ChartData, all: &[Vec<Option<(f64, f64)>
     };
     let (xlo1, xhi1) = if split_x { x_range_for(Some(false)).or_else(|| x_range_for(Some(true)))? } else { x_range_for(None)? };
     let (ylo1, yhi1) = y_range_for(false).or_else(|| y_range_for(true))?;
-    let x1_cfg = if promoted_secondary && !chart.x2_axis.is_default() { &chart.x2_axis } else { &chart.x_axis };
+    let x1_cfg = if promoted_secondary && (chart.show_x2_axis || !chart.x2_axis.is_default()) { &chart.x2_axis } else { &chart.x_axis };
     let y1_cfg = if promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
     let xs1 = nice_scale_with(xlo1, xhi1, false, x1_cfg);
     let ys1 = nice_scale_with(ylo1, yhi1, false, y1_cfg);

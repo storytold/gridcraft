@@ -206,10 +206,24 @@ fn clip_segment_unit(a: (f64, f64), b: (f64, f64)) -> Option<ClippedUnitSegment>
                 return None;
             }
         } else {
-            let u0 = -intercept / m;
-            let u1 = (1.0 - intercept) / m;
-            lo = lo.max(u0.min(u1));
-            hi = hi.min(u0.max(u1));
+            // Only apply a minor-axis boundary constraint when an original endpoint exceeds that
+            // boundary, so extreme slopes whose intercept rounds onto 0 or 1 don't collapse inside.
+            if a1.min(b1) < 0.0 {
+                let u0 = -intercept / m;
+                if m > 0.0 {
+                    lo = lo.max(u0);
+                } else {
+                    hi = hi.min(u0);
+                }
+            }
+            if a1.max(b1) > 1.0 {
+                let u1 = (1.0 - intercept) / m;
+                if m > 0.0 {
+                    hi = hi.min(u1);
+                } else {
+                    lo = lo.max(u1);
+                }
+            }
         }
         if lo > hi {
             return None;
