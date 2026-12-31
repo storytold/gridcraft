@@ -1044,6 +1044,68 @@ fn next_corner_of_selection_goes_clockwise_and_anchors_there() {
 }
 
 #[test]
+fn selection_extension_reconciles_the_old_active_cell_sent_by_shift_click() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    let tab = s.execute("selection.next", json!({"byRow": true})).unwrap();
+    assert_eq!(tab["active"], "B1");
+    let r = s.execute("selection.set", json!({"range": "A1:A2", "active": tab["active"]})).unwrap();
+    assert_eq!(r, json!({"selection": "A1:A2", "active": "A1"}));
+}
+
+#[test]
+fn selection_extension_checks_the_active_cell_after_merge_expansion() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.mergeCells", json!({"range": "B1:B2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B3", "input": "1"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A2"})).unwrap();
+    s.execute("selection.move", json!({"dr": -1, "extend": true})).unwrap();
+    s.execute("selection.move", json!({"dc": 1, "extend": true})).unwrap();
+    s.execute("selection.next", json!({"byRow": true})).unwrap();
+    assert_eq!(s.execute("selection.next", json!({"byRow": true})).unwrap()["active"], "B1");
+    let r = s.execute("selection.move", json!({"dr": 1, "extend": true, "jump": true})).unwrap();
+    assert_eq!(r, json!({"selection": "A1:B3", "active": "B1"}));
+}
+
+#[test]
+fn selection_extension_rejects_a_move_that_would_activate_a_locked_cell() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.lockCell", json!({"range": "B1", "on": false})).unwrap();
+    s.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    s.execute("review.protectSheet", json!({"selectLockedCells": false})).unwrap();
+    s.execute("selection.row", json!({})).unwrap();
+    let row = s.doc().unwrap().selection.clone();
+    s.execute("selection.move", json!({"dc": -1, "extend": true, "jump": true})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, row);
+
+    s.execute("selection.set", json!({"range": "A1:B1", "active": "B1"})).unwrap();
+    let pair = s.doc().unwrap().selection.clone();
+    s.execute("selection.move", json!({"dc": -1, "extend": true})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, pair);
+}
+
+#[test]
+fn selection_extension_keeps_the_active_cell_in_the_changed_area_after_go_to_special() {
+    let mut s = Session::new();
+    s.new_workbook();
+    for cell in ["A1", "C1"] {
+        s.execute("cell.set", json!({"cell": cell, "input": "1"})).unwrap();
+    }
+    s.execute("selection.set", json!({"range": "A1:C1"})).unwrap();
+    let found = s.execute("edit.goToSpecial", json!({"kind": "constants"})).unwrap();
+    assert_eq!(found["selection"], "A1,C1");
+    for _ in 0..2 {
+        s.execute("selection.next", json!({"byRow": true})).unwrap();
+    }
+    s.execute("selection.move", json!({"dc": -1, "extend": true})).unwrap();
+    let r = s.execute("selection.move", json!({"dc": -1, "extend": true})).unwrap();
+    assert_eq!(r, json!({"selection": "A1,B1", "active": "B1"}));
+}
+
+#[test]
 fn next_corner_skips_corners_the_sheet_protection_does_not_let_you_select() {
     // With locked cells unselectable, Ctrl+. goes on to the next corner it may select.
     let mut s = Session::new();
