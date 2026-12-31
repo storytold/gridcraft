@@ -448,6 +448,9 @@ fn column(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Js
     } else {
         columns.remove(i);
     }
+    // A reopened table can own its only criterion without a sheet AutoFilter.
+    // Deleting that column leaves nothing for sync_filter to reapply.
+    let visibility = if !add && t.filter.iter().any(|(col, _)| *col == i as u32) { Some(s.doc()?.wb.clone()) } else { None };
     let original_index = find(s, si, t.uid.get())?;
     super::super::edit(s, |cx| {
         cx.sheet_mut(si)?.tables.remove(original_index);
@@ -485,6 +488,9 @@ fn column(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Js
     })?;
     fill_headers(s, si, t.uid.get())?;
     sync_filter(s, si, &t, t.uid.get())?;
+    if let Some(before) = visibility {
+        restore_filter_visibility(s, si, &before)?;
+    }
     result(s, si, t.uid.get(), &[r])
 }
 fn set(s: &mut Session, si: usize, t: Table, p: &Json) -> Result<Json> {

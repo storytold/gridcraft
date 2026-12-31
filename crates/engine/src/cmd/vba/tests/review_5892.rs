@@ -127,6 +127,39 @@ fn review_5892_table_shrink_releases_only_obsolete_filter_hiding() {
 }
 
 #[test]
+fn review_5892_column_delete_releases_only_rows_excluded_by_the_removed_table_filter_after_reopen() {
+    let (mut s, _) = filtered_table();
+    s.execute("range.setValues", json!({"range":"D1","values":[["Other","Value"],["keep",1],["keep",2],["keep",3],["drop",4]]})).unwrap();
+    s.execute("insert.table", json!({"range":"D1:E5","header":true,"name":"OtherTable"})).unwrap();
+    s.execute("home.hideRows", json!({"rows":"4"})).unwrap();
+    // Store both filters in their table parts, independently of the worksheet AutoFilter.
+    let sh = Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    let criteria = sh.autofilter.take().unwrap().criteria;
+    for table in &mut sh.tables {
+        table.filter.clone_from(&criteria);
+    }
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let mut reopened = session();
+    reopened.doc_mut().unwrap().wb = Arc::new(gridcraft_xlsx::read_xlsx(&bytes).unwrap().0);
+    let before = reopened.doc().unwrap().wb.clone();
+    let sh = before.active().unwrap();
+    assert!(sh.autofilter.is_none());
+    assert_eq!(sh.tables.len(), 2);
+    assert!(sh.tables.iter().all(|table| !table.filter.is_empty()));
+    assert!((2..=4).all(|row| sh.is_row_hidden(row)));
+    let uid = sh.tables[0].uid.get().to_string();
+    let args = json!([{"op":"columnDelete","uid":uid,"index":0}]);
+    reopened.grouped("Delete filtered column", |s| tables::call(s, 0, &args)).unwrap();
+    let sh = reopened.doc().unwrap().wb.active().unwrap();
+    assert!(sh.tables[0].filter.is_empty());
+    assert!(!sh.is_row_hidden(2), "only the deleted column excluded this row");
+    assert!(sh.is_row_hidden(3), "manual hiding must survive");
+    assert!(sh.is_row_hidden(4), "the adjacent table still excludes this row");
+    reopened.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(reopened.doc().unwrap().wb, before);
+}
+
+#[test]
 fn review_5892_table_edits_respect_another_tables_filter_inside_the_shared_rows() {
     for mut operation in [
         json!({"op":"resize","range":path("A1:B4")}),

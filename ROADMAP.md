@@ -547,3 +547,5 @@ cover VBA event dispatch, table filters, format transfer, queued saves, close
 cancellation and print preview. Native Windows and printer acceptance remain open.
 The follow-up preserves row visibility across adjacent filtered tables and
 checks the portable engine tests against WebAssembly.
+After reopening an XLSX file, deleting a filtered table column through VBA
+now reveals rows excluded only by that column's criterion.
