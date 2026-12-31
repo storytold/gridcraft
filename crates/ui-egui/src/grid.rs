@@ -246,6 +246,22 @@ pub struct TraceArrow {
 }
 
 impl Trace {
+    /// Whether this trace belongs to the current workbook state.
+    pub fn is_current(&self, uid: u64, revision: u64) -> bool {
+        self.uid == uid && self.revision == revision
+    }
+
+    /// Counts of arrows the renderer can draw on one sheet for this document revision.
+    pub fn counts_on(&self, uid: u64, revision: u64, sheet: usize) -> (usize, usize) {
+        if !self.is_current(uid, revision) {
+            return (0, 0);
+        }
+        self.arrows
+            .iter()
+            .filter(|a| a.on_sheet(sheet) && a.has_direction())
+            .fold((0, 0), |(all, errors), a| (all + 1, errors + usize::from(a.error)))
+    }
+
     /// The arrows of a trace of the active cell, from the command's result: `{"sheet", "range"}`
     /// precedents (Trace Precedents), `{"sheet", "cell"}` dependents (Trace Dependents), or
     /// `{"arrows": [{"from", "to", "kind"}]}` (Trace Error). Ends on a sheet the workbook no
@@ -293,6 +309,18 @@ impl Trace {
         {
             t.revision = revision;
         }
+    }
+}
+
+impl TraceArrow {
+    /// Whether both ends are eligible to draw on one worksheet.
+    pub fn on_sheet(&self, sheet: usize) -> bool {
+        self.from.0 == sheet && self.to.0 == sheet
+    }
+
+    /// Whether the arrow has distinct endpoints and can have a direction.
+    pub fn has_direction(&self) -> bool {
+        self.from != self.to
     }
 }
 

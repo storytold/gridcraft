@@ -189,6 +189,15 @@ The default is `auto`: the desktop follows the system's regional format, and a s
 without a host region (headless, or the browser without one) uses en-US. The region is
 independent of UI language.
 
+### Formula trace overlays
+
+`ui.inspect` reports `trace.activeSheetEligibleArrowCount` and
+`trace.activeSheetErrorArrowCount`. They count structurally eligible arrows on the active
+worksheet when the trace matches the active workbook and revision, both endpoints are on that
+sheet, and the endpoints differ. Counts are computed before viewport and pixel geometry, so they
+do not imply viewport visibility. Different ranges whose rendered centers coincide remain a
+layout-dependent case.
+
 ### Native printing
 
 Desktop `engine.commands {"search":"print"}` (and connected MCP `list_commands`)

@@ -813,11 +813,11 @@ pub(crate) fn paint_overlays(input: OverlayInput<'_>) {
     }
     // Trace Precedents, Trace Dependents and Trace Error arrows.
     if let Some(trace) = &app.grid.trace
-        && app.session.active().is_some_and(|d| d.uid == trace.uid && d.revision == trace.revision)
+        && app.session.active().is_some_and(|d| trace.is_current(d.uid, d.revision))
     {
         let t = Tokens::get(p.ctx());
         let clip = p.clip_rect();
-        for a in trace.arrows.iter().filter(|a| a.from.0 == si && a.to.0 == si) {
+        for a in trace.arrows.iter().filter(|a| a.on_sheet(si)) {
             let colour = if a.error { t.sheet_trace_error } else { t.sheet_trace_arrow };
             let (fr, tr) = (geo.range_rect(sh, a.from.1), geo.range_rect(sh, a.to.1));
             for (range, rect) in [(a.from.1, fr), (a.to.1, tr)] {
