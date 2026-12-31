@@ -373,6 +373,35 @@ fn literal_parenthesized_series_titles_stay_literal_in_both_chart_formats() {
 }
 
 #[test]
+fn titles_keep_the_line_breaks_in_a_paragraph() {
+    let lines = ["Sales\nby month", "Month\n(2026)", "Amount\nnet"];
+    let [title, x, y] = lines.map(|t| Some(t.to_string()));
+    let s = ser("<c:v>Sales</c:v>", "", &num_cache("Graph!$B$1", 1, &[(0, "1")]));
+    let mut c = Chart { title, x_title: x, y_title: y, ..read(&chart_xml(false, &format!("<c:barChart>{s}</c:barChart>"), "")) };
+    let titles = |c: Chart| [c.title, c.x_title, c.y_title].map(Option::unwrap_or_default);
+
+    // Written as paragraphs.
+    let xml = crate::chart::write_chart(&Workbook::new(), 0, &c, "");
+    let between = "</a:r></a:p><a:p><a:pPr><a:defRPr/></a:pPr><a:r>";
+    assert_eq!(xml.matches(between).count(), 3, "{xml}");
+    assert_eq!(titles(read(&xml.replace(between, "</a:r><a:br/><a:r>"))), lines);
+
+    // Written as plain text.
+    c.kind = ChartKind::Waterfall;
+    let mut xml = crate::chartex::write_chartex(&Workbook::new(), 0, &c, &mut Vec::new());
+    for text in lines {
+        let plain = format!("<cx:txData><cx:v>{text}</cx:v></cx:txData>");
+        assert!(xml.contains(&plain), "{xml}");
+        let runs = text.replace('\n', "</a:t></a:r><a:br/><a:r><a:t>");
+        xml = xml.replace(&plain, &format!("<cx:rich><a:p><a:r><a:t>{runs}</a:t></a:r></a:p></cx:rich>"));
+    }
+    // A field shows the text saved with it.
+    let xml = xml.replace("<a:r><a:t>Sales</a:t></a:r>", "<a:fld id=\"{0}\" type=\"TxLink\"><a:t>Sales</a:t></a:fld>");
+    assert_eq!(xml.matches("<a:fld").count(), 1, "{xml}");
+    assert_eq!(titles(crate::chartex::read_chartex(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap()), lines);
+}
+
+#[test]
 fn literal_series_keep_their_points_without_a_valid_pt_count() {
     // Not valid by the schema, but readable: the points present set the count, and points
     // without an index go in document order.
