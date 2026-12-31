@@ -1,5 +1,6 @@
 use craft_ui::shell::embed::CloseDecision;
 use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
+use gridcraft_engine::io::FileKind;
 
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
@@ -78,11 +79,26 @@ impl SheetApp {
                 if !self.commit_edit(0, 0, false, false) {
                     return false;
                 }
-                let request = SaveRequest::Command { id: "file.save".into(), params: json!({}) };
+                let needs_workbook = self.close_save_needs_workbook_format();
+                let request = if needs_workbook && self.services.pick_save.is_none() && self.services.download.is_some() {
+                    // The download still needs XLSX, but the user chose Save at the close prompt.
+                    SaveRequest::Download { save_as: false }
+                } else {
+                    let id = if needs_workbook { "file.saveAs" } else { "file.save" };
+                    SaveRequest::Command { id: id.into(), params: json!({}) }
+                };
                 self.save_then(request, AfterSave { close: true, quit: quitting }, ctx);
             }
         }
         true
+    }
+
+    /// CSV, TSV and HTML saves write copies. Saving before closing requires a workbook format.
+    pub(super) fn close_save_needs_workbook_format(&self) -> bool {
+        let Some(doc) = self.session.active() else { return false };
+        // A byte import has no save path, but the workbook still knows the name it came from.
+        let path = doc.path.as_deref().map(std::path::Path::new).or(doc.wb.source_path.as_deref());
+        matches!(path.and_then(std::path::Path::to_str).and_then(FileKind::from_path), Some(FileKind::Csv | FileKind::Tsv | FileKind::Html))
     }
 
     fn close_if_saved(&mut self, quitting: bool, ctx: &egui::Context) {
@@ -247,6 +263,60 @@ impl SheetApp {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_new_workbook_with_a_csv_title_has_no_import_source() {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.doc_mut().unwrap().title = "Report.csv".into();
+        let app = SheetApp::new(session, crate::Services::default());
+        assert!(!app.close_save_needs_workbook_format());
+    }
+
+    #[test]
+    fn close_save_for_imported_bytes_uses_ordinary_host_save() {
+        use gridcraft_engine::core::{CellRef, Value};
+        use std::{cell::RefCell, rc::Rc};
+
+        for (name, bytes) in [
+            ("Report.csv", b"Name,Count\r\nWidget,1\r\n".as_slice()),
+            ("Report.tsv", b"Name\tCount\r\nWidget\t1\r\n".as_slice()),
+            ("Report.html", b"<table><tr><td>Widget</td><td>1</td></tr></table>".as_slice()),
+        ] {
+            let delivered = Rc::new(RefCell::new(Vec::new()));
+            let ordinary = Rc::clone(&delivered);
+            let copies = Rc::clone(&delivered);
+            let services = crate::Services {
+                download: Some(Box::new(move |name, bytes| ordinary.borrow_mut().push((false, name.to_owned(), bytes.to_vec())))),
+                host_save_as: Some(Box::new(move |name, bytes| copies.borrow_mut().push((true, name.to_owned(), bytes.to_vec())))),
+                ..Default::default()
+            };
+            let mut app = SheetApp::new(gridcraft_engine::Session::new(), services);
+            let base64 = gridcraft_engine::io::base64_encode(bytes);
+            app.run("file.open", json!({"name": name, "base64": base64})).unwrap();
+            assert!(app.close_save_needs_workbook_format(), "{name}");
+            app.run("cell.set", json!({"cell": "C2", "input": "=40+2"})).unwrap();
+            assert!(app.answer_save_changes(SaveAnswer::Save, false, &egui::Context::default()));
+
+            {
+                let delivered = delivered.borrow();
+                assert_eq!(delivered.len(), 1, "{name}");
+                let (save_as, filename, bytes) = &delivered[0];
+                assert!(!save_as, "{name}: the close prompt chose Save");
+                assert_eq!(filename, "Report.xlsx");
+                let (wb, _) = gridcraft_engine::io::open_bytes(filename, bytes).unwrap();
+                let cell = CellRef::new(1, 2);
+                let sheet = wb.active().unwrap();
+                assert_eq!(sheet.cell(cell).unwrap().input_text(), "=40+2");
+                assert_eq!(sheet.value(cell), Value::Number(42.0));
+            }
+
+            app.run_or_alert("file.saveAs", json!({}));
+            let delivered = delivered.borrow();
+            assert_eq!(delivered.len(), 2, "{name}");
+            assert!(delivered[1].0, "{name}: explicit Save As keeps its intent");
+        }
+    }
 
     /// Save Anyway answers for the workbook that asked: with another one active, nothing is
     /// written and nothing is agreed to for it.
