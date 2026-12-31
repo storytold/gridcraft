@@ -182,7 +182,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     draw_sparklines(pg, wb, si, sh, b, block);
     for (imi, im) in sh.images.iter().enumerate() {
         let r = anchor_rect(sh, &im.anchor);
-        if !visible(r) {
+        if im.anchor.no_print || !visible(r) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -196,7 +196,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     }
     for shp in &sh.shapes {
         let r = anchor_rect(sh, &shp.anchor);
-        if !visible(r) {
+        if shp.anchor.no_print || !visible(r) {
             continue;
         }
         let (x, y, w, h) = place(r);
@@ -223,7 +223,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     }
     for (chi, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(sh, &ch.anchor);
-        if !visible(r) {
+        if ch.anchor.no_print || !visible(r) {
             continue;
         }
         let (x, y, _, _) = place(r);

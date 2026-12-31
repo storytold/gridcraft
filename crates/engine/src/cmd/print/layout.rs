@@ -158,6 +158,9 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
         return r;
     }
     let mut grow = |a: &Anchor| {
+        if a.no_print {
+            return;
+        }
         let x = sh.col_left(a.cell.col) + a.dx as f64;
         let y = sh.row_top(a.cell.row) + a.dy as f64;
         let end = CellRef::new(sh.row_at(y + a.height.max(0.0) as f64), sh.col_at(x + a.width.max(0.0) as f64));

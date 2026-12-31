@@ -1195,7 +1195,15 @@ fn charts_and_images_are_drawn() {
     let id = wb.next_object_id();
     wb.sheet_mut(0).unwrap().images.push(Image {
         id,
-        anchor: Anchor { cell: CellRef::new(5, 5), dx: 0.0, dy: 0.0, width: 40.0, height: 40.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
+        anchor: Anchor {
+            cell: CellRef::new(5, 5),
+            dx: 0.0,
+            dy: 0.0,
+            width: 40.0,
+            height: 40.0,
+            mode: gridcraft_model::AnchorMode::MoveAndSize,
+            ..Default::default()
+        },
         data: png.into(),
         mime: "image/png".into(),
         alt: String::new(),
@@ -1267,7 +1275,15 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
     // A floating picture over some 20 pages, and a cell picture in the title row on every page.
     sh.images.push(Image {
         id,
-        anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 19_990.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
+        anchor: Anchor {
+            cell: CellRef::new(1, 1),
+            dx: 0.0,
+            dy: 0.0,
+            width: 200.0,
+            height: 19_990.0,
+            mode: gridcraft_model::AnchorMode::MoveAndSize,
+            ..Default::default()
+        },
         data: std::sync::Arc::new(png.clone()),
         mime: "image/png".into(),
         alt: String::new(),
@@ -1424,6 +1440,56 @@ fn workbook_draft_print_skips_object_only_sheets_and_keeps_one_blank_fallback() 
     assert_eq!(pages, 1);
     assert!(contains(&pdf, "(Visible sheet text) Tj"));
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().shapes.len(), 1);
+}
+
+/// A picture, a shape and a chart from `row` down, beside a cell that prints on the first page.
+fn book_with_objects(row: u32) -> Session {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "7"})).unwrap();
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": format!("B{row}"), "width": 45, "height": 25, "fill": "#EE3366"})).unwrap();
+    let at = format!("B{}", row + 5);
+    s.execute("insert.chart", json!({"range": "A1:A1", "type": "column", "title": "Chart alone", "at": at, "width": 200, "height": 120})).unwrap();
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(22, 15, image::Rgba([0, 85, 211, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&png), "at": format!("D{row}")})).unwrap();
+    s
+}
+
+/// Leaves out of printing the picture, the shape and the chart of `book_with_objects` that `left_out` marks.
+fn leave_out(s: &mut Session, left_out: [bool; 3]) {
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    [sheet.images[0].anchor.no_print, sheet.shapes[0].anchor.no_print, sheet.charts[0].anchor.no_print] = left_out;
+}
+
+#[test]
+fn an_object_left_out_of_printing_is_not_on_the_page() {
+    let mut s = book_with_objects(3);
+    for left_out in [[false; 3], [true, false, false], [false, true, false], [false, false, true]] {
+        leave_out(&mut s, left_out);
+        let (pdf, pages) = pdf_of(&mut s, json!({}));
+        assert_eq!(pages, 1);
+        assert!(contains(&pdf, "(7) Tj"), "the cell prints");
+        let drawn = [contains(&pdf, "/Subtype /Image"), contains(&pdf, "0.933 0.2 0.4 rg"), contains(&pdf, "(Chart alone) Tj")];
+        assert_eq!(drawn, left_out.map(|out| !out), "picture, shape and chart with {left_out:?} left out");
+    }
+}
+
+#[test]
+fn an_object_left_out_of_printing_adds_no_pages() {
+    let mut s = book_with_objects(141);
+    let mut pages = |left_out| {
+        leave_out(&mut s, left_out);
+        let preview = s.execute("file.printPreview", json!({})).unwrap()["pages"].as_u64().unwrap();
+        assert_eq!(pdf_of(&mut s, json!({})).1, preview, "{left_out:?}");
+        preview
+    };
+    assert_eq!(pages([true; 3]), 1, "only the cell is left to print");
+    for printed in 0..3 {
+        let mut left_out = [true; 3];
+        left_out[printed] = false;
+        assert!(pages(left_out) > 1, "an object that prints still gets its page: {left_out:?}");
+    }
 }
 
 #[test]

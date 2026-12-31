@@ -86,6 +86,7 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
             height: f64_param(p, "height").map(|v| v as f32).unwrap_or(h as f32 * scale),
             // Excel inserts pictures as "Move but don't size with cells" (`editAs="oneCell"`).
             mode: anchor_mode_param(p).unwrap_or(gridcraft_model::AnchorMode::MoveOnly),
+            ..Default::default()
         },
         data: data.into(),
         mime,
@@ -158,6 +159,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
             width: f64_param(p, "width").unwrap_or(144.0) as f32,
             height: f64_param(p, "height").unwrap_or(if kind == ShapeKind::Line { 0.0 } else { 96.0 }) as f32,
             mode: anchor_mode_param(p).unwrap_or_default(),
+            ..Default::default()
         },
         fill,
         line,

@@ -6179,7 +6179,15 @@ fn add_image(s: &mut Session, cell: &str, mode: gridcraft_model::AnchorMode) -> 
     let id = wb.next_object_id();
     wb.sheet_mut(0).unwrap().images.push(gridcraft_model::Image {
         id,
-        anchor: gridcraft_model::Anchor { cell: CellRef::parse(cell).unwrap(), dx: 0.0, dy: 0.0, width: 40.0, height: 40.0, mode },
+        anchor: gridcraft_model::Anchor {
+            cell: CellRef::parse(cell).unwrap(),
+            dx: 0.0,
+            dy: 0.0,
+            width: 40.0,
+            height: 40.0,
+            mode,
+            ..Default::default()
+        },
         data: tiny_png().into(),
         mime: "image/png".into(),
         alt: String::new(),
@@ -6311,6 +6319,31 @@ fn sort_leaves_objects_outside_the_block_alone() {
     assert_eq!(image_cell(&s, beside), Some(CellRef::parse("Z3").unwrap()));
     // "c" moved from row 3 to row 4, taking the picture in B3 with it.
     assert_eq!(image_cell(&s, inside), Some(CellRef::parse("B4").unwrap()));
+}
+
+/// Sorting and inserting rows re-fit an object to its cells; one left out of printing stays left out.
+#[test]
+fn objects_that_follow_their_cells_stay_out_of_printing() {
+    use gridcraft_model::AnchorMode;
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Name", "Score"], ["b", 2], ["c", 3], ["a", 1]]})).unwrap();
+    let left_out = add_image(&mut s, "A2", AnchorMode::MoveAndSize);
+    let printed = add_image(&mut s, "A3", AnchorMode::MoveAndSize);
+    let sheet = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
+    for image in &mut sheet.images {
+        image.anchor.height = 10.0;
+        image.anchor.no_print = image.id == left_out;
+    }
+    let check = |s: &Session, step: &str, cells: [&str; 2]| {
+        for (id, cell, no_print) in [(left_out, cells[0], true), (printed, cells[1], false)] {
+            let anchor = s.doc().unwrap().wb.active().unwrap().images.iter().find(|i| i.id == id).unwrap().anchor;
+            assert_eq!((anchor.cell.a1().as_str(), anchor.no_print), (cell, no_print), "{step}");
+        }
+    };
+    s.execute("data.sortAscending", json!({"range": "A1:B4", "header": true, "column": "A"})).unwrap();
+    check(&s, "sorted", ["A3", "A4"]);
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    check(&s, "row inserted", ["A4", "A5"]);
 }
 
 /// Inserted pictures default to Excel's "Move but don't size with cells".

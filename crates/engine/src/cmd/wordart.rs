@@ -188,7 +188,7 @@ fn insert_word_art(s: &mut Session, p: &Json) -> Result<Json> {
     let mut shape = Shape {
         id,
         kind: ShapeKind::WordArt,
-        anchor: Anchor { cell: at, dx: 0.0, dy: 0.0, width: 0.0, height: 0.0, mode: anchor_mode_param(p).unwrap_or_default() },
+        anchor: Anchor { cell: at, dx: 0.0, dy: 0.0, width: 0.0, height: 0.0, mode: anchor_mode_param(p).unwrap_or_default(), ..Default::default() },
         fill: Color::Auto,
         line: Color::Auto,
         text: text.clone(),

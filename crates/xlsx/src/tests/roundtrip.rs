@@ -409,7 +409,7 @@ fn sample() -> Workbook {
     s.images.push(Image {
         id: 10,
         // A non-default anchor mode, to prove it survives an xlsx round-trip.
-        anchor: Anchor { cell: at("C10"), dx: 5.0, dy: 4.0, width: 120.0, height: 80.0, mode: AnchorMode::MoveOnly },
+        anchor: Anchor { cell: at("C10"), dx: 5.0, dy: 4.0, width: 120.0, height: 80.0, mode: AnchorMode::MoveOnly, ..Default::default() },
         data: png.into(),
         mime: "image/png".into(),
         alt: "Logo \"x\"".into(),
@@ -418,7 +418,7 @@ fn sample() -> Workbook {
         math: Default::default(),
         id: 11,
         kind: ShapeKind::Ellipse,
-        anchor: Anchor { cell: at("E10"), dx: 0.0, dy: 0.0, width: 64.0, height: 40.0, mode: AnchorMode::Absolute },
+        anchor: Anchor { cell: at("E10"), dx: 0.0, dy: 0.0, width: 64.0, height: 40.0, mode: AnchorMode::Absolute, ..Default::default() },
         fill: Color::Rgb(0x4472C4),
         line: Color::Rgb(0x000000),
         text: "Hi\nthere".into(),
@@ -2759,7 +2759,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     s.shapes.push(Shape {
         id: 1,
         kind: ShapeKind::Rectangle,
-        anchor: Anchor { cell: at("D2"), dx: 4.0, dy: 4.0, width: 120.0, height: 60.0, mode: AnchorMode::MoveAndSize },
+        anchor: Anchor { cell: at("D2"), dx: 4.0, dy: 4.0, width: 120.0, height: 60.0, mode: AnchorMode::MoveAndSize, ..Default::default() },
         fill: Color::Rgb(0x336699),
         line: Color::Rgb(0x112233),
         text: "Box".into(),
@@ -2770,7 +2770,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
     s.charts.push(Chart {
         id: 2,
         kind: ChartKind::ColumnClustered,
-        anchor: Anchor { cell: at("D6"), dx: 0.0, dy: 0.0, width: 320.0, height: 200.0, mode: AnchorMode::MoveAndSize },
+        anchor: Anchor { cell: at("D6"), dx: 0.0, dy: 0.0, width: 320.0, height: 200.0, mode: AnchorMode::MoveAndSize, ..Default::default() },
         title: Some("Sales".into()),
         series: vec![Series {
             name: Some("Delegated!$B$1".into()),

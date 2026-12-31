@@ -59,11 +59,11 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
                 Some("oneCell") => AnchorMode::MoveOnly,
                 _ => AnchorMode::MoveAndSize,
             };
-            Anchor { cell, dx, dy, width: (x2 - x1).max(0.0) as f32, height: (y2 - y1).max(0.0) as f32, mode }
+            Anchor { cell, dx, dy, width: (x2 - x1).max(0.0) as f32, height: (y2 - y1).max(0.0) as f32, mode, ..Default::default() }
         }
         CraftPlacement::OneCell { from, cx, cy } => {
             let (cell, dx, dy) = craft_marker(*from);
-            Anchor { cell, dx, dy, width: emu_to_px(*cx).max(0.0), height: emu_to_px(*cy).max(0.0), mode: AnchorMode::MoveOnly }
+            Anchor { cell, dx, dy, width: emu_to_px(*cx).max(0.0), height: emu_to_px(*cy).max(0.0), mode: AnchorMode::MoveOnly, ..Default::default() }
         }
         CraftPlacement::Absolute { x, y, cx, cy } => {
             let x = emu_to_px(*x).max(0.0) as f64;
@@ -77,6 +77,7 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
                 width: emu_to_px(*cx).max(0.0),
                 height: emu_to_px(*cy).max(0.0),
                 mode: AnchorMode::Absolute,
+                ..Default::default()
             }
         }
     }
@@ -175,7 +176,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     for (n, craft_a) in anchors.into_iter().chain(alt_anchors.iter()).enumerate() {
-        let anchor = placement_to_anchor(&craft_a.placement, sheet);
+        let mut anchor = placement_to_anchor(&craft_a.placement, sheet);
+        anchor.no_print = craft_a.client_data.as_ref().is_some_and(|c| !from_craft_el(c).flag("fPrintsWithSheet", true));
         let n = n + 1;
         let obj_el = from_craft_el(&craft_a.object);
         let objs: Vec<&El> = match obj_el.name.as_str() {
@@ -654,6 +656,12 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     let mut items = Vec::with_capacity(objs.len());
     for (i, o) in objs.iter().enumerate() {
         let id = i + 2;
+        let no_print = match o {
+            Obj::Image(img, _) => img.anchor.no_print,
+            Obj::Chart(ch, _) => ch.anchor.no_print,
+            Obj::Shape(sh) => sh.anchor.no_print,
+        };
+        let client_data = no_print.then(|| craft_xml::El::new("xdr:clientData").with_attr("fPrintsWithSheet", 0));
         match o {
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);
@@ -663,6 +671,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     ext.set_attr("cx", e(img.anchor.width));
                     ext.set_attr("cy", e(img.anchor.height));
                 }
+                anchor.client_data = client_data;
                 items.push(CraftItem::Anchor(anchor));
             }
             Obj::Chart(ch, rid) if crate::chartex::is_chartex(ch.kind) => {
@@ -675,7 +684,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     xfrm(&ch.anchor, "a:xfrm")
                 );
                 if let Some(object) = parse_craft_fragment(&xml) {
-                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
+                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data }));
                 }
             }
             Obj::Chart(ch, rid) => {
@@ -686,6 +695,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     ext.set_attr("cx", e(ch.anchor.width));
                     ext.set_attr("cy", e(ch.anchor.height));
                 }
+                anchor.client_data = client_data;
                 items.push(CraftItem::Anchor(anchor));
             }
             Obj::Shape(sh) if sh.kind == ShapeKind::Equation => {
@@ -693,7 +703,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 let mut xml = String::new();
                 write_equation(&mut xml, sh, id, theme);
                 if let Some(object) = parse_craft_fragment(&xml) {
-                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
+                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data }));
                 }
             }
             Obj::Shape(sh) => {
@@ -706,7 +716,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     s
                 };
                 if let Some(object) = parse_craft_fragment(&xml) {
-                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
+                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data }));
                 }
             }
         }

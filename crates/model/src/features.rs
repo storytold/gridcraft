@@ -550,6 +550,10 @@ pub struct Anchor {
     /// How the object follows its anchor cell when rows/columns move (sort, insert, delete).
     #[serde(default)]
     pub mode: AnchorMode,
+    /// The object shows on the sheet but is left out when the sheet is printed
+    /// (`<xdr:clientData fPrintsWithSheet="0"/>`). A form control has its own `print` instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_print: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
