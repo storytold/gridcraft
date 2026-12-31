@@ -356,6 +356,188 @@ fn trim_to_budget(history: &mut Vec<HistoryEntry>, byte_budget: usize) {
     }
 }
 
+/// A LET variable or LAMBDA parameter in scope, innermost first.
+struct Bound<'e> {
+    name: &'e str,
+    outer: Option<std::rc::Rc<Bound<'e>>>,
+}
+
+/// What one expression does towards WEBSERVICE by itself.
+#[derive(Default)]
+struct WebUses {
+    /// It calls WEBSERVICE, or passes it where a function is expected (`MAP(urls,WEBSERVICE)`).
+    calls: bool,
+    /// The defined names it uses: (definition, sheet the definition is read on).
+    names: Vec<(usize, usize)>,
+}
+
+/// Reads formulas for what they use, resolving calls and names as evaluation does: a built-in call
+/// before a name, a LET/LAMBDA binding before a defined name, a name of the formula's sheet (or of
+/// the sheet in `Sheet!Name`) before a workbook name, a workbook-scoped definition read on the sheet
+/// of the formula that uses it, and a function's bare name only where nothing else has it.
+struct WebScan<'a> {
+    wb: &'a Workbook,
+}
+
+fn is_webservice(name: &str) -> bool {
+    gridcraft_functions::lookup(name).is_some_and(|f| f.name == "WEBSERVICE")
+}
+
+impl<'a> WebScan<'a> {
+    /// What evaluating `e` on `sheet` uses. Text that only spells the word does not count: the parsed
+    /// calls and names are what is looked at.
+    fn uses(&self, e: &gridcraft_formula::Expr, sheet: usize) -> WebUses {
+        use gridcraft_formula::Expr;
+        use std::rc::Rc;
+        let mut uses = WebUses::default();
+        let mut pending: Vec<(&Expr, Option<Rc<Bound>>)> = vec![(e, None)];
+        while let Some((x, env)) = pending.pop() {
+            match x {
+                Expr::Call(n, args) => {
+                    // A built-in goes by its own name: a call may be written with a file prefix.
+                    let up = gridcraft_functions::lookup(n).map_or_else(|| n.to_ascii_uppercase(), |f| f.name.to_string());
+                    match up.as_str() {
+                        "WEBSERVICE" => {
+                            uses.calls = true;
+                            pending.extend(args.iter().map(|a| (a, env.clone())));
+                        }
+                        // LET(name, value, ..., result): each value sees the names before it.
+                        "LET" => {
+                            let mut env = env;
+                            let mut at = 0;
+                            while let (Some(var), Some(value)) = (args.get(at), args.get(at + 1)) {
+                                pending.push((value, env.clone()));
+                                if let Expr::Name(v) = var {
+                                    env = Some(Rc::new(Bound { name: v, outer: env.take() }));
+                                }
+                                at += 2;
+                            }
+                            if let Some(result) = args.get(at) {
+                                pending.push((result, env));
+                            }
+                        }
+                        // LAMBDA(param, ..., body): the body sees the parameters.
+                        "LAMBDA" => {
+                            let mut env = env;
+                            for (i, arg) in args.iter().enumerate() {
+                                match arg {
+                                    Expr::Name(v) if i + 1 < args.len() => env = Some(Rc::new(Bound { name: v, outer: env.take() })),
+                                    _ => pending.push((arg, env.clone())),
+                                }
+                            }
+                        }
+                        _ => {
+                            // Not a built-in: the callee is a LAMBDA held by a variable or a name.
+                            if !calc::is_known_function(&up) {
+                                self.name_use(n, sheet, env.as_deref(), &mut uses);
+                            }
+                            pending.extend(args.iter().map(|a| (a, env.clone())));
+                        }
+                    }
+                }
+                Expr::Name(n) => self.name_use(n, sheet, env.as_deref(), &mut uses),
+                Expr::Array(rows) => pending.extend(rows.iter().flatten().map(|a| (a, env.clone()))),
+                Expr::Unary(_, a) | Expr::Paren(a) => pending.push((a, env)),
+                Expr::Binary(_, a, b) => {
+                    pending.push((a, env.clone()));
+                    pending.push((b, env));
+                }
+                Expr::Invoke(callee, args) => {
+                    pending.push((callee, env.clone()));
+                    pending.extend(args.iter().map(|a| (a, env.clone())));
+                }
+                _ => {}
+            }
+        }
+        uses
+    }
+
+    /// Adds to `uses` what the name `n`, written on `sheet` with `env` in scope, stands for.
+    fn name_use(&self, n: &str, sheet: usize, env: Option<&Bound>, uses: &mut WebUses) {
+        if gridcraft_formula::may_be_bound(n) {
+            let mut at = env;
+            while let Some(b) = at {
+                if gridcraft_formula::same_name(b.name, n) {
+                    return;
+                }
+                at = b.outer.as_deref();
+            }
+        }
+        let wb = self.wb;
+        let position = match n.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+            Some(bare) => wb.workbook_name_position(bare),
+            None => match n.rsplit_once('!') {
+                Some((qualifier, bare)) => wb.sheet_index(qualifier).and_then(|i| wb.name_position(bare, i)),
+                None => wb.name_position(n, sheet),
+            },
+        };
+        match position.and_then(|p| wb.names.get(p).map(|d| (p, d.scope.unwrap_or(sheet)))) {
+            Some(used) => uses.names.push(used),
+            None => uses.calls |= is_webservice(n),
+        }
+    }
+}
+
+/// The formula cells of `wb` that reach WEBSERVICE: they use it, or a defined name or named LAMBDA
+/// that does (through other names too). Each formula and definition is read once, and what reaches
+/// is then carried back through the names, so cycles and long chains of names need no limit.
+fn web_formula_cells(wb: &Workbook) -> Vec<calc::Key> {
+    let scan = WebScan { wb };
+    // The names met, numbered as they are found, and for each the names whose definitions use it.
+    let mut ids: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut met: Vec<(usize, usize)> = vec![];
+    let mut used_by: Vec<Vec<usize>> = vec![];
+    let mut intern = |name: (usize, usize), met: &mut Vec<(usize, usize)>, used_by: &mut Vec<Vec<usize>>| {
+        *ids.entry(name).or_insert_with(|| {
+            met.push(name);
+            used_by.push(vec![]);
+            met.len() - 1
+        })
+    };
+    let mut cells = vec![];
+    let mut through_names = vec![];
+    for (si, s) in wb.sheets.iter().enumerate() {
+        let Some(used) = s.used_range() else { continue };
+        for (at, c) in s.cells.iter_range(used) {
+            let Some(uses) = c.formula.as_ref().and_then(|f| f.with_expr(|e| scan.uses(e, si))) else { continue };
+            if uses.calls {
+                cells.push((si, at));
+            } else if !uses.names.is_empty() {
+                let names: Vec<usize> = uses.names.into_iter().map(|n| intern(n, &mut met, &mut used_by)).collect();
+                through_names.push(((si, at), names));
+            }
+        }
+    }
+    // Reading a definition may meet further names, which are read in turn.
+    let mut reaching = vec![];
+    let mut next = 0;
+    while let Some(&(position, sheet)) = met.get(next) {
+        if let Some(definition) = wb.names.parsed(position) {
+            let uses = scan.uses(definition, sheet);
+            if uses.calls {
+                reaching.push(next);
+            }
+            for name in uses.names {
+                let id = intern(name, &mut met, &mut used_by);
+                if let Some(users) = used_by.get_mut(id) {
+                    users.push(next);
+                }
+            }
+        }
+        next += 1;
+    }
+    let mut reaches = vec![false; met.len()];
+    while let Some(id) = reaching.pop() {
+        if let Some(r) = reaches.get_mut(id)
+            && !std::mem::replace(r, true)
+        {
+            reaching.extend(used_by.get(id).into_iter().flatten().copied());
+        }
+    }
+    cells.extend(through_names.into_iter().filter(|(_, names)| names.iter().any(|&n| reaches.get(n) == Some(&true))).map(|(key, _)| key));
+    cells
+}
+
 /// A writer that only counts the bytes written to it.
 struct ByteCounter(usize);
 
@@ -420,6 +602,10 @@ impl DocState {
             distinct_disclosed: vec![],
         }
     }
+    /// What a WEBSERVICE fetcher is told of this document while its trust is `trust`.
+    pub(crate) fn web_origin(&self, trust: Trust) -> calc::WebOrigin {
+        calc::WebOrigin { document: Some(self.uid), path: self.path.clone(), trusted: trust == Trust::Local }
+    }
     /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(&self.wb, &self.saved)
@@ -434,6 +620,9 @@ impl DocState {
         let before = self.wb.clone();
         let mut wb = (*self.wb).clone();
         wb.region = region;
+        // Not every caller is a command, which would have refreshed this: the path or trust may
+        // have changed since the last one (Save As, a paste that failed).
+        self.calc.set_web_origin(self.web_origin(self.trust));
         self.calc.recalc_all(&mut wb);
         self.wb = Arc::new(wb);
         if !dirty {
@@ -632,6 +821,8 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
+    /// Answers WEBSERVICE in every workbook ([`Session::set_web_fetcher`]).
+    web_fetcher: Option<Arc<dyn calc::WebFetcher>>,
     /// Index in `docs` of the active window's workbook.
     active: usize,
     /// Windows on the open workbooks ([`windows`]); every workbook has at least one.
@@ -837,6 +1028,16 @@ impl Session {
             }
         }
     }
+
+    /// Lets WEBSERVICE fetch through `fetcher` in every open and future workbook (`None`: it is
+    /// `#VALUE!`, which is the default). Without a host that installs one, no workbook can make a
+    /// network request. Formulas already calculated keep their values until they recalculate.
+    pub fn set_web_fetcher(&mut self, fetcher: Option<Arc<dyn calc::WebFetcher>>) {
+        for d in &mut self.docs {
+            d.calc.set_web_fetcher(fetcher.clone());
+        }
+        self.web_fetcher = fetcher;
+    }
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
@@ -885,6 +1086,27 @@ impl Session {
     pub fn add_document(&mut self, mut d: DocState) -> usize {
         d.apply_region(self.region());
         let uid = d.uid;
+        d.calc.set_web_fetcher(self.web_fetcher.clone());
+        d.calc.set_web_origin(d.web_origin(d.trust));
+        // In manual calculation only those formulas are calculated; their readers wait for
+        // Calculate Now, as after a manual edit.
+        // `DocState::new` calculated before the fetcher was here, so a WEBSERVICE formula answered
+        // `#VALUE!`. Calculate just the formulas that reach it, and what depends on them, so
+        // nothing else moves (an iterative loop elsewhere keeps its values). A document made by
+        // `DocState::from_saved` never calculated: it keeps the values its file holds until an
+        // edit reaches them, so it is left alone.
+        if self.web_fetcher.is_some() && d.calc.has_calculated_all() {
+            let cells = web_formula_cells(&d.wb);
+            if !cells.is_empty() {
+                let clean = !d.is_dirty();
+                let mut wb = (*d.wb).clone();
+                d.calc.recalc_cells(&mut wb, &cells);
+                d.wb = Arc::new(wb);
+                if clean {
+                    d.saved = d.wb.clone();
+                }
+            }
+        }
         self.docs.push(d);
         let w = self.push_window(uid);
         self.activate_window(w);
@@ -1064,6 +1286,11 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let (spec, query) = self.prepare_command(id)?;
+        // A document's file and trust change between commands (Save As, a paste, a macro
+        // rollback): what its calculation tells a fetcher is brought up to date before each one.
+        for d in &mut self.docs {
+            d.calc.set_web_origin(d.web_origin(d.trust));
+        }
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
         let external_zoom = (self.depth == 0 && id != "macro.debug" && self.macro_debug.as_ref().is_some_and(|d| !d.stepping()))

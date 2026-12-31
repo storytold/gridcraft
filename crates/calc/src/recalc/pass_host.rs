@@ -84,6 +84,11 @@ pub(super) struct PassHost<'a> {
     stack_top: usize,
     /// Whether an evaluation ran past the stack budget since the innermost formula started.
     out_of_stack: bool,
+    /// Answers WEBSERVICE; `None` leaves it `#VALUE!`.
+    pub(super) web: Option<std::sync::Arc<dyn gridcraft_functions::WebFetcher>>,
+    /// What `web` is told about each request.
+    pub(super) web_origin: gridcraft_functions::WebOrigin,
+    pub(super) web_reason: gridcraft_functions::WebReason,
     /// Sum and count of blocks that hold only constants, for `range_sum`. Keyed by sheet, first
     /// cell and last column; each value maps a last row to the block's result (`None`: the block
     /// has a formula, a Python cell, an error value or a spilled value, so every longer one has too).
@@ -142,6 +147,9 @@ impl<'a> PassHost<'a> {
             precision: wb.calc.precision_as_displayed.then(crate::DisplayedPrecision::new),
             stack_top: 0,
             out_of_stack: false,
+            web: None,
+            web_origin: Default::default(),
+            web_reason: gridcraft_functions::WebReason::Calculate,
             sums: HashMap::default(),
             python: HashMap::default(),
             name_lookup: NameLookup::default(),
@@ -863,6 +871,10 @@ impl Host for PassHost<'_> {
     }
     fn now_serial(&self) -> f64 {
         self.now
+    }
+    fn web_get(&mut self, url: &str) -> Option<String> {
+        let request = gridcraft_functions::WebRequest { url, origin: &self.web_origin, reason: self.web_reason };
+        self.web.as_ref()?.get(&request)
     }
     fn random(&mut self) -> f64 {
         // xorshift64*

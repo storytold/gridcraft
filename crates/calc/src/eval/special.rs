@@ -125,7 +125,7 @@ pub fn precedents_with(wb: &Workbook, sheet: usize, e: &Expr, names: &mut NameCa
     // Dynamic by the SUBTOTAL and AGGREGATE rule in the list on `precedents`.
     dynamic |= walk.names_met && walk.budgeted;
     // Dynamic by the iterative calculation rule in the list on `precedents`.
-    dynamic |= walk.names_met && wb.calc.iterative;
+    dynamic |= walk.names_met && wb.calc.iterative && !walk.names.reads_only;
     // Each area once: a formula mentioning a name or a range k times depends on it once.
     remove_repeats(&mut out);
     // Dynamic by the rule in the list on `precedents` for an area the evaluator may cut. The
@@ -434,6 +434,10 @@ pub struct NameCache {
     /// Areas handed to the formulas of the build from the names they mention, counted against
     /// [`MAX_BUILD_NAME_AREAS`].
     stored: usize,
+    /// Set while [`crate::recalc::Calc::recalc_cells`] asks which formulas can read cells no edge
+    /// names: clock and random calls, and iterative calculation, don't make a formula dynamic then.
+    /// What is charged against the budgets is the same either way.
+    pub(crate) reads_only: bool,
     /// Characters of definitions resolved in the build, counted against [`MAX_BUILD_NAME_TEXT`].
     parsed: usize,
     /// Areas kept in `entries` for the names resolved in the build, the entries themselves
@@ -1267,7 +1271,10 @@ impl Walk<'_, '_> {
         // as its dispatch reads them.
         let spec = gridcraft_functions::lookup(n);
         let into = Collected { list, distinct: self.taken.last_mut().map(|t| &mut t.areas) };
-        call_reads(self.wb, sheet, n, args, site.depth > 0, into, &mut state.dynamic);
+        let mut reads = false;
+        call_reads(self.wb, sheet, n, args, site.depth > 0, into, &mut reads);
+        let name = spec.map_or(n, |f| f.name);
+        state.dynamic |= reads && !(self.names.reads_only && matches!(name, "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | "RANDARRAY"));
         // A database function makes the formula dynamic (see `precedents_with`), and inside a
         // name's definition the name too, for every formula reading it.
         if spec.is_some_and(|f| f.category == gridcraft_functions::Category::Database) {
