@@ -453,6 +453,25 @@ fn between_steps_only_looking_around_runs_and_the_run_continues_where_it_was() {
 }
 
 #[test]
+fn a_save_between_steps_writes_the_workbook_without_recalculating_it() {
+    // `file.saveBytes` runs between steps, but recalculating the workbook the run holds would put
+    // the new results into the run's undo step: in manual mode the save writes it as it is.
+    let mut s = s();
+    stepper(&mut s);
+    set(&mut s, "G1", "1");
+    set(&mut s, "H1", "=G1*2");
+    s.execute("formulas.calculationOptions", json!({"mode": "manual"})).unwrap();
+    set(&mut s, "G1", "5");
+    debug(&mut s, json!({"action": "start", "name": "Walk", "inputs": "B2:C5"}));
+    debug(&mut s, json!({"action": "step"}));
+    let uid = s.doc().unwrap().uid;
+    assert!(s.macro_debug.as_ref().is_some_and(|m| m.locks(uid)), "the run holds the workbook");
+    let held = s.doc().unwrap().wb.clone();
+    s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    assert!(Arc::ptr_eq(&s.doc().unwrap().wb, &held), "H1 is {}", v(&s, "H1").display());
+}
+
+#[test]
 fn a_panic_inside_a_step_is_that_steps_error_and_the_run_goes_on() {
     crate::register_test_command("test.debugInnerPanics", |_, _| panic!("inner"));
     // A step whose command catches a nested command's panic as an error and goes on editing.

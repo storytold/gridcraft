@@ -568,6 +568,10 @@ fn write_workbook_xml(
         // Write the ordinary reference style explicitly beside the separate string setting.
         w.push_str(" refMode=\"A1\"");
     }
+    // Recalculate before saving: written only while it is off, in every calculation mode.
+    if !calc.recalculate_before_save {
+        w.push_str(" calcOnSave=\"0\"");
+    }
     if needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }
