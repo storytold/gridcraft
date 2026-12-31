@@ -11,9 +11,26 @@ pub(super) fn compiled() -> bool {
 // ---------------------------------------------------------------- tables
 
 pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
-    let r = block(s, p)?;
+    let mut r = block(s, p)?;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
+    let last_row = r.end.row;
+    // Whole columns and rows make a table of the data in them, whatever else is on the sheet.
+    if (r.is_full_cols() || r.is_full_rows())
+        && let Some(sh) = d.wb.sheet(sheet)
+    {
+        let held = sh.cells.iter_range(r).filter(|(_, cell)| cell.has_content()).map(|(c, _)| c);
+        let spilled = sh.spill.iter().filter(|(c, v)| r.contains(**c) && !v.is_empty()).map(|(c, _)| *c);
+        r = held.chain(spilled).map(RangeRef::cell).reduce(|a, b| a.union(&b)).unwrap_or(r);
+    }
+    let header = bool_param(p, "header").unwrap_or_else(|| {
+        let sh = d.wb.sheet(sheet);
+        sh.is_some_and(|sh| (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(r.start.row, c)).is_text()) && r.start.row < last_row)
+    });
+    // Headers that are all there is in the selected columns or rows keep an empty row for the data.
+    if header && r.height() == 1 {
+        r.end.row = last_row.min(r.end.row + 1);
+    }
     if d.wb.sheet(sheet).is_some_and(|sh| sh.tables.iter().any(|t| t.range.intersects(&r))) {
         return Err(EngineError::Other("A table can't overlap another table.".into()));
     }
@@ -26,10 +43,6 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
     if r.count() > 50_000_000 {
         return Err(bad("insert.table", "range too large"));
     }
-    let header = bool_param(p, "header").unwrap_or_else(|| {
-        let sh = d.wb.sheet(sheet);
-        sh.is_some_and(|sh| (r.start.col..=r.end.col).all(|c| sh.value(CellRef::new(r.start.row, c)).is_text()) && r.height() > 1)
-    });
     let name = str_param(p, "name")
         .map(str::to_string)
         .unwrap_or_else(|| (1..).map(|n| format!("Table{n}")).find(|n| d.wb.table(n).is_none()).unwrap_or_else(|| "Table".into()));
