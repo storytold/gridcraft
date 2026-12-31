@@ -217,14 +217,29 @@ impl Language {
         let normalized = tag.trim().split(['.', '@']).next()?.replace('_', "-").to_ascii_lowercase();
         let parts: Vec<&str> = normalized.split('-').collect();
         if parts.first() == Some(&"zh") {
-            return Some(if parts.contains(&"hant") {
-                Self::ZhHant
-            } else if parts.contains(&"hans") {
-                Self::Zh
-            } else if parts.iter().any(|p| ["tw", "hk", "mo"].contains(p)) {
-                Self::ZhHant
-            } else {
-                Self::Zh
+            // Only the language subtags carry script and region. A one-character subtag starts
+            // an extension (`-u-…`, `-t-…`) or private use (`-x-…`); values after it, such as the
+            // `hans`/`hant` numbering-system types, must not be read as the script.
+            let mut script: Option<&str> = None;
+            let mut region: Option<&str> = None;
+            for subtag in parts.iter().skip(1).copied() {
+                if subtag.len() == 1 {
+                    break;
+                }
+                if script.is_none() && subtag.len() == 4 && subtag.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    script = Some(subtag);
+                } else if region.is_none()
+                    && ((subtag.len() == 2 && subtag.bytes().all(|b| b.is_ascii_alphabetic()))
+                        || (subtag.len() == 3 && subtag.bytes().all(|b| b.is_ascii_digit())))
+                {
+                    region = Some(subtag);
+                }
+            }
+            return Some(match (script, region) {
+                (Some("hant"), _) => Self::ZhHant,
+                (Some("hans"), _) => Self::Zh,
+                (_, Some("tw" | "hk" | "mo")) => Self::ZhHant,
+                _ => Self::Zh,
             });
         }
         match tag.trim().split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
@@ -639,6 +654,12 @@ mod tests {
         for tag in ["zh", "zh-CN", "zh-SG", "zh-Hans", "zh-Hans-TW"] {
             assert_eq!(Language::parse(tag), Some(Language::Zh), "{tag}");
         }
+        // Extension (`-u-…`, `-t-…`) and private-use (`-x-…`) subtags are not part of the
+        // language/script/region triplet: their `hans`/`hant` values must not select a catalog.
+        assert_eq!(Language::parse("zh-Hans-CN-x-hant"), Some(Language::Zh), "private-use hant must not override explicit Hans");
+        assert_eq!(Language::parse("zh-TW-u-nu-hans"), Some(Language::ZhHant), "the hans numbering-system type must not override region TW");
+        assert_eq!(Language::parse("zh-Hant-x-hans"), Some(Language::ZhHant), "private-use hans must not override explicit Hant");
+        assert_eq!(Language::parse("zh-u-nu-hant"), Some(Language::Zh), "an extension hant value must not upgrade legacy zh");
         let saved: crate::UiState = serde_json::from_str(r#"{"language":"zh-TW"}"#).unwrap();
         assert_eq!(saved.language, Language::ZhHant);
         assert_eq!(serde_json::to_value(saved).unwrap()["language"], "zh-hant");
