@@ -2130,9 +2130,18 @@ pub(crate) fn reconcile_label_role(
     }
     let native_fill = native.picture.is_some() || native.pattern.is_some() || native.gradient.is_some() || native.color.is_some();
     if native_fill {
+        // A native label picture is the label's own: the chart-wide role's picture is inherited at
+        // render time and never written into the label text, so an explicit label picture equal to
+        // the chart picture must not look unchanged against the inherited style.
+        let label_picture = match options.as_deref() {
+            Some(options) if options.picture.is_some() || options.pattern.is_some() || options.gradient.is_some() || options.color.is_some() => {
+                options.picture.clone()
+            }
+            _ => role.picture.clone(),
+        };
         let mut overlaid = effective.clone();
         merge_text_props(&mut overlaid, native);
-        let changed = overlaid.picture != effective.picture
+        let changed = overlaid.picture != label_picture
             || overlaid.pattern != effective.pattern
             || overlaid.gradient != effective.gradient
             || overlaid.color != effective.color;

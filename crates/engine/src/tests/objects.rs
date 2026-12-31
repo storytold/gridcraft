@@ -664,6 +664,54 @@ fn select_data_with_the_same_range_advances_the_series_lifetime() {
 }
 
 #[test]
+fn undoing_a_same_range_series_rebuild_rejects_a_pick_started_on_the_rebuilt_series() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let original = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("chart.selectData", json!({"chart": id, "range": "A1:C4"})).unwrap();
+    let rebuilt = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(rebuilt.series, original.series, "selectData rebuilds the series even when the range is unchanged");
+    // Undo restores the earlier series list: a pick started on the rebuilt series must not land.
+    s.execute("edit.undo", json!({})).unwrap();
+    let restored = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(restored.generation, rebuilt.generation, "the chart instance is unchanged");
+    assert_ne!(restored.series, rebuilt.series, "Undo of a same-range rebuild rejects a pick started on the rebuilt series");
+    assert_eq!(restored.series, original.series, "the restored series list keeps its own lifetime");
+    // Redo restores the rebuilt list, and a display-only edit after it still keeps the pick valid.
+    s.execute("edit.redo", json!({})).unwrap();
+    let redone = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(redone, rebuilt, "Redo restores the rebuilt series list");
+    s.execute("chart.set", json!({"chart": id, "title": "Sales"})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), redone, "a format edit keeps the series lifetime");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc_mut().unwrap().chart_lifetime(0, id), redone, "a title-only undo keeps the pick valid");
+}
+
+#[test]
+fn undoing_a_formatting_edit_after_restoring_a_deleted_chart_keeps_the_generation() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let original = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("chart.set", json!({"chart": id, "title": "Sales"})).unwrap();
+    s.execute("object.delete", json!({"kind": "chart", "id": id})).unwrap();
+    // Undoing the deletion restores the chart with a fresh generation.
+    s.execute("edit.undo", json!({})).unwrap();
+    let restored = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(restored.generation, original.generation, "restoring a deleted chart advances its generation");
+    // Undoing the earlier title edit is formatting-only: the restored chart keeps generation B.
+    s.execute("edit.undo", json!({})).unwrap();
+    let after = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(after.generation, restored.generation, "a formatting-only undo keeps the restored chart's generation");
+    assert_eq!(after.series, restored.series, "and its series lifetime");
+}
+
+#[test]
 fn undoing_a_macro_that_replaced_a_chart_gives_the_restored_chart_a_new_generation() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))

@@ -282,6 +282,30 @@ fn merged_data_label_text_restores_the_option_picture_over_the_role_picture() {
 }
 
 #[test]
+fn an_explicit_label_picture_equal_to_the_chart_picture_stays_independent() {
+    let fill = picture();
+    let mut ch = chart();
+    ch.data_labels = true;
+    ch.format.text.insert("chart".into(), ChartTextFormat { picture: Some(fill.clone()), ..Default::default() });
+    ch.format.text.insert("data_labels".into(), ChartTextFormat { picture: Some(fill.clone()), ..Default::default() });
+    let (bytes, xml, _) = saved_chart(&ch);
+    assert!(xml.contains("<a:blipFill>"), "both pictures are written natively: {xml}");
+    let back = read_xlsx(&bytes).unwrap().0;
+    let mut chart = back.sheets[0].charts[0].clone();
+    assert_eq!(
+        chart.format.text.get("data_labels").and_then(|text| text.picture.as_ref()).map(|p| p.data.to_vec()),
+        Some(png()),
+        "the explicit label picture stays on the label role"
+    );
+    chart.format.text.insert("chart".into(), ChartTextFormat { picture: Some(picture_with(9)), ..Default::default() });
+    assert_eq!(
+        chart.format.data_label_style().picture.map(|p| p.data.to_vec()),
+        Some(png()),
+        "changing the chart picture leaves the explicit label picture alone"
+    );
+}
+
+#[test]
 fn a_data_label_option_picture_without_a_role_picture_is_restored_to_the_options() {
     let option = picture_with(3);
     let mut ch = chart();

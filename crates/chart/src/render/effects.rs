@@ -654,16 +654,16 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
         return None;
     }
     let mut work = OUTLINE_FILL_WORK;
-    match outline_has_fill(&kept, &mut work) {
-        Some(true) => {}
+    let kept_fills = match outline_has_fill(&kept, &mut work) {
+        Some(true) => true,
         Some(false) => match outline_has_fill(pts, &mut work) {
             // Inconclusive or a replaced empty contour that originally rendered fill: retain the
             // crisp geometry.
-            Some(false) => {}
+            Some(false) => false,
             _ => return None,
         },
         None => return None,
-    }
+    };
     // Bucket boundaries emit the last vertex of one bucket and the first of the next, which on a
     // smooth monotone stretch are one source vertex apart: a near-duplicate whose tiny edge makes
     // the exact miter inset cross itself. Drop points closer than 1e-3 of the outline's larger
@@ -678,7 +678,7 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
     let gap = 1e-3 * (max_x - min_x).max(max_y - min_y);
     if gap > 0.0 {
         let mut deduped: Vec<[f32; 2]> = Vec::with_capacity(kept.len());
-        for p in kept {
+        for p in kept.iter().copied() {
             if deduped.last().is_none_or(|last| (p[0] - last[0]).hypot(p[1] - last[1]) > gap) {
                 deduped.push(p);
             }
@@ -686,7 +686,15 @@ fn bounded_outline(pts: &[[f32; 2]]) -> Option<std::borrow::Cow<'_, [[f32; 2]]>>
         while deduped.len() > 2 && (deduped[0][0] - deduped[deduped.len() - 1][0]).hypot(deduped[0][1] - deduped[deduped.len() - 1][1]) <= gap {
             deduped.pop();
         }
-        kept = deduped;
+        if deduped.len() < 3 {
+            return None;
+        }
+        // The proximity drop can remove the only peak of a thin contour, leaving collinear points
+        // that fill nothing: recheck within the work allowance and keep the pre-dedupe contour
+        // when the reduction lost the fill.
+        if !kept_fills || matches!(outline_has_fill(&deduped, &mut work), Some(true)) {
+            kept = deduped;
+        }
     }
     if kept.len() < 3 {
         return None;
@@ -1436,6 +1444,20 @@ mod tests {
             fallback_fill(&Shape::Polygon(&pts), FILL, &soft).is_none(),
             "the caller keeps the crisp fill when the replacement would lose the lobe"
         );
+    }
+
+    #[test]
+    fn bounded_outline_keeps_a_filled_peak_the_proximity_dedupe_would_drop() {
+        // 2,000 categories whose only peak sits one sample from its neighbour: the bucketed contour
+        // keeps the peak, but dropping points closer than 1e-3 of the width removes it and leaves
+        // collinear points that fill nothing.
+        let mut pts: Vec<[f32; 2]> = (0..2000).map(|i| [2.5 * i as f32, if i == 1 { 99.0 } else { 100.0 }]).collect();
+        pts.extend((0..2000).rev().map(|i| [2.5 * i as f32, 100.0]));
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&pts, &mut work), Some(true), "the original outline has a thin filled peak");
+        let bounded = bounded_outline(&pts).expect("the peak keeps the fill nonempty");
+        let mut work = OUTLINE_FILL_WORK;
+        assert_eq!(outline_has_fill(&bounded, &mut work), Some(true), "the simplified outline still renders a fill");
     }
 
     #[test]

@@ -1210,7 +1210,7 @@ fn redo_stops_at_the_oldest_step_its_history_kept() {
         wb: wb.clone(),
         selection: selection.clone(),
         retained_bytes: 0,
-        chart_generations: Default::default(),
+        chart_lifetimes: Default::default(),
     };
     let end = Arc::new((*h.wb()).clone());
     let kept = Arc::new((*h.wb()).clone());

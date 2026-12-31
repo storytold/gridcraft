@@ -79,10 +79,11 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// Estimate of storage this snapshot retains beyond the next workbook version.
     pub retained_bytes: usize,
-    /// Chart generations that were current for `wb`: undo/redo compares them with the live
-    /// generations so a restored chart is known to be the same instance or a replacement that
-    /// reused its id.
-    pub chart_generations: std::collections::HashMap<(u64, u32), u64>,
+    /// Chart lifetimes that were current for `wb`: undo/redo compares a restored snapshot's
+    /// recorded generation and series lifetime with the live ones, so a restored chart is known to
+    /// be the same instance or a replacement that reused its id, and a picture pick started on a
+    /// rebuilt series is rejected when the restored series list differs.
+    pub chart_lifetimes: std::collections::HashMap<(u64, u32), ChartLifetime>,
 }
 
 /// An undo group opened with [`Session::group_begin`]. Hand it back to [`Session::group_end`]
@@ -311,8 +312,9 @@ impl ChartLifetimes {
         self.rebuilt_series.insert((sheet_uid, id));
     }
 
-    fn generations(&self) -> std::collections::HashMap<(u64, u32), u64> {
-        self.entries.iter().map(|(key, life)| (*key, life.generation)).collect()
+    /// The lifetime of every chart, recorded on a history entry for its workbook snapshot.
+    fn histories(&self) -> std::collections::HashMap<(u64, u32), ChartLifetime> {
+        self.entries.clone()
     }
 
     /// Advances the lifetimes across a workbook change `before` → `after`: a chart on a sheet that
@@ -320,42 +322,54 @@ impl ChartLifetimes {
     /// changed structurally or was explicitly rebuilt gets a fresh series lifetime. Charts no
     /// longer present are dropped.
     fn sync(&mut self, before: &Workbook, after: &Workbook) {
-        self.sync_restored(before, after, None);
+        let _ = self.sync_restored(before, after, None);
     }
 
     /// [`sync`] for undo/redo: `recorded` maps each chart in the restored workbook to the
-    /// generation it had when the history entry was recorded. A key present in both snapshots
-    /// whose live generation differs is a replacement that reused the id, so it gets a fresh
-    /// generation; a formatting-only undo keeps the live generation.
-    fn sync_restored(&mut self, before: &Workbook, after: &Workbook, recorded: Option<&std::collections::HashMap<(u64, u32), u64>>) {
+    /// lifetime it had when the history entry was recorded. A key present in both snapshots whose
+    /// live generation differs is a replacement that reused the id, so it gets a fresh generation;
+    /// a formatting-only undo keeps the live generation. Returns the rebased generations: history
+    /// entries that recorded `from` for a chart instance now live as `to` refer to the same chart
+    /// and are rewritten, so a later formatting-only undo keeps the restored chart's generation.
+    ///
+    /// The restored series list takes the recorded series lifetime: a pick started on a rebuilt
+    /// series is rejected when the restored list is a different instance, while a display-only
+    /// undo keeps the pick valid.
+    fn sync_restored(
+        &mut self,
+        before: &Workbook,
+        after: &Workbook,
+        recorded: Option<&std::collections::HashMap<(u64, u32), ChartLifetime>>,
+    ) -> Vec<((u64, u32), u64, u64)> {
         let mut rebuilt = std::mem::take(&mut self.rebuilt_series);
         let mut entries = std::collections::HashMap::with_capacity(self.entries.len());
+        let mut rebased = Vec::new();
         for sheet in &after.sheets {
             let previous = before.sheets.iter().find(|sh| sh.uid.get() == sheet.uid.get());
             for chart in &sheet.charts {
                 let key = (sheet.uid.get(), chart.id);
                 let old_chart = previous.and_then(|sh| sh.charts.iter().find(|c| c.id == chart.id));
                 let was_rebuilt = rebuilt.remove(&key);
-                let same_chart = recorded.is_none_or(|gens| {
+                let recorded_life = recorded.and_then(|lifetimes| lifetimes.get(&key).copied());
+                let live = self.entries.get(&key).copied();
+                let same_chart = recorded.is_none_or(|_| {
                     old_chart.is_some()
-                        && gens
-                            .get(&key)
-                            .copied()
-                            .is_some_and(|recorded_gen| self.entries.get(&key).is_some_and(|live| live.generation == recorded_gen))
+                        && recorded_life.is_some_and(|recorded_life| live.is_some_and(|live| live.generation == recorded_life.generation))
                 });
-                let mut life = if !same_chart {
-                    self.next_generation = self.next_generation.wrapping_add(1);
-                    ChartLifetime { generation: self.next_generation, series: 0 }
-                } else {
-                    match (self.entries.get(&key).copied(), old_chart) {
-                        (Some(life), Some(_)) => life,
-                        _ => {
-                            self.next_generation = self.next_generation.wrapping_add(1);
-                            ChartLifetime { generation: self.next_generation, series: 0 }
-                        }
+                let same_instance = same_chart && live.is_some() && old_chart.is_some();
+                let mut life = match (same_instance, live) {
+                    (true, Some(life)) => life,
+                    _ => {
+                        self.next_generation = self.next_generation.wrapping_add(1);
+                        ChartLifetime { generation: self.next_generation, series: recorded_life.map_or(0, |recorded_life| recorded_life.series) }
                     }
                 };
-                if was_rebuilt || old_chart.is_some_and(|old_chart| series_structure_changed(&old_chart.series, &chart.series)) {
+                if let (Some(_), Some(recorded_life)) = (recorded, recorded_life) {
+                    life.series = recorded_life.series;
+                    if !same_instance && recorded_life.generation != life.generation {
+                        rebased.push((key, recorded_life.generation, life.generation));
+                    }
+                } else if was_rebuilt || old_chart.is_some_and(|old_chart| series_structure_changed(&old_chart.series, &chart.series)) {
                     self.next_series = self.next_series.wrapping_add(1);
                     life.series = self.next_series;
                 }
@@ -363,6 +377,7 @@ impl ChartLifetimes {
             }
         }
         self.entries = entries;
+        rebased
         // Markers for charts the change removed are dropped with them.
     }
 }
@@ -420,9 +435,9 @@ fn push_history(
     wb: Arc<Workbook>,
     next: &Workbook,
     selection: Selection,
-    chart_generations: std::collections::HashMap<(u64, u32), u64>,
+    chart_lifetimes: std::collections::HashMap<(u64, u32), ChartLifetime>,
 ) {
-    push_entry(history, label, wb, next, selection, chart_generations);
+    push_entry(history, label, wb, next, selection, chart_lifetimes);
     trim_to_budget(history, UNDO_BYTES_LIMIT);
 }
 
@@ -447,10 +462,24 @@ fn push_entry(
     wb: Arc<Workbook>,
     next: &Workbook,
     selection: Selection,
-    chart_generations: std::collections::HashMap<(u64, u32), u64>,
+    chart_lifetimes: std::collections::HashMap<(u64, u32), ChartLifetime>,
 ) {
     let retained_bytes = history_retained_bytes(&wb, next);
-    history.push(HistoryEntry { label, wb, selection, retained_bytes, chart_generations });
+    history.push(HistoryEntry { label, wb, selection, retained_bytes, chart_lifetimes });
+}
+
+/// Rewrites the lifetimes history entries recorded for a chart instance that a restore assigned a
+/// fresh generation to: entries that recorded `from` refer to the same chart, now live as `to`.
+fn rebase_history(history: &mut [HistoryEntry], rebased: &[((u64, u32), u64, u64)]) {
+    for entry in history {
+        for &(key, from, to) in rebased {
+            if let Some(life) = entry.chart_lifetimes.get_mut(&key)
+                && life.generation == from
+            {
+                life.generation = to;
+            }
+        }
+    }
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -987,7 +1016,7 @@ impl Session {
                         && let Some((_, label, wb, selection, lifetimes)) = groups_before.into_iter().min_by_key(|g| g.0)
                         && !Arc::ptr_eq(&wb, &d.wb)
                     {
-                        push_entry(&mut d.undo, label, wb, &d.wb, selection, lifetimes.generations());
+                        push_entry(&mut d.undo, label, wb, &d.wb, selection, lifetimes.histories());
                         d.redo.clear();
                     }
                     d.calc.rebuild(&d.wb);
@@ -1083,7 +1112,7 @@ impl Session {
                     && (d.undo.len() > step.len || !Arc::ptr_eq(&step.after, &d.wb))
                 {
                     d.undo.truncate(step.len);
-                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), step.chart_lifetimes.generations());
+                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), step.chart_lifetimes.histories());
                     d.redo.clear();
                 }
             } else {
@@ -1103,12 +1132,12 @@ impl Session {
                     }
                     d.undo.truncate(len);
                 }
-                let history_generations = chart_checkpoint
+                let history_lifetimes = chart_checkpoint
                     .as_ref()
                     .and_then(|c| c.saved.as_ref())
-                    .map(ChartLifetimes::generations)
-                    .unwrap_or_else(|| d.chart_lifetimes.generations());
-                push_entry(&mut d.undo, label, wb, &d.wb, sel, history_generations);
+                    .map(ChartLifetimes::histories)
+                    .unwrap_or_else(|| d.chart_lifetimes.histories());
+                push_entry(&mut d.undo, label, wb, &d.wb, sel, history_lifetimes);
                 d.redo.clear();
             }
             // Inside a group the redo history waits for the group: `group_end` clears it when the
@@ -1231,7 +1260,7 @@ impl Session {
         d.undo.truncate(g.start);
         let changed = !Arc::ptr_eq(&d.wb, &g.wb);
         if changed && !outer {
-            push_entry(&mut d.undo, g.label, g.wb, &d.wb, g.selection, g.chart_lifetimes.generations());
+            push_entry(&mut d.undo, g.label, g.wb, &d.wb, g.selection, g.chart_lifetimes.histories());
             d.redo.clear();
             d.revision += 1;
         }

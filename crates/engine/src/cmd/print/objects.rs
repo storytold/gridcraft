@@ -349,23 +349,47 @@ fn pts_bounds(pts: &[[f32; 2]]) -> Option<Bounds> {
     any.then_some(b)
 }
 
-/// Conservative chart-space bounds of a non-text primitive.
+/// Half a stroke's width: the stroke paints that far outside its own outline.
+fn stroke_half(stroke: &Option<(gridcraft_chart::Rgba, f32)>) -> f32 {
+    stroke.as_ref().map_or(0.0, |&(_, width)| if width.is_finite() { width.max(0.0) * 0.5 } else { 0.0 })
+}
+
+fn expand(b: Bounds, by: f32) -> Bounds {
+    (b.0 - by, b.1 - by, b.2 + by, b.3 + by)
+}
+
+/// Conservative chart-space bounds of a non-text primitive, stroke extents included: a border
+/// paints half its width outside the shape and covers earlier text just like its fill.
 fn shape_bounds(p: &gridcraft_chart::Prim) -> Option<Bounds> {
     use gridcraft_chart::Prim;
     match p {
-        Prim::Rect { x, y, w, h, .. } | Prim::Image { x, y, w, h, .. } => {
+        Prim::Rect { x, y, w, h, stroke, .. } => {
+            if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+                return None;
+            }
+            Some(expand((x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)), stroke_half(stroke)))
+        }
+        Prim::Image { x, y, w, h, .. } => {
             (x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()).then_some((x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)))
         }
         Prim::Line { pts, width, .. } => {
             let b = pts_bounds(pts)?;
             let w = if width.is_finite() { width.max(0.0) * 0.5 } else { 0.0 };
-            Some((b.0 - w, b.1 - w, b.2 + w, b.3 + w))
+            Some(expand(b, w))
         }
-        Prim::Polygon { pts, .. } => pts_bounds(pts),
-        Prim::Wedge { cx, cy, r_outer, .. } => {
-            (cx.is_finite() && cy.is_finite() && r_outer.is_finite()).then_some((cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer))
+        Prim::Polygon { pts, stroke, .. } => Some(expand(pts_bounds(pts)?, stroke_half(stroke))),
+        Prim::Wedge { cx, cy, r_outer, stroke, .. } => {
+            if !(cx.is_finite() && cy.is_finite() && r_outer.is_finite()) {
+                return None;
+            }
+            Some(expand((cx - r_outer, cy - r_outer, cx + r_outer, cy + r_outer), stroke_half(stroke)))
         }
-        Prim::Circle { cx, cy, r, .. } => (cx.is_finite() && cy.is_finite() && r.is_finite()).then_some((cx - r, cy - r, cx + r, cy + r)),
+        Prim::Circle { cx, cy, r, stroke, .. } => {
+            if !(cx.is_finite() && cy.is_finite() && r.is_finite()) {
+                return None;
+            }
+            Some(expand((cx - r, cy - r, cx + r, cy + r), stroke_half(stroke)))
+        }
         Prim::Text { .. } => None,
     }
 }
@@ -518,6 +542,22 @@ fn build_fallback_ops(
     Some(ops)
 }
 
+/// Whether every image layer of a fallback plan fits the page's remaining image allowance. The
+/// PDF admits an image only while four bytes per pixel fit what is left, then keeps three bytes
+/// per pixel (RGB) plus a fourth plane only when the image has transparency.
+fn fallback_plan_fits(ops: &[FallbackOp], mut room: u64) -> bool {
+    for op in ops {
+        let FallbackOp::Image((rgba, w, h)) = op else { continue };
+        let px = u64::from(*w).saturating_mul(u64::from(*h));
+        if px.saturating_mul(4) > room {
+            return false;
+        }
+        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+        room = room.saturating_sub(px.saturating_mul(if opaque { 3 } else { 4 }));
+    }
+    true
+}
+
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
 /// `pics` memoizes decoded pictures for the whole render (one page at a time draws each
 /// picture again, but the decode happens once).
@@ -595,6 +635,10 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             // omitting it; a complete-chart fallback is not decoration, so it uses the document
             // image room directly instead of the optional-effect reserve.
             let (ix, iy, iw, ih) = place(r);
+            // A plan whose later layer the page refuses would leave a partial chart behind, so the
+            // builder bounds its layers by what the page can still admit and the whole plan is
+            // checked before anything is drawn.
+            let page_room = pg.image_room();
             if let Some(ops) = pics.chart_fallback((si, chi), |max_images, max_bytes| {
                 let data = gridcraft_chart::resolve(wb, si, ch);
                 let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
@@ -606,19 +650,23 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 // rendered in bitmap pixels: scale the shape primitives to match while the vector
                 // text stays in chart points under the same frame transform.
                 let (sx, sy) = (if r.2 > 0.0 { wpx as f32 / r.2 as f32 } else { 1.0 }, if r.3 > 0.0 { hpx as f32 / r.3 as f32 } else { 1.0 });
-                build_fallback_ops(&prims, wpx, hpx, sx, sy, max_images, max_bytes)
+                build_fallback_ops(&prims, wpx, hpx, sx, sy, max_images, max_bytes.min(page_room))
             }) {
-                let mut admitted = true;
-                for op in ops {
-                    match op {
-                        FallbackOp::Image((rgba, wpx, hpx)) => {
-                            if !pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]) {
-                                admitted = false;
+                if fallback_plan_fits(ops, pg.image_room()) {
+                    let mut admitted = true;
+                    for op in ops {
+                        match op {
+                            FallbackOp::Image((rgba, wpx, hpx)) => {
+                                if !pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]) {
+                                    admitted = false;
+                                }
                             }
+                            FallbackOp::Text(text) if admitted => draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k }),
+                            FallbackOp::Text(_) => {}
                         }
-                        FallbackOp::Text(text) if admitted => draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k }),
-                        FallbackOp::Text(_) => {}
                     }
+                } else {
+                    log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
                 }
             }
         }
@@ -796,7 +844,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 
 #[cfg(test)]
 mod tests {
-    use super::{PlanStep, fallback_plan, scale_prims};
+    use super::{FallbackOp, PlanStep, fallback_plan, fallback_plan_fits, scale_prims};
     use gridcraft_chart::{HAlign, Prim, VAlign};
     use gridcraft_model::ChartTextFormat;
 
@@ -836,6 +884,36 @@ mod tests {
             PlanStep::Text(t) => assert!(matches!(&t[0], Prim::Text { text, .. } if text == "Legend")),
             other => panic!("expected a text run, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fallback_plan_keeps_a_label_covered_only_by_a_later_border() {
+        // A 10-point Helvetica "M" at (20, 20) ends near x=28.33; a later rectangle at x=30 with a
+        // 10-point stroke paints from x=25 over it, so the label stays under the later shape layer.
+        let bordered = Prim::Rect { x: 30.0, y: 15.0, w: 10.0, h: 10.0, fill: None, stroke: Some(([0, 0, 0, 255], 10.0)), radius: 0.0 };
+        let plan = fallback_plan(&[text_at(20.0, 20.0, "M"), bordered]);
+        let kinds: Vec<&str> = plan.iter().map(|s| if matches!(s, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect();
+        assert_eq!(kinds, ["text", "shape"], "the border over the label keeps the label under the later shape layer");
+        // Without the stroke the rectangle starts at x=30 and covers nothing.
+        let plain_rect = Prim::Rect { x: 30.0, y: 15.0, w: 10.0, h: 10.0, fill: None, stroke: None, radius: 0.0 };
+        let plain = fallback_plan(&[text_at(20.0, 20.0, "M"), plain_rect]);
+        let kinds: Vec<&str> = plain.iter().map(|s| if matches!(s, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect();
+        assert_eq!(kinds, ["shape", "text"], "an uncovered label stays over the single shape layer");
+    }
+
+    #[test]
+    fn fallback_plan_checks_every_layer_against_the_page_image_allowance() {
+        let opaque = || FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100));
+        let transparent = || FallbackOp::Image((vec![0u8; 100 * 100 * 4], 100, 100));
+        // Two 100x100 layers need 40,000 bytes to admit each; the first opaque layer keeps 30,000
+        // bytes, leaving 30,000 of a 60,000-byte allowance, which cannot admit the second.
+        assert!(!fallback_plan_fits(&[opaque(), opaque()], 60_000));
+        assert!(fallback_plan_fits(&[opaque(), opaque()], 80_000));
+        // A layer with transparency also keeps the alpha plane: four bytes per pixel.
+        assert!(fallback_plan_fits(&[transparent()], 40_000));
+        assert!(!fallback_plan_fits(&[transparent(), transparent()], 79_999));
+        assert!(fallback_plan_fits(&[transparent(), transparent()], 80_000));
+        assert!(fallback_plan_fits(&[FallbackOp::Text(Vec::new())], 0), "a text-only plan needs no image room");
     }
 
     #[test]

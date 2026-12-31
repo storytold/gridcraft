@@ -199,25 +199,30 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     for _ in 0..steps {
         let Some(e) = d.undo.pop() else { break };
         let cur_wb = d.wb.clone();
-        let cur_generations = d.chart_lifetimes.generations();
+        let cur_lifetimes = d.chart_lifetimes.histories();
         // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
         // Sync per restored entry: a multi-step Undo can pass through a chart deleted and
         // re-inserted under the same id, which one final sync would keep as the same lifetime.
-        // The entry's recorded generations tell a restored same chart from a replacement.
-        d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_generations));
+        // The entry's recorded lifetimes tell a restored same chart from a replacement, and a
+        // rebuilt series from an unrelated edit.
+        let rebased = d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_lifetimes));
         d.selection = e.selection;
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, cur_generations);
+        crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, cur_lifetimes);
+        crate::rebase_history(&mut d.undo, &rebased);
+        crate::rebase_history(&mut d.redo, &rebased);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
+    let restored = (d.uid, d.wb.clone());
+    s.chart_restored = Some(restored);
     Ok(json!({"undone": label}))
 }
 
@@ -229,23 +234,28 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     for _ in 0..steps {
         let Some(e) = d.redo.pop() else { break };
         let cur_wb = d.wb.clone();
-        let cur_generations = d.chart_lifetimes.generations();
+        let cur_lifetimes = d.chart_lifetimes.histories();
         let cur_selection = e.selection.clone();
         label = e.label.clone();
         d.wb = e.wb;
         // Sync per restored entry: a multi-step Redo can pass through a chart deleted and
         // re-inserted under the same id, which one final sync would keep as the same lifetime.
-        // The entry's recorded generations tell a restored same chart from a replacement.
-        d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_generations));
+        // The entry's recorded lifetimes tell a restored same chart from a replacement, and a
+        // rebuilt series from an unrelated edit.
+        let rebased = d.chart_lifetimes.sync_restored(&cur_wb, &d.wb, Some(&e.chart_lifetimes));
         d.selection = e.selection;
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
-        crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, cur_generations);
+        crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection, cur_lifetimes);
+        crate::rebase_history(&mut d.undo, &rebased);
+        crate::rebase_history(&mut d.redo, &rebased);
     }
     super::extra::keep_watch_list(&now, &mut d.wb);
     super::extra::keep_page_breaks(d, &now);
     d.calc.rebuild(&d.wb);
     d.revision += 1;
+    let restored = (d.uid, d.wb.clone());
+    s.chart_restored = Some(restored);
     Ok(json!({"redone": label}))
 }
 

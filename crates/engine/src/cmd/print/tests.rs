@@ -898,6 +898,25 @@ fn rich_sheet_renders() {
 }
 
 #[test]
+fn a_transparent_polygon_fill_paints_nothing_in_pdf_output() {
+    use gridcraft_chart::Prim;
+    let mut doc = gridcraft_pdf::PdfDoc::new();
+    let page = doc.add_page(200.0, 100.0);
+    // The border polygon a rasterised area fill emits: transparent fill, visible stroke.
+    let prims = vec![Prim::Polygon {
+        pts: vec![[10.0, 10.0], [90.0, 10.0], [90.0, 60.0], [10.0, 60.0]],
+        fill: [0, 0, 0, 0],
+        stroke: Some(([0x15, 0x60, 0x82, 255], 1.5)),
+    }];
+    super::draw::draw_prims(page, &prims, super::draw::Xf { ox: 0.0, oy: 0.0, k: 1.0 });
+    let bytes = doc.finish().unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("1 1 1 rg"), "a transparent fill must not paint opaque white over the area: {text}");
+    assert!(!text.contains(" B\n") && !text.contains(" B "), "the polygon is not filled: {text}");
+    assert!(text.contains(" S"), "the border polygon is stroked: {text}");
+}
+
+#[test]
 fn a_chart_picture_fill_prints_as_one_image() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();

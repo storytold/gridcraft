@@ -21,6 +21,12 @@ fn blend(fg: [u8; 4]) -> Rgb {
     [mix(fg[0]), mix(fg[1]), mix(fg[2])]
 }
 
+/// A fill colour for the PDF. A fully transparent fill paints nothing; `blend` would turn alpha 0
+/// into opaque white and paint over what is already drawn (a rasterised area fill under a border).
+fn fill_rgb(fg: &[u8; 4]) -> Option<Rgb> {
+    (fg[3] != 0).then(|| blend(*fg))
+}
+
 /// The effective look of a cell: own style, table style, conditional formats.
 pub(super) struct Look {
     pub(super) style: Style,
@@ -260,8 +266,8 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
         match p {
             Prim::Rect { x, y, w, h, fill, stroke, .. } => {
                 let (px, py) = xf.p(*x, *y);
-                if let Some(f) = fill {
-                    pg.fill_rect(px, py, w * k, h * k, blend(*f));
+                if let Some(f) = fill.as_ref().and_then(fill_rgb) {
+                    pg.fill_rect(px, py, w * k, h * k, f);
                 }
                 if let Some((c, lw)) = stroke {
                     pg.rect_stroke(px, py, w * k, h * k, (lw * k).max(0.1), blend(*c));
@@ -272,7 +278,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 pg.polyline(&xf.pts(pts), (width * k).max(0.1), blend(*color), &d);
             }
             Prim::Polygon { pts, fill, stroke } => {
-                pg.polygon(&xf.pts(pts), Some(blend(*fill)), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
+                pg.polygon(&xf.pts(pts), fill_rgb(fill), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Wedge { cx, cy, r_outer, r_inner, a0, a1, fill, stroke } => {
                 let span = (a1 - a0).abs().min(std::f32::consts::TAU);
@@ -284,11 +290,11 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 } else {
                     pts.push([*cx, *cy]);
                 }
-                pg.polygon(&xf.pts(&pts), Some(blend(*fill)), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
+                pg.polygon(&xf.pts(&pts), fill_rgb(fill), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Circle { cx, cy, r, fill, stroke } => {
                 let (px, py) = xf.p(*cx, *cy);
-                pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
+                pg.circle(px, py, r * k, fill.as_ref().and_then(fill_rgb), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Image { x, y, w, h, data, mime, alpha, source, clip, fallback, fallback_clip, decorative } => {
                 // The PDF backend clips rectangles only, so a polygon mask is baked into the
