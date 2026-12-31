@@ -1731,6 +1731,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "Введите формулу в LaTeX, например x^2 + y^2 = r^2",
         "⌘/Ctrl+Enter to apply" => "⌘/Ctrl+Enter: применить",
         "⌘/Ctrl+Enter to insert" => "⌘/Ctrl+Enter: вставить",
+        "Reverse the order" => "Изменить порядок на обратный",
+        "Preset" => "Готовый формат",
+        "Position" => "Положение",
+        "Comparison" => "Сравнение",
+        "Message:" => "Сообщение:",
+        "Shape:" => "Форма:",
+        "Columns:" => "Столбцы:",
+        "Create" => "Создать",
+        "Options…" => "Параметры…",
+        "Description:" => "Описание:",
         _ => return None,
     })
 }
