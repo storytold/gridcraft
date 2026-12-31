@@ -19,6 +19,8 @@ pub struct SaveLosses {
     omitted_charts: Vec<(u64, String)>,
     /// Omitted chart sheets whose opaque graphs contain unsupported external relationships.
     unsupported_external_charts: Vec<(u64, String)>,
+    /// Chart sheets no format can keep: a sheet they plot is gone, or another sheet has their name.
+    dropped_charts: Vec<(u64, String)>,
     native_alternative: bool,
 }
 
@@ -30,12 +32,14 @@ impl PartialEq for SaveLosses {
                 == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
             && self.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
                 == other.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
+            && self.dropped_charts.iter().collect::<std::collections::BTreeSet<_>>()
+                == other.dropped_charts.iter().collect::<std::collections::BTreeSet<_>>()
     }
 }
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
+        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty() && self.dropped_charts.is_empty()
     }
 
     /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
@@ -55,6 +59,12 @@ impl SaveLosses {
             };
             messages.push(format!(
                 "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. {alternative}"
+            ));
+        }
+        if !self.dropped_charts.is_empty() {
+            let list = sheet_list(&self.dropped_charts);
+            messages.push(format!(
+                "These chart sheets can't be saved, because a sheet they plot is no longer in the workbook or another sheet has their name: {list}."
             ));
         }
         if !self.omitted_charts.is_empty() {
@@ -106,16 +116,20 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
-    let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
-    SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
+    let native = native_losses(wb);
+    let native_alternative = !excluded.is_empty() && native.omitted_charts.is_empty() && native.dropped_charts.is_empty();
+    SaveLosses { excluded, dropped_charts: native.dropped_charts, native_alternative, ..SaveLosses::default() }
 }
 
-/// What a native JSON save loses that an .xlsx save keeps. A chart sheet whose data sheet is gone
-/// is left out of both.
+/// What a native JSON save loses: the chart sheets no save can keep, and those only an .xlsx save
+/// keeps.
 fn native_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let named = |sheet: &gridcraft_model::PreservedSheet| (u64::from(sheet.sheet_id), sheet.name.clone());
-    let mut losses =
-        SaveLosses { omitted_charts: gridcraft_xlsx::native_chart_sheet_omissions(wb).into_iter().map(named).collect(), ..SaveLosses::default() };
+    let mut losses = SaveLosses {
+        omitted_charts: gridcraft_xlsx::native_chart_sheet_omissions(wb).into_iter().map(named).collect(),
+        dropped_charts: gridcraft_xlsx::unusable_chart_sheets(wb).into_iter().map(named).collect(),
+        ..SaveLosses::default()
+    };
     let native = gridcraft_xlsx::native_workbook(wb);
     if let Some(p) = native.as_ref().unwrap_or(wb).preserved.as_ref() {
         losses.omitted_charts.extend(p.native_chart_sheet_omissions().into_iter().map(named));

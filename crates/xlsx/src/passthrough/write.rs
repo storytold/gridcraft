@@ -310,11 +310,11 @@ impl WorkbookKept {
     }
 }
 
-/// The part names reachable from `root` through kept parts' relationships (normalized).
-fn reachable(p: &Preserved, root: &PreservedRel) -> HashSet<String> {
+/// The part names reachable from `roots` through kept parts' relationships (normalized).
+fn reachable<'a>(p: &Preserved, roots: impl IntoIterator<Item = &'a PreservedRel>) -> HashSet<String> {
     let by_name: HashMap<String, &PreservedPart> = p.parts.iter().map(|q| (normalize(&q.name), q)).collect();
     let mut seen = HashSet::new();
-    let mut queue = VecDeque::from([normalize(&root.target)]);
+    let mut queue: VecDeque<String> = roots.into_iter().map(|r| normalize(&r.target)).collect();
     while let Some(n) = queue.pop_front() {
         if !seen.insert(n.clone()) {
             continue;
@@ -356,19 +356,22 @@ fn chart_formulas(el: &xml::El, out: &mut Vec<String>) {
 /// The sheet names a formula such as `'My Sheet'!$A$1:$A$9,Data!$B$1` refers to. References to
 /// other workbooks (`[1]Sheet!A1`) are not sheets of this one and are left out.
 pub(crate) fn sheet_names_in(formula: &str) -> Vec<String> {
-    let mut names = qualifiers_in(formula);
-    names.retain(|name| !name.starts_with('['));
-    names
+    qualifiers_in(formula).into_iter().map(|q| q.name).filter(|name| !name.starts_with('[')).collect()
 }
 
 /// Whether a formula refers into a linked workbook (`[1]Sheet!A1`, `[1]!Name`); `[0]` is the
 /// workbook itself.
 fn names_linked_workbook(formula: &str) -> bool {
-    qualifiers_in(formula).iter().any(|q| q.starts_with('[') && !q.starts_with("[0]"))
+    qualifiers_in(formula).iter().any(|q| q.name.starts_with('[') && !q.name.starts_with("[0]"))
 }
 
-/// What stands before each `!` of a formula, without its quotes.
-fn qualifiers_in(formula: &str) -> Vec<String> {
+/// What stands before a `!` of a formula: its characters there, and the name without its quotes.
+struct Qualifier {
+    at: std::ops::Range<usize>,
+    name: String,
+}
+
+fn qualifiers_in(formula: &str) -> Vec<Qualifier> {
     let mut names = vec![];
     let chars: Vec<char> = formula.chars().collect();
     let at = |i: usize| chars.get(i).copied();
@@ -376,6 +379,15 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
     while let Some(c) = at(i) {
         let mut name = String::new();
         let start = i;
+        if c == '"' {
+            // Text holds no references. A doubled quote in it ends one text and starts the next.
+            i += 1;
+            while at(i).is_some_and(|c| c != '"') {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
         if c == '\'' {
             i += 1;
             while let Some(c) = at(i) {
@@ -392,16 +404,25 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
             }
             i += 1;
         } else {
-            while let Some(c) = at(i).filter(|c| !matches!(c, '!' | ',' | '(' | ')' | '\'' | ' ')) {
+            while let Some(c) = at(i).filter(|c| !matches!(c, '!' | ',' | '(' | ')' | '\'' | '"' | ' ')) {
                 name.push(c);
                 i += 1;
+            }
+            if name == "#REF" {
+                // The error `#REF!`: a sheet called `#REF` is quoted. No sheet's name has a `:`.
+                name.push(':');
             }
         }
         if at(i) == Some('!') {
             if !name.is_empty() {
-                names.push(name);
+                names.push(Qualifier { at: start..i, name });
             }
             i += 1;
+            // In `Data!$A$1:Data!$A$3` the second name starts after the `:`, not at the cell.
+            let cell = chars.iter().skip(i).take_while(|c| !matches!(c, ':' | '!' | ',' | '(' | ')' | '\'' | '"' | ' ')).count();
+            if at(i + cell) == Some(':') {
+                i += cell + 1;
+            }
         } else if i == start {
             i += 1;
         }
@@ -409,9 +430,84 @@ fn qualifiers_in(formula: &str) -> Vec<String> {
     names
 }
 
+/// `formula` with its references to the sheet `old` on `new`, which is written as it is given;
+/// `None` when it has none.
+fn rename_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
+    let chars: Vec<char> = formula.chars().collect();
+    let (mut out, mut last) = (String::new(), 0);
+    for q in qualifiers_in(formula).into_iter().filter(|q| same_sheet(&q.name, old)) {
+        out.extend(chars.get(last..q.at.start)?);
+        out.push_str(new);
+        last = q.at.end;
+    }
+    if last == 0 {
+        return None;
+    }
+    out.extend(chars.get(last..)?);
+    Some(out)
+}
+
+/// A chart part with its references to the sheet `old` on `new`. Only the text of an element with
+/// such a reference is written again; every other byte is as it was. `None` when there is none, or
+/// the XML is damaged or not UTF-8. References are in formulas (`c:f`, `c15:f`, `cx:f`), in the
+/// `c15:sqref` of filtered series and categories, and in the `cx:nf` that names a dimension.
+fn rename_in_chart(data: &[u8], old: &str, new: &str) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = Reader::from_str(body);
+    let mut out = text.get(..text.len() - body.len())?.to_string();
+    let mut last = 0;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => break,
+            Event::Start(e) if matches!(e.local_name().as_ref(), "f" | "nf" | "sqref") => {
+                let start = usize::try_from(reader.buffer_position()).ok()?;
+                let span = reader.read_to_end(e.name()).ok()?;
+                let end = usize::try_from(span.end).ok()?;
+                // Parsed, so CDATA and a comment in it read as in `chart_formulas`.
+                let element = xml::parse(format!("<f>{}</f>", body.get(start..end)?).as_bytes()).ok()?;
+                if element.children.is_empty()
+                    && let Some(formula) = rename_in_formula(&element.text, old, new)
+                {
+                    out.push_str(body.get(last..start)?);
+                    out.push_str(&xml::esc(&formula));
+                    last = end;
+                }
+            }
+            _ => {}
+        }
+    }
+    if last == 0 {
+        return None;
+    }
+    out.push_str(body.get(last..)?);
+    Some(out.into_bytes())
+}
+
+/// Moves what the kept chart sheets plot on the sheet `old` to `new`, the name it was just given,
+/// so that a save still writes them back (see [`chart_sheet_usable`]). `None` is for a deleted
+/// sheet: its references become `#REF!`, so they don't follow another sheet that takes its name.
+pub fn rename_in_chart_sheets(wb: &mut Workbook, old: &str, new: Option<&str>) {
+    let Some(p) = wb.preserved.as_deref().filter(|p| !p.sheets.is_empty()) else { return };
+    let new = new.map_or_else(|| "#REF".to_string(), gridcraft_core::addr::quote_sheet);
+    let roots: HashSet<&str> = p.sheets.iter().map(|s| s.rel_id.as_str()).collect();
+    let plotted = reachable(p, p.rels.iter().filter(|r| roots.contains(r.id.as_str())));
+    let is_chart = |q: &PreservedPart| q.content_type.contains("chart") && plotted.contains(&normalize(&q.name));
+    let renamed: HashMap<usize, Vec<u8>> =
+        p.parts.iter().enumerate().filter(|(_, q)| is_chart(q)).filter_map(|(i, q)| Some((i, rename_in_chart(&q.data, old, &new)?))).collect();
+    if let Some(kept) = wb.preserved.as_mut().filter(|_| !renamed.is_empty()) {
+        let parts = &mut Arc::make_mut(kept).parts;
+        for (i, data) in renamed {
+            if let Some(part) = parts.get_mut(i) {
+                part.data = data.into();
+            }
+        }
+    }
+}
+
 /// Whether a kept chart sheet can be written back: its chart's series must still refer to sheets
-/// that exist under the same names (the chart is kept as it was, so a series on a deleted or
-/// renamed sheet would be left pointing at nothing), and no worksheet may have taken its name.
+/// that exist (the chart is kept as it was, so a series on a deleted sheet would be left pointing
+/// at nothing), and no worksheet may have taken its name.
 ///
 /// `usable` caches, by the normalized target of the chart sheet's relationship, whether its graph
 /// refers only to sheets that exist (`false` when the relationship is missing): entries sharing one
@@ -430,7 +526,7 @@ fn chart_sheet_usable(wb: &Workbook, p: &Preserved, s: &PreservedSheet, usable: 
 
 /// The formulas of the chart parts a chart sheet's relationship reaches.
 fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
-    let parts = reachable(p, root);
+    let parts = reachable(p, [root]);
     let mut formulas = vec![];
     for q in p.parts.iter().filter(|q| parts.contains(&normalize(&q.name)) && q.content_type.contains("chart")) {
         if let Ok(x) = xml::parse(&q.data) {
@@ -445,6 +541,13 @@ fn chart_sheet_formulas(p: &Preserved, root: &PreservedRel) -> Vec<String> {
 fn chart_sheet_linked(p: &Preserved, s: &PreservedSheet, linked: &mut HashMap<String, bool>) -> bool {
     let Some(root) = p.rels.iter().find(|r| r.id == s.rel_id) else { return false };
     *linked.entry(normalize(&root.target)).or_insert_with(|| chart_sheet_formulas(p, root).iter().any(|f| names_linked_workbook(f)))
+}
+
+/// The chart sheets no save of `wb` can write back (see [`chart_sheet_usable`]).
+pub fn unusable_chart_sheets(wb: &Workbook) -> Vec<&PreservedSheet> {
+    let Some(p) = wb.preserved.as_deref() else { return vec![] };
+    let mut usable = HashMap::new();
+    p.sheets.iter().filter(|s| !chart_sheet_usable(wb, p, s, &mut usable)).collect()
 }
 
 /// The chart sheets an XLSX save of `wb` keeps and a native JSON save can't: their charts plot a
@@ -573,17 +676,15 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
     dropped_ids.extend(unused_caches.iter().map(|r| r.id.as_str()));
     // Parts reached only by dropped chart sheets and pivot caches go with them.
-    let mut gone: HashSet<String> =
-        dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
+    let mut gone = reachable(p, dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()));
     // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
     // of the cache scans above and its parts go with it.
     for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
         let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
-        gone.extend(reachable(p, &root));
+        gone.extend(reachable(p, [&root]));
     }
     if !gone.is_empty() {
-        let others = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).flat_map(|r| reachable(p, r));
-        for n in others {
+        for n in reachable(p, p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str()))) {
             gone.remove(&n);
         }
     }

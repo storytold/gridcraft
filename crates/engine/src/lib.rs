@@ -29,7 +29,7 @@ pub mod selection;
 pub mod tables;
 pub mod windows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gridcraft_calc::Calc;
@@ -316,6 +316,14 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
             .saturating_add(note.author.capacity())
             .saturating_add(note.text.capacity())
             .saturating_add(note.xml.capacity());
+    }
+    // Renaming or deleting a sheet rewrites the kept chart parts that plot it: the snapshot holds
+    // the data they had. Parts still shared with the newer workbook cost nothing.
+    if let Some(kept) = &older.preserved {
+        let live: HashSet<_> = newer.preserved.iter().flat_map(|p| &p.parts).map(|part| part.data.as_ptr()).collect();
+        for part in kept.parts.iter().filter(|part| !live.contains(&part.data.as_ptr())) {
+            bytes = bytes.saturating_add(part.data.len());
+        }
     }
     // Snapshots share the macro list until a change to it; a snapshot with its own list keeps it.
     if !older.macros.shares(&newer.macros) {
