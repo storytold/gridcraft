@@ -783,6 +783,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Orientation (degrees)" => "Ориентация (градусы)",
         "Other:" => "Другой:",
         "Outline" => "Контур",
+        "Outline, shadow, condense and extend font effects are kept and saved, but GridCraft doesn't draw them yet." => {
+            "Контур, тень, сжатие и растяжение шрифта сохраняются в файле, но GridCraft их пока не отображает."
+        }
         "Output Range:" => "Выходной диапазон:",
         "Output options" => "Параметры вывода",
         "Page Breaks" => "Разрывы страниц",
