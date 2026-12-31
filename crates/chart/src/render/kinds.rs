@@ -70,9 +70,13 @@ impl<const N: usize> PixelRuns<N> {
     }
     /// Moves on to the category at `pos` along the axis; a new pixel column draws its runs.
     fn at(&mut self, ctx: &mut Ctx, pos: f32, draw: &impl Fn(&mut Ctx, usize, &Run)) {
+        self.at_with(ctx, pos, &|ctx, runs| Self::draw_runs(ctx, runs, draw));
+    }
+    /// Moves on to the category at `pos` along the axis, flushing a finished pixel column with `flush`.
+    fn at_with(&mut self, ctx: &mut Ctx, pos: f32, flush: &impl Fn(&mut Ctx, &mut [Vec<Run>; N])) {
         let column = (pos * self.scale).floor();
         if self.merge && column != self.column {
-            self.flush_runs(ctx, draw);
+            flush(ctx, &mut self.runs);
             self.column = column;
         }
     }
@@ -111,9 +115,9 @@ impl<const N: usize> PixelRuns<N> {
             ctx.text(x, y, &text, LABEL_SIZE, TEXT, (HAlign::Center, valign));
         }
     }
-    /// Draws the pending runs of the current pixel column.
-    fn flush_runs(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
-        for (style, runs) in self.runs.iter_mut().enumerate() {
+    /// Draws the pending runs of the current pixel column in style order.
+    fn draw_runs(ctx: &mut Ctx, runs: &mut [Vec<Run>; N], draw: &impl Fn(&mut Ctx, usize, &Run)) {
+        for (style, runs) in runs.iter_mut().enumerate() {
             for r in runs.drain(..) {
                 draw(ctx, style, &r);
             }
@@ -121,7 +125,13 @@ impl<const N: usize> PixelRuns<N> {
     }
     /// Draws the last column's runs, then every kept label.
     fn finish(&mut self, ctx: &mut Ctx, draw: &impl Fn(&mut Ctx, usize, &Run)) {
-        self.flush_runs(ctx, draw);
+        self.finish_with(ctx, &|ctx, runs| Self::draw_runs(ctx, runs, draw));
+    }
+    /// Flushes the last column with `flush`, then draws every kept label.
+    fn finish_with(&mut self, ctx: &mut Ctx, flush: &impl Fn(&mut Ctx, &mut [Vec<Run>; N])) {
+        if self.merge {
+            flush(ctx, &mut self.runs);
+        }
         for (x, y, t, valign) in self.labels.drain(..) {
             ctx.text(x, y, &t, LABEL_SIZE, TEXT, (HAlign::Center, valign));
         }
@@ -300,6 +310,102 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
 
 // ---------------------------------------------------------------- waterfall
 
+/// Draws one vertical band `lo..lo + h` covered by both an `UP` and a `DOWN` run in the same
+/// pixel column, splitting their shared horizontal extent into adjacent halves when they overlap.
+fn draw_waterfall_pair(ctx: &mut Ctx, lo: f32, h: f32, u: &Run, d: &Run, bw: f32) {
+    let (ux0, ux1) = (u.a0, u.a1 + bw);
+    let (dx0, dx1) = (d.a0, d.a1 + bw);
+    if ux1 <= dx0 || dx1 <= ux0 {
+        let (first, second) =
+            if ux0 <= dx0 { ((ux0, ux1 - ux0, UP), (dx0, dx1 - dx0, DOWN)) } else { ((dx0, dx1 - dx0, DOWN), (ux0, ux1 - ux0, UP)) };
+        ctx.rect(first.0, lo, first.1, h, first.2, None);
+        ctx.rect(second.0, lo, second.1, h, second.2, None);
+        return;
+    }
+    let x0 = ux0.min(dx0);
+    let x1 = ux1.max(dx1);
+    let mid = x0 + (x1 - x0) * 0.5;
+    let (first_col, second_col) = if u.a1 <= d.a1 { (UP, DOWN) } else { (DOWN, UP) };
+    ctx.rect(x0, lo, mid - x0, h, first_col, None);
+    ctx.rect(mid, lo, x1 - mid, h, second_col, None);
+}
+
+/// Sweeps sorted, disjoint vertical `UP` and `DOWN` runs of one pixel column together.
+/// Non-overlapping vertical bands keep their full horizontal run; bands where both directions
+/// overlap in x and y are split by [`draw_waterfall_pair`].
+fn sweep_waterfall_runs(ctx: &mut Ctx, up: &[Run], down: &[Run], bw: f32) {
+    let (mut ui, mut di) = (0usize, 0usize);
+    let mut cur = f32::NEG_INFINITY;
+    loop {
+        while up.get(ui).is_some_and(|r| !(r.hi > cur && r.lo.is_finite() && r.hi.is_finite())) {
+            ui += 1;
+        }
+        while down.get(di).is_some_and(|r| !(r.hi > cur && r.lo.is_finite() && r.hi.is_finite())) {
+            di += 1;
+        }
+        let (ru, rd) = (up.get(ui), down.get(di));
+        let lo = match (ru, rd) {
+            (Some(u), Some(d)) => u.lo.max(cur).min(d.lo.max(cur)),
+            (Some(u), None) => u.lo.max(cur),
+            (None, Some(d)) => d.lo.max(cur),
+            (None, None) => break,
+        };
+        let u_act = ru.filter(|r| r.lo <= lo);
+        let d_act = rd.filter(|r| r.lo <= lo);
+        let hi = match (u_act, d_act) {
+            (Some(u), Some(d)) => u.hi.min(d.hi),
+            (Some(u), None) => rd.map_or(u.hi, |d| u.hi.min(d.lo)),
+            (None, Some(d)) => ru.map_or(d.hi, |u| d.hi.min(u.lo)),
+            (None, None) => break,
+        };
+        if hi > lo {
+            let h = hi - lo;
+            match (u_act, d_act) {
+                (Some(u), None) => ctx.rect(u.a0, lo, u.a1 - u.a0 + bw, h, UP, None),
+                (None, Some(d)) => ctx.rect(d.a0, lo, d.a1 - d.a0 + bw, h, DOWN, None),
+                (Some(u), Some(d)) => draw_waterfall_pair(ctx, lo, h, u, d, bw),
+                (None, None) => {}
+            }
+        }
+        cur = hi;
+    }
+}
+
+/// Draws one pixel column of merged waterfall runs so overlapping rising (`UP`) and falling
+/// (`DOWN`) spans sit side by side instead of one covering the other.
+fn flush_waterfall_runs(ctx: &mut Ctx, runs: &mut [Vec<Run>; 3], bw: f32, total_color: Rgba) {
+    let [total, up, down] = runs;
+    if up.is_empty() || down.is_empty() {
+        for r in up.drain(..) {
+            r.rect(ctx, bw, false, UP, None);
+        }
+        for r in down.drain(..) {
+            r.rect(ctx, bw, false, DOWN, None);
+        }
+    } else {
+        let span =
+            |list: &[Run]| -> (f32, f32) { list.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), r| (x0.min(r.a0), x1.max(r.a1 + bw))) };
+        let (ux0, ux1) = span(up);
+        let (dx0, dx1) = span(down);
+        if ux1 <= dx0 || dx1 <= ux0 {
+            let (first, second) =
+                if ux0 <= dx0 { ((up.as_slice(), UP), (down.as_slice(), DOWN)) } else { ((down.as_slice(), DOWN), (up.as_slice(), UP)) };
+            for (list, fill) in [first, second] {
+                for r in list {
+                    r.rect(ctx, bw, false, fill, None);
+                }
+            }
+        } else {
+            sweep_waterfall_runs(ctx, up, down, bw);
+        }
+        up.clear();
+        down.clear();
+    }
+    for r in total.drain(..) {
+        r.rect(ctx, bw, false, total_color, None);
+    }
+}
+
 pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let Some(s) = data.series.first() else { return };
     let cats = data.categories.len().max(s.values.len());
@@ -340,15 +446,16 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         _ => s.color,
     };
     // On screen at subpixel spacing, merge each colour (total, up, down) per pixel column.
-    // The merged extents approximate the source bars. Down can paint over Up
-    // where the extents overlap within a column, regardless of source order.
+    // Where rising and falling runs overlap in both x and y within a column, split their shared
+    // horizontal span into adjacent halves so neither colour covers the other; total sits last.
     let mut runs = PixelRuns::<3>::new(ctx, cw);
     let draw = |ctx: &mut Ctx, kind: usize, r: &Run| r.rect(ctx, bw, false, color(kind), None);
+    let flush = |ctx: &mut Ctx, col: &mut [Vec<Run>; 3]| flush_waterfall_runs(ctx, col, bw, s.color);
     for (j, (b, t, kind)) in bars.iter().enumerate() {
         let x = plot.x + (j as f32 + 0.5) * cw - bw / 2.0;
         let (yb, yt) = (vy(*b), vy(*t));
         let (top, h) = (yb.min(yt), (yb - yt).abs().max(0.5));
-        runs.at(ctx, x + bw / 2.0, &draw);
+        runs.at_with(ctx, x + bw / 2.0, &flush);
         runs.add(ctx, usize::from(*kind), [x, top, bw, h], (x, top, top + h), &draw);
         // Keep the connector spacing independent of mark merging.
         if j + 1 < bars.len() && ncat <= 500 && cw >= 1.0 {
@@ -359,7 +466,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             runs.label(ctx, (x + bw / 2.0, yb.min(yt) - 2.0), f.format(v, None), VAlign::Bottom);
         }
     }
-    runs.finish(ctx, &draw);
+    runs.finish_with(ctx, &flush);
 }
 
 // ---------------------------------------------------------------- funnel
