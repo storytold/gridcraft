@@ -231,7 +231,8 @@ fn write_totals(sh: &mut Sheet, ti: usize) {
     for (i, col) in t.columns.iter().enumerate() {
         let c = CellRef::new(row, t.range.start.col + i as u32);
         if let Some(code) = col.totals.subtotal_code() {
-            let f = format!("=SUBTOTAL({code},{}[{}])", t.name, col.name);
+            let column = gridcraft_formula::StructRef { table: t.name.clone(), specifiers: vec![], col_start: Some(col.name.clone()), col_end: None };
+            let f = format!("=SUBTOTAL({code},{})", gridcraft_formula::printer::struct_ref(&column));
             sh.set_cell(
                 c,
                 Cell { formula: Some(std::sync::Arc::new(Formula::new(&f))), value: gridcraft_core::Value::Empty, style: sh.style_id(c), py: None },
