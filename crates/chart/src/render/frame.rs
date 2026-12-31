@@ -144,6 +144,19 @@ impl ValAxis<'_> {
 
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
 pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: bool) -> Bx {
+    frame_with_x2(ctx, area, cat, None, (y, y2), horizontal, grid)
+}
+
+/// [`frame`] with an optional visible top secondary X numeric axis (`x2`) for dual-axis scatter.
+pub(super) fn frame_with_x2(
+    ctx: &mut Ctx,
+    area: Bx,
+    cat: CatAxis,
+    x2: Option<&ValAxis>,
+    (y, y2): (&ValAxis, Option<&ValAxis>),
+    horizontal: bool,
+    grid: bool,
+) -> Bx {
     let ls = LABEL_SIZE;
     let lh = ls * 1.4;
     let ylabels = y.labels();
@@ -157,14 +170,19 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let y2labels = y2.map(ValAxis::labels);
         let right = match (&y2labels, &cat) {
             (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
-            (None, CatAxis::Numeric(s, f)) => (ctx.tw(&f.format_tick(s.max, s.step), ls) / 2.0).min(area.w * 0.2),
+            (None, CatAxis::Numeric(s, f)) => {
+                let b_w = ctx.tw(&f.format_tick(s.max, s.step), ls) / 2.0;
+                let t_w = x2.map_or(0.0, |a| ctx.tw(&a.fmt.format_tick(a.scale.max, a.scale.step), ls) / 2.0);
+                b_w.max(t_w).min(area.w * 0.2)
+            }
             _ => 4.0,
         };
         let levels = match &cat {
             CatAxis::Labels(_, o) => o.len() as f32,
             CatAxis::Numeric(..) | CatAxis::Table(..) => 0.0,
         };
-        let plot = Bx { x: area.x + left, y: area.y + lh * 0.5, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels };
+        let top_pad = if x2.is_some() { lh + 4.0 } else { lh * 0.5 };
+        let plot = Bx { x: area.x + left, y: area.y + top_pad, w: area.w - left - right, h: area.h - top_pad - lh - 4.0 - lh * levels };
         if !plot.ok() {
             return plot;
         }
@@ -179,6 +197,18 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             for (v, t) in l {
                 let yy = plot.bottom() - a.scale.frac(*v) * plot.h;
                 ctx.text(plot.right() + 4.0, yy, t, ls, TEXT, (HAlign::Left, VAlign::Middle));
+            }
+        }
+        if let Some(a) = x2 {
+            ctx.hline(plot.x, plot.right(), plot.y, AXIS, 0.75);
+            let ticks = a.scale.ticks();
+            let labels: Vec<String> = ticks.iter().map(|v| a.fmt.format_tick(*v, a.scale.step)).collect();
+            let lw = labels.iter().map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+            let slot = plot.w / ticks.len().max(1) as f32;
+            let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
+            for (v, t) in ticks.iter().zip(&labels).step_by(k) {
+                let xx = plot.x + a.scale.frac(*v) * plot.w;
+                ctx.text(xx, plot.y - 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Bottom));
             }
         }
         let (ylo, yhi) = (y.scale.min.min(y.scale.max), y.scale.min.max(y.scale.max));

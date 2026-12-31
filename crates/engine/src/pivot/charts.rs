@@ -99,8 +99,9 @@ fn norm_series_name(n: &str) -> String {
     t.strip_prefix('"').and_then(|q| q.strip_suffix('"')).map(|q| q.replace("\"\"", "\"")).unwrap_or_else(|| t.to_string())
 }
 
-/// Resolves a series' name formula (quoted literal or cell/range reference such as `Data!$B$1` or
-/// `=Data!$B$1:$B$2`) against `wb` so imported PivotCharts match rebuilt literal series names.
+/// Resolves a series' name formula (quoted literal, `=`/`!`-qualified cell/range ref such as
+/// `Data!$B$1` / `=Data!$B$1:$B$2`, or defined name) against `wb` so imported PivotCharts match
+/// rebuilt literal series names without misreading bare literals like `"Q1"` as cell `Q1`.
 fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Option<String> {
     let t = name?.trim();
     if t.is_empty() {
@@ -110,6 +111,10 @@ fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Optio
         return Some(norm_series_name(t));
     }
     let expr_text = t.trim_start_matches('=').trim();
+    let is_defined = wb.name_reference(sheet, expr_text).is_some_and(|(_, _, def)| def.is_some());
+    if !(t.starts_with('=') || t.contains('!') || is_defined) {
+        return Some(t.to_string());
+    }
     if let Ok(Expr::Ref(r)) = gridcraft_formula::parse(expr_text) {
         let target = match &r.sheet {
             SheetSel::Current => Some(sheet),
@@ -135,6 +140,33 @@ fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Optio
             if !parts.is_empty() {
                 return Some(parts.join(" - "));
             }
+        }
+    }
+    if is_defined || t.starts_with('=') {
+        let formula = format!("={expr_text}");
+        let val = gridcraft_calc::evaluate(wb, sheet, CellRef::new(0, 0), &formula);
+        let mut parts = Vec::new();
+        match &val {
+            gridcraft_core::Value::Array(a) => {
+                'arr: for r in 0..a.rows {
+                    for c in 0..a.cols {
+                        if parts.len() >= 8 {
+                            break 'arr;
+                        }
+                        if let Some(v) = a.get(r, c)
+                            && !v.is_empty()
+                            && !matches!(v, gridcraft_core::Value::Error(_))
+                        {
+                            parts.push(v.display());
+                        }
+                    }
+                }
+            }
+            v if !v.is_empty() && !matches!(v, gridcraft_core::Value::Error(_)) => parts.push(v.display()),
+            _ => {}
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(" - "));
         }
     }
     Some(norm_series_name(t))
@@ -261,6 +293,7 @@ mod tests {
                 y_title: None,
                 x_axis: ChartAxis::default(),
                 x2_axis: ChartAxis::default(),
+                show_x2_axis: false,
                 y_axis: ChartAxis::default(),
                 y2_axis: ChartAxis::default(),
                 source: None,
@@ -343,5 +376,40 @@ mod tests {
         };
         rebind_charts_with(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &ml_out, &ml_snap);
         assert_eq!(wb.sheet(0).unwrap().charts[0].series[0].marker, marker_ml);
+
+        // AX-6: Bare literal `"Q1"` is NOT misread as cell Q1, while a defined name resolves cleanly.
+        let marker_q1 = Marker { symbol: Some(MarkerSymbol::Plus), size: Some(6) };
+        let marker_dn = Marker { symbol: Some(MarkerSymbol::X), size: Some(8) };
+        wb.names_mut().push(gridcraft_model::DefinedName {
+            name: "RegionHdr".into(),
+            formula: "Sheet1!$D$1".into(),
+            scope: None,
+            comment: String::new(),
+            hidden: false,
+        });
+        if let Some(sh) = wb.sheet_mut(0) {
+            // Put unrelated text in cell Q1 (col 16) to ensure bare literal "Q1" ignores cell Q1.
+            sh.set_value(CellRef::new(0, 16), gridcraft_core::Value::Text("WrongCell".into()));
+            sh.set_value(CellRef::new(0, 3), gridcraft_core::Value::Text("South".into()));
+            sh.charts[0].series = vec![
+                Series { name: Some("Q1".into()), values: "Sheet1!$B$2:$B$4".into(), marker: marker_q1, ..Series::default() },
+                Series { name: Some("RegionHdr".into()), values: "Sheet1!$C$2:$C$4".into(), marker: marker_dn, ..Series::default() },
+            ];
+        }
+        let q1_snap = snapshot_chart_markers(&wb, "Sheet1", "PT1");
+        let q1_out = Output {
+            grid: vec![],
+            row_kinds: vec![],
+            body_offset: 0,
+            width: 3,
+            chart_rows: vec![1, 2, 3],
+            chart_cols: vec![(1, "Q1".into()), (2, "South".into())],
+            label_col: Some(0),
+            data: vec![],
+        };
+        rebind_charts_with(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &q1_out, &q1_snap);
+        let sers = &wb.sheet(0).unwrap().charts[0].series;
+        assert_eq!(sers[0].marker, marker_q1, "bare literal Q1 must not read cell Q1");
+        assert_eq!(sers[1].marker, marker_dn, "defined name RegionHdr must resolve to South");
     }
 }

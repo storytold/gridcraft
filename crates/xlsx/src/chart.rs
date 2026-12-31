@@ -10,7 +10,8 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    Chart, ChartAxis, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Marker, MarkerSymbol, Series, Trendline, TrendlineKind, Workbook,
+    Chart, ChartAxis, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Marker, MarkerSymbol, Series, TimeUnit, Trendline, TrendlineKind,
+    Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -147,11 +148,12 @@ const MAX_CHART_CACHED_POINTS: usize = 16_777_216;
 pub(crate) struct ChartReadBudget {
     remaining: usize,
     pub(crate) exceeded: bool,
+    pub(crate) picture_markers_dropped: bool,
 }
 
 impl ChartReadBudget {
     pub(crate) fn new() -> Self {
-        Self { remaining: MAX_CHART_CACHED_POINTS, exceeded: false }
+        Self { remaining: MAX_CHART_CACHED_POINTS, exceeded: false, picture_markers_dropped: false }
     }
 }
 
@@ -401,14 +403,38 @@ fn marker_symbol_xml(sym: MarkerSymbol) -> &'static str {
     MARKER_SYMBOLS.iter().find(|(s, _)| *s == sym).map_or("auto", |(_, name)| *name)
 }
 
+fn parse_time_unit(val: &str) -> Option<TimeUnit> {
+    match val.trim() {
+        "days" => Some(TimeUnit::Days),
+        "months" => Some(TimeUnit::Months),
+        "years" => Some(TimeUnit::Years),
+        _ => None,
+    }
+}
+
+fn time_unit_xml(u: TimeUnit) -> &'static str {
+    match u {
+        TimeUnit::Days => "days",
+        TimeUnit::Months => "months",
+        TimeUnit::Years => "years",
+    }
+}
+
 fn pick_xy_axes<'a>(plot: Option<&'a El>, ids: &[&str]) -> (Option<&'a El>, Option<&'a El>) {
     let Some(plot) = plot else { return (None, None) };
-    let shown = |a: &El| !a.child("delete").is_some_and(|d| d.flag("val", true));
-    let in_pair = |a: &El| ids.is_empty() || a.child_val("axId").is_some_and(|id| ids.contains(&id));
     let by_id = |id: Option<&&str>| {
         let id = *id?;
         plot.children.iter().find(|a| a.name == "valAx" && a.child_val("axId") == Some(id))
     };
+    let is_h = |a: &El| a.child_val("axPos").is_some_and(|p| matches!(p, "b" | "t"));
+    let is_v = |a: &El| a.child_val("axPos").is_some_and(|p| matches!(p, "l" | "r"));
+    // When the group names both value axes, preserve `<c:axId>` order `[x, y]` unless their
+    // positions are swapped (`ax0` is vertical and `ax1` is horizontal).
+    if let (Some(a0), Some(a1)) = (by_id(ids.first()), by_id(ids.get(1))) {
+        return if is_v(a0) && is_h(a1) { (Some(a1), Some(a0)) } else { (Some(a0), Some(a1)) };
+    }
+    let shown = |a: &El| !a.child("delete").is_some_and(|d| d.flag("val", true));
+    let in_pair = |a: &El| ids.is_empty() || a.child_val("axId").is_some_and(|id| ids.contains(&id));
     let pick = |pos: &[&str], exclude_id: Option<&str>| -> Option<&'a El> {
         let fits = |a: &&El| {
             a.name == "valAx"
@@ -447,12 +473,20 @@ fn read_axis(ax: Option<&El>) -> ChartAxis {
             None => Some(code.to_string()),
         }
     });
-    ChartAxis { min, max, major_unit, minor_unit, num_fmt }
+    let date_axis = ax.name == "dateAx";
+    let base_time_unit = if date_axis { ax.child_val("baseTimeUnit").and_then(parse_time_unit) } else { None };
+    let major_time_unit = if date_axis { ax.child_val("majorTimeUnit").and_then(parse_time_unit) } else { None };
+    let minor_time_unit = if date_axis { ax.child_val("minorTimeUnit").and_then(parse_time_unit) } else { None };
+    ChartAxis { min, max, major_unit, minor_unit, num_fmt, date_axis, base_time_unit, major_time_unit, minor_time_unit }
 }
 
-fn read_marker(sel: Option<&El>, grp: Option<&El>, drawn: ChartKind) -> Marker {
+fn read_marker(sel: Option<&El>, grp: Option<&El>, drawn: ChartKind, budget: &mut ChartReadBudget) -> Marker {
     let m = sel.and_then(|e| e.child("marker"));
-    let mut symbol = m.and_then(|m| m.child_val("symbol")).and_then(parse_marker_symbol);
+    let raw_sym = m.and_then(|m| m.child_val("symbol"));
+    if raw_sym.is_some_and(|v| v.trim() == "picture") {
+        budget.picture_markers_dropped = true;
+    }
+    let mut symbol = raw_sym.and_then(parse_marker_symbol);
     let size = m.and_then(|m| m.child_val("size")).and_then(|v| v.trim().parse::<u8>().ok()).filter(|&n| (2..=72).contains(&n));
     // For markerless line/stock kinds, `<c:marker><c:symbol val="none"/></c:marker>` is the
     // standard encoding of the kind itself; keep Marker::default() unless a size or other symbol
@@ -640,12 +674,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     // The primary pair's group says whether its axes are both value axes (a scatter's).
     let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map_or(first_kind, |((_, k), _)| *k);
     let is_xy = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
-    let (x_ax_title, y_ax_title) = if is_xy {
-        (first_of(&["valAx"], &["b", "t"]), first_of(&["valAx"], &["l", "r"]))
-    } else {
-        (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
-    };
     let (x_ax, y_ax) = if is_xy { pick_xy_axes(plot, &primary_axes) } else { (primary_of(&["catAx", "dateAx"], &[]), primary_of(&["valAx"], &[])) };
+    let (x_ax_title, y_ax_title) = if is_xy { (x_ax, y_ax) } else { (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[])) };
     let sec_pair = drawing.iter().zip(&pairs).find(|(_, ids)| !ids.is_empty() && **ids != primary_axes);
     let (x2_ax, y2_ax) = if let Some(((_, sec_kind), sec_axes)) = sec_pair {
         if matches!(sec_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
@@ -673,7 +703,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax_title), title_of(y_ax_title)) } else { dc.axis_titles.clone() };
     let x_axis = read_axis(x_ax);
-    let x2_axis = read_axis(x2_ax);
+    let show_x2_axis = x2_ax.is_some_and(shown);
+    let x2_axis = if show_x2_axis { read_axis(x2_ax) } else { ChartAxis::default() };
     let y_axis = read_axis(y_ax);
     let y2_axis = read_axis(y2_ax);
     // Each series element with its group, axes and the kind its group draws it as (a line's
@@ -737,7 +768,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 kind: None,
                 quartiles: Default::default(),
                 smooth: sel.map_or(s.smooth, |e| e.child("smooth").is_some_and(|c| c.flag("val", true))),
-                marker: read_marker(sel, grp, drawn),
+                marker: read_marker(sel, grp, drawn, budget),
                 trendlines: s.trendlines.iter().map(|t| map_trendline(t, trendline_els.next())).collect(),
                 number_format: values_el
                     .filter(|v| v.child("numRef").is_none())
@@ -819,6 +850,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         y_title: axis_titles.1,
         x_axis,
         x2_axis,
+        show_x2_axis,
         y_axis,
         y2_axis,
         source: None,
@@ -1377,10 +1409,9 @@ fn axis_xml(a: &Ax<'_>) -> String {
     };
     let major_unit = a.axis.major_unit.filter(|v| v.is_finite() && *v > 0.0);
     let minor_unit = a.axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0);
-    let has_scaling = min.is_some() || max.is_some() || major_unit.is_some() || minor_unit.is_some();
     let tag = if !a.cat {
         "valAx"
-    } else if has_scaling {
+    } else if a.axis.date_axis {
         "dateAx"
     } else {
         "catAx"
@@ -1420,11 +1451,20 @@ fn axis_xml(a: &Ax<'_>) -> String {
         }
         "dateAx" => {
             s.push_str("<c:auto val=\"1\"/><c:lblOffset val=\"100\"/>");
+            if let Some(u) = a.axis.base_time_unit {
+                let _ = write!(s, "<c:baseTimeUnit val=\"{}\"/>", time_unit_xml(u));
+            }
             if let Some(u) = major_unit {
                 let _ = write!(s, "<c:majorUnit val=\"{}\"/>", num(u));
             }
+            if let Some(u) = a.axis.major_time_unit {
+                let _ = write!(s, "<c:majorTimeUnit val=\"{}\"/>", time_unit_xml(u));
+            }
             if let Some(u) = minor_unit {
                 let _ = write!(s, "<c:minorUnit val=\"{}\"/>", num(u));
+            }
+            if let Some(u) = a.axis.minor_time_unit {
+                let _ = write!(s, "<c:minorTimeUnit val=\"{}\"/>", time_unit_xml(u));
             }
             s.push_str("</c:dateAx>");
         }
@@ -1582,15 +1622,16 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // The secondary axes: their categories (or x values) hidden unless x2_axis is configured,
     // their values on the far side.
     let sec_axes = family(&sec);
+    let x2_vis = ch.show_x2_axis || !ch.x2_axis.is_default();
     let (cat, cat_pos, val_pos) = match sec_axes {
         Axes::None => (true, "", ""),
-        Axes::Values => (false, if ch.x2_axis.is_default() { "b" } else { "t" }, "r"),
+        Axes::Values => (false, if x2_vis { "t" } else { "b" }, "r"),
         Axes::Horizontal => (true, "l", "t"),
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
         let hidden = ChartAxis::default();
-        let (x2_cfg, x2_delete) = if sec_axes == Axes::Values { (&ch.x2_axis, ch.x2_axis.is_default()) } else { (&hidden, true) };
+        let (x2_cfg, x2_delete) = if sec_axes == Axes::Values && x2_vis { (&ch.x2_axis, false) } else { (&hidden, true) };
         s.push_str(&axis_xml(&Ax {
             cat,
             id: 3,

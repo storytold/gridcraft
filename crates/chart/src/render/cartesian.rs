@@ -1,5 +1,5 @@
-use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
-use super::lines::{decimate_area, draw_markers, draw_runs_unit, marker_radius};
+use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, frame_with_x2, on, value_range};
+use super::lines::{FixedEdges, decimate_area, draw_markers, draw_runs_unit, marker_radius};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartAxis, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX,
@@ -376,16 +376,25 @@ fn draw_bar_label(ctx: &mut Ctx, sink: &BarSink, stacked: bool, c: f32, (pb, pt)
     }
 }
 
+fn axis_fixed_bounds(ax: &ChartAxis) -> (bool, bool) {
+    let min = ax.min.filter(|v| v.is_finite());
+    let max = ax.max.filter(|v| v.is_finite());
+    match (min, max) {
+        (Some(lo), Some(hi)) if lo >= hi => (false, false),
+        (lo, hi) => (lo.is_some(), hi.is_some()),
+    }
+}
+
 fn draw_line_series(
     ctx: &mut Ctx,
     chart: &Chart,
     s: &SeriesData,
     pts: &[Option<(f64, f64)>],
     plot: Bx,
-    (kind, cw): (ChartKind, f32),
+    (kind, cw, fixed): (ChartKind, f32, FixedEdges),
     labels: Option<&Fmt>,
 ) {
-    draw_runs_unit(ctx, pts, plot, s.color, line_style_width(chart.style), s.smooth);
+    draw_runs_unit(ctx, pts, plot, s.color, line_style_width(chart.style), s.smooth, fixed);
     let show_markers = match s.marker.symbol {
         Some(MarkerSymbol::None) => false,
         Some(_) => true,
@@ -409,17 +418,21 @@ fn draw_line_series(
 }
 
 /// Builds paired `(top, base)` pixel edges for an area series clipped to `[sc.min, sc.max]` by
-/// inserting exact boundary-crossing vertices wherever the top or bottom edge crosses `sc.min` or
-/// `sc.max`. Preserves paired x-coordinates (`top[i][0] == base[i][0]`) for `decimate_area` and
-/// `area_mesh` while keeping exact edge slopes.
+/// inserting exact boundary-crossing vertices wherever the top or bottom edge straddles `sc.min`
+/// or `sc.max`. Computes each crossing from the closer endpoint so extreme descending segments
+/// (e.g. `[1e20, 0]` on `[0, 1]`) never drop crossings that round near `u = 1.0`, while keeping
+/// paired x-coordinates (`top[i][0] == base[i][0]`) for `decimate_area` and `area_mesh`.
 fn clipped_area_edges(raw: &[(f32, f64, f64)], sc: &Scale, vpos: &dyn Fn(f64, &Scale) -> f32) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
-    let mut top = Vec::with_capacity(raw.len() * 2);
-    let mut base = Vec::with_capacity(raw.len() * 2);
+    let mut top: Vec<[f32; 2]> = Vec::with_capacity(raw.len() * 2);
+    let mut base: Vec<[f32; 2]> = Vec::with_capacity(raw.len() * 2);
     let mut push_pair = |x: f32, b: f64, t: f64| {
-        let cb = b.clamp(sc.min, sc.max);
-        let ct = t.clamp(sc.min, sc.max);
-        top.push([x, vpos(ct, sc)]);
-        base.push([x, vpos(cb, sc)]);
+        let pt = [x, vpos(t.clamp(sc.min, sc.max), sc)];
+        let pb = [x, vpos(b.clamp(sc.min, sc.max), sc)];
+        if top.last() == Some(&pt) && base.last() == Some(&pb) {
+            return;
+        }
+        top.push(pt);
+        base.push(pb);
     };
     let mut any_visible = false;
     for (idx, &(x0, b0, t0)) in raw.iter().enumerate() {
@@ -430,34 +443,40 @@ fn clipped_area_edges(raw: &[(f32, f64, f64)], sc: &Scale, vpos: &dyn Fn(f64, &S
             any_visible = true;
         }
         let Some(&(x1, b1, t1)) = raw.get(idx + 1) else { continue };
-        let mut us = [f64::NAN; 4];
+        // `(u_sort, tie_sort, x, b, t)` for up to 4 straddling crossings per segment.
+        let mut crossings: [(f64, f64, f32, f64, f64); 4] = [(0.0, 0.0, 0.0, 0.0, 0.0); 4];
         let mut n = 0usize;
-        for (a, b) in [(t0, t1), (b0, b1)] {
-            let d = b - a;
-            if d.is_finite() && d != 0.0 {
-                for bound in [sc.min, sc.max] {
-                    let u = (bound - a) / d;
-                    if u > 0.0 && u < 1.0 {
-                        us[n] = u;
-                        n += 1;
-                    }
+        for (is_top, a, b) in [(true, t0, t1), (false, b0, b1)] {
+            for bound in [sc.min, sc.max] {
+                if !((a < bound && b > bound) || (a > bound && b < bound)) {
+                    continue;
+                }
+                let from_start = (bound - a).abs() <= (bound - b).abs();
+                let (u_sort, tie_sort, x, other) = if from_start {
+                    let frac = ((bound - a) / (b - a)).clamp(0.0, 1.0);
+                    let x = x0 + frac as f32 * (x1 - x0);
+                    let other = if is_top { b0 + frac * (b1 - b0) } else { t0 + frac * (t1 - t0) };
+                    (frac, frac, x, other)
+                } else {
+                    let v = ((bound - b) / (a - b)).clamp(0.0, 1.0);
+                    let x = x1 + v as f32 * (x0 - x1);
+                    let other = if is_top { b1 + v * (b0 - b1) } else { t1 + v * (t0 - t1) };
+                    (1.0 - v, -v, x, other)
+                };
+                let (cb, ct) = if is_top { (other, bound) } else { (bound, other) };
+                if let Some(slot) = crossings.get_mut(n) {
+                    *slot = (u_sort, tie_sort, x, cb, ct);
+                    n += 1;
                 }
             }
         }
-        let slice = &mut us[..n];
-        slice.sort_by(f64::total_cmp);
-        let mut last_u = 0.0;
-        for &u in slice.iter() {
-            if u > last_u {
-                let x = x0 + u as f32 * (x1 - x0);
-                let b = b0 + u * (b1 - b0);
-                let t = t0 + u * (t1 - t0);
-                if b.max(t) > sc.min && b.min(t) < sc.max {
-                    any_visible = true;
-                }
-                push_pair(x, b, t);
-                last_u = u;
+        let slice = &mut crossings[..n];
+        slice.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.total_cmp(&y.1)));
+        for &(_, _, x, cb, ct) in slice.iter() {
+            if cb.max(ct) > sc.min && cb.min(ct) < sc.max {
+                any_visible = true;
             }
+            push_pair(x, cb, ct);
         }
         if b1.max(t1) > sc.min && b1.min(t1) < sc.max {
             any_visible = true;
@@ -609,7 +628,10 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                         .map(|(j, sp)| sp.and_then(|(_, t)| Some(((j as f64 + 0.5) / ncat_slots as f64, sc.frac_f64(t)?))))
                         .collect();
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
-                    draw_line_series(ctx, chart, s, &pts, plot, (k, cw), labels_on.then_some(&fmt));
+                    let y_cfg = if sec.get(i).copied().unwrap_or(false) || promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
+                    let (y_min, y_max) = axis_fixed_bounds(y_cfg);
+                    let fixed = FixedEdges { x_min: false, x_max: false, y_min, y_max };
+                    draw_line_series(ctx, chart, s, &pts, plot, (k, cw, fixed), labels_on.then_some(&fmt));
                 }
             }
         }
@@ -660,16 +682,26 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     };
     let all: Vec<Vec<Option<(f64, f64)>>> = data.series.iter().map(pts_of).collect();
     let Some(sc) = scatter_scales(chart, data, &all) else { return };
+    let x2_axis = sc.x2_pair.as_ref().map(|(s, f)| ValAxis { scale: *s, fmt: f });
     let y2_axis = sc.y2_pair.as_ref().map(|(s, f)| ValAxis { scale: *s, fmt: f });
-    let plot = frame(ctx, area, CatAxis::Numeric(sc.xs1, &sc.fx), &ValAxis { scale: sc.ys1, fmt: &sc.fy1 }, y2_axis.as_ref(), false, chart.gridlines);
+    let plot = frame_with_x2(
+        ctx,
+        area,
+        CatAxis::Numeric(sc.xs1, &sc.fx),
+        x2_axis.as_ref(),
+        (&ValAxis { scale: sc.ys1, fmt: &sc.fy1 }, y2_axis.as_ref()),
+        false,
+        chart.gridlines,
+    );
     if !plot.ok() {
         return;
     }
-    let x_scale_of = |i: usize| if sc.sec.get(i).copied().unwrap_or(false) { sc.xs2.unwrap_or(sc.xs1) } else { sc.xs1 };
+    let x_scale_of = |i: usize| if sc.sec.get(i).copied().unwrap_or(false) { sc.x2_pair.as_ref().map_or(sc.xs1, |(s, _)| *s) } else { sc.xs1 };
     let y_scale_of = |i: usize| if sc.sec.get(i).copied().unwrap_or(false) { sc.y2_pair.as_ref().map_or(sc.ys1, |(s, _)| *s) } else { sc.ys1 };
     let bubble = chart.kind == ChartKind::Bubble;
     let rmax = plot.w.min(plot.h) * 0.12;
     for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
+        let is_sec = sc.sec.get(i).copied().unwrap_or(false);
         let xs = x_scale_of(i);
         let ys = y_scale_of(i);
         let to_unit = |(x, y): (f64, f64)| -> Option<(f64, f64)> { Some((xs.frac_f64(x)?, ys.frac_f64(y)?)) };
@@ -699,7 +731,16 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         } else {
             let lines = s.kind == ChartKind::ScatterLines;
             if lines {
-                draw_runs_unit(ctx, &unit, plot, s.color, 2.0, s.smooth);
+                let x_cfg = if (is_sec && sc.x2_pair.is_some()) || (sc.promoted_secondary && !chart.x2_axis.is_default()) {
+                    &chart.x2_axis
+                } else {
+                    &chart.x_axis
+                };
+                let y_cfg = if is_sec || sc.promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
+                let (x_min, x_max) = axis_fixed_bounds(x_cfg);
+                let (y_min, y_max) = axis_fixed_bounds(y_cfg);
+                let fixed = FixedEdges { x_min, x_max, y_min, y_max };
+                draw_runs_unit(ctx, &unit, plot, s.color, 2.0, s.smooth, fixed);
             }
             let explicit_marker = s.marker.symbol.is_some() || s.marker.size.is_some();
             let show_markers = s.marker.symbol != Some(MarkerSymbol::None)
@@ -739,8 +780,9 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
 
 struct ScatterScales {
     sec: Vec<bool>,
+    promoted_secondary: bool,
     xs1: Scale,
-    xs2: Option<Scale>,
+    x2_pair: Option<(Scale, Fmt)>,
     ys1: Scale,
     y2_pair: Option<(Scale, Fmt)>,
     fx: Fmt,
@@ -752,7 +794,7 @@ fn scatter_scales(chart: &Chart, data: &ChartData, all: &[Vec<Option<(f64, f64)>
     let promoted_secondary = !any_primary && data.series.iter().any(|s| s.secondary);
     let sec: Vec<bool> = data.series.iter().map(|s| s.secondary && any_primary).collect();
     let has_sec = sec.iter().any(|&b| b);
-    let split_x = has_sec && !chart.x2_axis.is_default();
+    let split_x = has_sec && (chart.show_x2_axis || !chart.x2_axis.is_default());
     let x_range_for = |want_sec: Option<bool>| {
         let matches = |i: usize| want_sec.is_none_or(|w| sec.get(i).copied().unwrap_or(false) == w);
         let (mut xlo, mut xhi) =
@@ -791,7 +833,15 @@ fn scatter_scales(chart: &Chart, data: &ChartData, all: &[Vec<Option<(f64, f64)>
             .unwrap_or("General")
     };
     let fy1 = Fmt::new(y1_cfg.num_fmt.as_deref().unwrap_or_else(|| first_fmt(false)));
-    let xs2 = if split_x { x_range_for(Some(true)).map(|(xlo2, xhi2)| nice_scale_with(xlo2, xhi2, false, &chart.x2_axis)) } else { None };
+    let x2_pair = if split_x {
+        x_range_for(Some(true)).map(|(xlo2, xhi2)| {
+            let xs2 = nice_scale_with(xlo2, xhi2, false, &chart.x2_axis);
+            let fx2 = Fmt::new(chart.x2_axis.num_fmt.as_deref().unwrap_or("General"));
+            (xs2, fx2)
+        })
+    } else {
+        None
+    };
     let y2_pair = if has_sec {
         y_range_for(true).map(|(ylo2, yhi2)| {
             let ys2 = nice_scale_with(ylo2, yhi2, false, &chart.y2_axis);
@@ -801,7 +851,7 @@ fn scatter_scales(chart: &Chart, data: &ChartData, all: &[Vec<Option<(f64, f64)>
     } else {
         None
     };
-    Some(ScatterScales { sec, xs1, xs2, ys1, y2_pair, fx, fy1 })
+    Some(ScatterScales { sec, promoted_secondary, xs1, x2_pair, ys1, y2_pair, fx, fy1 })
 }
 
 #[cfg(test)]

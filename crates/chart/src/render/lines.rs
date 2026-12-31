@@ -136,9 +136,50 @@ pub(super) fn decimate_area(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, max: usize)
 
 type ClippedUnitSegment = ((f64, f64), (f64, f64), bool, bool);
 
+/// Which plot-box boundaries come from explicitly fixed axis bounds (clipped on overshoot) vs
+/// automatic axis bounds (clamped on Catmull–Rom spline overshoot so ordinary auto-axis curves
+/// stay continuous without gaps).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FixedEdges {
+    pub(super) x_min: bool,
+    pub(super) x_max: bool,
+    pub(super) y_min: bool,
+    pub(super) y_max: bool,
+}
+
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let v = s - a;
+    (s, (a - (s - v)) + (b - v))
+}
+
+/// Exact intercept `y(0) = (b0 * a1 - a0 * b1) / (b0 - a0)` via 106-bit FMA double-double
+/// arithmetic with power-of-2 scaling so extreme non-binary slopes (e.g. `(-3e20, -1e20) ->
+/// (3e20, 1e20)`) avoid both overflow and catastrophic cancellation.
+fn exact_intercept(a0: f64, a1: f64, b0: f64, b1: f64) -> Option<f64> {
+    let max_c = a0.abs().max(a1.abs()).max(b0.abs()).max(b1.abs());
+    let scale = if max_c > 0.0 { 2.0_f64.powi(-(max_c.log2().ceil() as i32).clamp(-1000, 1000)) } else { 1.0 };
+    let (a0s, a1s, b0s, b1s) = (a0 * scale, a1 * scale, b0 * scale, b1 * scale);
+    let (p1_hi, p1_lo) = two_prod(b0s, a1s);
+    let (p2_hi, p2_lo) = two_prod(a0s, b1s);
+    let (d_hi, d_err) = two_sum(p1_hi, -p2_hi);
+    let d = d_hi + (d_err + (p1_lo - p2_lo));
+    let denom = b0s - a0s;
+    if denom == 0.0 || !d.is_finite() {
+        return None;
+    }
+    let intercept = (d / denom) / scale;
+    intercept.is_finite().then_some(intercept)
+}
+
 /// Exact `f64` slope-intercept clip of a normalized segment `a`–`b` against `[0, 1] × [0, 1]`.
-/// Evaluates the intercept via FMA from the endpoint closer to the origin so extreme zoom segments
-/// (e.g. `(-1e20, -1e20) -> (1e20, 1e20)`) avoid catastrophic cancellation and keep exact slope.
+/// Evaluates the intercept in 106-bit double-double precision so extreme zoom segments (including
+/// non-binary slopes like `(-3e20, -1e20) -> (3e20, 1e20)`) avoid cancellation and keep exact slope.
 fn clip_segment_unit(a: (f64, f64), b: (f64, f64)) -> Option<ClippedUnitSegment> {
     if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
         return None;
@@ -157,11 +198,7 @@ fn clip_segment_unit(a: (f64, f64), b: (f64, f64)) -> Option<ClippedUnitSegment>
     let cut_end = !(0.0..=1.0).contains(&b.0) || !(0.0..=1.0).contains(&b.1);
     let clip_major = |a0: f64, a1: f64, b0: f64, b1: f64, d_maj: f64, d_min: f64| -> Option<((f64, f64), (f64, f64))> {
         let m = d_min / d_maj;
-        let (r0, r1) = if a0.abs() <= b0.abs() { (a0, a1) } else { (b0, b1) };
-        let intercept = (-r0).mul_add(m, r1);
-        if !intercept.is_finite() {
-            return None;
-        }
+        let intercept = exact_intercept(a0, a1, b0, b1)?;
         let mut lo = a0.min(b0).max(0.0);
         let mut hi = a0.max(b0).min(1.0);
         if m == 0.0 {
@@ -297,14 +334,34 @@ fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     out
 }
 
-/// Catmull–Rom interpolation in normalized `f64` coordinates.
+/// Catmull–Rom interpolation in normalized `f64` coordinates using partition-of-unity Hermite
+/// basis form so large outer control points (`p0`/`p3`) cannot cancel endpoint values near `t=0,1`.
 fn catmull_f64(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f64) -> (f64, f64) {
+    let u = 1.0 - t;
     let t2 = t * t;
-    let t3 = t2 * t;
-    let eval = |a0: f64, a1: f64, a2: f64, a3: f64| {
-        0.5 * ((2.0 * a1) + (-a0 + a2) * t + (2.0 * a0 - 5.0 * a1 + 4.0 * a2 - a3) * t2 + (-a0 + 3.0 * a1 - 3.0 * a2 + a3) * t3)
-    };
+    let u2 = u * u;
+    let h00 = u2 * (1.0 + 2.0 * t);
+    let h01 = t2 * (3.0 - 2.0 * t);
+    let w_m1 = 0.5 * t * u2;
+    let w_m2 = 0.5 * t2 * u;
+    let eval = |a0: f64, a1: f64, a2: f64, a3: f64| h00 * a1 + h01 * a2 + w_m1 * (a2 - a0) + w_m2 * (a1 - a3);
     (eval(p0.0, p1.0, p2.0, p3.0), eval(p0.1, p1.1, p2.1, p3.1))
+}
+
+fn clamp_auto_overshoot(mut pt: (f64, f64), p1: (f64, f64), p2: (f64, f64), fixed: FixedEdges) -> (f64, f64) {
+    if !fixed.x_min && p1.0 >= 0.0 && p2.0 >= 0.0 && pt.0 < 0.0 {
+        pt.0 = 0.0;
+    }
+    if !fixed.x_max && p1.0 <= 1.0 && p2.0 <= 1.0 && pt.0 > 1.0 {
+        pt.0 = 1.0;
+    }
+    if !fixed.y_min && p1.1 >= 0.0 && p2.1 >= 0.0 && pt.1 < 0.0 {
+        pt.1 = 0.0;
+    }
+    if !fixed.y_max && p1.1 <= 1.0 && p2.1 <= 1.0 && pt.1 > 1.0 {
+        pt.1 = 1.0;
+    }
+    pt
 }
 
 /// Conservative bound check: whether a Catmull–Rom segment `(p0, p1, p2, p3)` can intersect
@@ -322,10 +379,10 @@ fn stencil_may_hit_unit(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64
     axis_hits(p0.0, p1.0, p2.0, p3.0) && axis_hits(p0.1, p1.1, p2.1, p3.1)
 }
 
-/// Interpolates a run with out-of-bounds control points in normalized `f64` coordinates before
-/// clipping, so curves that dip into `[0, 1]` keep exact shape and tangents while respecting the
-/// shared smoothing budget.
-fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize) -> Vec<Vec<[f32; 2]>> {
+/// Interpolates a run in normalized `f64` coordinates before clipping: clamps spline overshoot on
+/// automatic axis edges (keeping ordinary auto-axis curves unbroken) while clipping on explicitly
+/// fixed axis edges (preventing flat border caps), respecting the shared smoothing budget.
+fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize, fixed: FixedEdges) -> Vec<Vec<[f32; 2]>> {
     let n = run.len();
     if n < 3 {
         return bound_clipped_runs(clip_unit_to_px(run, plot));
@@ -361,8 +418,8 @@ fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize) -> Vec<
             sampled.push(p1);
         }
         for s in 1..=steps {
-            let t = s as f64 / steps as f64;
-            sampled.push(catmull_f64(p0, p1, p2, p3, t));
+            let pt = if s == steps { p2 } else { catmull_f64(p0, p1, p2, p3, s as f64 / steps as f64) };
+            sampled.push(clamp_auto_overshoot(pt, p1, p2, fixed));
         }
         *budget = budget.saturating_sub(steps);
         prev_seg = Some(i);
@@ -375,9 +432,9 @@ fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize) -> Vec<
 
 /// Draws a polyline in normalized `[0, 1] × [0, 1]` plot coordinates split at gaps (`None`),
 /// clipping in unclamped `f64` to the plot box before projecting to `f32` pixels and decimating.
-/// With `smooth`, each run is interpolated with a Catmull-Rom spline before clipping (so curves
-/// dipping into the plot keep exact tangents) within a shared point budget across all runs.
-pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx, color: Rgba, width: f32, smooth: bool) {
+/// With `smooth`, each run is interpolated with a Catmull-Rom spline before clipping (clamping
+/// overshoot on auto edges and clipping on fixed edges) within a shared point budget across runs.
+pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx, color: Rgba, width: f32, smooth: bool, fixed: FixedEdges) {
     let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
     let mut budget = MAX_LINE_PTS * 2;
     let mut run: Vec<(f64, f64)> = Vec::new();
@@ -387,7 +444,7 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
             _ => {
                 if run.len() >= 2 {
                     if smooth {
-                        for sub in smooth_clipped_unit(&run, plot, &mut budget) {
+                        for sub in smooth_clipped_unit(&run, plot, &mut budget, fixed) {
                             ctx.line(decimate(sub, MAX_LINE_PTS), color, width);
                         }
                     } else if run.iter().all(|(fx, fy)| (0.0..=1.0).contains(fx) && (0.0..=1.0).contains(fy)) {
@@ -402,50 +459,6 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
             }
         }
     }
-}
-
-/// Catmull-Rom spline through `pts`: every segment gets the same number of sub-segments (up to
-/// 100), chosen so the whole curve stays within `cap` points (one per data point when `cap` is
-/// smaller than that). Endpoints are
-/// duplicated so the curve passes through the first and last points, and the curve is clamped
-/// to the `plot` box (a spline overshoots its data near sharp turns).
-#[cfg(test)]
-fn smooth_run(pts: Vec<[f32; 2]>, plot: Bx, cap: usize) -> Vec<[f32; 2]> {
-    let n = pts.len();
-    if n < 3 {
-        return pts;
-    }
-    let steps = (cap / n).clamp(1, 100);
-    let mut out: Vec<[f32; 2]> = Vec::with_capacity(n.saturating_mul(steps).min(cap) + 1);
-    let at = |i: isize| -> [f32; 2] {
-        let j = i.clamp(0, n as isize - 1) as usize;
-        pts.get(j).copied().unwrap_or([0.0, 0.0])
-    };
-    let (x0, x1) = (plot.x.min(plot.right()), plot.x.max(plot.right()));
-    let (y0, y1) = (plot.y.min(plot.bottom()), plot.y.max(plot.bottom()));
-    let clip = |p: [f32; 2]| [p[0].clamp(x0, x1), p[1].clamp(y0, y1)];
-    for i in 0..n.saturating_sub(1) {
-        let (p0, p1, p2, p3) = (at(i as isize - 1), at(i as isize), at(i as isize + 1), at(i as isize + 2));
-        for s in 0..steps {
-            let t = s as f32 / steps as f32;
-            out.push(clip(catmull(p0, p1, p2, p3, t)));
-        }
-    }
-    out.push(clip(at(n as isize - 1)));
-    out
-}
-
-/// One Catmull-Rom point between `p1` and `p2` (uniform parameterisation), tangent-scaled by 0.5.
-#[cfg(test)]
-fn catmull(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let mut o = [0.0f32; 2];
-    for k in 0..2 {
-        let (a0, a1, a2, a3) = (p0[k], p1[k], p2[k], p3[k]);
-        o[k] = 0.5 * ((2.0 * a1) + (-a0 + a2) * t + (2.0 * a0 - 5.0 * a1 + 4.0 * a2 - a3) * t2 + (-a0 + 3.0 * a1 - 3.0 * a2 + a3) * t3);
-    }
-    o
 }
 
 /// Default marker half-size (radius) in chart points when `Marker::size` is `None`.
@@ -522,20 +535,30 @@ mod smooth_tests {
     #[test]
     fn long_runs_are_smoothed_uniformly_within_the_cap() {
         let plot = Bx { x: 0.0, y: 0.0, w: 3000.0, h: 100.0 };
-        let pts: Vec<[f32; 2]> = (0..1500).map(|i| [i as f32 * 2.0, if i % 2 == 0 { 20.0 } else { 80.0 }]).collect();
-        let out = smooth_run(pts, plot, MAX_LINE_PTS * 2);
+        let pts: Vec<Option<(f64, f64)>> = (0..1500).map(|i| Some(((i as f64 * 2.0) / 3000.0, if i % 2 == 0 { 0.8 } else { 0.2 }))).collect();
+        let m = crate::ApproxMeasure;
+        let mut ctx = Ctx { out: Vec::new(), m: &m };
+        draw_runs_unit(&mut ctx, &pts, plot, WHITE, 1.0, true, FixedEdges::default());
+        assert_eq!(ctx.out.len(), 1);
+        let Some(Prim::Line { pts: out, .. }) = ctx.out.first() else { panic!("expected line") };
         assert!(out.len() <= MAX_LINE_PTS * 2 + 1, "{}", out.len());
         // Two sub-segments per segment all the way to the end, not 100 each and then a straight tail.
         assert_eq!(out.len(), 1499 * 2 + 1);
-        assert_eq!(out.last().copied(), Some([2998.0, 80.0]));
+        let last = out.last().copied().unwrap();
+        assert!((last[0] - 2998.0).abs() < 1e-3 && (last[1] - 80.0).abs() < 1e-3, "{last:?}");
     }
 
     #[test]
     fn spline_overshoot_is_clamped_to_the_plot() {
         let plot = Bx { x: 0.0, y: 10.0, w: 300.0, h: 100.0 };
-        // A step right at the plot edges: Catmull-Rom overshoots past both.
-        let pts = vec![[0.0, 110.0], [100.0, 110.0], [110.0, 10.0], [200.0, 10.0], [300.0, 10.0]];
-        let out = smooth_run(pts, plot, MAX_LINE_PTS * 2);
+        // A step right at the plot edges on automatic bounds: Catmull-Rom overshoots past both
+        // and stays clamped inside the plot as one unbroken curve.
+        let pts = vec![Some((0.0, 0.0)), Some((1.0 / 3.0, 0.0)), Some((11.0 / 30.0, 1.0)), Some((2.0 / 3.0, 1.0)), Some((1.0, 1.0))];
+        let m = crate::ApproxMeasure;
+        let mut ctx = Ctx { out: Vec::new(), m: &m };
+        draw_runs_unit(&mut ctx, &pts, plot, WHITE, 1.0, true, FixedEdges::default());
+        assert_eq!(ctx.out.len(), 1, "auto-axis overshoot must stay one continuous line");
+        let Some(Prim::Line { pts: out, .. }) = ctx.out.first() else { panic!("expected line") };
         assert!(out.len() > 5);
         assert!(out.iter().all(|p| (0.0..=300.0).contains(&p[0]) && (10.0..=110.0).contains(&p[1])));
     }
@@ -549,13 +572,21 @@ mod smooth_tests {
             (0..100_000).map(|i| if i % 4 == 3 { None } else { Some((i as f64 / 1e6, if i % 2 == 0 { 0.8 } else { 0.2 })) }).collect();
         let m = crate::ApproxMeasure;
         let mut ctx = Ctx { out: Vec::new(), m: &m };
-        draw_runs_unit(&mut ctx, &pts, plot, WHITE, 1.0, true);
+        draw_runs_unit(&mut ctx, &pts, plot, WHITE, 1.0, true, FixedEdges::default());
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();
         // 75,000 data points, plus at most the budget added by interpolation.
         assert!(total <= 75_000 + MAX_LINE_PTS * 2, "{total}");
         assert_eq!(ctx.out.len(), 25_000);
         // The first runs are still smoothed.
         assert!(matches!(ctx.out.first(), Some(Prim::Line { pts, .. }) if pts.len() > 3));
+    }
+
+    #[test]
+    fn catmull_endpoint_does_not_cancel_against_huge_neighbor() {
+        let p = catmull_f64((0.0, 0.5), (1.0 / 3.0, 0.5), (2.0 / 3.0, 0.5), (1.0, 1e20), 1.0);
+        assert_eq!(p, (2.0 / 3.0, 0.5));
+        let p0 = catmull_f64((0.0, 1e20), (1.0 / 3.0, 0.5), (2.0 / 3.0, 0.5), (1.0, 0.5), 0.0);
+        assert_eq!(p0, (1.0 / 3.0, 0.5));
     }
 
     #[test]

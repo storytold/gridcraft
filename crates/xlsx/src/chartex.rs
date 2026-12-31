@@ -208,7 +208,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
                 None => Some(code.to_string()),
             }
         });
-        ChartAxis { min, max, major_unit, minor_unit, num_fmt }
+        ChartAxis { min, max, major_unit, minor_unit, num_fmt, ..ChartAxis::default() }
     };
     let y_axis = if kind == ChartKind::BoxWhisker { read_chartex_val_axis() } else { ChartAxis::default() };
     Some(Chart {
@@ -228,6 +228,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
         x_axis: Default::default(),
         x2_axis: Default::default(),
+        show_x2_axis: false,
         y_axis,
         y2_axis: Default::default(),
         source: None,

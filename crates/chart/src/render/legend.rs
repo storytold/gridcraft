@@ -4,8 +4,8 @@ use super::frame::Bx;
 use super::lines::draw_marker_styled;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, MarkerSymbol, Rgba, TEXT, Theme, UP, VAlign, auto_name,
-    points_per_series, series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Marker, MarkerSymbol, Rgba, TEXT, Theme, UP, VAlign,
+    auto_name, points_per_series, series_color,
 };
 use gridcraft_model::LegendPos;
 
@@ -65,18 +65,25 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
     legend_entries_capped(chart, data, labels, None)
 }
 
-pub(super) fn series_swatch(kind: ChartKind, sym: Option<MarkerSymbol>) -> (Swatch, MarkerSymbol) {
+pub(super) fn series_swatch(kind: ChartKind, marker: Marker) -> (Swatch, MarkerSymbol) {
+    let has_size = marker.size.is_some();
     match kind {
-        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::Radar | ChartKind::ScatterLines => match sym {
+        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 => match marker.symbol {
             Some(m) if m != MarkerSymbol::None => (Swatch::LineMarker, m),
             _ => (Swatch::Line, MarkerSymbol::None),
         },
-        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => match sym {
+        ChartKind::Radar | ChartKind::ScatterLines => match marker.symbol {
+            Some(MarkerSymbol::None) => (Swatch::Line, MarkerSymbol::None),
+            Some(m) => (Swatch::LineMarker, m),
+            None if has_size => (Swatch::LineMarker, MarkerSymbol::Auto),
+            None => (Swatch::Line, MarkerSymbol::None),
+        },
+        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => match marker.symbol {
             Some(MarkerSymbol::None) => (Swatch::Line, MarkerSymbol::None),
             Some(m) => (Swatch::LineMarker, m),
             None => (Swatch::LineMarker, MarkerSymbol::Auto),
         },
-        ChartKind::Scatter => (Swatch::Marker, sym.unwrap_or(MarkerSymbol::Auto)),
+        ChartKind::Scatter => (Swatch::Marker, marker.symbol.unwrap_or(MarkerSymbol::Auto)),
         ChartKind::Bubble => (Swatch::Marker, MarkerSymbol::Circle),
         _ => (Swatch::Box, MarkerSymbol::Auto),
     }
@@ -130,7 +137,7 @@ pub(super) fn legend_entries_capped_with_markers(
             let mut out: Vec<(String, Rgba, Swatch, MarkerSymbol)> = series
                 .clone()
                 .map(|s| {
-                    let (sw, sym) = series_swatch(s.kind, s.marker.symbol);
+                    let (sw, sym) = series_swatch(s.kind, s.marker);
                     (s.name.clone(), s.color, sw, sym)
                 })
                 .collect();

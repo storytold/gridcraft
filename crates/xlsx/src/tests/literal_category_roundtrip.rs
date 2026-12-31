@@ -53,6 +53,7 @@ fn literal_category_with_separators_survives_save() {
         y_title: None,
         x_axis: Default::default(),
         x2_axis: Default::default(),
+        show_x2_axis: false,
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: None,

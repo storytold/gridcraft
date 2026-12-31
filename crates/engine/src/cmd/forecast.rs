@@ -474,6 +474,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             y_title: None,
             x_axis: Default::default(),
             x2_axis: Default::default(),
+            show_x2_axis: false,
             y_axis: Default::default(),
             y2_axis: Default::default(),
             source: None,

@@ -46,12 +46,11 @@ impl Scale {
         (0..=n)
             .map(|i| {
                 let raw = self.min + i as f64 * step;
-                let v = if i == n && (raw - self.max).abs() <= v_tol { self.max } else { raw };
-                // Snap away accumulated float error, but only onto a multiple of the step that is
-                // really that close: a `min` off the step grid must keep its own ticks.
+                let v = if i == n && (raw - self.max).abs() <= v_tol { self.max } else { raw.min(self.max) };
+                // Snap away accumulated float error, but never onto a value outside `[min, max]`.
                 let snapped = (v / step).round() * step;
-                let v = if (snapped - v).abs() <= v_tol { snapped } else { v };
-                if v.abs() < step * 1e-9 { 0.0 } else { v }
+                let v = if (snapped - v).abs() <= v_tol && snapped >= self.min && snapped <= self.max { snapped } else { v };
+                if v.abs() < step * 1e-9 && self.min <= 0.0 && self.max >= 0.0 { 0.0 } else { v }
             })
             .collect()
     }
@@ -195,9 +194,10 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             Scale { min, max, step }
         }
         (Some(min), None) => {
-            let base_hi = if force_zero && min < 0.0 { dhi.max(0.0) } else { dhi };
+            let include_zero = min < 0.0 && (force_zero || (dhi < 0.0 && dhi > dlo.max(min) * 5.0 / 6.0));
+            let base_hi = if include_zero { dhi.max(0.0) } else { dhi };
             let raw_hi = if base_hi > min {
-                if force_zero && base_hi == 0.0 { 0.0 } else { base_hi + (base_hi - min) * 0.05 }
+                if base_hi == 0.0 && include_zero { 0.0 } else { base_hi + (base_hi - min) * 0.05 }
             } else {
                 min + fallback_delta(min, fix_step)
             };
@@ -218,9 +218,10 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             }
         }
         (None, Some(max)) => {
-            let base_lo = if force_zero && max > 0.0 { dlo.min(0.0) } else { dlo };
+            let include_zero = max > 0.0 && (force_zero || (dlo > 0.0 && dlo < dhi.min(max) * 5.0 / 6.0));
+            let base_lo = if include_zero { dlo.min(0.0) } else { dlo };
             let raw_lo = if base_lo < max {
-                if force_zero && base_lo == 0.0 { 0.0 } else { base_lo - (max - base_lo) * 0.05 }
+                if base_lo == 0.0 && include_zero { 0.0 } else { base_lo - (max - base_lo) * 0.05 }
             } else {
                 max - fallback_delta(max, fix_step)
             };
@@ -228,8 +229,18 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             let raw_lo = if raw_lo.is_finite() && raw_lo < max { raw_lo } else { max - fallback_delta(max, None) };
             let span = (max - raw_lo).max(1e-12);
             let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
-            let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
-            let mut min = snap_zero(max - intervals * step, step);
+            let mut min = if fix_step.is_none() {
+                let aligned = snap_zero((raw_lo / step + 1e-9).floor() * step, step);
+                if aligned.is_finite() && aligned < max {
+                    aligned
+                } else {
+                    let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
+                    snap_zero(max - intervals * step, step)
+                }
+            } else {
+                let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
+                snap_zero(max - intervals * step, step)
+            };
             if max > 0.0 && base_lo >= 0.0 {
                 min = min.max(0.0);
             }

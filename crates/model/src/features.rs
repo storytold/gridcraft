@@ -639,8 +639,16 @@ impl Marker {
     }
 }
 
-/// Explicit scaling and number format on a chart axis (`c:valAx` / `c:catAx`).
-/// Every field is `None` for automatic behaviour.
+/// Calendar unit on an OOXML `<c:dateAx>` (`c:baseTimeUnit`, `c:majorTimeUnit`, `c:minorTimeUnit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeUnit {
+    Days,
+    Months,
+    Years,
+}
+
+/// Explicit scaling and number format on a chart axis (`c:valAx` / `c:catAx` / `c:dateAx`).
+/// Every field is `None` / `false` for automatic behaviour.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartAxis {
@@ -659,11 +667,31 @@ pub struct ChartAxis {
     /// Explicit axis label number format (`c:numFmt formatCode="..."` when not source-linked).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_fmt: Option<String>,
+    /// True when the axis is an OOXML date axis (`c:dateAx`) rather than `c:catAx`/`c:valAx`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub date_axis: bool,
+    /// Calendar base unit for `<c:dateAx>` (`c:baseTimeUnit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_time_unit: Option<TimeUnit>,
+    /// Calendar unit of `major_unit` on `<c:dateAx>` (`c:majorTimeUnit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub major_time_unit: Option<TimeUnit>,
+    /// Calendar unit of `minor_unit` on `<c:dateAx>` (`c:minorTimeUnit`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minor_time_unit: Option<TimeUnit>,
 }
 
 impl ChartAxis {
     pub fn is_default(&self) -> bool {
-        self.min.is_none() && self.max.is_none() && self.major_unit.is_none() && self.minor_unit.is_none() && self.num_fmt.is_none()
+        self.min.is_none()
+            && self.max.is_none()
+            && self.major_unit.is_none()
+            && self.minor_unit.is_none()
+            && self.num_fmt.is_none()
+            && !self.date_axis
+            && self.base_time_unit.is_none()
+            && self.major_time_unit.is_none()
+            && self.minor_time_unit.is_none()
     }
 }
 
@@ -821,6 +849,9 @@ pub struct Chart {
     /// Secondary X axis (secondary horizontal value axis on dual-axis scatter/bubble charts).
     #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
     pub x2_axis: ChartAxis,
+    /// Whether the secondary X axis is shown (`delete="0"`), even when its scaling is automatic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_x2_axis: bool,
     /// Primary value axis (left on vertical/scatter charts, bottom on horizontal bar charts).
     #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
     pub y_axis: ChartAxis,
@@ -1595,6 +1626,7 @@ mod series_kind_tests {
             y_title: None,
             x_axis: Default::default(),
             x2_axis: Default::default(),
+            show_x2_axis: false,
             y_axis: Default::default(),
             y2_axis: Default::default(),
             source: None,
@@ -1762,6 +1794,7 @@ mod tests {
             y_title: None,
             x_axis: Default::default(),
             x2_axis: Default::default(),
+            show_x2_axis: false,
             y_axis: Default::default(),
             y2_axis: Default::default(),
             source: None,

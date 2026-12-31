@@ -8524,6 +8524,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         y_title: None,
         x_axis: Default::default(),
         x2_axis: Default::default(),
+        show_x2_axis: false,
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: None,

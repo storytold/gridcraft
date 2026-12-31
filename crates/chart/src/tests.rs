@@ -60,6 +60,7 @@ fn chart(kind: ChartKind) -> Chart {
         y_title: Some("Revenue".into()),
         x_axis: Default::default(),
         x2_axis: Default::default(),
+        show_x2_axis: false,
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: None,
@@ -2745,8 +2746,16 @@ fn scatter_renders_fixed_axis_limits_numfmt_and_diamond_markers() {
     fixed.data_labels = false;
     fixed.x_title = Some("x".into());
     fixed.y_title = Some("y".into());
-    fixed.x_axis = ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()) };
-    fixed.y_axis = ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), minor_unit: None, num_fmt: Some("0.00".into()) };
+    fixed.x_axis =
+        ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()), ..ChartAxis::default() };
+    fixed.y_axis = ChartAxis {
+        min: Some(0.25),
+        max: Some(0.60),
+        major_unit: Some(0.05),
+        minor_unit: None,
+        num_fmt: Some("0.00".into()),
+        ..ChartAxis::default()
+    };
 
     let data_fixed = ChartData {
         categories: vec![],
@@ -2912,7 +2921,14 @@ fn cartesian_charts_honor_fixed_axis_limits_and_numfmt() {
         let mut c = chart(kind);
         c.legend = LegendPos::None;
         c.data_labels = false;
-        c.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+        c.y_axis = ChartAxis {
+            min: Some(10.0),
+            max: Some(30.0),
+            major_unit: Some(5.0),
+            minor_unit: None,
+            num_fmt: Some("0.0".into()),
+            ..ChartAxis::default()
+        };
         let data = ChartData {
             categories: vec!["A".into(), "B".into(), "C".into()],
             category_levels: vec![],
@@ -2953,8 +2969,16 @@ fn cartesian_charts_honor_fixed_axis_limits_and_numfmt() {
     let mut combo = chart(ChartKind::Combo);
     combo.legend = LegendPos::None;
     combo.data_labels = false;
-    combo.y_axis = ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()) };
-    combo.y2_axis = ChartAxis { min: Some(0.20), max: Some(0.80), major_unit: Some(0.20), minor_unit: None, num_fmt: Some("0.00".into()) };
+    combo.y_axis =
+        ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()), ..ChartAxis::default() };
+    combo.y2_axis = ChartAxis {
+        min: Some(0.20),
+        max: Some(0.80),
+        major_unit: Some(0.20),
+        minor_unit: None,
+        num_fmt: Some("0.00".into()),
+        ..ChartAxis::default()
+    };
     let mut s2 = series("Rate", &[0.3, 0.5, 0.7], [200, 60, 40, 255], ChartKind::Line);
     s2.secondary = true;
     let data = ChartData {
@@ -2997,7 +3021,14 @@ fn fixed_axis_limits_clip_out_of_range_geometry_and_labels_to_plot() {
         c.legend = LegendPos::None;
         c.data_labels = true;
         c.gridlines = true;
-        c.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0".into()) };
+        c.y_axis = ChartAxis {
+            min: Some(10.0),
+            max: Some(30.0),
+            major_unit: Some(10.0),
+            minor_unit: None,
+            num_fmt: Some("0".into()),
+            ..ChartAxis::default()
+        };
         let data = ChartData {
             categories: vec!["Low".into(), "Mid".into(), "High".into(), "In".into()],
             category_levels: vec![],
@@ -3057,8 +3088,22 @@ fn fixed_axis_limits_clip_out_of_range_geometry_and_labels_to_plot() {
         c.legend = LegendPos::None;
         c.data_labels = true;
         c.gridlines = true;
-        c.x_axis = ChartAxis { min: Some(590.0), max: Some(760.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()) };
-        c.y_axis = ChartAxis { min: Some(0.25), max: Some(0.60), major_unit: Some(0.05), minor_unit: None, num_fmt: Some("0.00".into()) };
+        c.x_axis = ChartAxis {
+            min: Some(590.0),
+            max: Some(760.0),
+            major_unit: Some(50.0),
+            minor_unit: None,
+            num_fmt: Some("0".into()),
+            ..ChartAxis::default()
+        };
+        c.y_axis = ChartAxis {
+            min: Some(0.25),
+            max: Some(0.60),
+            major_unit: Some(0.05),
+            minor_unit: None,
+            num_fmt: Some("0.00".into()),
+            ..ChartAxis::default()
+        };
         let data = ChartData {
             categories: vec![],
             category_levels: vec![],
@@ -3205,7 +3250,7 @@ fn off_grid_general_labels_f64_zoom_clip_and_radar_stock_axes() {
     let mut off_ch = chart(ChartKind::Line);
     off_ch.legend = LegendPos::None;
     off_ch.data_labels = false;
-    off_ch.y_axis = ChartAxis { min: Some(0.5), max: Some(5.5), major_unit: Some(1.0), minor_unit: None, num_fmt: None };
+    off_ch.y_axis = ChartAxis { min: Some(0.5), max: Some(5.5), major_unit: Some(1.0), minor_unit: None, num_fmt: None, ..ChartAxis::default() };
     let off_data = ChartData {
         categories: vec!["A".into(), "B".into()],
         category_levels: vec![],
@@ -3297,7 +3342,8 @@ fn off_grid_general_labels_f64_zoom_clip_and_radar_stock_axes() {
     let mut rad = chart(ChartKind::Radar);
     rad.legend = LegendPos::None;
     rad.data_labels = false;
-    rad.y_axis = ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+    rad.y_axis =
+        ChartAxis { min: Some(10.0), max: Some(30.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0.0".into()), ..ChartAxis::default() };
     let rad_data = ChartData {
         categories: vec!["N".into(), "E".into(), "S".into(), "W".into()],
         category_levels: vec![],
@@ -3322,7 +3368,14 @@ fn off_grid_general_labels_f64_zoom_clip_and_radar_stock_axes() {
     let mut stk = chart(ChartKind::Stock);
     stk.legend = LegendPos::None;
     stk.data_labels = false;
-    stk.y_axis = ChartAxis { min: Some(100.0), max: Some(120.0), major_unit: Some(10.0), minor_unit: None, num_fmt: Some("0.00".into()) };
+    stk.y_axis = ChartAxis {
+        min: Some(100.0),
+        max: Some(120.0),
+        major_unit: Some(10.0),
+        minor_unit: None,
+        num_fmt: Some("0.00".into()),
+        ..ChartAxis::default()
+    };
     let stk_data = ChartData {
         categories: vec!["D1".into(), "D2".into(), "D3".into()],
         category_levels: vec![],
@@ -3344,7 +3397,8 @@ fn off_grid_general_labels_f64_zoom_clip_and_radar_stock_axes() {
     bw.legend = LegendPos::None;
     bw.data_labels = false;
     bw.gridlines = true;
-    bw.y_axis = ChartAxis { min: Some(20.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+    bw.y_axis =
+        ChartAxis { min: Some(20.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0.0".into()), ..ChartAxis::default() };
     let bw_data = ChartData {
         categories: vec![],
         category_levels: vec![],
@@ -3432,8 +3486,10 @@ fn fixed_axis_review_regressions_huge_bounds_area_slope_dual_scatter_extrema_smo
     dual_sc.data_labels = false;
     dual_sc.gridlines = true;
     dual_sc.x_axis = ChartAxis { min: Some(0.0), max: Some(4.0), major_unit: Some(1.0), ..ChartAxis::default() };
-    dual_sc.y_axis = ChartAxis { min: Some(0.0), max: Some(100.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()) };
-    dual_sc.y2_axis = ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.5), minor_unit: None, num_fmt: Some("0.00".into()) };
+    dual_sc.y_axis =
+        ChartAxis { min: Some(0.0), max: Some(100.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0".into()), ..ChartAxis::default() };
+    dual_sc.y2_axis =
+        ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.5), minor_unit: None, num_fmt: Some("0.00".into()), ..ChartAxis::default() };
     let trend_c: Rgba = [0x20, 0x80, 0x20, 0xFF];
     let dual_data = ChartData {
         categories: vec![],
@@ -3578,8 +3634,16 @@ fn fixed_axis_review_regressions_huge_bounds_area_slope_dual_scatter_extrema_smo
         let mut prom = chart(kind);
         prom.legend = LegendPos::None;
         prom.data_labels = false;
-        prom.y_axis = ChartAxis { min: Some(0.0), max: Some(10.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0".into()) };
-        prom.y2_axis = ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0.0".into()) };
+        prom.y_axis =
+            ChartAxis { min: Some(0.0), max: Some(10.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0".into()), ..ChartAxis::default() };
+        prom.y2_axis = ChartAxis {
+            min: Some(100.0),
+            max: Some(200.0),
+            major_unit: Some(50.0),
+            minor_unit: None,
+            num_fmt: Some("0.0".into()),
+            ..ChartAxis::default()
+        };
         let prom_data = ChartData {
             categories: vec!["A".into(), "B".into()],
             category_levels: vec![],
@@ -3849,7 +3913,7 @@ fn cross_model_review_regressions_ticks_clip_smooth_legend_and_x2() {
     let mut pct = chart(ChartKind::ColumnStacked100);
     pct.legend = LegendPos::None;
     pct.data_labels = false;
-    pct.y_axis = ChartAxis { min: Some(1.1), max: None, major_unit: Some(0.1), minor_unit: None, num_fmt: Some("0%".into()) };
+    pct.y_axis = ChartAxis { min: Some(1.1), max: None, major_unit: Some(0.1), minor_unit: None, num_fmt: Some("0%".into()), ..ChartAxis::default() };
     let pct_data = ChartData {
         categories: vec!["A".into()],
         category_levels: vec![],
@@ -3962,4 +4026,193 @@ fn cross_model_review_regressions_ticks_clip_smooth_legend_and_x2() {
         narrow_labels.contains(&"45000.270") && narrow_labels.contains(&"45000.275"),
         "large-magnitude narrow ticks should keep uniform 3-decimal formatting: {narrow_labels:?}"
     );
+}
+
+#[test]
+fn followup_review_regressions_auto_smooth_nonbinary_clip_desc_area_x2_ticks_and_legend() {
+    let c1: Rgba = [30, 90, 180, 255];
+    let c2: Rgba = [200, 70, 50, 255];
+
+    // N1: Smoothed line [0, 0, 100, 0, 0, 0] on automatic axes stays ONE unbroken polyline (no gaps).
+    let mut auto_sm = chart(ChartKind::Line);
+    auto_sm.legend = LegendPos::None;
+    auto_sm.data_labels = false;
+    let auto_sm_data = ChartData {
+        categories: vec!["1".into(), "2".into(), "3".into(), "4".into(), "5".into(), "6".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "AutoSmooth".into(),
+            values: vec![Some(0.0), Some(0.0), Some(100.0), Some(0.0), Some(0.0), Some(0.0)],
+            color: c1,
+            kind: ChartKind::Line,
+            smooth: true,
+            ..SeriesData::default()
+        }],
+    };
+    let auto_sm_prims = render(&auto_sm, &auto_sm_data, 500.0, 300.0, &ApproxMeasure);
+    let auto_sm_runs: Vec<&Vec<[f32; 2]>> =
+        auto_sm_prims.iter().filter_map(|p| if let Prim::Line { pts, color, .. } = p { (*color == c1).then_some(pts) } else { None }).collect();
+    assert_eq!(auto_sm_runs.len(), 1, "auto-axis smoothed line must remain unbroken without gaps: {auto_sm_runs:?}");
+
+    // AX-7: Smooth spline [0.5, 0.5, 0.5, 1e20] reaches exact y=0.5 at the 3rd control point (no cancellation to 0.0).
+    let mut sm_huge = chart(ChartKind::ScatterLines);
+    sm_huge.legend = LegendPos::None;
+    sm_huge.data_labels = false;
+    sm_huge.x_axis = ChartAxis { min: Some(0.0), max: Some(3.0), ..ChartAxis::default() };
+    sm_huge.y_axis = ChartAxis { min: Some(0.0), max: Some(1.0), ..ChartAxis::default() };
+    let sm_huge_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "HugeTail".into(),
+            values: vec![Some(0.5), Some(0.5), Some(0.5), Some(1e20)],
+            x: Some(vec![Some(0.0), Some(1.0), Some(2.0), Some(3.0)]),
+            color: c1,
+            kind: ChartKind::ScatterLines,
+            smooth: true,
+            marker: Marker { symbol: Some(MarkerSymbol::None), size: None },
+            ..SeriesData::default()
+        }],
+    };
+    let sm_huge_prims = render(&sm_huge, &sm_huge_data, 500.0, 300.0, &ApproxMeasure);
+    let sm_huge_runs: Vec<&Vec<[f32; 2]>> =
+        sm_huge_prims.iter().filter_map(|p| if let Prim::Line { pts, color, .. } = p { (*color == c1).then_some(pts) } else { None }).collect();
+    assert!(sm_huge_runs.len() >= 2, "expected re-entry run through (2, 0.5): {sm_huge_runs:?}");
+    let mid_y = sm_huge_runs[0][0][1];
+    assert!(
+        sm_huge_runs.iter().skip(1).any(|r| r.iter().any(|p| (p[1] - mid_y).abs() < 1.0)),
+        "spline must return to exact control point y=0.5 (not cancel to y=0.0): {sm_huge_runs:?}"
+    );
+
+    // AX-2: Non-binary extreme slope (-3e20, -1e20) -> (3e20, 1e20) across [0,1]x[0,1] stays visible.
+    let mut nb = chart(ChartKind::ScatterLines);
+    nb.legend = LegendPos::None;
+    nb.data_labels = false;
+    nb.x_axis = ChartAxis { min: Some(0.0), max: Some(1.0), ..ChartAxis::default() };
+    nb.y_axis = ChartAxis { min: Some(0.0), max: Some(1.0), ..ChartAxis::default() };
+    let nb_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "NB".into(),
+            values: vec![Some(-1e20), Some(1e20)],
+            x: Some(vec![Some(-3e20), Some(3e20)]),
+            color: c1,
+            kind: ChartKind::ScatterLines,
+            marker: Marker { symbol: Some(MarkerSymbol::None), size: None },
+            ..SeriesData::default()
+        }],
+    };
+    let nb_prims = render(&nb, &nb_data, 500.0, 300.0, &ApproxMeasure);
+    let nb_line = nb_prims
+        .iter()
+        .find_map(|p| if let Prim::Line { pts, color, .. } = p { (*color == c1).then_some(pts) } else { None })
+        .expect("non-binary extreme slope line must not vanish");
+    assert!((nb_line[1][0] - nb_line[0][0]).abs() > 100.0 && (nb_line[1][1] - nb_line[0][1]).abs() > 30.0, "{nb_line:?}");
+
+    // AX-3: Descending extreme area [1e20, 0.0] on [0.0, 1.0] keeps crossing vertex near x1.
+    let mut desc_area = chart(ChartKind::Area);
+    desc_area.legend = LegendPos::None;
+    desc_area.data_labels = false;
+    desc_area.y_axis = ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.5), ..ChartAxis::default() };
+    let desc_area_data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![SeriesData {
+            name: "Desc".into(),
+            values: vec![Some(1e20), Some(0.0)],
+            color: c1,
+            kind: ChartKind::Area,
+            ..SeriesData::default()
+        }],
+    };
+    let da_prims = render(&desc_area, &desc_area_data, 500.0, 300.0, &ApproxMeasure);
+    let da_poly = da_prims
+        .iter()
+        .find_map(|p| {
+            if let Prim::Polygon { pts, fill, .. } = p { (fill[0] == c1[0] && fill[1] == c1[1] && fill[2] == c1[2]).then_some(pts) } else { None }
+        })
+        .expect("descending area polygon");
+    let top_half = &da_poly[..da_poly.len() / 2];
+    assert!(top_half.len() >= 3, "descending extreme crossing near u=1 must insert crossing vertex: {top_half:?}");
+    let x0 = top_half[0][0];
+    let x_cross = top_half[1][0];
+    let x1 = top_half.last().unwrap()[0];
+    assert!((x_cross - x1).abs() < (x1 - x0) * 0.01 && (top_half[1][1] - top_half[0][1]).abs() < 1.0, "{top_half:?}");
+
+    // AX-1: Visible automatic secondary X2 (`show_x2_axis = true`, default `x2_axis`) splits X scale
+    // and draws top X2 tick labels while keeping secondary points inside the plot.
+    let mut vis_x2 = chart(ChartKind::Scatter);
+    vis_x2.legend = LegendPos::None;
+    vis_x2.data_labels = false;
+    vis_x2.x_axis = ChartAxis { min: Some(0.0), max: Some(10.0), ..ChartAxis::default() };
+    vis_x2.show_x2_axis = true;
+    let vis_x2_data = ChartData {
+        categories: vec![],
+        category_levels: vec![],
+        palette: vec![],
+        series: vec![
+            SeriesData {
+                name: "P".into(),
+                values: vec![Some(2.0), Some(8.0)],
+                x: Some(vec![Some(2.0), Some(8.0)]),
+                color: c1,
+                kind: ChartKind::Scatter,
+                ..SeriesData::default()
+            },
+            SeriesData {
+                name: "S".into(),
+                values: vec![Some(3.0), Some(7.0)],
+                x: Some(vec![Some(120.0), Some(180.0)]),
+                color: c2,
+                kind: ChartKind::Scatter,
+                secondary: true,
+                marker: Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(8) },
+                ..SeriesData::default()
+            },
+        ],
+    };
+    let vis_x2_prims = render(&vis_x2, &vis_x2_data, 500.0, 300.0, &ApproxMeasure);
+    assert_sane(&vis_x2_prims, 500.0, 300.0);
+    let sec_diamonds = vis_x2_prims.iter().filter(|p| matches!(p, Prim::Polygon { fill, pts, .. } if *fill == c2 && pts.len() == 4)).count();
+    assert_eq!(sec_diamonds, 2, "automatic visible secondary X2 must plot secondary points without clipping");
+    let vis_x2_texts = texts(&vis_x2_prims);
+    assert!(vis_x2_texts.iter().any(|t| *t == "150" || *t == "160" || *t == "180" || *t == "200"), "top X2 tick labels missing: {vis_x2_texts:?}");
+
+    // AX-10: Scale::ticks never snaps a terminal tick past self.max.
+    let big = Scale { min: 1e12, max: 1e12 + 1.99951171875, step: 1.0 };
+    let big_ticks = big.ticks();
+    assert!(big_ticks.iter().all(|&t| t >= big.min && t <= big.max), "tick escaped [min, max]: {big_ticks:?}");
+
+    // N4a: One-sided fixed max alone follows nice_scale's 5/6 include-zero rule & step alignment.
+    let s_inc0 = nice_scale_with(610.0, 750.0, false, &ChartAxis { max: Some(765.0), ..ChartAxis::default() });
+    assert_eq!((s_inc0.min, s_inc0.max), (0.0, 765.0), "{s_inc0:?}");
+    let s_tight = nice_scale_with(700.0, 750.0, false, &ChartAxis { max: Some(765.0), ..ChartAxis::default() });
+    assert_eq!((s_tight.min, s_tight.max, s_tight.step), (690.0, 765.0, 10.0), "{s_tight:?}");
+
+    // AX-11: Size-only markers on ScatterLines and Radar draw a marker swatch in the legend.
+    for kind in [ChartKind::ScatterLines, ChartKind::Radar] {
+        let mut sz_ch = chart(kind);
+        sz_ch.legend = LegendPos::Bottom;
+        let sz_data = ChartData {
+            categories: vec!["A".into(), "B".into(), "C".into()],
+            category_levels: vec![],
+            palette: vec![],
+            series: vec![SeriesData {
+                name: "Sized".into(),
+                values: vec![Some(1.0), Some(2.0), Some(3.0)],
+                x: Some(vec![Some(1.0), Some(2.0), Some(3.0)]),
+                color: c1,
+                kind,
+                marker: Marker { symbol: None, size: Some(10) },
+                ..SeriesData::default()
+            }],
+        };
+        let entries = legend_entries(&sz_ch, &sz_data);
+        assert_eq!(entries.first().map(|e| e.2), Some(Swatch::LineMarker), "{kind:?} size-only marker should show Swatch::LineMarker: {entries:?}");
+    }
 }

@@ -303,6 +303,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         y_title: None,
         x_axis: Default::default(),
         x2_axis: Default::default(),
+        show_x2_axis: false,
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
@@ -354,6 +355,12 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
                 for series in &mut c.series {
                     series.kind = None;
                     series.marker = Default::default();
+                }
+                let is_xy = |k: ChartKind| matches!(k, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+                if is_xy(kind) != is_xy(c.kind) {
+                    c.x_axis = Default::default();
+                    c.x2_axis = Default::default();
+                    c.show_x2_axis = false;
                 }
             }
             c.kind = kind;
@@ -540,5 +547,20 @@ mod tests {
         let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
         assert_eq!(ch.kind, ChartKind::Line);
         assert_eq!(ch.series[0].marker, Marker::default());
+
+        // N3: Switching Scatter (with fixed X/X2 limits) -> Column resets x_axis/x2_axis/show_x2_axis.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        {
+            let ch = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+            ch.x_axis = gridcraft_model::ChartAxis { min: Some(590.0), max: Some(760.0), ..Default::default() };
+            ch.x2_axis = gridcraft_model::ChartAxis { min: Some(100.0), max: Some(200.0), ..Default::default() };
+            ch.show_x2_axis = true;
+        }
+        s.run("chart.set", json!({"chart": id, "type": "column"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::ColumnClustered);
+        assert_eq!(ch.x_axis, gridcraft_model::ChartAxis::default());
+        assert_eq!(ch.x2_axis, gridcraft_model::ChartAxis::default());
+        assert!(!ch.show_x2_axis);
     }
 }
