@@ -326,11 +326,17 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
             math: Default::default(),
         });
     }
-    let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
-    let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
+    // Fill and outline follow the geometry's paths: without a path command there is nothing to
+    // paint, whatever they say, and only the text shows.
+    let no_path = sp.child("custGeom").is_some_and(|g| g.child("pathLst").is_none_or(|l| l.kids("path").all(|p| p.children.is_empty())));
+    let (fill, outline) = if no_path {
+        (Color::Auto, outline::Outline { color: Color::Auto, no_line: true, width_pt: None })
+    } else {
+        (sp.child("solidFill").and_then(dml_color).unwrap_or_default(), outline::read(ln, obj.path(&["style", "lnRef"]), theme))
+    };
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_fill = sp.child("noFill").is_some();
+    format.no_fill = no_path || sp.child("noFill").is_some();
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;
     let rotation = sp
