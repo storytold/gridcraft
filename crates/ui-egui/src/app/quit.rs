@@ -49,7 +49,7 @@ impl SheetApp {
             Some(window) => {
                 // Its window comes forward (the native window too: see `doc_windows`).
                 self.enter_window(window);
-                let title = self.session.active().map(|d| d.display_title()).unwrap_or_default();
+                let title = self.session.active().map(|d| self.ui.language.document_title(&d.display_title(), d.path.is_none())).unwrap_or_default();
                 self.open_dialog("saveChanges", json!({"title": title, "quit": true}));
                 self.bring_forward = true;
             }
@@ -157,7 +157,10 @@ impl SheetApp {
         // The question stays in its window, so its workbook is the active one; should another be,
         // nothing is saved that the user wasn't asked about.
         if self.session.active().map(|d| d.uid) != Some(pending.doc) {
-            self.message = Some(("GridCraft".into(), "The workbook this question was about is no longer in front, so nothing was saved.".into()));
+            self.message = Some((
+                ("GridCraft".into()),
+                self.ui.language.tr("The workbook this question was about is no longer in front, so nothing was saved.").into(),
+            ));
             return true;
         }
         match answer {
@@ -172,7 +175,11 @@ impl SheetApp {
                 self.save_then(pending.request, pending.after, ctx);
             }
             SaveLossAnswer::Json => {
-                let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
+                let title = self
+                    .session
+                    .active()
+                    .map(|d| self.ui.language.document_title(&d.display_title(), d.path.is_none()))
+                    .unwrap_or_else(|| self.ui.language.document_title("Book1", true));
                 let name = std::path::Path::new(&title).with_extension("json").to_string_lossy().into_owned();
                 if let Some(pick) = &self.services.pick_save {
                     let Some(path) = pick(&name) else { return false };
