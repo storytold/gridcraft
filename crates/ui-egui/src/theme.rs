@@ -41,7 +41,7 @@ pub use font_setup::{
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
 #[cfg(test)]
-pub(crate) use font_setup::{drop_unparseable_fonts, font_parses};
+pub(crate) use font_setup::{cell_family_with, drop_unparseable_fonts, font_parses};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {

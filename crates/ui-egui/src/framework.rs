@@ -476,6 +476,17 @@ mod font_tests {
         }
     }
 
+    /// The web app draws with this stack alone and binds no other role, so a missing narrow font must keep a role it has.
+    #[test]
+    fn a_missing_narrow_font_keeps_a_role_of_the_web_stack() {
+        let families = web_ui_fonts_with(crate::i18n::Language::En, &[], &[]).stack().flat_definitions().families;
+        // The web build binds no extra roles. Native tests can replace the process-wide set at any time.
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let family = crate::theme::cell_family_with("Made Up Narrow", bold, italic, |_| false);
+            assert!(families.contains_key(&family), "the web stack has no {family:?}");
+        }
+    }
+
     #[test]
     fn web_ui_fonts_resolves_devanagari_via_served_faces_and_keeps_role_families() {
         let coverage = Box::leak(coverage::encode(&[(0x0900, 0x097F)]).into_boxed_slice());
