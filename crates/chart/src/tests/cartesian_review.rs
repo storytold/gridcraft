@@ -414,6 +414,40 @@ fn bubble_label_keys_follow_the_rendered_bubble_fill() {
     assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == key)), "the bubble label key is the rendered bubble fill");
 }
 
+#[test]
+fn bubble_outlines_honor_the_series_line_settings() {
+    let red = Rgba::from([255, 0, 0, 255]);
+    let d = data(ChartKind::Bubble, &[10.0, 20.0, 30.0]);
+    let mut c = plain(ChartKind::Bubble);
+    c.format.series.insert(0, ChartSeriesFormat { line_color: Some(red), line_width: Some(3.0), ..Default::default() });
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let strokes: Vec<Option<(Rgba, f32)>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Circle { fill: Some(fill), stroke, .. } if fill[..3] == SERIES[..3] => Some(*stroke),
+            _ => None,
+        })
+        .collect();
+    assert!(!strokes.is_empty(), "the bubbles are drawn");
+    assert!(
+        strokes.iter().all(|stroke| matches!(stroke, Some((color, width)) if *color == red && (*width - 3.0).abs() < 0.01)),
+        "the bubble outline uses the configured colour and width: {strokes:?}"
+    );
+
+    let mut none = c.clone();
+    none.format.series.insert(0, ChartSeriesFormat { no_line: true, ..Default::default() });
+    let prims = render(&none, &d, 640.0, 400.0, &ApproxMeasure);
+    let strokes: Vec<Option<(Rgba, f32)>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Circle { fill: Some(fill), stroke, .. } if fill[..3] == SERIES[..3] => Some(*stroke),
+            _ => None,
+        })
+        .collect();
+    assert!(!strokes.is_empty(), "the bubbles are drawn without outlines");
+    assert!(strokes.iter().all(Option::is_none), "No Outline removes the bubble stroke: {strokes:?}");
+}
+
 /// A line series with a zero endpoint still places the smallest positive value inside a
 /// logarithmic axis instead of the decade the axis would derive from the zero.
 #[test]

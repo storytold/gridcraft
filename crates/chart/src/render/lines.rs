@@ -337,7 +337,7 @@ pub(super) fn draw_point_segments(
 }
 
 /// The visible part of segment `a`–`b` inside `plot`, or `None` when it misses the plot.
-fn clip_segment(a: [f32; 2], b: [f32; 2], plot: Bx) -> Option<([f32; 2], [f32; 2])> {
+pub(super) fn clip_segment(a: [f32; 2], b: [f32; 2], plot: Bx) -> Option<([f32; 2], [f32; 2])> {
     let (mut t0, mut t1) = (0.0f32, 1.0f32);
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
@@ -567,6 +567,12 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
     let mut outline = top.clone();
     outline.extend(base.iter().rev().copied());
     let shape = effects::Shape::Polygon(&outline);
+    // The configured border follows the original contour, clipped to the plot: the clipped fill
+    // polygon's straight plot edges are not part of the area's shape.
+    let border_runs = match (border, clip) {
+        (Some(stroke), Some(plot)) => area_border_runs(&top, &base, plot, stroke),
+        _ => Vec::new(),
+    };
     // A gradient paints the strip as clipped band polygons (sampled to a bounded segment count).
     // Automatic backdrop/overlay effects follow the rendered gradient midpoint, as wedges do, and
     // keep the solid colour when the banding is unavailable.
@@ -576,9 +582,14 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
         ctx.out.extend(effects::backdrop(&shape, effect_color, fx, &mut ctx.raster, false));
     }
     if let Some(bands) = bands {
+        // The bands are the fill and the border is its own contour runs: the series style pass
+        // must not stroke the bands or widen the configured border.
+        let from = ctx.out.len();
         for prim in bands {
             push_fill(ctx, prim, clip);
         }
+        ctx.out.extend(border_runs);
+        ctx.pattern_ranges.push((from, ctx.out.len()));
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, effect_color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
@@ -587,12 +598,6 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
     let mut soft_edge_applied = false;
     let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, effect_color, fx, &mut ctx.raster, &mut soft_edge_applied));
     let replacement = filtered.is_none().then(|| fx.and_then(|fx| effects::fallback_fill(&shape, color, fx))).flatten();
-    // The configured border follows the original contour, clipped to the plot: the clipped fill
-    // polygon's straight plot edges are not part of the area's shape.
-    let border_runs = match (border, clip) {
-        (Some(stroke), Some(plot)) => area_border_runs(&top, &base, plot, stroke),
-        _ => Vec::new(),
-    };
     if replacement.is_some() {
         soft_edge_applied = true;
     }
@@ -745,6 +750,43 @@ mod smooth_tests {
         assert!(top_kept.iter().any(|p| p[1] == 99.0), "top max spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 101.0), "base min spike preserved");
         assert!(base_kept.iter().any(|p| p[1] == 199.0), "base max spike preserved");
+    }
+
+    #[test]
+    fn a_gradient_area_still_draws_its_configured_border() {
+        let format = gridcraft_model::ChartFormat::default();
+        let mut ctx = Ctx {
+            out: Vec::new(),
+            m: &crate::ApproxMeasure,
+            format: &format,
+            size: [0.0, 0.0],
+            plot: None,
+            pattern_ranges: Vec::new(),
+            series_ranges: Vec::new(),
+            tile_groups: Vec::new(),
+            legend_ranges: Vec::new(),
+            label_ranges: Vec::new(),
+            raster: Default::default(),
+            image_tiles: super::super::fill::MAX_DRAWING_IMAGE_TILES,
+            pattern_left: super::super::pattern::MAX_DRAWING_PATTERN_PRIMS,
+        };
+        let top = vec![[0.0, 10.0], [100.0, 10.0], [200.0, 10.0]];
+        let base = vec![[0.0, 100.0], [100.0, 100.0], [200.0, 100.0]];
+        let gradient = ChartGradient::two_stop([255, 0, 0, 255], [0, 0, 255, 255]);
+        let border = [12, 34, 56, 255];
+        let fill = AreaFill {
+            color: [0, 0, 255, 255],
+            gradient: Some(&gradient),
+            fx: None,
+            border: Some((border, 2.0)),
+            clip: Some(Bx { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }),
+        };
+        draw_area_run(&mut ctx, top, base, 10.0, fill);
+        assert!(
+            ctx.out.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == border && (*width - 2.0).abs() < 0.01)),
+            "the configured border is emitted with the gradient bands"
+        );
+        assert!(ctx.out.iter().all(|p| !matches!(p, Prim::Polygon { stroke: Some(_), .. })), "the gradient bands stay unstroked");
     }
 
     #[test]

@@ -4423,3 +4423,30 @@ fn a_polygon_crossing_the_canvas_is_clipped_without_gaining_coverage() {
     // lower that edge to y=60 and gain coverage at (5, 62).
     assert!(!contains([5.0, 62.0]) && !contains([5.0, 60.0]), "no coverage is gained outside the original polygon: {pts:?}");
 }
+
+#[test]
+fn a_clipped_polygon_stroke_stays_open_at_the_canvas_edge() {
+    let color = [12, 34, 56, 255];
+    let out = crate::render::finalize(
+        vec![Prim::Polygon { pts: vec![[-10.0, 20.0], [40.0, 20.0], [40.0, 80.0], [-10.0, 80.0]], fill: [1, 2, 3, 255], stroke: Some((color, 2.0)) }],
+        100.0,
+        100.0,
+    );
+    assert!(out.iter().all(|p| !matches!(p, Prim::Polygon { stroke: Some(_), .. })), "the clipped fill polygon does not carry the stroke: {out:?}");
+    assert!(out.iter().any(|p| matches!(p, Prim::Polygon { stroke: None, .. })), "the clipped fill survives");
+    let lines: Vec<&Vec<[f32; 2]>> = out
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color: line, width, .. } if *line == color && (*width - 2.0).abs() < 0.01 => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert!(!lines.is_empty(), "the visible contour stroke is emitted as open runs: {out:?}");
+    for pts in lines {
+        for pair in pts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let boundary_edge = a[0].abs() < 1e-3 && b[0].abs() < 1e-3 && (a[1] - b[1]).abs() > 1e-3;
+            assert!(!boundary_edge, "no stroke is added along the canvas boundary: {pts:?}");
+        }
+    }
+}

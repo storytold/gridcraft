@@ -974,19 +974,93 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
     finalize_mapped(prims, w, h).0
 }
 
+/// The visible parts of a polygon contour inside the canvas, as open polyline runs clamped to the
+/// original edges: closing the clipped fill along the canvas would stroke edges the shape lacks.
+fn clip_stroke_runs(pts: &[[f32; 2]], w: f32, h: f32) -> Vec<Vec<[f32; 2]>> {
+    let bounds = Bx { x: 0.0, y: 0.0, w, h };
+    let mut runs: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut run: Vec<[f32; 2]> = Vec::new();
+    let flush = |runs: &mut Vec<Vec<[f32; 2]>>, run: &mut Vec<[f32; 2]>| {
+        if run.len() >= 2 {
+            runs.push(std::mem::take(run));
+        } else {
+            run.clear();
+        }
+    };
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        match lines::clip_segment(a, b, bounds) {
+            Some((sa, sb)) if (sa[0] - sb[0]).abs() + (sa[1] - sb[1]).abs() > 1e-6 => {
+                let joins = run.last().is_some_and(|last| (last[0] - sa[0]).abs() <= 1e-4 && (last[1] - sa[1]).abs() <= 1e-4);
+                if !joins {
+                    flush(&mut runs, &mut run);
+                    run.push(sa);
+                }
+                run.push(sb);
+            }
+            _ => flush(&mut runs, &mut run),
+        }
+    }
+    flush(&mut runs, &mut run);
+    if runs.len() > 1 {
+        let joins = runs
+            .last()
+            .and_then(|last| last.last())
+            .zip(runs[0].first())
+            .is_some_and(|(a, b)| (a[0] - b[0]).abs() <= 1e-4 && (a[1] - b[1]).abs() <= 1e-4);
+        if joins {
+            // The contour closes across the start vertex: join the last and first open runs.
+            if let Some(mut last) = runs.pop() {
+                let first = runs.remove(0);
+                last.pop();
+                last.extend(first);
+                runs.insert(0, last);
+            }
+        }
+    }
+    runs
+}
+
 /// [`finalize`], plus the index each kept primitive had in `prims` (order is preserved).
 fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) {
     let cx = |v: f32| v.clamp(0.0, w);
     let cy = |v: f32| v.clamp(0.0, h);
     let pts_ok = |pts: &[[f32; 2]]| pts.iter().all(|p| fin(p[0]) && fin(p[1]));
+    // A polygon that leaves the canvas has its fill clipped separately from its stroke: clipping
+    // the closed outline would add canvas-edge segments the original shape never had, and
+    // stroking them draws a false line along the chart boundary.
+    let mut tagged: Vec<(Prim, usize)> = Vec::with_capacity(prims.len());
+    for (before, p) in prims.into_iter().enumerate() {
+        if let Prim::Polygon { pts, fill, stroke } = p {
+            let outside = pts.iter().any(|p| p[0] < 0.0 || p[0] > w || p[1] < 0.0 || p[1] > h);
+            if outside
+                && pts.len() >= 3
+                && pts_ok(&pts)
+                && let Some((color, width)) = clamp_stroke(stroke)
+            {
+                let clipped = clip_rect(pts.clone(), w, h);
+                if clipped.len() >= 3 {
+                    tagged.push((Prim::Polygon { pts: clipped, fill, stroke: None }, before));
+                }
+                for run in clip_stroke_runs(&pts, w, h) {
+                    if run.len() >= 2 {
+                        tagged.push((Prim::Line { pts: run, color, width, dash: false }, before));
+                    }
+                }
+                continue;
+            }
+            tagged.push((Prim::Polygon { pts, fill, stroke }, before));
+        } else {
+            tagged.push((p, before));
+        }
+    }
     // Picture tiles share one clip `Arc`; finalizing each tile's copy into a fresh `Arc` would
     // split that identity again and make the print mask cache scan the same polygon per tile.
     // Finalize each input clip once and hand every tile the same output `Arc`.
     let mut clips: std::collections::HashMap<usize, Option<std::sync::Arc<Vec<[f32; 2]>>>> = std::collections::HashMap::new();
-    prims
+    tagged
         .into_iter()
-        .enumerate()
-        .filter_map(|(before, p)| {
+        .filter_map(|(p, before)| {
             match p {
                 Prim::Rect { x, y, w: rw, h: rh, fill, stroke, radius } => {
                     if !(fin(x) && fin(y) && fin(rw) && fin(rh)) {

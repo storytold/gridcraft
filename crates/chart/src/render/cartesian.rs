@@ -1139,6 +1139,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     let rmax = plot.w.min(plot.h) * 0.12;
     for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
         let style_start = ctx.out.len();
+        let spec = chart.format.series.get(&i);
         let px: Vec<Option<[f32; 2]>> = pts.iter().map(|p| p.map(map).filter(|p| p[0].is_finite() && p[1].is_finite())).collect();
         if bubble {
             let sizes = s.sizes.as_deref().unwrap_or(&[]);
@@ -1158,12 +1159,20 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             bubbles.sort_by(|a, b| b.1.total_cmp(&a.1));
             let smax = if sizes.is_empty() { 1.0 } else { smax };
             let fill = [s.color[0], s.color[1], s.color[2], 0xC0];
+            // The Shape Outline controls edit the series line colour/width and No Outline; the
+            // bubble renderer consumes those same fields instead of a fixed white ring.
+            let stroke = if spec.is_some_and(|f| f.no_line) {
+                None
+            } else {
+                let color = spec.and_then(|f| f.line_color).unwrap_or(WHITE);
+                let width = spec.and_then(|f| f.line_width).filter(|w| *w > 0.0).unwrap_or(0.75);
+                Some((color, width))
+            };
             for (p, sz) in bubbles {
                 let r = ((sz / smax).sqrt() as f32 * rmax).max(1.0);
-                ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(fill), stroke: Some((WHITE, 0.75)) });
+                ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(fill), stroke });
             }
         } else {
-            let spec = chart.format.series.get(&i);
             let smooth = spec.and_then(|s| s.smooth).unwrap_or(s.smooth);
             let lines = chart.kind == ChartKind::ScatterLines
                 || s.kind == ChartKind::ScatterLines
