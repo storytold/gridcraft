@@ -19,7 +19,10 @@ pub(super) fn accrint(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     // but drops any earlier stub. When settlement is before that start, FALSE returns the accrual
     // from settlement to that start with a minus sign (#4075); settlement on it accrues 0.
     let from_issue = opt_bool(a, 7, true)?;
-    if issue >= settle || rate <= 0.0 || par <= 0.0 {
+    // In the 1900 system a first_interest that truncates to serial 0 is not a valid date (#4073).
+    // In the 1904 system serial 0 is 1904-01-01, a real date, so it is accepted.
+    let first_invalid = sys == DateSystem::D1900 && first < 1.0;
+    if issue >= settle || first_invalid || rate <= 0.0 || par <= 0.0 {
         return Err(CellError::Num);
     }
     let anchor = ymd(sys, first)?;
