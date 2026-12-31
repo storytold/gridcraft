@@ -279,6 +279,10 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 | Fedora/RHEL/openSUSE | `gridcraft-<ver>-linux-x86_64.rpm` | `gridcraft-<ver>-linux-aarch64.rpm` | |
 | Tarball | `gridcraft-<ver>-linux-x86_64.tar.gz` | `gridcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
 
+LoongArch (loong64): build locally on a LoongArch host with
+`packaging/linux/package.sh --formats "deb rpm tar"` (no AppImage/Flatpak runtime is available
+for this architecture). The `.deb` ships `Architecture: loong64`.
+
 #### Community packages
 
 These packages are maintained by community members, not by the GridCraft team, and the project
