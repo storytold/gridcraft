@@ -61,17 +61,21 @@ impl SheetApp {
             } else {
                 "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
             };
-            let mut text = text.to_owned();
+            let mut text = self.ui.language.tr(text).to_owned();
             if let Some(sheets) = sheets {
                 text.push('\n');
                 text.push_str(sheets);
             }
-            self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("What this means".into(), "macros".into())) });
+            self.notice =
+                Some(Notice { text, kind: NoticeKind::Warning, action: Some((self.ui.language.tr("What this means").into(), "macros".into())) });
         } else {
             let mut text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
-                format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
+                self.ui.language.tr_fill(
+                    "{count} items in this file were handled differently. First: {first}",
+                    &[("count", &msgs.len().to_string()), ("first", msgs[0])],
+                )
             };
             if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
                 text.push('\n');
@@ -149,8 +153,10 @@ impl SheetApp {
             if !losses.is_empty() {
                 let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
                 if self.held_losses.get(&uid) != Some(&losses) {
-                    let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
-                    self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
+                    let text =
+                        self.ui.language.tr_fill("AutoSave is on hold for this workbook. {reasons}", &[("reasons", &losses.messages().join(" "))]);
+                    self.notice =
+                        Some(Notice { text, kind: NoticeKind::Warning, action: Some((self.ui.language.tr("Save…").into(), "saveLoss".into())) });
                     self.held_losses.insert(uid, losses);
                 }
                 return;

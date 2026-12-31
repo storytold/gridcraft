@@ -196,14 +196,14 @@ fn parse_error_text(lang: crate::i18n::Language, position: Option<usize>, messag
 /// The editor's body: quick-insert buttons, the LaTeX source with its error underlined, a live
 /// preview on a sheet-coloured card, and OK/Cancel.
 pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
-    let _ = app;
+    let lang = app.ui.language;
     let t = Tokens::get(ui.ctx());
     let edit_id = ui.scope_id().with("equation-source");
     let mut text = d.values.get("latex").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         for (label, snippet, tip) in QUICK {
-            let b = ui.add(egui::Button::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(*tip);
+            let b = ui.add(egui::Button::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(lang.tr(tip));
             if b.clicked() {
                 insert_snippet(ui.ctx(), edit_id, &mut text, snippet);
             }

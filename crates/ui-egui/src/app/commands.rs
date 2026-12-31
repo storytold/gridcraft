@@ -125,7 +125,7 @@ impl SheetApp {
             && let Ok(r) = &r
             && r.get("truncated").and_then(Json::as_bool) == Some(true)
         {
-            let scan = "The scan stopped after 100,000 cell visits; some validated cells were not checked for invalid data.";
+            let scan = self.ui.language.tr("The scan stopped after 100,000 cell visits; some validated cells were not checked for invalid data.");
             // An open-time warning that is still shown keeps its text and action; the scan note joins it.
             match self.notice.as_mut() {
                 Some(n) => {
