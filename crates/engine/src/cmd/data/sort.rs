@@ -43,9 +43,19 @@ pub fn sort_context(s: &Session, p: &Json) -> Result<(usize, RangeRef, bool)> {
     Ok((sheet, r, bool_param(p, "header").unwrap_or_else(|| guess_header(&d.wb, sh, r))))
 }
 
+/// The column of `r` a sort key names, or the row when columns are sorted. By any other one the
+/// sort would change nothing, or go by a column nobody named.
+fn key_in_range(key: Option<u32>, r: RangeRef, by_cols: bool) -> Result<u32> {
+    let (lines, what) = if by_cols { (r.start.row..=r.end.row, "row") } else { (r.start.col..=r.end.col, "column") };
+    key.filter(|k| lines.contains(k)).ok_or_else(|| bad("data.sort", format!("a sort key has to be a {what} of {}", r.a1())))
+}
+
 pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     let (sheet, r) = sort_target(s, p)?;
-    let col = col_param(p.get("column"), r.start.col).unwrap_or(s.doc()?.selection.active.col).clamp(r.start.col, r.end.col);
+    let col = match p.get("column").filter(|v| !v.is_null()) {
+        Some(v) => key_in_range(col_param(Some(v), r.start.col), r, false)?,
+        None => s.doc()?.selection.active.col.clamp(r.start.col, r.end.col),
+    };
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
@@ -74,9 +84,8 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
         } else {
             col_param(k.get("column"), r.start.col)
         };
-        let Some(col) = col else { continue };
         keys.push(SortKey {
-            col,
+            col: key_in_range(col, r, by_cols)?,
             desc: k.get("order").and_then(Json::as_str) == Some("desc"),
             by: k.get("by").and_then(Json::as_str).unwrap_or("values").to_string(),
             list: k.get("customList").and_then(Json::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),

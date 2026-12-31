@@ -557,6 +557,49 @@ fn column_sort_rejects_row_key_zero_without_panicking() {
 }
 
 #[test]
+fn a_sort_key_has_to_be_in_the_range() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2", "values": [[0, "b", 1, 9], [0, "a", 3, 8], [0, "c", 2, 7]]})).unwrap();
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let keys = |k: Json| json!({"range": "B2:C4", "header": false, "keys": [{"column": "B"}, k]});
+    let columns = |k: Json| json!({"range": "B2:C4", "header": false, "orientation": "columns", "keys": [k]});
+    // Next to the range on both sides, a header's text that is (or isn't) a column's name, an
+    // offset past the end, no column at all.
+    for column in [json!("A"), json!("D"), json!("Qty"), json!("Amount"), json!(2), json!(true)] {
+        for id in ["data.sortAscending", "data.sortDescending"] {
+            let err = s.execute(id, json!({"range": "B2:C4", "column": column})).unwrap_err();
+            assert!(matches!(err, EngineError::BadParams { .. }), "{id} {column}: {err:?}");
+        }
+        let err = s.execute("data.sort", keys(json!({"column": column}))).unwrap_err();
+        assert!(err.to_string().ends_with("a sort key has to be a column of B2:C4"), "{column}: {err}");
+    }
+    assert!(s.execute("data.sort", keys(json!({"order": "desc"}))).is_err());
+    for row in [1, 5] {
+        assert!(s.execute("data.sort", columns(json!({"row": row}))).is_err(), "row {row}");
+    }
+    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().wb), "a refused sort leaves the workbook alone");
+
+    // The first and the last column of the range, by letters and by offset, and the active
+    // cell's column when none is named.
+    let mut sorted = |id: &str, p: Json| {
+        s.execute(id, p).unwrap();
+        let d = s.doc().unwrap();
+        let first = (1..=3).map(|row| crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::new(row, 1))).collect::<String>();
+        s.execute("edit.undo", json!({})).unwrap();
+        first
+    };
+    for column in [json!("B"), json!("$B"), json!(0)] {
+        assert_eq!(sorted("data.sortAscending", json!({"range": "B2:C4", "column": column})), "abc", "{column}");
+    }
+    for column in [json!("C"), json!(1), Json::Null] {
+        assert_eq!(sorted("data.sortDescending", json!({"range": "B2:C4", "column": column})), "acb", "{column}");
+    }
+    assert_eq!(sorted("data.sort", columns(json!({"row": 4}))), "132");
+}
+
+#[test]
 fn single_row_and_column_parameters() {
     let mut s = Session::new();
     s.new_workbook();
