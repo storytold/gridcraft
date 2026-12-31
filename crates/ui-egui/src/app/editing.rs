@@ -87,7 +87,8 @@ impl SheetApp {
             let budget = gridcraft_engine::cmd::data::LIST_SOURCE_BUDGET;
             ed.set_list_source(gridcraft_engine::cmd::data::list_search_source(&d.wb, d.wb.active_sheet(), at, dv, budget), replace);
         } else if replace && self.ui.autocomplete && !ed.is_formula() {
-            ed.completion = editor::column_completion(sh, at, &ed.text);
+            let text_cell = d.wb.styles.get(sh.style_id(at)).num_fmt.as_str() == "@";
+            ed.completion = editor::column_completion(sh, at, &ed.text, ed.locale, text_cell);
         }
         // Typing over an open dropdown list hands over to the searched list the edit shows; the
         // entries it read (and the workbook version they pin) go with it.
