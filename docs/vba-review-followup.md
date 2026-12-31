@@ -1,6 +1,6 @@
 # VBA integration review follow-up
 
-Updated 2026-12-28. [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
+Updated 2026-12-30. [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
 [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6),
 [RFC-0158](https://github.com/storytold/craft-contrib/pull/158),
 [wrappers](https://github.com/storytold/craft-libs/pull/12224),
@@ -29,8 +29,8 @@ Earlier review snapshots retain their historical allowances.
 
 ## Resource-aware execution and CI
 
-The current engine group has 138 live VBA cases (the earlier group had 137);
-the UI group has 24 cases. Existing assertions are retained in resource-aware
+The engine group has 139 live VBA cases and the UI group has 25.
+Existing assertions are retained in resource-aware
 libtest-mimic groups. Missing optional resources produce skips with reasons;
 GRIDCRAFT_VBA_REQUIRED=1 makes missing resources fail. A configured runtime with
 wrong protocol/results is a failure, not a skip. See
@@ -90,6 +90,31 @@ changes for review. Reviewers still decide whether each thread can close.
 | Styles and charts | [Cross-workbook paste](../crates/engine/src/cmd/edit/paste_special.rs) resolves source palette colors. [XLSX output](../crates/xlsx/src/styles.rs) avoids duplicate palettes. Copied charts receive fresh identities. |
 | Files and providers | [File locks](vba-file-locks-v48.md) document cooperative limits. [SQLite](../crates/engine/src/vba/ado/sqlite.rs) bounds results and uses the existing native stopwatch. [COM](../apps/com-broker/src/windows.rs) allows calls on an existing object at the object limit. Windows execution remains unverified. |
 | Editor and application | [Editor](../crates/ui-egui/src/vba_ui/editor.rs) uses stable tab keys for confirmations and limits imports to regular files. [Recovery](../crates/ui-egui/src/vba_ui/editor/recovery.rs) handles closed tabs. [Quit](../crates/ui-egui/src/app/quit.rs) rechecks workbook state after events. [Print preview](../crates/ui-egui/src/backstage/print.rs) preserves captured jobs. |
+
+## December 30 corrections
+
+Checking readiness leaves extra workbook windows open. Dismissing the save
+prompt clears close approval so the next attempt runs BeforeClose again.
+Print preview honors the selected printer and copy count while direct jobs
+use the macro's overrides. Queued saves compare the destination directory
+with the retained handle before and after writing.
+
+Table row edits keep the owned filter aligned. Shrinking a filtered table
+releases obsolete hidden rows while retaining rows excluded by other filters.
+Automatic growth invalidates stale positional references. Format Painter
+resolves indexed colors against the source palette. Typed input skips hidden
+validation alerts, and disabled events bypass change target construction.
+
+The [host regressions](../crates/engine/src/cmd/vba/tests/review_5892.rs)
+use synthetic workbooks created in memory. To repeat the new live cases,
+configure [the required resources](vba-test-resources.md) and set
+`GRIDCRAFT_VBA_TEST_FILTER=review_5892` for both live groups.
+
+On Linux the unfiltered required run passed all 139 host and 25 UI cases
+with the synthetic broker and form fixtures. The engine and UI library
+tests, shared runtime and bridge tests, Clippy, desktop and CLI builds,
+broker build, layers, assets, translation report and parity generation
+passed locally. The WebAssembly target was unavailable.
 
 ## Verification and remaining decisions
 

@@ -189,19 +189,6 @@ pub fn edit(s: &mut Session, id: &str, p: Json) -> Result<Json> {
     let sheet = cmd::target_sheet(s, &p)?;
     let old_sheet = s.doc()?.wb.active_sheet();
     let old_selection = s.doc()?.selection.clone();
-    let mut events = match id {
-        "cell.set" => {
-            let at = cmd::cell_param_on(s, &p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
-            vec![descriptor(s, "Change", Some(sheet), Some(RangeRef::cell(at)))?]
-        }
-        "range.setValues" => {
-            let start = cmd::target_range(s, &p)?.start;
-            let ranges = written_ranges(start, &p)?;
-            if ranges.is_empty() { Vec::new() } else { vec![super::events_changes::change(s, sheet, &ranges)?] }
-        }
-        "edit.clearContents" | "edit.clearAll" => vec![super::events_changes::change(s, sheet, &cmd::target_ranges(s, &p)?)?],
-        _ => Vec::new(),
-    };
     let d = s.doc()?;
     let disabled = s
         .vba
@@ -217,6 +204,19 @@ pub fn edit(s: &mut Session, id: &str, p: Json) -> Result<Json> {
         s.vba.driving = false;
         return result;
     }
+    let mut events = match id {
+        "cell.set" => {
+            let at = cmd::cell_param_on(s, &p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+            vec![descriptor(s, "Change", Some(sheet), Some(RangeRef::cell(at)))?]
+        }
+        "range.setValues" => {
+            let start = cmd::target_range(s, &p)?.start;
+            let ranges = written_ranges(start, &p)?;
+            if ranges.is_empty() { Vec::new() } else { vec![super::events_changes::change(s, sheet, &ranges)?] }
+        }
+        "edit.clearContents" | "edit.clearAll" => vec![super::events_changes::change(s, sheet, &cmd::target_ranges(s, &p)?)?],
+        _ => Vec::new(),
+    };
     let plan = super::events_changes::before_command(s, id, &p)?;
     let group = s.group_begin("Edit and VBA events")?;
     let forms = s.vba.forms.clone();

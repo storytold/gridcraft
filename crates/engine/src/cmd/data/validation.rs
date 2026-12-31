@@ -536,7 +536,10 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Returns an alert for typed input if the validation rule requests one.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
-    validation_failure(wb, sheet, at, input).filter(|(dv, _)| dv.show_error)
+    if !wb.sheet(sheet)?.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?.show_error {
+        return None;
+    }
+    validation_failure(wb, sheet, at, input)
 }
 fn validation_failure(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;

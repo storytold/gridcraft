@@ -1,11 +1,9 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-static SERIAL: AtomicU64 = AtomicU64::new(0);
-
-fn path(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("gridcraft-v44-{}-{}-{name}.bin", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+fn path(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::Builder::new().prefix("gridcraft-v44-").tempdir().unwrap();
+    let path = directory.path().join(format!("{name}.bin"));
     std::fs::write(&path, b"ORIGINAL").unwrap();
-    path
+    (directory, path)
 }
 fn configured(path: &std::path::Path) -> State {
     let mut state = State::default();
@@ -18,7 +16,7 @@ fn open(state: &mut State, path: &std::path::Path, mode: &str, access: &str, loc
 
 #[test]
 fn refused_open_preserves_bytes_channels_and_freefile() {
-    let path = path("refused");
+    let (_directory, path) = path("refused");
     let mut state = configured(&path);
     let mut guard = File::options().read(true).write(true).open(&path).unwrap();
     guard.try_lock().unwrap();
@@ -83,7 +81,7 @@ fn sharing_child() {
 
 #[test]
 fn sharing_matrix_is_symmetric_across_real_processes() {
-    let path = path("matrix");
+    let (_directory, path) = path("matrix");
     for access in ["read", "write", "readwrite"] {
         for lock in ["shared", "lockread", "lockwrite", "lockreadwrite"] {
             let mut state = configured(&path);
@@ -104,7 +102,7 @@ fn sharing_matrix_is_symmetric_across_real_processes() {
 
 #[test]
 fn failed_open_and_partial_close_preserve_surviving_leases() {
-    let path = path("survivor");
+    let (_directory, path) = path("survivor");
     let mut state = configured(&path);
     assert!(open(&mut state, &path, "binary", "read", "lockwrite", 1).is_null());
     assert!(open(&mut state, &path, "binary", "read", "shared", 2).is_null());
@@ -122,7 +120,7 @@ fn failed_open_and_partial_close_preserve_surviving_leases() {
 
 #[test]
 fn sequential_conflicts_and_process_exit_release_leases() {
-    let path = path("exit");
+    let (_directory, path) = path("exit");
     for mode in ["output", "append"] {
         let mut state = configured(&path);
         let result = open(&mut state, &path, mode, "write", "shared", 1);
@@ -140,7 +138,7 @@ fn sequential_conflicts_and_process_exit_release_leases() {
 
 #[test]
 fn width_preserves_existing_cr_lf_and_crlf_at_boundaries() {
-    let path = path("newlines");
+    let (_directory, path) = path("newlines");
     let mut state = configured(&path);
     for (bytes, expected) in
         [(b"ab\r\ncd".as_slice(), b"ab\r\ncd".as_slice()), (b"abcde\r\nxy", b"abcde\r\nxy"), (b"abcde\rfghij\nklmnop", b"abcde\rfghij\nklmno\r\np")]
@@ -157,7 +155,7 @@ fn width_preserves_existing_cr_lf_and_crlf_at_boundaries() {
 
 #[test]
 fn input_eof_does_not_advance_but_last_byte_delimiters_work() {
-    let path = path("input-eof");
+    let (_directory, path) = path("input-eof");
     for bytes in [b"123".as_slice(), b"abc", b"\"abc", b"#TRUE"] {
         std::fs::write(&path, bytes).unwrap();
         let mut state = configured(&path);

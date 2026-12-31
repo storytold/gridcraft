@@ -451,7 +451,56 @@ mod tests {
     pub(super) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
         crate::vba_runtime_tests::cases!(out;
             real_container_tabs_hide_children_dispatch_events_and_render => [],
+            live_review_5892_escape_and_control_cancel_require_a_fresh_close_event => [],
         );
+    }
+
+    fn live_review_5892_escape_and_control_cancel_require_a_fresh_close_event() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session.vba.executable = Some(std::env::var_os("GRIDCRAFT_TEST_VBA").expect("matching runtime").into());
+        session
+            .execute(
+                "vba.saveModule",
+                json!({"name":"ReviewClose","kind":"document","source":r#"
+Public visits As Long
+Private Sub Workbook_BeforeClose(Cancel As Boolean)
+ visits=visits+1
+ Range("Z1").Value=visits
+End Sub
+"#}),
+            )
+            .unwrap();
+        let mut h = Harness::builder().with_size(vec2(1100., 800.)).build_ui_state(
+            |ui, app: &mut SheetApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SheetApp::new(session, Default::default()),
+        );
+        h.run_steps(3);
+        for expected in 1..=3 {
+            h.state_mut().run("file.close", json!({})).unwrap();
+            h.run_steps(3);
+            assert_eq!(h.state().session.doc().unwrap().wb.active().unwrap().value(CellRef::new(0, 25)), Value::Number(expected as f64));
+            assert_eq!(h.state().dialog.as_ref().unwrap().name(), "saveChanges");
+            h.check_accessibility();
+            if expected == 1 {
+                h.key_press(egui::Key::Escape);
+                h.run_steps(3);
+                assert!(h.state().dialog.is_none());
+            } else if expected == 2 {
+                let ctx = h.ctx.clone();
+                let response = crate::control::handle(h.state_mut(), &ctx, "ui.dialog.cancel", &json!({}));
+                let crate::control::Outcome::Done(response) = response else { panic!("unexpected screenshot request") };
+                assert_eq!(response["ok"], true);
+                assert!(h.state().dialog.is_none());
+            } else {
+                let ctx = h.ctx.clone();
+                assert!(h.state_mut().answer_save_changes(crate::SaveAnswer::Cancel, false, &ctx));
+            }
+        }
     }
 
     fn real_container_tabs_hide_children_dispatch_events_and_render() {

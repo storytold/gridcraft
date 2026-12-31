@@ -1,7 +1,7 @@
 # Native VBA test resources
 
 The normal engine/UI unit-test binaries run the live cases through two
-resource-aware groups, `live_vba_runtime_regressions`: 138 host cases and 24 UI
+resource-aware groups, `live_vba_runtime_regressions`, with 139 host cases and 25 UI
 cases. The individual cases retain their original bodies and assertions. The
 groups use libtest-mimic 0.8.2 to report an actual runtime skip with its reason;
 an unavailable case does not return an empty successful result. A failure in an

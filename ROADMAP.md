@@ -541,3 +541,7 @@ Brought the host forward to upstream c69c968a, retaining upstream filter refresh
 VBA shape identities/target-sheet behavior at the merge conflicts. Added the
 [current feature inventory, test evidence and remaining work](docs/vba-community-status.md).
 Upstream acceptance and cross-platform validation remain pending.
+
+The [December 30 review fixes](docs/vba-review-followup.md#december-30-corrections)
+cover VBA event dispatch, table filters, format transfer, queued saves, close
+cancellation and print preview. Native Windows and printer acceptance remain open.

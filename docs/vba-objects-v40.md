@@ -33,6 +33,11 @@ O CLI não finge imprimir: sem serviço gráfico, PrintOut físico/PrintPreview 
 O runtime usa checkpoint **20**, necessário para PageSetup. O interpretador continua importando os formatos 15–19 aceitos anteriormente; tags novas são recusadas nesses formatos. Atualize todos os executáveis juntos. O pacote inclui interpretador, teste nativo, GUI, CLI e broker recompilados.
 
 Use o [módulo VBA](../examples/vba/objects_v40/ObjectsDemo.bas) em um arquivo de teste.
+Antes de chamar `Pdf`, substitua a string literal `GRIDCRAFT_OBJECTS_PDF_PATH`
+em `PrToFileName` por um caminho descartável com extensão `.pdf`. O VBA não
+expande esse marcador como variável de ambiente. Prepare o arquivo e conceda a
+autorização de escrita normal de `vba.files` para esse mesmo caminho. Execute
+`Setup` na planilha de teste antes de conferir o layout com `Pdf` ou `Preview`.
 Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
 Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
 e use `GRIDCRAFT_VBA_TEST_FILTER=live_v40` no grupo de testes do engine.

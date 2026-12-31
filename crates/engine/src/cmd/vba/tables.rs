@@ -129,6 +129,22 @@ fn ensure_region(s: &Session, si: usize, r: RangeRef, except: Option<u64>) -> Re
     }
     Ok(())
 }
+fn restore_filter_visibility(s: &mut Session, si: usize, before: &gridcraft_model::Workbook) -> Result<()> {
+    let rows = crate::cmd::data::released_filter_rows(before, &s.doc()?.wb, si);
+    if rows.is_empty() {
+        return Ok(());
+    }
+    super::super::edit(s, |cx| {
+        let sh = cx.sheet_mut(si)?;
+        for row in rows {
+            if let Some(info) = sh.rows.get_mut(&row) {
+                info.hidden = false;
+            }
+        }
+        cx.structural = true;
+        Ok(())
+    })
+}
 pub(super) fn call(s: &mut Session, si: usize, args: &Json) -> Result<Json> {
     let p = args
         .as_array()
@@ -271,6 +287,7 @@ fn mutate(s: &mut Session, si: usize, op: &str, p: &Json) -> Result<Json> {
             let header = t.header_row.then(|| RangeRef::new(r.start, CellRef::new(r.start.row, r.end.col)));
             let before: Vec<_> =
                 header.iter().flat_map(|h| h.iter()).map(|at| s.doc().ok().and_then(|d| d.wb.sheet(si)).map(|sh| sh.value(at))).collect();
+            let visibility = s.doc()?.wb.clone();
             super::super::edit(s, |cx| {
                 let sh = cx.sheet_mut(si)?;
                 let v = sh.tables.get_mut(ti).ok_or(EngineError::NoDocument)?;
@@ -300,6 +317,7 @@ fn mutate(s: &mut Session, si: usize, op: &str, p: &Json) -> Result<Json> {
                 .map(|at| s.doc().ok().and_then(|d| d.wb.sheet(si)).map(|sh| sh.value(at)))
                 .collect();
             sync_filter(s, si, &t, uid)?;
+            restore_filter_visibility(s, si, &visibility)?;
             result(s, si, uid, &if before != after { header.into_iter().collect() } else { vec![] })
         }
         "rowAdd" | "rowDelete" => row(s, si, t, op, p),
@@ -352,6 +370,9 @@ fn fill_headers(s: &mut Session, si: usize, uid: u64) -> Result<()> {
     Ok(())
 }
 fn row(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Json> {
+    let visibility = s.doc()?.wb.clone();
+    let owns_filter =
+        visibility.sheet(si).and_then(|sh| sh.autofilter.as_ref()).is_some_and(|af| af.range == filter_range(&t) || af.range == t.range);
     let n = t.data_range().map_or(0, |r| r.height() as usize);
     let add = op == "rowAdd";
     let i = index(p, n, add)? as u32;
@@ -395,12 +416,16 @@ fn row(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Json>
         v.range = RangeRef::new(t.range.start, CellRef::new(if add { t.range.end.row + 1 } else { t.range.end.row - 1 }, t.range.end.col));
         v.filter = t.filter.clone();
         v.shape_uid = Default::default();
+        if owns_filter {
+            sh.autofilter = Some(AutoFilter { range: filter_range(&v), criteria: v.filter.clone() });
+        }
         let at = original_index.min(sh.tables.len());
         sh.tables.insert(at, v);
         cx.structural = true;
         Ok(Json::Null)
     })?;
     sync_filter(s, si, &t, t.uid.get())?;
+    restore_filter_visibility(s, si, &visibility)?;
     result(s, si, t.uid.get(), &[r])
 }
 fn column(s: &mut Session, si: usize, t: Table, op: &str, p: &Json) -> Result<Json> {

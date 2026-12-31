@@ -487,6 +487,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
             cancel_solver_options(&mut d);
         } else {
             open = false;
+            if d.name == "saveChanges" {
+                app.cancel_close_attempt(d.values.get("quit").and_then(Json::as_bool).unwrap_or(false));
+            }
             super::function_arguments::closed(app, &d);
         }
     }

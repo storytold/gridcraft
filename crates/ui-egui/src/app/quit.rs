@@ -91,6 +91,10 @@ impl SheetApp {
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
+    pub(crate) fn cancel_close_attempt(&mut self, quitting: bool) {
+        let _ = self.run("file.close", json!({"cancel":true,"all":quitting}));
+    }
+
     /// Answers the Save Changes question about the active workbook (its buttons). While quitting,
     /// the next unsaved workbook is asked about once this one is answered; Cancel stops the quit.
     /// Returns whether the question is settled: Save keeps it open when the cell being edited
@@ -98,7 +102,7 @@ impl SheetApp {
     pub fn answer_save_changes(&mut self, answer: SaveAnswer, quitting: bool, ctx: &egui::Context) -> bool {
         match answer {
             SaveAnswer::Cancel => {
-                let _ = self.run("file.close", json!({"cancel":true,"all":quitting}));
+                self.cancel_close_attempt(quitting);
             }
             SaveAnswer::DontSave => {
                 let closed = match self.run("file.close", json!({"force":true,"document":true})) {

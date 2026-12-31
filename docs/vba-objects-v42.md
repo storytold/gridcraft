@@ -36,7 +36,18 @@ Rustfmt e Clippy passaram. Mantidas somente as duas supressões históricas do R
 ## Exemplo e continuidade
 
 Use o [módulo VBA](../examples/vba/books_v42/TransfersDemo.bas) em um arquivo de teste.
-Confira os caminhos e autorize apenas arquivos descartáveis antes da execução.
+Prepare um livro descartável com as abas `CopyData`, `MoveData` e `Keep`, sem
+referências externas, e salve a origem como XLSM antes de executar o exemplo:
+o destino usa `ThisWorkbook.Path`. No mesmo diretório, prepare e autorize para
+escrita o arquivo descartável `MultiWorkbook-v42-Result.xlsm`, mantendo-o fechado.
+Não use um arquivo de produção como destino.
+
+Execute os procedimentos na ordem `Export`, `Again`, `Import` e `Check`, no mesmo
+projeto e sem reiniciar o interpretador entre as chamadas. `Export` cria o livro
+de destino e move `MoveData` para ele; `Again` altera o Range guardado, salva e
+fecha o destino; `Import` reabre o resultado somente para leitura; `Check` confere
+o valor lido. Para repetir todo o ciclo, restaure as três abas na origem ou crie
+outro livro de teste. Confira os caminhos e as autorizações antes de executar.
 Para repetir a regressão automatizada, configure [os recursos](vba-test-resources.md)
 e use `GRIDCRAFT_VBA_TEST_FILTER=live_v42` no grupo de testes do engine.
 Esta árvore contém o código de demonstração. Os arquivos gerados e o gerador histórico não estão incluídos.

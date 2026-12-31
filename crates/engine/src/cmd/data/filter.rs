@@ -904,6 +904,27 @@ pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collec
     hidden
 }
 
+/// Rows hidden by an old filter, now accepted by every current filter. Independent
+/// manual hiding is retained by considering only rows excluded in the old snapshot.
+pub(crate) fn released_filter_rows(before: &Workbook, after: &Workbook, sheet: usize) -> Vec<u32> {
+    let Some(old) = before.sheet(sheet) else { return Vec::new() };
+    let Some(current) = after.sheet(sheet) else { return Vec::new() };
+    let previous = collect_sheet_filters(old);
+    let next = collect_sheet_filters(current);
+    let previous: Vec<_> = previous.iter().map(|(range, criteria)| PreparedFilter::new(before, old, *range, criteria)).collect();
+    let next: Vec<_> = next.iter().map(|(range, criteria)| PreparedFilter::new(after, current, *range, criteria)).collect();
+    old.rows
+        .iter()
+        .filter(|(_, info)| info.hidden)
+        .map(|(&row, _)| row)
+        .filter(|&row| {
+            current.is_row_hidden(row)
+                && previous.iter().any(|filter| !filter.row_passes(before, old, row, false))
+                && next.iter().all(|filter| filter.row_passes(after, current, row, false))
+        })
+        .collect()
+}
+
 /// Reapply the filters a sort of `body` changed, once the sort's formulas have recalculated, so the
 /// criteria read are the post-sort results. A row stays hidden while any active filter on the sheet
 /// excludes it, so reapplying one table never reveals a row another table hides. `filter_hidden_before`

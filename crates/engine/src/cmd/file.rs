@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             options
         ),
         cmd!(noundo "window.activate", "Switch Window", ["Window"], None, "{window} | {doc} | {index} (a window id, a workbook id, or the workbook's position in the list)", has_doc, activate_window),
-        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool, cancel?: bool} → {closed, document}: closes a window (the active one by default); its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
+        cmd!(noundo "window.close", "Close Window", ["Window"], None, "{window?, doc?, force?: bool, cancel?: bool, checkOnly?: bool} → {closed, document, ready?}: closes a window (the active one by default); checkOnly checks readiness without removing it; its workbook closes with its last window, asking first when it has unsaved changes unless `force`", has_doc, close_window),
         cmd!(query "window.list", "Windows", ["Window"], None, "{} → [{window, doc, index, title, dirty, active, hidden}]", always, |s, _| Ok(s.window_list())),
     ]
 }
@@ -272,6 +272,9 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
         && let Some(doc) = s.window(id).map(|w| w.doc_uid)
         && s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1
     {
+        if bool_param(p, "checkOnly") == Some(true) {
+            return Ok(json!({"closed":false,"ready":true,"document":false}));
+        }
         s.close_window(id);
         return Ok(json!({"closed": true, "document": false}));
     }
@@ -369,6 +372,9 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"closed":false,"cancelled":true}));
     }
     if s.windows().iter().filter(|w| w.doc_uid == doc).count() > 1 {
+        if bool_param(p, "checkOnly") == Some(true) {
+            return Ok(json!({"closed":false,"ready":true,"document":false}));
+        }
         s.close_window(id);
         return Ok(json!({"closed": true, "document": false}));
     }
@@ -390,6 +396,9 @@ fn close_window(s: &mut Session, p: &Json) -> Result<Json> {
         s.activate_window(id);
         s.ui_requests.push(crate::UiRequest::Dialog("saveChanges".into(), json!({"title": title})));
         return Ok(json!({"closed": false, "dirty": true}));
+    }
+    if bool_param(p, "checkOnly") == Some(true) {
+        return Ok(json!({"closed":false,"ready":true,"document":true}));
     }
     s.close_window(id);
     Ok(json!({"closed": true, "document": true}))

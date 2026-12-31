@@ -444,7 +444,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     };
     let r = f(&mut ctx)?;
     let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, filter_resorts, .. } = ctx;
-    if structural {
+    if structural || !grown.is_empty() {
         crate::tables::refresh_shape_ids(&d.wb, &mut wb);
     }
     // Equations whose source changed (or that arrived without a layout, as from a paste) are

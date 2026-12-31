@@ -963,6 +963,7 @@ mod objects_v29;
 mod range_v28;
 
 mod events_v30;
+mod review_5892;
 
 mod objects_v31;
 
@@ -1019,6 +1020,7 @@ pub(crate) fn runtime_cases(out: &mut Vec<crate::vba_runtime_tests::Case>) {
     easy_v59::runtime_cases(out);
     easy_v62::runtime_cases(out);
     events_v30::runtime_cases(out);
+    review_5892::runtime_cases(out);
     features_v56::runtime_cases(out);
     files::runtime_cases(out);
     language::runtime_cases(out);

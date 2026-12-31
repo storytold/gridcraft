@@ -233,6 +233,9 @@ fn dialog_cancel(app: &mut SheetApp) -> Outcome {
             app.dialog = Some(d);
             return err(e);
         }
+        if d.name == "saveChanges" {
+            app.cancel_close_attempt(d.values.get("quit").and_then(Json::as_bool).unwrap_or(false));
+        }
     }
     ok(if deleted { json!({"sheetDeleted": true}) } else { Json::Null })
 }

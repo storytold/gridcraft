@@ -95,6 +95,10 @@ impl SheetApp {
 impl SheetApp {
     pub(super) fn accept_vba_print(&mut self, job: gridcraft_engine::VbaPrintJob) {
         if job.preview {
+            self.printing.settings.copies = job.copies;
+            if let Some(printer) = &job.printer {
+                self.printing.settings.destination = printing::Destination::Printer(printer.clone());
+            }
             let mut bs = crate::backstage::Backstage::new(crate::backstage::Page::Print);
             bs.vba_print = Some(Box::new(job));
             self.backstage = Some(bs);
@@ -110,16 +114,23 @@ impl SheetApp {
     }
     pub(crate) fn submit_vba_print(&mut self, job: &gridcraft_engine::VbaPrintJob) -> Result<(), String> {
         if let Some(submit) = &self.services.print_native {
-            if !self.printing.ready() {
-                return Err("Select an available printer in File > Print before submitting.".into());
-            }
             let mut settings = self.printing.settings.clone();
-            settings.copies = job.copies;
-            if let Some(printer) = &job.printer {
-                if !self.printing.printers.iter().any(|p| p.name == *printer) {
-                    return Err("The requested printer is unavailable.".into());
+            if !job.preview {
+                settings.copies = job.copies;
+                if let Some(printer) = &job.printer {
+                    if !self.printing.printers.iter().any(|p| p.name == *printer) {
+                        return Err("The requested printer is unavailable.".into());
+                    }
+                    settings.destination = printing::Destination::Printer(printer.clone());
                 }
-                settings.destination = printing::Destination::Printer(printer.clone());
+            }
+            let available = match &settings.destination {
+                printing::Destination::File => true,
+                printing::Destination::Printer(name) => !self.printing.discovering() && self.printing.printers.iter().any(|p| p.name == *name),
+                _ => false,
+            };
+            if self.printing.busy() || !available {
+                return Err("Select an available printer in File > Print before submitting.".into());
             }
             self.printing.begin(submit(job.bytes.clone(), settings)).map_err(|_| "A print job is already being submitted.".to_string())?;
             self.print_feedback_seen = None;
@@ -188,6 +199,38 @@ mod tests {
             assert!(bytes.starts_with(b"%PDF-"));
             assert_eq!(settings.copies, 2);
             assert_eq!(settings.destination, printing::Destination::Printer("Queue".into()));
+        }
+    }
+
+    #[test]
+    fn review_5892_preview_uses_user_print_settings_while_direct_jobs_keep_macro_overrides() {
+        use std::{cell::RefCell, rc::Rc};
+        for preview in [false, true] {
+            let mut s = Session::new();
+            s.new_workbook();
+            let mut app = SheetApp::new(s, Services::default());
+            let jobs = Rc::new(RefCell::new(Vec::new()));
+            let observed = jobs.clone();
+            let senders = Rc::new(RefCell::new(Vec::new()));
+            let completions = senders.clone();
+            app.services.print_native = Some(Box::new(move |bytes, settings| {
+                observed.borrow_mut().push((bytes, settings));
+                let (tx, rx) = std::sync::mpsc::channel();
+                completions.borrow_mut().push(tx);
+                rx
+            }));
+            app.printing.printers.extend([Printer::new("Queue"), Printer::new("Chosen")]);
+            let captured = job(&app.session, preview);
+            if preview {
+                app.accept_vba_print(captured.clone());
+            }
+            app.run("ui.printSettings", json!({"printer":"Chosen","copies":7})).unwrap();
+            app.submit_vba_print(&captured).unwrap();
+            let jobs = jobs.borrow();
+            let settings = &jobs[0].1;
+            assert_eq!(settings.copies, if preview { 7 } else { captured.copies });
+            assert_eq!(settings.destination, printing::Destination::Printer(if preview { "Chosen" } else { "Queue" }.into()));
+            assert_eq!(jobs[0].0, captured.bytes);
         }
     }
 }

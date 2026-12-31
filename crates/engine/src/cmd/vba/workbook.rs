@@ -14,6 +14,17 @@ struct Output {
     parent: cap_std::fs::Dir,
 }
 impl Output {
+    fn check_directory(&self) -> Result<()> {
+        let text = self.path.to_str().ok_or_else(|| bad("host/sync", "invalid destination"))?;
+        let (current, _) = crate::file_access::write_parent(text, crate::file_access::current().as_deref()).map_err(EngineError::Other)?;
+        let retained = self.parent.try_clone().map_err(|_| bad("host/sync", "cannot inspect retained directory"))?;
+        let retained = same_file::Handle::from_file(retained.into_std_file()).map_err(|_| bad("host/sync", "cannot identify retained directory"))?;
+        let current = same_file::Handle::from_file(current.into_std_file()).map_err(|_| bad("host/sync", "cannot identify current directory"))?;
+        if retained != current {
+            return Err(bad("host/sync", "output directory changed"));
+        }
+        Ok(())
+    }
     fn pin(s: &Session, path: &str, authority: u64) -> Result<Self> {
         permit_for(s, path, authority)?;
         let path = Path::new(path).canonicalize().map_err(|_| bad("host/sync", "cannot resolve output"))?;
@@ -36,8 +47,10 @@ impl Output {
         }
         permit_for(s, text, authority)?;
         crate::file_access::check_write(text).map_err(EngineError::Other)?;
+        self.check_directory()?;
         let leaf = self.path.file_name().ok_or_else(|| bad("host/sync", "invalid filename"))?;
         let file = crate::io::write_file_capability(text, &self.parent, leaf, bytes)?;
+        self.check_directory()?;
         s.vba.files.replace_written(authority, &self.path, file);
         Ok(())
     }
@@ -285,5 +298,32 @@ mod tests {
         s.vba.files.configure(uid, &json!({"path":null})).unwrap();
         assert!(output.write(&mut s, uid, b"cancelled").is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn review_5892_queued_save_rejects_a_replaced_directory_without_marking_the_book_saved() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("cell.set", json!({"cell":"A1","input":"unsaved"})).unwrap();
+        let uid = s.doc().unwrap().uid;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("output");
+        let moved = dir.path().join("retained");
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("review.xlsx");
+        std::fs::write(&path, b"original").unwrap();
+        s.vba.files.configure(uid, &json!({"path":path,"writable":true})).unwrap();
+        queue_save(&mut s, &json!({"path":path})).unwrap();
+        let saved = s.doc().unwrap().saved.clone();
+        std::fs::rename(&parent, &moved).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(complete_one(&mut s, uid, true).is_err());
+        assert!(Arc::ptr_eq(&s.doc().unwrap().saved, &saved));
+        assert!(s.doc().unwrap().path.is_none());
+        assert!(s.doc().unwrap().is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(moved.join("review.xlsx")).unwrap(), b"original");
     }
 }
