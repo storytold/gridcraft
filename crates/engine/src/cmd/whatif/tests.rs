@@ -222,6 +222,20 @@ fn data_tables() {
 }
 
 #[test]
+fn data_table_refuses_the_same_row_and_column_input_cell() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10, 20]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "C3", "values": [["=$A$1+10*$B$1", 1, 2], [3, 777, 888], [4, 999, 111]]})).unwrap();
+    let before = s.execute("sheet.read", json!({"range": "C3:E5"})).unwrap();
+    for input in ["A1", "B1"] {
+        assert!(s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": input, "columnInput": input})).is_err(), "{input}");
+        assert_eq!(s.execute("sheet.read", json!({"range": "C3:E5"})).unwrap(), before, "{input}");
+    }
+    s.execute("data.dataTable", json!({"range": "C3:E5", "rowInput": "A1", "columnInput": "B1"})).unwrap();
+    assert_eq!(n(&s, "D4"), 31.0);
+}
+
+#[test]
 fn data_table_refuses_merged_result_cells() {
     for merge in ["D4:E4", "E4:F4"] {
         let mut s = s();
