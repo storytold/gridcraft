@@ -237,11 +237,16 @@ pub(crate) struct Seek {
     pub converged: bool,
 }
 
+/// Maximum Change as Goal Seek applies it: a file may hold zero or no usable number there.
+fn seek_tolerance(tol: f64) -> f64 {
+    if tol.is_finite() && tol > 0.0 { tol } else { 0.001 }
+}
+
 /// Finds `x` with `|f(x)| <= tol`: secant steps (with growing steps while nothing is
 /// bracketed), switching to secant-or-bisection inside a sign-change bracket. Returns the best
 /// point seen. `f` returns NaN where the model errors.
 pub(crate) fn seek(x0: f64, f: &mut dyn FnMut(f64) -> f64, max_iter: u32, tol: f64) -> Seek {
-    let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.001 };
+    let tol = seek_tolerance(tol);
     let max_iter = max_iter.clamp(1, 10_000);
     let x0 = if x0.is_finite() { x0 } else { 0.0 };
     let f0 = f(x0);
@@ -347,11 +352,13 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
     let r = seek(x0, &mut f, max_iter, tol);
     // With Precision as displayed the commit stores the input rounded: report that value.
     // A locked cell on a protected sheet is not rounded by the commit, so it is not rounded here.
-    let x = if trial.base.calc.precision_as_displayed && super::rounds_as_displayed(&trial.base, csi, chg) {
-        DisplayedPrecision::new().round(&trial.base, csi, chg, r.x)
+    let x = if d.wb.calc.precision_as_displayed && super::rounds_as_displayed(&d.wb, csi, chg) {
+        DisplayedPrecision::new().round(&d.wb, csi, chg, r.x)
     } else {
         r.x
     };
+    // Rounding can move the target off the goal the search reached, so the stored value decides.
+    let converged = if x.to_bits() == r.x.to_bits() { r.converged } else { f(x).abs() <= seek_tolerance(tol) };
     edit(s, |cx| {
         let sh = cx.sheet_mut(csi)?;
         let style = sh.style_id(chg);
@@ -360,7 +367,7 @@ fn goal_seek(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(())
     })?;
     let result = s.doc()?.wb.sheet(ssi).map(|sh| sh.value(set)).unwrap_or_default();
-    Ok(json!({"value": x, "result": value_json(&result), "iterations": r.iterations, "converged": r.converged}))
+    Ok(json!({"value": x, "result": value_json(&result), "iterations": r.iterations, "converged": converged}))
 }
 
 // ---------------------------------------------------------------- data tables
