@@ -41,6 +41,7 @@ fn smooth_line_setting_round_trips() {
         source: None,
         by_rows: false,
         pivot: None,
+        up_down_bars: None,
     });
     let mut smooth_series = base_series.clone();
     smooth_series.smooth = true;
@@ -62,6 +63,7 @@ fn smooth_line_setting_round_trips() {
         source: None,
         by_rows: false,
         pivot: None,
+        up_down_bars: None,
     });
     wb.sheets = vec![Arc::new(s)];
     let bytes = write_xlsx(&wb).unwrap();
