@@ -342,7 +342,15 @@ fn struct_column_keeps_edge_spaces() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(s.col_start.as_deref(), Some(" Qty"));
     // Excel writes such a column in the double-bracket form.
     assert_eq!(rt("Table1[Qty ]"), "Table1[[Qty ]]");
-    for f in ["Table1[[Qty ]]", "Table1[[ Sum for Q2 ]]", "Table1[[#Totals],[Qty ]]", "Table1[@[Qty ]]", "Table1[Unit Price]"] {
+    for f in [
+        "Table1[[Qty ]]",
+        "Table1[[ Sum for Q2 ]]",
+        "Table1[[#Totals],[Qty ]]",
+        "Table1[@[Qty ]]",
+        "Table1[@[Qty\n]]",
+        "Table1[@[\u{a0}Qty]]",
+        "Table1[Unit Price]",
+    ] {
         assert_eq!(rt(f), f);
     }
     Ok(())

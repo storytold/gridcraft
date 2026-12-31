@@ -127,7 +127,7 @@ fn polish_table_specifiers_and_separator() {
     let expr = parse("SUM(Tabela1[[#Headers],[Kwota]],Tabela1[#Data])").unwrap();
     assert_eq!(print_input(&expr, FormulaLocale::Pl, |_| false).unwrap(), "SUMA(Tabela1[[#Nagłówki];[Kwota]];Tabela1[#Dane])");
     // A column named with the separator round-trips.
-    for src in ["SUM(Tabela1[Kwota;netto])", "SUM(Tabela1[@Kwota;netto])"] {
+    for src in ["SUM(Tabela1[Kwota;netto])", "SUM(Tabela1[@Kwota;netto])", "SUM(Tabela1['[zł'];netto])"] {
         let shown = print_input(&parse(src).unwrap(), FormulaLocale::Pl, |_| false).unwrap();
         assert_eq!(input(&shown), src, "{shown}");
     }

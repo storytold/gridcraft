@@ -169,7 +169,7 @@ fn write_struct_ref(s: &StructRef, at_shorthand: bool) -> String {
     };
     let this_row = at_shorthand && s.specifiers == [StructItem::ThisRow];
     let mut out = s.table.clone();
-    let simple_col = |c: &str| !c.chars().any(|ch| matches!(ch, ' ' | '[' | ']' | '#' | '\'' | ',' | ':'));
+    let simple_col = |c: &str| c.trim() == c && !c.chars().any(|ch| matches!(ch, ' ' | '[' | ']' | '#' | '\'' | ',' | ':'));
     match (&s.col_start, &s.col_end) {
         (None, None) if s.specifiers.is_empty() => out.push_str("[]"),
         (None, None) if this_row => out.push_str("[@]"),

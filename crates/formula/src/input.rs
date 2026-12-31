@@ -85,7 +85,8 @@ impl FormulaLocale {
         let (from, to) = if display { (',', self.list_separator()) } else { (self.list_separator(), ',') };
         // A bare column holding the local separator (`[Kwota;netto]`) gets brackets, or entering
         // it again would split it in two.
-        if display && !body.contains('[') && body.contains(to) {
+        let in_brackets = body.trim_start_matches('@').starts_with('[');
+        if display && !in_brackets && body.contains(to) {
             return match body.strip_prefix('@') {
                 Some(column) => format!("@[{column}]"),
                 None => format!("[{body}]"),
