@@ -378,10 +378,10 @@ pub fn compare_numbers(a: f64, b: f64) -> Ordering {
 
 /// Case-insensitive text order in three levels, as Excel's collation sorts: first by letters and
 /// digits alone (Arabic marks, tatweel and invisible format characters skipped, Arabic-Indic digits
-/// read as digits); then, letter by letter, by the marks on each letter (none first, then in
-/// Excel's mark order) and the digit script (ASCII, Arabic-Indic, Extended Arabic-Indic); then, to
-/// break a remaining tie, by every character (Unicode lowercase). Only text that is equal at the
-/// last level compares equal.
+/// read as digits, Cyrillic letters in alphabet order); then, letter by letter, by the marks on
+/// each letter (none first, then in Excel's mark order) and the digit script (ASCII, Arabic-Indic,
+/// Extended Arabic-Indic); then, to break a remaining tie, by every character (Unicode lowercase).
+/// Only text that is equal at the last level compares equal.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
     if !(a.is_ascii() && b.is_ascii()) {
         let primary = primary_chars(a).cmp(primary_chars(b));
@@ -444,9 +444,40 @@ fn digit(c: char) -> Option<(u16, char)> {
     char::from_u32(u32::from(c) - zero + u32::from('0')).map(|d| (script, d))
 }
 
-/// The characters that decide text order before any tie-break.
-fn primary_chars(s: &str) -> impl Iterator<Item = char> + '_ {
-    lowercase_chars(s).filter_map(|c| if ignorable(c) || arabic_mark_rank(c).is_some() { None } else { Some(digit(c).map_or(c, |(_, d)| d)) })
+/// Place of a lowercase Cyrillic letter whose code point is outside а–я: the а–я letter it follows
+/// in the alphabets that use it, and its rank after that letter. Rank 0 is the letter itself, for
+/// `е` and `и` with an accent. The order is that of the Unicode CLDR root collation, with the
+/// letters it ranks as accented forms (`ґ`, `ї`, `ѓ`, `ќ`, `ў`) placed as the Ukrainian, Macedonian
+/// and Belarusian alphabets have them.
+fn cyrillic_place(c: char) -> Option<(char, u8)> {
+    Some(match c {
+        'ґ' => ('г', 1),
+        'ђ' => ('д', 1),
+        'ѓ' => ('д', 2),
+        'ѐ' | 'ё' => ('е', 0),
+        'є' => ('е', 1),
+        'ѕ' => ('з', 1),
+        'ѝ' => ('и', 0),
+        'і' => ('и', 1),
+        'ї' => ('и', 2),
+        'ј' => ('й', 1),
+        'љ' => ('л', 1),
+        'њ' => ('н', 1),
+        'ћ' => ('т', 1),
+        'ќ' => ('т', 2),
+        'ў' => ('у', 1),
+        'џ' => ('ч', 1),
+        _ => return None,
+    })
+}
+
+/// The characters that decide text order before any tie-break, each with its rank among the letters
+/// that share its place (see [`cyrillic_place`]).
+fn primary_chars(s: &str) -> impl Iterator<Item = (char, u8)> + '_ {
+    lowercase_chars(s).filter(|&c| !ignorable(c) && arabic_mark_rank(c).is_none()).map(|c| match digit(c) {
+        Some((_, d)) => (d, 0),
+        None => cyrillic_place(c).unwrap_or((c, 0)),
+    })
 }
 
 /// The second level, for text whose primary characters are equal: per letter, its digit script and
@@ -750,6 +781,13 @@ mod tests {
             "σας",
             "İ",
             "i̇",
+            "Її",
+            "її",
+            "ії",
+            "йї",
+            "ёа",
+            "еа",
+            "еб",
         ];
         let lowered = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
         for a in samples {
@@ -764,6 +802,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cyrillic_letters_sort_in_alphabet_order() {
+        // One word per letter whose code point is outside а–я, between its neighbours in the alphabet.
+        assert_sorts_to(&["гора", "ґава", "дім", "екран", "єнот", "жук", "зима", "ирій", "ігор", "їжак", "йод", "кіт", "яма"]);
+        assert_sorts_to(&[
+            "дан", "ђак", "еко", "зид", "југ", "кућа", "лук", "љето", "мост", "нос", "њива", "тело", "ћуп", "ум", "час", "џеп", "шума",
+        ]);
+        assert_sorts_to(&["дом", "ѓон", "ера", "зима", "ѕвезда", "игра", "тон", "ќош", "ум"]);
+        assert_sorts_to(&["убор", "ўлада", "фарба"]);
+        // An accented е or и differs from the plain letter only when the words are otherwise equal.
+        assert_sorts_to(&["елка", "ёлка", "ель"]);
+        assert_sorts_to(&["и", "ѝ", "ил"]);
     }
 
     /// Sorts `expected` from reversed and rotated starts and checks each comes back as `expected`.
