@@ -664,6 +664,18 @@ fn select_data_with_the_same_range_advances_the_series_lifetime() {
 }
 
 #[test]
+fn switch_row_column_advances_the_series_lifetime_even_when_references_match() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[5]]})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1", "type": "column", "at": "C3"})).unwrap(), "chart");
+    let life = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("chart.switchRowColumn", json!({"chart": id})).unwrap();
+    let rebuilt = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(rebuilt.generation, life.generation, "switching orientation keeps the chart instance");
+    assert_ne!(rebuilt.series, life.series, "a one-cell switch rebuilds the series even when the references compare equal");
+}
+
+#[test]
 fn undoing_a_same_range_series_rebuild_rejects_a_pick_started_on_the_rebuilt_series() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))

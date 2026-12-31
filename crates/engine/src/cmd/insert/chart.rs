@@ -471,15 +471,15 @@ pub(crate) fn update_data_table(c: &mut Chart, p: &Json, on: Option<bool>) -> Re
 
 pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
-    edit(s, |cx| {
-        let Some(sh) = cx.wb.sheet(si) else { return Ok(Json::Null) };
-        let Some(c) = sh.charts.get(ci) else { return Ok(Json::Null) };
+    let rebuilt = edit(s, |cx| {
+        let Some(sh) = cx.wb.sheet(si) else { return Ok(None) };
+        let Some(c) = sh.charts.get(ci) else { return Ok(None) };
         // Charts read from a file have no source range: take the block their series span.
-        let Some((src, by_rows)) = c.source.clone().map(|s| (s, c.by_rows)).or_else(|| series_block(&c.series)) else { return Ok(Json::Null) };
+        let Some((src, by_rows)) = c.source.clone().map(|s| (s, c.by_rows)).or_else(|| series_block(&c.series)) else { return Ok(None) };
         let (sheet_name, body) = split_sheet(&src);
         let src_sheet = sheet_name.and_then(|n| cx.wb.sheet_index(&n)).unwrap_or(si);
-        let Some(mut r) = RangeRef::parse(body) else { return Ok(Json::Null) };
-        let Some(ssh) = cx.wb.sheet(src_sheet) else { return Ok(Json::Null) };
+        let Some(mut r) = RangeRef::parse(body) else { return Ok(None) };
+        let Some(ssh) = cx.wb.sheet(src_sheet) else { return Ok(None) };
         // Whole-column/row references (common in files) span a million cells: clip the block's
         // far edges to the cells in use, then refuse anything still too large to chart.
         if let Some(used) = ssh.used_range() {
@@ -491,15 +491,22 @@ pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
         }
         let by_rows = !by_rows;
         let series = series_from_range(ssh, r, by_rows);
-        if let Some(c) = cx.sheet_mut(si)?.charts.get_mut(ci) {
-            c.source.get_or_insert(src);
-            c.by_rows = by_rows;
-            c.series = series;
-            c.format.series.clear();
-            scatter_x_from_first(c.kind, &mut c.series);
-        }
-        Ok(Json::Null)
-    })
+        let Some(c) = cx.sheet_mut(si)?.charts.get_mut(ci) else { return Ok(None) };
+        c.source.get_or_insert(src);
+        c.by_rows = by_rows;
+        c.series = series;
+        c.format.series.clear();
+        scatter_x_from_first(c.kind, &mut c.series);
+        Ok(Some(c.id))
+    })?;
+    // Switching row/column rebuilds the series even when the rebuilt references compare equal
+    // (one numeric source cell), so record the rebuild explicitly like `chart.selectData`.
+    if let Some(id) = rebuilt
+        && let Ok(d) = s.doc_mut()
+    {
+        d.mark_chart_series_rebuilt(si, id);
+    }
+    Ok(Json::Null)
 }
 
 /// The block a chart's series come from, and whether each series is a row of it: the bounding
