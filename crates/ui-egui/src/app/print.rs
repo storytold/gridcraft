@@ -1,4 +1,4 @@
-use super::{Json, SheetApp, json, now_ms, printing};
+use super::{Json, SheetApp, backstage, json, now_ms, printing};
 
 impl SheetApp {
     /// Web: `file.exportPdf` without a path returns the PDF as base64; hand it to the browser as a download.
@@ -23,9 +23,11 @@ impl SheetApp {
         let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
         let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
         let Some(pick) = &self.services.pick_save else { return };
-        let Some(path) = pick(&format!("{stem}.pdf")) else { return };
-        // The picker may suggest a workbook extension; the export writes a PDF.
-        let path = std::path::Path::new(&path).with_extension("pdf").to_string_lossy().into_owned();
+        let Some(picked) = pick(&format!("{stem}.pdf")) else { return };
+        let path = match backstage::export_path(&picked, "pdf") {
+            Ok(path) => path,
+            Err(e) => return self.alert(e),
+        };
         match &mut params {
             Json::Object(map) => {
                 map.insert("path".into(), Json::String(path));
