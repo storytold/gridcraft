@@ -1473,6 +1473,42 @@ fn a_web_page_saved_as_xls_opens_its_table() {
 }
 
 #[test]
+fn a_spreadsheet_xml_workbook_named_xls_is_refused_instead_of_opened_as_text() {
+    let workbook = r#"<?xml version="1.0" encoding="UTF-8"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table><Row><Cell><Data>ignored</Data></Cell></Row></Table></Worksheet></Workbook>"#;
+    let err = open_bytes("book.xls", workbook.as_bytes()).unwrap_err().to_string();
+    assert!(err.contains("spreadsheet XML workbook"), "{err}");
+    assert!(err.contains(".xlsx") && err.contains("CSV"), "{err}");
+
+    let prefixed = r#"<?xml version="1.0"?><ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><ss:Worksheet><ss:Table /></ss:Worksheet></ss:Workbook>"#;
+    let err = open_bytes("prefixed.xls", prefixed.as_bytes()).unwrap_err().to_string();
+    assert!(err.contains("spreadsheet XML workbook"), "{err}");
+
+    // A Workbook root bound to an unrelated namespace is not identified as such a workbook.
+    let unrelated = r#"<?xml version="1.0"?><Workbook xmlns="urn:example:other"><Row>name,value</Row></Workbook>"#;
+    let (wb, _) = open_bytes("other.xls", unrelated.as_bytes()).unwrap();
+    assert!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()).to_string().contains("Workbook"));
+
+    // An incomplete root tag, even with the namespace attribute closed, is ordinary text.
+    let incomplete = r#"<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet""#;
+    let (wb, _) = open_bytes("incomplete.xls", incomplete.as_bytes()).unwrap();
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::text(incomplete));
+
+    // A malformed empty namespace prefix is not a binding for the root.
+    let malformed = r#"<Workbook xmlns:="urn:schemas-microsoft-com:office:spreadsheet"><Row>name</Row></Workbook>"#;
+    let (wb, _) = open_bytes("malformed.xls", malformed.as_bytes()).unwrap();
+    assert!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()).to_string().contains("Workbook"));
+
+    // Markup inside delimited data stays data.
+    let (wb, _) = open_bytes("data.xls", b"label,<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\">,2\nx,3\n").unwrap();
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("C1").unwrap()), gridcraft_core::Value::number(2.0));
+
+    // HTML tables keep their existing .xls import, and a binary workbook is not text.
+    let (wb, warnings) = open_bytes("page.xls", b"<html><body><table><tr><td>Item</td></tr></table></body></html>").unwrap();
+    assert!(warnings.first().is_some_and(|w| w.contains("is a web page (HTML)")), "{warnings:?}");
+    assert_eq!(wb.sheet(0).unwrap().value(CellRef::parse("A1").unwrap()), gridcraft_core::Value::text("Item"));
+}
+
+#[test]
 fn a_web_page_table_keeps_its_characters_text_and_header_formats() {
     // A page saved in Windows-1252 keeps its accented letters (it read as replacement characters).
     let mut page = b"<html><body><table><tr><th>Caf".to_vec();

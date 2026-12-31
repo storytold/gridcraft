@@ -357,6 +357,11 @@ fn read_plain(name: &str, bytes: &[u8], csv_as_text: bool) -> Result<(Workbook, 
     if let Some(read) = read_html_table(name, kind, bytes, csv_as_text) {
         return read;
     }
+    if kind == Some(FileKind::Xls) && is_spreadsheet_xml_workbook(bytes) {
+        return Err(EngineError::Other(format!(
+            "'{name}' is a spreadsheet XML workbook, which GridCraft can't import yet. Convert it to .xlsx or save its data as CSV, then open that file."
+        )));
+    }
     match kind {
         Some(FileKind::Json) => {
             let mut wb: Workbook = craft_gridcraft_format::read(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -458,6 +463,112 @@ fn part_too_large_message(name: &str, part: &str, size: u64) -> String {
 
 /// How much of a text file is read to tell whether it is a web page.
 const HTML_SNIFF_BYTES: usize = 64 << 10;
+
+const SPREADSHEET_XML_NS: &str = "urn:schemas-microsoft-com:office:spreadsheet";
+
+/// Whether the bounded prefix holds a root element in the spreadsheet XML namespace.
+/// Only the first start tag is inspected: declarations and comments before it are skipped,
+/// attribute values are scanned without expanding entities, and no text beyond the prefix
+/// is decoded or copied. A root in any other namespace, or without a namespace, is not
+/// identified here and falls through to the ordinary text readers.
+fn is_spreadsheet_xml_workbook(bytes: &[u8]) -> bool {
+    let prefix = &bytes[..bytes.len().min(HTML_SNIFF_BYTES)];
+    let mut at = if prefix.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    while at < prefix.len() {
+        while at < prefix.len() && prefix[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        if prefix[at..].starts_with(b"<?") {
+            let Some(end) = find_subslice(&prefix[at + 2..], b"?>") else { return false };
+            at += 2 + end + 2;
+        } else if prefix[at..].starts_with(b"<!--") {
+            let Some(end) = find_subslice(&prefix[at + 4..], b"-->") else { return false };
+            at += 4 + end + 3;
+        } else {
+            break;
+        }
+    }
+    if at >= prefix.len() || prefix[at] != b'<' || !prefix.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b == b':') {
+        return false;
+    }
+    let name_start = at + 1;
+    let mut name_end = name_start;
+    while name_end < prefix.len() && !prefix[name_end].is_ascii_whitespace() && prefix[name_end] != b'/' && prefix[name_end] != b'>' {
+        name_end += 1;
+    }
+    let Some(qname) = std::str::from_utf8(&prefix[name_start..name_end]).ok() else { return false };
+    let (root_prefix, local) = match qname.split_once(':') {
+        Some((p, local)) => (Some(p), local),
+        None => (None, qname),
+    };
+    if local != "Workbook" || root_prefix == Some("") {
+        return false;
+    }
+    let mut root_namespace: Option<&str> = None;
+    let mut cursor = name_end;
+    while cursor < prefix.len() {
+        while cursor < prefix.len() && prefix[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor >= prefix.len() {
+            return false;
+        }
+        if prefix[cursor] == b'>' || prefix[cursor] == b'/' {
+            break;
+        }
+        let attr_start = cursor;
+        while cursor < prefix.len()
+            && !prefix[cursor].is_ascii_whitespace()
+            && prefix[cursor] != b'='
+            && prefix[cursor] != b'>'
+            && prefix[cursor] != b'/'
+        {
+            cursor += 1;
+        }
+        let Some(attr_name) = std::str::from_utf8(&prefix[attr_start..cursor]).ok() else { return false };
+        while cursor < prefix.len() && prefix[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if prefix.get(cursor) != Some(&b'=') {
+            return false;
+        }
+        cursor += 1;
+        while cursor < prefix.len() && prefix[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let Some(quote) = prefix.get(cursor).copied().filter(|b| *b == b'"' || *b == b'\'') else { return false };
+        cursor += 1;
+        let value_start = cursor;
+        while cursor < prefix.len() && prefix[cursor] != quote {
+            cursor += 1;
+        }
+        if cursor >= prefix.len() {
+            return false;
+        }
+        let Some(value) = std::str::from_utf8(&prefix[value_start..cursor]).ok() else { return false };
+        cursor += 1;
+        let binding = match root_prefix {
+            Some(p) => attr_name.strip_prefix("xmlns:").is_some_and(|ns_prefix| !ns_prefix.is_empty() && ns_prefix == p),
+            None => attr_name == "xmlns",
+        };
+        if binding {
+            root_namespace = Some(value);
+        } else if attr_name.strip_prefix("xmlns:").is_some_and(str::is_empty) {
+            return false;
+        }
+    }
+    if cursor >= prefix.len() {
+        return false;
+    }
+    if prefix[cursor] == b'/' && prefix.get(cursor + 1) != Some(&b'>') {
+        return false;
+    }
+    root_namespace == Some(SPREADSHEET_XML_NS)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
 
 /// A web page that holds a table, whatever its extension: a web app's "Export to Excel" is often
 /// HTML saved as `.xls` (#3166). Excel opens its table as a sheet (after warning that the format
