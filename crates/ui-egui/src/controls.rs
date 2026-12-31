@@ -615,9 +615,6 @@ impl Caption {
     pub fn new(text: impl Into<WidgetText>) -> Self {
         Self(text.into(), None)
     }
-    pub fn truncate(self) -> Self {
-        Self(self.0, Some(TextWrapMode::Truncate))
-    }
     pub fn wrap(self) -> Self {
         Self(self.0, Some(TextWrapMode::Wrap))
     }
