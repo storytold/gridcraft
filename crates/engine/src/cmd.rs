@@ -405,6 +405,10 @@ pub struct Ctx<'a> {
     /// Sorts (sheet, sorted body, rows the filters hid before the sort) whose filter must reapply
     /// after formulas recalculate.
     pub filter_resorts: Vec<(usize, RangeRef, std::collections::HashSet<u32>)>,
+    /// The command found nothing to change. The workbook stays the one it was, so the call makes no
+    /// undo step and a saved workbook stays saved, unless a recalculation the command asks for
+    /// changes a value.
+    pub unchanged: bool,
 }
 
 pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) -> Result<R> {
@@ -443,9 +447,14 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         entry: false,
         recalc_only: Vec::new(),
         filter_resorts: Vec::new(),
+        unchanged: false,
     };
     let r = f(&mut ctx)?;
+    let unchanged = ctx.unchanged;
     let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, filter_resorts, .. } = ctx;
+    if unchanged && !recalc_all {
+        return Ok(r);
+    }
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -500,6 +509,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     controls::sync_linked_values(&mut wb);
     if let Some(t0) = t0 {
         eprintln!("commit: + recalc {:?}", since(t0));
+    }
+    if unchanged && wb == *d.wb {
+        return Ok(r);
     }
     fit_rows.sort_unstable();
     fit_rows.dedup();
