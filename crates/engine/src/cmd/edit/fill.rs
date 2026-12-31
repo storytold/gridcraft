@@ -94,12 +94,14 @@ pub(super) fn flash_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let r = target_range(s, p)?;
     let n = edit(s, |cx| {
         cx.entry = true;
-        crate::fill::flash_fill(cx, sheet, r.start)
+        let n = crate::fill::flash_fill(cx, sheet, r.start)?;
+        // Refused inside the edit, so no undo step is recorded and redo is kept.
+        if n == 0 {
+            return Err(EngineError::Other(
+                "We looked at all the data next to your selection and didn't see a pattern for filling in values for you.".into(),
+            ));
+        }
+        Ok(n)
     })?;
-    if n == 0 {
-        return Err(EngineError::Other(
-            "We looked at all the data next to your selection and didn't see a pattern for filling in values for you.".into(),
-        ));
-    }
     Ok(json!({"filled": n}))
 }
