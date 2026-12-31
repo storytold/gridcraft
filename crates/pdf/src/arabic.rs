@@ -18,7 +18,7 @@ use skrifa::{
 };
 use unicode_bidi::BidiInfo;
 
-use crate::{CID_FONT, EXT_FONT, Error, FONT_COUNT, Font, Run, TextDirection, n, pdf_ext_string, pdf_string, pdf_utf16_string, run_kind};
+use crate::{Error, Font, Run, TextDirection, n, run_kind};
 
 include!(concat!(env!("OUT_DIR"), "/shaped_fonts.rs"));
 
@@ -196,7 +196,8 @@ pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
     }
     let charmaps: [Option<FontRef<'static>>; 3] = faces.map(|face| face.and_then(|face| face.font().ok()));
     let has_face = faces.map(|face| face.is_some());
-    shaping.missing |= uncovered(has_face, text, |script, ch| charmaps[script as usize].as_ref().is_some_and(|raw| raw.charmap().map(ch).is_some()));
+    shaping.missing |=
+        uncovered(font, has_face, text, |script, ch| charmaps[script as usize].as_ref().is_some_and(|raw| raw.charmap().map(ch).is_some()));
     shaping
 }
 
@@ -204,11 +205,11 @@ pub(crate) fn shaping(font: Font, text: &str) -> Shaping {
 /// for it can't draw, so the standard fonts draw it as a missing glyph. Faces are chosen as
 /// [`layout`] chooses them: a danda counts against the Indian-script face of the text it follows,
 /// and controls the shaper removes are left out.
-fn uncovered(has_face: [bool; 3], text: &str, maps: impl Fn(Script, char) -> bool + Copy) -> u8 {
+fn uncovered(font: Font, has_face: [bool; 3], text: &str, maps: impl Fn(Script, char) -> bool + Copy) -> u8 {
     let indic = [Script::Devanagari, Script::Gujarati].into_iter().find(|&script| has_face[script as usize]);
     let (mut missing, mut current) = (0, None);
     for ch in text.chars() {
-        let chosen = face_for(ch, current, maps);
+        let chosen = face_for(font, ch, current, maps);
         let lacking = match Script::of(ch) {
             _ if is_control(ch) => false,
             Some(script) => has_face[script as usize] && chosen != Some(script),
@@ -250,22 +251,11 @@ fn scripts(text: &str, is_bold: bool) -> impl Iterator<Item = Script> + '_ {
 }
 
 fn bold(font: Font) -> bool {
-    matches!(
-        font,
-        Font::HelveticaBold | Font::HelveticaBoldOblique | Font::TimesBold | Font::TimesBoldItalic | Font::CourierBold | Font::CourierBoldOblique
-    )
+    font.fallback_style() & 1 != 0
 }
 
 fn italic(font: Font) -> bool {
-    matches!(
-        font,
-        Font::HelveticaOblique
-            | Font::HelveticaBoldOblique
-            | Font::TimesItalic
-            | Font::TimesBoldItalic
-            | Font::CourierOblique
-            | Font::CourierBoldOblique
-    )
+    font.fallback_style() & 2 != 0
 }
 
 struct Face {
@@ -530,7 +520,7 @@ pub(crate) struct Layout {
 /// direction marks stay in the face of the span they follow, so a cluster is never split. In a
 /// line with Arabic, everything else the Arabic face draws is drawn from it. Line breaks never
 /// are, so the fallback path draws them as spaces even when a face maps them.
-fn face_for(ch: char, current: Option<Script>, maps: impl Fn(Script, char) -> bool) -> Option<Script> {
+fn face_for(font: Font, ch: char, current: Option<Script>, maps: impl Fn(Script, char) -> bool) -> Option<Script> {
     if is_line_break(ch) {
         return None;
     }
@@ -549,6 +539,10 @@ fn face_for(ch: char, current: Option<Script>, maps: impl Fn(Script, char) -> bo
         if let Some(script) = indic.into_iter().flatten().find(|&script| script != Script::Arabic && maps(script, ch)) {
             return Some(script);
         }
+    }
+    // Keep ordinary workbook glyphs in their selected face, even when the Arabic face also covers them.
+    if matches!(font, Font::Embedded(_)) && Script::of(ch).is_none() && !is_shared_indic(ch) && !is_control(ch) && font.can_encode(ch) {
+        return None;
     }
     if maps(Script::Arabic, ch) || is_control(ch) && maps(Script::Arabic, 'ا') {
         return Some(Script::Arabic);
@@ -595,7 +589,7 @@ pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result
             let mut start = 0;
             let mut current: Option<Option<Script>> = None;
             for (i, ch) in run_text.char_indices() {
-                let chosen = face_for(ch, current.flatten(), maps);
+                let chosen = face_for(font, ch, current.flatten(), maps);
                 if current.is_some_and(|face| face != chosen) {
                     spans.push((start..i, current.flatten()));
                     start = i;
@@ -784,10 +778,6 @@ pub(crate) struct Subset {
     keys: BTreeMap<(Script, u32, bool, bool, String), usize>,
     glyphs: Vec<Glyph>,
     bytes: usize,
-    /// Some text on the page set a run in the CJK CID font, so the page must declare it.
-    pub(crate) uses_cid: bool,
-    /// The faces (by [`Font::index`]) whose Latin Extended-A font some text on the page used.
-    pub(crate) uses_ext: [bool; FONT_COUNT],
     /// Scripts (a [`Script::bit`] mask) with a glyph whose outline couldn't be drawn, left blank.
     pub(crate) missing: u8,
 }
@@ -846,7 +836,14 @@ impl Subset {
         Ok(index)
     }
 
-    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection) -> Result<String, Error> {
+    pub(crate) fn text(
+        &mut self,
+        font: Font,
+        text: &str,
+        size: f32,
+        direction: TextDirection,
+        mut draw_fallback: impl FnMut(&mut String, &str, f32),
+    ) -> Result<String, Error> {
         let layout = layout(font, text, direction)?;
         let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
         for item in layout.items {
@@ -863,25 +860,8 @@ impl Subset {
                         index % 255 + 1
                     );
                 }
-                Item::Latin { text, x } => {
-                    let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", font.index() + 1, n(size), n(x * size / 1000.0), pdf_string(&text));
-                }
-                Item::Ext { text, x } => {
-                    if let Some(used) = self.uses_ext.get_mut(font.index()) {
-                        *used = true;
-                    }
-                    let _ = writeln!(
-                        out,
-                        "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj",
-                        EXT_FONT + font.index() + 1,
-                        n(size),
-                        n(x * size / 1000.0),
-                        pdf_ext_string(&text)
-                    );
-                }
-                Item::Cid { text, x } => {
-                    self.uses_cid = true;
-                    let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", CID_FONT + 1, n(size), n(x * size / 1000.0), pdf_utf16_string(&text));
+                Item::Latin { text, x } | Item::Ext { text, x } | Item::Cid { text, x } => {
+                    draw_fallback(&mut out, &text, x);
                 }
             }
         }
@@ -1015,6 +995,22 @@ impl OutlinePen for Pen {
 
 #[cfg(test)]
 mod tests {
+    use crate::Font;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn workbook_diacritics_stay_in_the_selected_face_alongside_shaped_text() {
+        use super::{Script, face_for};
+        crate::unicode::fixture::with_fonts(|| {
+            let font = Font::named("GridFixture", false, false);
+            let everything = |_: Script, _: char| true;
+            assert!(font.can_encode('\u{0219}'));
+            assert_eq!(face_for(font, '\u{0219}', Some(Script::Arabic), everything), None);
+            assert_eq!(face_for(font, '\u{0645}', None, everything), Some(Script::Arabic));
+            assert_eq!(face_for(font, '\u{0964}', Some(Script::Gujarati), everything), Some(Script::Gujarati));
+        });
+    }
+
     #[test]
     fn fallback_mirrors_only_paired_ansi_punctuation() {
         let visual: String = "(مرحبا)".chars().rev().map(super::mirror_ansi).collect();
@@ -1040,11 +1036,11 @@ mod tests {
         // An Arabic face that draws Arabic letters only.
         let arabic = |script: Script, ch: char| script == Script::Arabic && super::Script::of(ch) == Some(Script::Arabic);
         for ch in ['\n', '\r', '\u{2028}', '\u{2029}'] {
-            assert_eq!(face_for(ch, Some(Script::Arabic), everything), None, "{ch:?}");
+            assert_eq!(face_for(Font::Helvetica, ch, Some(Script::Arabic), everything), None, "{ch:?}");
         }
-        assert_eq!(face_for('م', None, arabic), Some(Script::Arabic));
-        assert_eq!(face_for('\u{200f}', None, arabic), Some(Script::Arabic), "a direction mark joins the Arabic face");
-        assert_eq!(face_for('A', None, arabic), None);
+        assert_eq!(face_for(Font::Helvetica, 'م', None, arabic), Some(Script::Arabic));
+        assert_eq!(face_for(Font::Helvetica, '\u{200f}', None, arabic), Some(Script::Arabic), "a direction mark joins the Arabic face");
+        assert_eq!(face_for(Font::Helvetica, 'A', None, arabic), None);
     }
 
     #[test]
@@ -1052,16 +1048,20 @@ mod tests {
         use super::{Script, face_for};
         // Faces that draw their own script's letters and the dandas, and nothing else.
         let indic = |script: Script, ch: char| script != Script::Arabic && (Script::of(ch) == Some(script) || matches!(ch, '।' | '॥'));
-        assert_eq!(face_for('\u{200d}', Some(Script::Gujarati), indic), Some(Script::Gujarati), "ZWJ inside a Gujarati conjunct");
-        assert_eq!(face_for('\u{200c}', Some(Script::Devanagari), indic), Some(Script::Devanagari));
-        assert_eq!(face_for('।', Some(Script::Gujarati), indic), Some(Script::Gujarati), "Gujarati borrows the Devanagari danda");
-        assert_eq!(face_for('।', None, indic), Some(Script::Devanagari), "a danda after a space still draws");
-        assert_eq!(face_for(' ', Some(Script::Gujarati), indic), None, "spaces and Latin stay in the standard font");
-        assert_eq!(face_for('1', Some(Script::Devanagari), indic), None);
+        assert_eq!(face_for(Font::Helvetica, '\u{200d}', Some(Script::Gujarati), indic), Some(Script::Gujarati), "ZWJ inside a Gujarati conjunct");
+        assert_eq!(face_for(Font::Helvetica, '\u{200c}', Some(Script::Devanagari), indic), Some(Script::Devanagari));
+        assert_eq!(face_for(Font::Helvetica, '।', Some(Script::Gujarati), indic), Some(Script::Gujarati), "Gujarati borrows the Devanagari danda");
+        assert_eq!(face_for(Font::Helvetica, '।', None, indic), Some(Script::Devanagari), "a danda after a space still draws");
+        assert_eq!(face_for(Font::Helvetica, ' ', Some(Script::Gujarati), indic), None, "spaces and Latin stay in the standard font");
+        assert_eq!(face_for(Font::Helvetica, '1', Some(Script::Devanagari), indic), None);
         // The Vedic stress marks are shared like the dandas; Devanagari Extended-A is Devanagari.
         assert_eq!(Script::of('\u{0951}'), None);
         let with_accents = |script: Script, ch: char| indic(script, ch) || script != Script::Arabic && matches!(ch, '\u{0951}' | '\u{0952}');
-        assert_eq!(face_for('\u{0951}', Some(Script::Gujarati), with_accents), Some(Script::Gujarati), "an accent stays on its Gujarati base");
+        assert_eq!(
+            face_for(Font::Helvetica, '\u{0951}', Some(Script::Gujarati), with_accents),
+            Some(Script::Gujarati),
+            "an accent stays on its Gujarati base"
+        );
         assert_eq!(Script::of('\u{11b00}'), Some(Script::Devanagari), "Devanagari head mark");
     }
 
@@ -1073,14 +1073,14 @@ mod tests {
         // A Gujarati face that draws its letters but no danda, and an Arabic face without U+061C.
         let letters_only = |script: Script, ch: char| Script::of(ch) == Some(script) && ch != '\u{061c}';
         let with_dandas = |script: Script, ch: char| letters_only(script, ch) || script != Script::Arabic && matches!(ch, '।' | '॥');
-        assert_eq!(uncovered(gujarati, "ગુજરાતી", letters_only), 0);
-        assert_eq!(uncovered(gujarati, "ગુજરાતી।", with_dandas), 0, "the face draws the danda");
-        assert_eq!(uncovered(gujarati, "ગુજરાતી।", letters_only), Script::Gujarati.bit(), "the danda falls back to a missing glyph");
+        assert_eq!(uncovered(Font::Helvetica, gujarati, "ગુજરાતી", letters_only), 0);
+        assert_eq!(uncovered(Font::Helvetica, gujarati, "ગુજરાતી।", with_dandas), 0, "the face draws the danda");
+        assert_eq!(uncovered(Font::Helvetica, gujarati, "ગુજરાતી।", letters_only), Script::Gujarati.bit(), "the danda falls back to a missing glyph");
         let no_ja = |script: Script, ch: char| letters_only(script, ch) && ch != 'જ';
-        assert_eq!(uncovered(gujarati, "ગુજરાતી", no_ja), Script::Gujarati.bit(), "a letter the face lacks");
-        assert_eq!(uncovered(gujarati, "ગુ\u{200d}જ", letters_only), 0, "a joiner is no missing glyph");
-        assert_eq!(uncovered(arabic, "مرحبا\u{061c}", letters_only), 0, "the shaper removes U+061C");
-        assert_eq!(uncovered(arabic, "مرحبا।", letters_only), 0, "a danda in Arabic text is not an Indian-script gap");
+        assert_eq!(uncovered(Font::Helvetica, gujarati, "ગુજરાતી", no_ja), Script::Gujarati.bit(), "a letter the face lacks");
+        assert_eq!(uncovered(Font::Helvetica, gujarati, "ગુ\u{200d}જ", letters_only), 0, "a joiner is no missing glyph");
+        assert_eq!(uncovered(Font::Helvetica, arabic, "مرحبا\u{061c}", letters_only), 0, "the shaper removes U+061C");
+        assert_eq!(uncovered(Font::Helvetica, arabic, "مرحبا।", letters_only), 0, "a danda in Arabic text is not an Indian-script gap");
     }
 
     #[test]
