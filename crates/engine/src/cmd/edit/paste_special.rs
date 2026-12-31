@@ -462,7 +462,14 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 let copied = src_sheet.cols.get(&from).copied().unwrap_or_default();
                 let to = pasted.start.col + dc;
                 let own = sh.cols.remove(&to).unwrap_or_default();
-                let info = LineInfo { size: copied.size.or(standard), style: own.style, outline: own.outline, collapsed: own.collapsed, ..copied };
+                // An unchanged width must not switch automatic widening on or off. Compare even hidden columns
+                // by the width they will have when shown.
+                let size = copied.size.or(standard);
+                let info = if size.unwrap_or(sh.default_col_width) == own.size.unwrap_or(sh.default_col_width) {
+                    LineInfo { hidden: copied.hidden, ..own }
+                } else {
+                    LineInfo { size, style: own.style, outline: own.outline, collapsed: own.collapsed, ..copied }
+                };
                 if info != LineInfo::default() {
                     sh.cols.insert(to, info);
                 }

@@ -832,6 +832,18 @@ fn paste_special_operations_keep_text_errors_and_formulas() {
 }
 
 #[test]
+fn pasting_the_same_width_keeps_a_manual_column_manual() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("home.columnWidth", json!({"cols": "D:D", "width": 64})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "columnWidths", "at": "D1"})).unwrap();
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.col_width(3), sheet.col_width(0));
+    assert!(sheet.cols.get(&3).is_some_and(|line| line.custom && line.size == Some(64.0)));
+}
+
+#[test]
 fn pasted_column_widths_bring_nothing_but_the_widths() {
     let columns = |s: &Session, cols: std::ops::Range<u32>| -> Vec<(f32, bool, u8)> {
         let wb = &s.doc().unwrap().wb;
