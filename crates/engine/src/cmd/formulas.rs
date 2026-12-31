@@ -778,6 +778,52 @@ fn create_from_selection(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// The parameters of the defined name a formula calls as `name`, when that name holds a LAMBDA:
+/// the name as defined, and its parameters as declared, in order. The search is the one Paste
+/// Names uses: hidden names are not offered, a sheet's own name hides the workbook name it
+/// shares, and names compare ignoring ASCII case, as the evaluator's defined-name lookup does.
+/// `None` when no visible defined name matches, or its formula is not a `LAMBDA(…)`; a name
+/// referring to another name is not resolved further, so only a definition that spells out its
+/// own `LAMBDA(…)` has parameters.
+pub fn lambda_parameters(wb: &Workbook, name: &str) -> Option<(String, Vec<String>)> {
+    let sheet = wb.active_sheet();
+    let visible = |n: &DefinedName| !n.hidden && n.scope.is_none_or(|i| i == sheet);
+    // A sheet's own names come first: one hides the workbook name it shares.
+    let matched = wb
+        .names
+        .iter()
+        .filter(|n| visible(n) && n.scope.is_some())
+        .chain(wb.names.iter().filter(|n| visible(n) && n.scope.is_none()))
+        .find(|n| n.name.eq_ignore_ascii_case(name))?;
+    let params = lambda_declared_params(&matched.formula)?;
+    Some((matched.name.clone(), params))
+}
+
+/// The declared parameters of a `LAMBDA(…)` formula: every argument before the last, each a plain
+/// name. `None` for any other formula, and for a LAMBDA whose body holds another LAMBDA the inner
+/// one is not a parameter of this one.
+fn lambda_declared_params(formula: &str) -> Option<Vec<String>> {
+    let expr = gridcraft_formula::parse_name(formula).ok()?;
+    let mut expr = &expr;
+    while let gridcraft_formula::Expr::Paren(inner) = expr {
+        expr = inner;
+    }
+    let gridcraft_formula::Expr::Call(call, args) = expr else { return None };
+    // The parser spells a call's name upper-case without `_xlfn.`; compare anyway, so a file's
+    // own spelling of the definition still hints.
+    if !call.eq_ignore_ascii_case("LAMBDA") {
+        return None;
+    }
+    let (_, params) = args.split_last()?;
+    params
+        .iter()
+        .map(|p| match p {
+            gridcraft_formula::Expr::Name(n) => Some(n.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The names Paste Names lists, as (name, refers-to text with `=`): the workbook's names and the
 /// active sheet's own, without hidden names, in alphabetical order. A sheet's name hides the
 /// workbook name it shares.
@@ -1423,6 +1469,80 @@ mod tests {
             ])
         );
         assert_eq!(text_at(&s, "A1"), Value::Empty, "listing the names writes nothing");
+    }
+
+    /// A workbook of defined names for the hint tests: two LAMBDAs, a plain name, a sheet-scoped
+    /// LAMBDA hiding a workbook name it shares, and a hidden LAMBDA.
+    fn lambda_workbook() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("formulas.defineName", json!({"name": "Double", "refersTo": "=LAMBDA(x, x + x)"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "TaxFree", "refersTo": "=LAMBDA(amount, rate, amount - amount * rate)"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "Plain", "refersTo": "=Sheet1!$A$1:$A$3"})).unwrap();
+        // A sheet-scoped name and a workbook name may share a name in either order —
+        // `defineName` replaces same-scope names only — so both survive, and the sheet's
+        // hides the workbook name it shares.
+        s.execute("formulas.defineName", json!({"name": "HELPER", "refersTo": "=LAMBDA(y, y + 1)", "scope": "Sheet1"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "Helper", "refersTo": "=LAMBDA(x, x * 2)", "scope": "Workbook"})).unwrap();
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.names_mut().push(DefinedName { name: "Secret".into(), scope: None, formula: "LAMBDA(x, x)".into(), comment: String::new(), hidden: true });
+        s
+    }
+
+    #[test]
+    fn lambda_parameters_list_a_named_lambda_s_parameters_as_declared() {
+        let mut s = lambda_workbook();
+        // Two Unicode-named LAMBDAs pin the matching regime: evaluation folds ASCII case only.
+        s.execute("formulas.defineName", json!({"name": "Größe", "refersTo": "=LAMBDA(x, x)"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "Straße", "refersTo": "=LAMBDA(x, x)"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        // The name as defined, its parameters in order, and a lookup in any case.
+        assert_eq!(lambda_parameters(wb, "Double"), Some(("Double".to_string(), vec!["x".to_string()])));
+        assert_eq!(lambda_parameters(wb, "DOUBLE"), Some(("Double".to_string(), vec!["x".to_string()])));
+        assert_eq!(lambda_parameters(wb, "TaxFree"), Some(("TaxFree".to_string(), vec!["amount".to_string(), "rate".to_string()])));
+        // A name that is not a LAMBDA, and a name that is not defined, have no parameters.
+        assert_eq!(lambda_parameters(wb, "Plain"), None);
+        assert_eq!(lambda_parameters(wb, "NoSuchName"), None);
+        // A hidden name is not offered: hidden names are GridCraft's internal stash, and a hint
+        // must not name them.
+        assert_eq!(lambda_parameters(wb, "Secret"), None);
+        // A case variant hints; a Unicode fold-equivalent spelling does not, because the call
+        // would evaluate `#NAME?`.
+        assert_eq!(lambda_parameters(wb, "gRößE"), Some(("Größe".to_string(), vec!["x".to_string()])));
+        assert_eq!(lambda_parameters(wb, "STRASSE"), None);
+    }
+
+    #[test]
+    fn lambda_parameters_follow_the_sheet_scope_and_the_file_spelling() {
+        let mut s = lambda_workbook();
+        // The sheet's own name hides the workbook name it shares, whatever its case.
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(lambda_parameters(wb, "Helper"), Some(("HELPER".to_string(), vec!["y".to_string()])));
+        assert_eq!(lambda_parameters(wb, "helper"), Some(("HELPER".to_string(), vec!["y".to_string()])));
+        // A file spelling (`_xlfn.` prefix) is still the name's own LAMBDA.
+        s.execute("formulas.defineName", json!({"name": "Imported", "refersTo": "=_xlfn.LAMBDA(a, b, a + b)"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(lambda_parameters(wb, "Imported"), Some(("Imported".to_string(), vec!["a".to_string(), "b".to_string()])));
+    }
+
+    #[test]
+    fn lambda_parameters_read_the_declaration_not_the_body() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // A string holding a separator, and a nested LAMBDA in the body: only the outer
+        // declaration's parameters are the name's own.
+        s.execute("formulas.defineName", json!({"name": "Texts", "refersTo": "=LAMBDA(x, TEXT(x, \"#,##0\"))"})).unwrap();
+        s.execute("formulas.defineName", json!({"name": "Outer", "refersTo": "=LAMBDA(x, LAMBDA(y, x + y))"})).unwrap();
+        // A LAMBDA without parameters is callable, so its hint has an empty list.
+        s.execute("formulas.defineName", json!({"name": "Answer", "refersTo": "=LAMBDA(42)"})).unwrap();
+        // A name referring to another name does not resolve further.
+        s.execute("formulas.defineName", json!({"name": "Alias", "refersTo": "=Double"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(lambda_parameters(wb, "Texts"), Some(("Texts".to_string(), vec!["x".to_string()])));
+        assert_eq!(lambda_parameters(wb, "Outer"), Some(("Outer".to_string(), vec!["x".to_string()])));
+        assert_eq!(lambda_parameters(wb, "Answer"), Some(("Answer".to_string(), vec![])));
+        assert_eq!(lambda_parameters(wb, "Alias"), None);
     }
 
     #[test]
