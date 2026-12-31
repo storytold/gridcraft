@@ -2118,6 +2118,57 @@ fn a_kept_chart_naming_a_renamed_or_deleted_sheet_is_written_from_the_model() {
 }
 
 #[test]
+fn kept_charts_follow_a_reference_edit() {
+    let rename = |wb: &mut gridcraft_model::Workbook| {
+        wb.sheet_mut(0).unwrap().name = "R & D".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Data", "R & D"));
+    };
+    // Only the references change in the chart's part, the title's included.
+    let chart = formatted_chart_xml();
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    rename(&mut wb);
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    u.assert_valid();
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("<c:f>Data!", "<c:f>'R &amp; D'!"));
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "Titles".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    assert_eq!(u.text(&written_chart(&u)), chart.replace("Notes!", "Titles!"));
+    // A row inserted above the data.
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    let insert = gridcraft_formula::adjust::Edit::Insert { axis: gridcraft_formula::adjust::Axis::Rows, at: 0, count: 1 };
+    wb.rewrite_references(&|host, e| gridcraft_formula::adjust::adjust(e, host.name, "Data", &insert));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let moved = chart.replace("Data!$A$2:$A$4", "Data!$A$3:$A$5").replace("Data!$B$1<", "Data!$B$2<").replace("Data!$B$2:$B$4", "Data!$B$3:$B$5");
+    assert_eq!(u.text(&written_chart(&u)), moved);
+    // However the reference is written; text that only looks like one stays.
+    let title = |text: &str| chart.replace("<c:f>Notes!$A$1</c:f>", text);
+    let renamed_title = |chart: &str| {
+        let (mut wb, _) = read_xlsx(&embedded_chart_package(chart, CHART_RELS)).unwrap();
+        wb.sheet_mut(1).unwrap().name = "Titles".into();
+        wb.rewrite_references(&|_, e| gridcraft_formula::adjust::rename_sheet(e, "Notes", "Titles"));
+        let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+        u.text(&written_chart(&u))
+    };
+    for text in ["<c:f>&#78;ote&#x73;!$A$1</c:f>", "<c:f><![CDATA[Notes!]]>$A$1</c:f>", "<c:f>Notes!<!-- > -->$A$1</c:f>"] {
+        assert_eq!(renamed_title(&title(text)), title("<c:f>Titles!$A$1</c:f>"), "{text}");
+    }
+    let quoted = "<!-- > <c:f>Notes!$A$1</c:f> --><c:f>";
+    assert_eq!(renamed_title(&chart.replace("<c:f>Notes!", &format!("{quoted}Notes!"))), chart.replace("<c:f>Notes!", &format!("{quoted}Titles!")));
+    // A reference that files spell another way, or that is left without a place, is written from
+    // the model.
+    let spill = renamed_title(&title("<c:f>_xlfn.ANCHORARRAY(Notes!$A$1)</c:f>"));
+    assert!(!spill.contains("Titles!") && !spill.contains("Notes!"), "{spill}");
+    let (mut wb, _) = read_xlsx(&embedded_chart_package(&chart, CHART_RELS)).unwrap();
+    wb.sheet_mut(1).unwrap().name = "#REF".into();
+    wb.rewrite_references(&|_, e| gridcraft_formula::adjust::delete_sheet(e, "Notes", &["Data".to_string(), "Notes".to_string()]));
+    let u = Unpacked::new(&write_xlsx(&wb).unwrap());
+    let written = u.text(&written_chart(&u));
+    assert!(!written.contains("#REF!"), "{written}");
+}
+
+#[test]
 fn damaged_or_oversized_kept_charts_fall_back_to_the_model() {
     let chart = formatted_chart_xml();
     let check = |wb: &gridcraft_model::Workbook, what: &str| {
