@@ -57,7 +57,7 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 ("Delete…", "dialog:deleteCells", None),
                 ("Delete Sheet", "home.deleteSheet", None),
                 ("-", "", None),
-                ("Find…", "dialog:find", None),
+                ("Find…", "dialog:find", Some("CMD+F")),
                 ("Replace…", "dialog:find:replace", Some("CTRL+H")),
                 ("Go To…", "dialog:goTo", Some("CTRL+G")),
             ],
