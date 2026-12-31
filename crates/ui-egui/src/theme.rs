@@ -26,7 +26,7 @@ mod font_setup;
 pub use font_fallback::symbol_face_installed;
 #[cfg(test)]
 use font_fallback::{
-    Indic, PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, hebrew, indic, lao, load_faces,
+    Indic, PREFERRED_ARABIC, arabic, cjk_han_japanese, cjk_han_simplified, cjk_hangul, fallback_faces, georgian, hebrew, indic, lao, load_faces,
     preferred_file, symbols_more, thai,
 };
 #[cfg(all(test, unix, not(target_os = "macos")))]

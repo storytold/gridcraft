@@ -557,6 +557,7 @@ pub(super) fn font_definitions_impl(
     // Chinese comes from the native-only OFL LXGW face when embedded; a system Han face still
     // leads, and the barred Noto CJK collection never enters.
     append_craft_faces(&mut fonts);
+    georgian_before_hack(&mut fonts);
     drop_unparseable_fonts(&mut fonts);
     // Only families egui still has data for count as bound (a dropped face can empty a chain).
     bound.retain(|f| fonts.families.get(&FontFamily::Name(f.as_str().into())).is_some_and(|c| !c.is_empty()));
@@ -647,6 +648,23 @@ fn append_craft_faces(fonts: &mut FontDefinitions) {
                 chain.push(key.clone());
             }
         }
+    }
+}
+
+/// Moves the Georgian faces (the system one and the craft-fonts `Geor` one) from behind egui's
+/// bundled Hack to just before it. Hack has Georgian letters (monospace shapes), so behind it the
+/// Georgian face never drew them. Before Hack and after the Latin faces, it takes only what those
+/// lack. A chain whose Georgian face already leads Hack is unchanged. The Georgian face also has
+/// combining accents, U+2010, U+1E9E and U+0589, which Hack drew before; those are all it takes.
+fn georgian_before_hack(fonts: &mut FontDefinitions) {
+    let craft = craft_font_faces().into_iter().filter(|(_, f)| f.scripts.contains(&"Geor")).map(|(key, _)| key);
+    let georgian: Vec<String> = std::iter::once("sys-georgian".to_string()).chain(craft).collect();
+    for chain in fonts.families.values_mut() {
+        // Hack first is egui's own Monospace family (the interface uses the `mono` role): no Latin face ahead of it.
+        let Some(hack) = chain.iter().position(|k| k == HACK).filter(|at| *at > 0) else { continue };
+        let behind: Vec<String> = chain[hack..].iter().filter(|k| georgian.contains(k)).cloned().collect();
+        chain.retain(|k| !behind.contains(k));
+        chain.splice(hack..hack, behind);
     }
 }
 
