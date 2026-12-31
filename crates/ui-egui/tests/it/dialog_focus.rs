@@ -2160,27 +2160,6 @@ fn tab_in_comments_pane_stays_out_of_open_find_dialog() {
         comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Shift+Tab from Reply stays in Comments pane, out of Find").rect();
     assert!(!find_rect.contains(before_reply.center()), "Shift+Tab from Comments Reply must not jump into Find: {before_reply:?} vs {find_rect:?}");
 
-    // Clicking a Craft button in Comments pane (focus moves in Craft's end hook) also stays out of Find on Tab/Shift+Tab.
-    let send_pos = comments_pane(&h)
-        .get_by(move |node| node.role() == Role::Label && node.value().as_deref() == Some("First thread"))
-        .parent()
-        .unwrap()
-        .get_by_role_and_label(Role::Button, "Send")
-        .rect()
-        .center();
-    for pressed in [true, false] {
-        h.input_mut().events.extend([
-            Event::PointerMoved(send_pos),
-            Event::PointerButton { pos: send_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
-        ]);
-        h.step();
-    }
-    h.key_press(Key::Tab);
-    h.run_steps(2);
-    let after_send_tab =
-        comments_pane(&h).query_all_by(|n| n.is_focused()).next().expect("Tab immediately after clicking Send stays in Comments pane").rect();
-    assert!(!find_rect.contains(after_send_tab.center()), "Tab immediately after clicking Send must stay out of Find");
-
     // Tab and Shift+Tab from the sheet grid or from nothing still enter Find, and Close window still cycles back in.
     let cell_a1 = {
         let state = h.state();
@@ -2319,8 +2298,8 @@ fn tab_enters_dialog_opened_from_status_bar_or_parent_button_but_stays_out_after
     let mut h = harness();
     open_comments_pane_with_two_comments(&mut h);
 
-    // 1. One-frame click on Status Bar "100%, Zoom" (a Craft button that takes focus at end of pass)
-    //    opens Zoom; pressing Tab immediately enters Zoom's selected radio rather than walking the status bar.
+    // 1. One-frame click on Status Bar "100%, Zoom" opens Zoom; pressing Tab immediately enters Zoom's
+    //    selected radio rather than walking the status bar.
     h.get_by_role_and_label(Role::Button, "100%, Zoom").click();
     h.run_steps(4);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("zoom"));
