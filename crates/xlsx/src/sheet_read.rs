@@ -365,6 +365,7 @@ fn apply_craft_sheet_part(
                     sheet.summary_below = o.flag("summaryBelow", true);
                     sheet.summary_right = o.flag("summaryRight", true);
                 }
+                cx.filter_mode = e.flag("filterMode", false);
                 fit_to_page = e.child("pageSetUpPr").is_some_and(|p| p.flag("fitToPage", false));
             }
             "sheetProtection" => {
@@ -1443,6 +1444,7 @@ mod tests {
             shared_formula_bytes: 0,
             legacy_formulas: vec![],
             pivot_charts: vec![],
+            filter_mode: false,
             chart_budget: crate::chart::ChartReadBudget::new(),
         }
     }

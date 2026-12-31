@@ -195,6 +195,9 @@ pub struct Sheet {
     pub validations: Vec<Validation>,
     pub tables: Vec<Table>,
     pub autofilter: Option<AutoFilter>,
+    /// The data rows (below the list's header) an in-place Advanced Filter hides some of, until it is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced_filter: Option<RangeRef>,
     #[serde(with = "crate::cellmap")]
     pub comments: BTreeMap<CellRef, Comment>,
     #[serde(with = "crate::cellmap")]
@@ -281,6 +284,7 @@ impl Sheet {
             validations: vec![],
             tables: vec![],
             autofilter: None,
+            advanced_filter: None,
             comments: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             charts: vec![],
@@ -565,14 +569,21 @@ impl Sheet {
         self.rows.get(&row).is_some_and(|r| r.hidden)
     }
     /// Whether `row` is hidden by an applied filter: a hidden row below the header of the
-    /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table.
+    /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table or of an
+    /// Advanced Filter.
     /// Other hidden rows were hidden by hand.
     pub fn is_row_filtered(&self, row: u32) -> bool {
         self.is_row_hidden(row) && self.filter_row_spans().iter().any(|&(first, last)| row >= first && row <= last)
     }
     /// The row spans (first, last) an applied filter can hide: the data rows of the sheet
-    /// AutoFilter while it has criteria, and of each filtered table.
+    /// AutoFilter while it has criteria, of each filtered table, and of an Advanced Filter.
     pub fn filter_row_spans(&self) -> Vec<(u32, u32)> {
+        let mut spans = self.autofilter_row_spans();
+        spans.extend(self.advanced_filter.map(|r| (r.start.row, r.end.row)));
+        spans
+    }
+    /// [`Sheet::filter_row_spans`] without the Advanced Filter.
+    pub fn autofilter_row_spans(&self) -> Vec<(u32, u32)> {
         let sheet = self.autofilter.as_ref().filter(|af| !af.criteria.is_empty()).map(|af| (af.range.start.row.saturating_add(1), af.range.end.row));
         let tables = self.tables.iter().filter(|t| !t.filter.is_empty()).filter_map(|t| t.data_range()).map(|r| (r.start.row, r.end.row));
         sheet.into_iter().chain(tables).collect()
