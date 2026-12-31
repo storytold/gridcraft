@@ -191,7 +191,7 @@ pub fn open_question(params: &Json) -> Option<Dialog> {
 
 /// The prompt [`press`] opens: the question, a button per answer, and Cancel.
 pub fn question_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut bool) {
-    ui.caption(val(d, "text"));
+    ui.add(egui::Label::new(val(d, "text")).wrap().selectable(true));
     ui.add_space(8.0);
     let choices: Vec<(String, Json)> = d
         .values
@@ -346,11 +346,12 @@ pub fn assign_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
                     ui.caption(egui::RichText::new("This workbook has no macros yet.").italics().color(t.text_dim));
                 }
                 for (n, desc) in &macros {
-                    let r = ui.add(
-                        crate::controls::Action::choice(n.eq_ignore_ascii_case(name.trim()), n.as_str()).min_size(vec2(ui.available_width(), 20.0)),
-                    );
-                    let r = if desc.is_empty() { r } else { r.on_hover_text(desc) };
-                    if r.clicked() {
+                    let mut row =
+                        crate::controls::Action::choice(n.eq_ignore_ascii_case(name.trim()), n.as_str()).min_size(vec2(ui.available_width(), 20.0));
+                    if !desc.is_empty() {
+                        row = row.tooltip(desc.as_str());
+                    }
+                    if ui.add(row).clicked() {
                         name = n.clone();
                     }
                 }

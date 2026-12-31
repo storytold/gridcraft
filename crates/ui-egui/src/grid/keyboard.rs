@@ -26,7 +26,7 @@ fn keyboard_elsewhere(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response
         || app.grid.fill_menu.is_some()
         || matches!(app.grid.drag, Drag::Fill { menu: true, .. })
         || app.macros.question.is_some()
-        || egui::Popup::is_any_open(ctx)
+        || crate::controls::any_popup_open(ctx)
 }
 
 /// Grid keyboard handling when no text field has focus.

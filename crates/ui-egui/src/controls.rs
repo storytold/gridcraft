@@ -198,6 +198,15 @@ fn with_picker_popup_scope<R>(ctx: &egui::Context, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// Whether any host egui popup or Craft popup/modal overlay is currently open and owns keys.
+pub(crate) fn any_popup_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx) || crate::framework::craft_overlay_open(ctx)
+}
+
+pub(super) fn in_confirm_enter_scope(ctx: &egui::Context) -> bool {
+    current_key_scope(ctx).confirm_enter
+}
+
 pub(super) fn in_close_on_escape_scope(ctx: &egui::Context) -> bool {
     current_key_scope(ctx).close_on_escape
 }
@@ -393,7 +402,7 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
             (false, state.popup_nav_prev.clone())
         }
     });
-    if !already_ran && egui::Popup::is_any_open(ctx) {
+    if !already_ran && egui::Popup::is_any_open(ctx) && !crate::framework::craft_overlay_open(ctx) {
         let mut parent_of: egui::IdMap<egui::Id> = egui::IdMap::default();
         ctx.viewport(|viewport| {
             for (parent_layer, state) in &viewport.prev_pass.layers {
@@ -455,6 +464,9 @@ pub(crate) fn forward_claimed_keys(ctx: &egui::Context) {
                 }
             }
         }
+    }
+    if any_popup_open(ctx) {
+        return;
     }
     let focused = craft_ui::runtime::focus::focused_rec(ctx).map(|rec| rec.stop.id).or_else(|| ctx.memory(|m| m.focused()));
     let Some(focused) = focused else { return };
@@ -926,6 +938,39 @@ pub fn status_bar_button(ui: &mut Ui, id: egui::Id, accessible_name: &str, visib
     button.id(id).show_at(ui, rect).response
 }
 
+fn table_sort_header_button(ctx: &egui::Context, label: &str, active: bool) -> Button<'static> {
+    let mut button = Button::new(label.to_owned()).tight().variant(craft_theme::Variant::GHOST);
+    if active {
+        let ink = crate::theme::Tokens::get(ctx).accent_soft;
+        button = button.tint(craft_theme::Rgba(ink.to_srgba_unmultiplied()));
+    }
+    button
+}
+
+/// Exact width of a compact sortable table header button showing `label`, for column fitting.
+pub(crate) fn table_sort_header_width(ui: &Ui, label: &str) -> f32 {
+    let mut button = table_sort_header_button(ui.ctx(), label, false);
+    craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal)).x.ceil()
+}
+
+/// A sortable table column header button: visually highlights the active sort column without
+/// exposing toggle state, clamps to the column width so narrow headers elide cleanly, and carries
+/// a single tooltip without duplicating Craft's elision tooltip.
+pub(crate) fn table_sort_header(ui: &mut Ui, label: &str, active: bool, tooltip: &str) -> Response {
+    let mut button = table_sort_header_button(ui.ctx(), label, active);
+    if !tooltip.is_empty() {
+        button = button.tooltip(tooltip.to_owned());
+    }
+    let measured = craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal));
+    let avail = ui.available_width();
+    let width = if avail.is_finite() && avail > 0.0 { measured.x.min(avail) } else { measured.x };
+    let height = measured.y.max(ui.spacing().interact_size.y);
+    let (id, rect) = ui.allocate_space(egui::vec2(width, height));
+    let response = button.id(id).show_at(ui, rect).response;
+    record_dialog_stop(ui, response.id);
+    response
+}
+
 pub struct Action {
     label: WidgetText,
     selected: Option<bool>,
@@ -933,13 +978,13 @@ pub struct Action {
     truncate: bool,
     minimum: Vec2,
     small: bool,
-
     frame: bool,
+    tooltip: Option<String>,
 }
 
 impl Action {
     pub fn new(label: impl Into<WidgetText>) -> Self {
-        Self { label: label.into(), selected: None, primary: false, truncate: false, minimum: Vec2::ZERO, small: false, frame: true }
+        Self { label: label.into(), selected: None, primary: false, truncate: false, minimum: Vec2::ZERO, small: false, frame: true, tooltip: None }
     }
     pub fn primary(label: impl Into<WidgetText>) -> Self {
         Self { primary: true, ..Self::new(label) }
@@ -963,13 +1008,20 @@ impl Action {
         self.small = true;
         self
     }
+    pub fn tooltip(mut self, tip: impl Into<String>) -> Self {
+        self.tooltip = Some(tip.into());
+        self
+    }
 }
 
-fn choice_row_button(ctx: &egui::Context, label: String, selected: bool) -> Button<'static> {
+fn choice_row_button(ctx: &egui::Context, label: String, selected: bool, tooltip: Option<String>) -> Button<'static> {
     let mut row = Button::new(label).tight().selected(selected).align(craft_ui::primitives::HAlign::Start).variant(craft_theme::Variant::GHOST);
     if selected {
         let ink = crate::theme::Tokens::get(ctx).accent_soft;
         row = row.tint(craft_theme::Rgba(ink.to_srgba_unmultiplied()));
+    }
+    if let Some(tip) = tooltip {
+        row = row.tooltip(tip);
     }
     row
 }
@@ -998,6 +1050,10 @@ impl Widget for Action {
                 button = button.min_size(self.minimum);
             }
             let response = ui.add(button);
+            let response = match self.tooltip {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            };
             if let Some(selected) = self.selected
                 && in_picker_popup(ui.ctx())
             {
@@ -1062,10 +1118,10 @@ impl Widget for Action {
             };
             // Full-width results share a leading edge, including the highlighted row.
             if self.minimum.x > 0.0 || ui.layout().horizontal_justify() {
-                let mut row = choice_row_button(ui.ctx(), label.clone(), selected);
+                let mut row = choice_row_button(ui.ctx(), label.clone(), selected, self.tooltip.clone());
                 let measured = craft_ui::runtime::measure::run(ui.ctx(), || row.measure_in(ui, craft_behavior::Proposal::Ideal));
                 if !truncate && wrap_cap.is_finite() && wrap_cap > 0.0 && measured.x > wrap_cap {
-                    wrapped_choice(ui, label, selected, wrap_cap, self.minimum, hover_wash)
+                    wrapped_choice(ui, label, selected, self.tooltip, wrap_cap, self.minimum, hover_wash)
                 } else {
                     let (id, rect) = ui.allocate_space(clamp_size(measured));
                     hover_wash(ui, rect);
@@ -1073,15 +1129,18 @@ impl Widget for Action {
                 }
             } else {
                 let mut toggle = ToggleButton::new(label.clone(), Bind::given(selected)).active_look(ActiveLook::Pressed);
+                if let Some(tip) = &self.tooltip {
+                    toggle = toggle.tooltip(tip.clone());
+                }
                 let measured = craft_ui::runtime::measure::run(ui.ctx(), || toggle.measure_in(ui, craft_behavior::Proposal::Ideal));
                 if !truncate && wrap_cap.is_finite() && wrap_cap > 0.0 && measured.x > wrap_cap {
-                    wrapped_choice(ui, label, selected, wrap_cap, self.minimum, hover_wash)
+                    wrapped_choice(ui, label, selected, self.tooltip, wrap_cap, self.minimum, hover_wash)
                 } else {
                     let target = clamp_size(measured);
                     let (id, rect) = ui.allocate_space(target);
                     hover_wash(ui, rect);
                     if rect.width() > target.x + ui.spacing().button_padding.x {
-                        choice_row_button(ui.ctx(), label, selected).id(id).show_at(ui, rect).response
+                        choice_row_button(ui.ctx(), label, selected, self.tooltip).id(id).show_at(ui, rect).response
                     } else {
                         toggle.id(id).show_at(ui, rect).edit.response
                     }
@@ -1097,6 +1156,9 @@ impl Widget for Action {
             if self.small {
                 button = button.size(craft_theme::ControlSize::Sm);
             }
+            if let Some(tip) = self.tooltip {
+                button = button.tooltip(tip);
+            }
             let measured = craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal));
             let (id, rect) = ui.allocate_space(clamp_size(measured));
             hover_wash(ui, rect);
@@ -1109,7 +1171,15 @@ impl Widget for Action {
 
 /// Renders a selectable choice whose label exceeds the available width by wrapping its text inside
 /// a Craft button surface so dialogs stay within narrow viewports.
-fn wrapped_choice(ui: &mut Ui, label: String, selected: bool, max_width: f32, minimum: Vec2, hover_wash: impl Fn(&Ui, egui::Rect)) -> Response {
+fn wrapped_choice(
+    ui: &mut Ui,
+    label: String,
+    selected: bool,
+    tooltip: Option<String>,
+    max_width: f32,
+    minimum: Vec2,
+    hover_wash: impl Fn(&Ui, egui::Rect),
+) -> Response {
     let pad = ui.spacing().button_padding;
     let inner_width = (max_width - 2.0 * pad.x).max(1.0);
     let ink = if ui.is_enabled() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
@@ -1117,7 +1187,7 @@ fn wrapped_choice(ui: &mut Ui, label: String, selected: bool, max_width: f32, mi
     let target = egui::vec2(max_width, (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y)).max(minimum);
     let (id, rect) = ui.allocate_space(target);
     hover_wash(ui, rect);
-    let response = choice_row_button(ui.ctx(), label, selected).painted("").id(id).show_at(ui, rect).response;
+    let response = choice_row_button(ui.ctx(), label, selected, tooltip).painted("").id(id).show_at(ui, rect).response;
     let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(pos, galley, ink);
     response

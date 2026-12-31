@@ -33,7 +33,7 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     };
     // The category list is the dialog's only menu, so a menu open as the frame starts is its own
     // (Enter on a row picks it and closes the menu in this frame).
-    let menu_was_open = egui::Popup::is_any_open(ui.ctx());
+    let menu_was_open = crate::controls::any_popup_open(ui.ctx());
     let picker = ui.horizontal(|ui| {
         let label = ui.caption(language.tr("Or select a category:"));
         crate::controls::Picker::new("insertFunctionCategory")

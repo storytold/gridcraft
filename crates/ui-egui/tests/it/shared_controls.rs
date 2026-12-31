@@ -580,4 +580,13 @@ fn messages_results_and_descriptions_are_selectable_and_copyable() {
     h.run_steps(4);
     let print_err_rect = h.get_by(|n| n.role() == Role::Label && n.value().as_deref().is_some_and(|v| v.contains("printer is offline"))).rect();
     assert!(drag_copy_text(&mut h, print_err_rect).is_some_and(|s| s.contains("printer is offline")));
+
+    // 9. Form control question prompt text
+    let mut h = blank_harness(4);
+    let prompt = "Run Alpha on Sheet1!A1:B2?";
+    h.state_mut().open_dialog("controlQuestion", json!({"text": prompt, "choices": [["Run", {}]]}));
+    h.run_steps(4);
+    let q_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("controlQuestion"))).expect("controlQuestion rect");
+    let q_rect = label_in(&h, q_win, prompt);
+    assert!(drag_copy_text(&mut h, q_rect).is_some_and(|s| s.contains("Alpha")));
 }

@@ -264,20 +264,26 @@ pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id, keep_tab: bool) {
     craft_ui::runtime::focus::host_canvas(ctx, id, keys);
 }
 
+/// Whether a Craft popup or modal (such as a field's edit menu or an update prompt) was open as
+/// this pass started and owns Escape/Enter before GridCraft's own views.
+pub(crate) fn craft_overlay_open(ctx: &egui::Context) -> bool {
+    craft_ui::runtime::overlay::any_open(ctx, craft_ui::runtime::overlay::OpenFilter::Keys)
+}
+
 /// Whether Escape was pressed in this pass: from egui while one of GridCraft's own widgets or popups has the
 /// keyboard, otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel(ctx, false)
+    !craft_overlay_open(ctx) && (ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel(ctx, false))
 }
 
 /// Takes a plain Escape pressed in this pass, from egui or as the window's cancel: no later reader sees it.
 pub(crate) fn consume_escape(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || take_window_cancel(ctx)
+    !craft_overlay_open(ctx) && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) || take_window_cancel(ctx))
 }
 
 /// Takes the window's cancel (an Escape while nothing has framework focus) when it is there: no later reader sees it.
 pub(crate) fn take_window_cancel(ctx: &egui::Context) -> bool {
-    window_cancel(ctx, true)
+    !craft_overlay_open(ctx) && window_cancel(ctx, true)
 }
 
 /// Whether the window's cancel is there and untaken; `take` takes it.

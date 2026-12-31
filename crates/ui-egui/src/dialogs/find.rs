@@ -96,7 +96,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
-        if ui.action("Find Next").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+        if ui.action("Find Next").clicked() || (!crate::controls::any_popup_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))) {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }
@@ -118,21 +118,16 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 let raw_value = item["value"].as_str().unwrap_or("");
                 let preview = single_line_value(raw_value);
                 let label = format!("{sheet}  {cell}  {preview}");
-                let response = ui
-                    .push_id(index, |ui| ui.add(crate::controls::Action::choice(false, label).truncate().min_size(egui::vec2(row_width, row_height))))
-                    .inner;
+                let mut row = crate::controls::Action::new(label).frame(false).truncate().min_size(egui::vec2(row_width, row_height));
+                if !raw_value.is_empty() {
+                    row = row.tooltip(raw_value);
+                }
+                let response = ui.push_id(index, |ui| ui.add(row)).inner;
                 if response.gained_focus() {
                     // Reveal one neighbor above and below so virtualized `show_rows` draws the
                     // next/previous row before the next Tab or Shift+Tab press.
                     ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, row_step)), None);
                 }
-                let response = if raw_value.is_empty() {
-                    response
-                } else {
-                    response.on_hover_ui(|ui| {
-                        ui.caption(raw_value);
-                    })
-                };
                 if response.clicked() {
                     if let Some(s) = item["sheet"].as_str() {
                         let _ = app.run("sheet.activate", json!({"sheet": s}));

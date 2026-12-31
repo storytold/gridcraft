@@ -313,7 +313,7 @@ pub(crate) fn focus_dialog_on_tab(ctx: &egui::Context, id: egui::Id, stops: Dial
     let pass = ctx.cumulative_pass_nr();
     let was_in_body = ctx.data(|d| d.get_temp::<(u64, bool)>(key)).is_some_and(|(prev, held)| held && prev + 1 == pass);
     let mut in_body = stops.focused;
-    if active && !stops.focused && !egui::Popup::is_any_open(ctx) {
+    if active && !stops.focused && !crate::controls::any_popup_open(ctx) {
         let tab_dir = craft_ui::runtime::keys::pass_events(ctx).iter().find_map(|(_, ev)| match ev {
             egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
                 if !modifiers.ctrl && !modifiers.alt && !modifiers.command && !modifiers.mac_cmd =>
@@ -812,7 +812,9 @@ fn ok_cancel_row(ui: &mut egui::Ui, confirm: &mut bool, open: &mut bool, enabled
             let lang = crate::i18n::current(ui.ctx());
             let ok = ui.add_enabled(enabled, crate::controls::Action::primary(format!("   {}   ", lang.tr("OK"))));
             // Consume Enter so a newly opened error message cannot dismiss itself (#2189).
-            let consume_enter = |ui: &mut egui::Ui| enabled && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+            let consume_enter = |ui: &mut egui::Ui| {
+                enabled && !crate::controls::any_popup_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
+            };
             let early_enter = !button_priority && consume_enter(ui);
             let cancel = ui.action(format!(" {} ", lang.tr("Cancel"))).clicked();
             let enter = early_enter || (button_priority && consume_enter(ui));

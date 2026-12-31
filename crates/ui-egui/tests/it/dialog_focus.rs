@@ -1709,3 +1709,203 @@ fn dialog_lists_ignore_drag_away_and_right_click() {
         ));
     }
 }
+
+#[test]
+fn craft_overlay_owns_tab_escape_arrows_and_keytips() {
+    use craft_ui::dialog::StartupStage;
+    use craft_update::{release::Release, stack_dialogs::UpdatePromptDialog};
+    use egui::{Modifiers, accesskit::Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let release = Release { tag: "v9.9.9".into(), html_url: "https://example.com/release".into(), ..Default::default() };
+
+    // 1. UpdatePromptDialog over Format Cells: Tab stays inside the Craft modal, first Escape
+    //    closes only the Craft modal, and second Escape closes Format Cells.
+    {
+        let mut h = harness();
+        h.state_mut().open_dialog("formatCells", json!({}));
+        h.run_steps(4);
+        h.state_mut().framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(release.clone(), "0.19.1", false));
+        h.run_steps(4);
+        assert!(h.state().framework_dialogs.is_open::<UpdatePromptDialog>());
+        let modal_labels = ["Close", "Download", "Release notes", "Not now", "Skip this version"];
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        let focused_after_tab: Vec<String> = h.query_all_by(|n| n.is_focused()).filter_map(|n| n.accesskit_node().label()).collect();
+        assert!(
+            focused_after_tab.iter().any(|l| modal_labels.contains(&l.as_str())),
+            "Tab must keep focus inside the open Craft modal, got {focused_after_tab:?}"
+        );
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert!(!h.state().framework_dialogs.is_open::<UpdatePromptDialog>(), "first Escape closes UpdatePromptDialog");
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Format Cells stays open underneath");
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none(), "second Escape closes Format Cells");
+    }
+
+    // 2. UpdatePromptDialog over Backstage: first Escape closes UpdatePromptDialog, not Backstage.
+    {
+        let mut h = harness();
+        h.state_mut().open_backstage(gridcraft_ui_egui::backstage::Page::Options);
+        h.run_steps(4);
+        h.state_mut().framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(release.clone(), "0.19.1", false));
+        h.run_steps(4);
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert!(!h.state().framework_dialogs.is_open::<UpdatePromptDialog>(), "first Escape closes UpdatePromptDialog");
+        assert!(h.state().backstage.is_some(), "Backstage stays open underneath UpdatePromptDialog");
+    }
+
+    // 3. UpdatePromptDialog over the worksheet: arrows do not move selection and Alt does not open KeyTips.
+    {
+        let mut h = harness();
+        h.state_mut().run("selection.set", json!({"cell": "C3"})).unwrap();
+        h.run_steps(2);
+        h.state_mut().framework_dialogs.enqueue(StartupStage::Update, UpdatePromptDialog::new(release, "0.19.1", false));
+        h.run_steps(4);
+        // Clear focus so grid/keyboard and keytips cannot rely on another widget holding focus.
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        h.run_steps(1);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(3);
+        let active = h.state().session.active().unwrap().selection.active.a1();
+        assert_eq!(active, "C3", "ArrowRight must not move grid selection behind a Craft modal");
+
+        // Tap Alt without pressing another key: KeyTips must stay inactive.
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::AltLeft,
+            physical_key: Some(Key::AltLeft),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        });
+        h.step();
+        h.input_mut().events.push(egui::Event::Key {
+            key: Key::AltLeft,
+            physical_key: Some(Key::AltLeft),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(3);
+        assert!(h.state().keytips.prefix().is_none(), "Alt tap must not activate KeyTips behind a Craft modal");
+        assert!(h.query_by_role_and_label(Role::Button, "Download").is_some(), "Craft modal remains open");
+    }
+}
+
+#[test]
+fn find_all_results_and_contributor_headers_expose_non_toggle_buttons_with_one_tooltip() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+
+    // 1. Find All result row: non-toggle button and exactly one tooltip when truncated.
+    {
+        let mut h = harness();
+        h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let long_val = "SuperLongFindAllValue_".repeat(6);
+        h.state_mut().run("cell.set", json!({"cell": "A1", "input": long_val})).unwrap();
+        h.state_mut().open_dialog("find", json!({}));
+        h.run_steps(3);
+        h.state_mut().dialog.as_mut().unwrap().values.insert("what".into(), json!("SuperLong"));
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Find All").click();
+        h.run_steps(4);
+        let row = h.get_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.contains("SuperLongFindAllValue_")));
+        assert_eq!(row.accesskit_node().toggled(), None, "Find All result rows are action buttons, not toggle buttons");
+        let pos = row.rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(6);
+        let tips: Vec<_> = h.query_all_by_role(Role::Tooltip).collect();
+        assert_eq!(tips.len(), 1, "truncated Find All row must show exactly one tooltip");
+    }
+
+    // 2. About -> Contributors -> Table column headers: non-toggle buttons, single tooltip, clickable sort.
+    {
+        let mut h = harness();
+        h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        h.state_mut().open_dialog("about", json!({}));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "Contributors").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Table").click();
+        h.run_steps(4);
+        for label in ["Name", "PRs", "Commits"] {
+            let hdr = h.get_by_role_and_label(Role::Button, label);
+            assert_eq!(hdr.accesskit_node().toggled(), None, "sortable header {label:?} must not expose toggled state");
+        }
+        let prs = h.get_by_role_and_label(Role::Button, "PRs");
+        let pos = prs.rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(6);
+        let tips: Vec<_> = h.query_all_by_role(Role::Tooltip).collect();
+        assert_eq!(tips.len(), 1, "hovering PRs header must show exactly one tooltip");
+        assert!(
+            tips[0].accesskit_node().label().as_deref() == Some("Merged PRs")
+                || tips[0].value().as_deref().is_some_and(|t| t.contains("Merged PRs"))
+                || tips[0].query_by_role(Role::Label).and_then(|l| l.value()).as_deref() == Some("Merged PRs"),
+            "PRs header tooltip must describe Merged PRs, got label={:?} value={:?}",
+            tips[0].accesskit_node().label(),
+            tips[0].value()
+        );
+        h.get_by_role_and_label(Role::Button, "PRs").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Button, "PRs").is_some(), "clicking PRs header keeps the table intact");
+    }
+}
+
+#[test]
+fn format_cells_slider_confirms_on_enter_and_more_colors_keeps_enter_inside_picker() {
+    use egui::{Modifiers, accesskit::Role};
+
+    // 1. Pressing Enter on a focused Slider in Format Cells confirms the dialog.
+    {
+        let mut h = harness();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Alignment"}));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Slider, "Indent").click();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(Role::Slider, "Indent").is_focused());
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none(), "Enter on focused Format Cells Slider must confirm the dialog");
+    }
+
+    // 2. Pressing Enter in More Colors' Hex box inside Format Cells does not confirm Format Cells
+    //    or discard the typed color; clicking More Colors OK applies it to Format Cells.
+    {
+        let mut h = harness();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "More Colors…").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Hex").click();
+        h.run_steps(2);
+        h.input_mut().events.extend([
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+            egui::Event::Text("#FF0000".into()),
+        ]);
+        h.run_steps(3);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Enter in More Colors Hex must keep Format Cells open");
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_some(), "More Colors stays open after Enter in Hex");
+        h.get_by_role_and_label(Role::Button, "  OK  ").click();
+        h.run_steps(4);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "More Colors OK returns to Format Cells");
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_none(), "More Colors closes after OK");
+        h.get_by_role_and_label(Role::Button, "   OK   ").click();
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none(), "Format Cells OK closes the dialog");
+        let wb = &h.state().session.active().unwrap().wb;
+        let style_id = wb.active().unwrap().style_id(CellRef::new(2, 2));
+        let c3_color = wb.styles.get(style_id).font.color;
+        assert_eq!(c3_color, gridcraft_engine::model::Color::from_hex("#FF0000").unwrap(), "Format Cells OK applies the More Colors hex color to C3");
+    }
+}

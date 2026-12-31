@@ -428,7 +428,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
         crate::controls::set_popup_key_nav(ui, crate::controls::PopupKeyNav::TabOnly);
     }
     let (mut dl, mut dr, mut du, mut dd, mut ent) = (false, false, false, false, false);
-    if more.is_none() && (in_menu || (cur.is_some() && !egui::Popup::is_any_open(ui.ctx()))) {
+    if more.is_none() && (in_menu || (cur.is_some() && !crate::controls::any_popup_open(ui.ctx()))) {
         ui.input(|i| {
             dl = i.key_pressed(egui::Key::ArrowLeft);
             dr = i.key_pressed(egui::Key::ArrowRight);
@@ -492,7 +492,7 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     }
     let hover_moves_focus = more.is_none()
         && !arrow
-        && (in_menu || (cur.is_some() && !egui::Popup::is_any_open(ui.ctx())))
+        && (in_menu || (cur.is_some() && !crate::controls::any_popup_open(ui.ctx())))
         && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
     let mut outline = |resp: &Response, at| {
         swatches.push((at, resp.id));
@@ -648,6 +648,9 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
                 done = true;
             }
         });
+        // Keep Enter inside the open More Colors picker (Hex or R/G/B boxes) so it does not leak
+        // to an enclosing dialog's OK button and close Format Cells without applying the color.
+        ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if done {
             more = None;
         }
@@ -665,25 +668,29 @@ pub fn message_box(app: &mut SheetApp, ctx: &egui::Context) {
     let msg = app.ui.language.tr_error(&msg);
     // Dismissal keys belong to this message, not `Modal` or the dialog underneath; key-repeat and modified
     // Enter/Escape events are drained up front without dismissing the alert or closing the open dialog.
-    let (enter, escape) = ctx.input_mut(|i| {
-        let (mut enter, mut escape) = (false, false);
-        i.events.retain(|e| match e {
-            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
-                if !*repeat && modifiers.is_none() {
-                    enter = true;
+    let (enter, escape) = if crate::framework::craft_overlay_open(ctx) {
+        (false, false)
+    } else {
+        ctx.input_mut(|i| {
+            let (mut enter, mut escape) = (false, false);
+            i.events.retain(|e| match e {
+                egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat, modifiers, .. } => {
+                    if !*repeat && modifiers.is_none() {
+                        enter = true;
+                    }
+                    false
                 }
-                false
-            }
-            egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
-                if !*repeat && modifiers.is_none() {
-                    escape = true;
+                egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat, modifiers, .. } => {
+                    if !*repeat && modifiers.is_none() {
+                        escape = true;
+                    }
+                    false
                 }
-                false
-            }
-            _ => true,
-        });
-        (enter, escape)
-    });
+                _ => true,
+            });
+            (enter, escape)
+        })
+    };
     let mut close = enter || escape || crate::framework::take_window_cancel(ctx);
     egui::Modal::new(egui::Id::unique("message_box")).show(ctx, |ui| {
         ui.set_width(380.0);

@@ -122,6 +122,9 @@ pub fn slider<T: Numeric>(ui: &mut egui::Ui, value: &mut T, range: RangeInclusiv
             .label(label.to_owned())
             .id(id)
             .show_at(ui, rect);
+        if super::in_confirm_enter_scope(ui.ctx()) {
+            super::pass_enter_to_dialog(ui.ctx(), track.response.id);
+        }
         super::record_dialog_stop(ui, track.response.id);
         if track.events.landed().is_some() {
             *value = T::from_f64(thumb);

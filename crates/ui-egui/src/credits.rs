@@ -375,16 +375,20 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
     let widths: Vec<f32> = SortKey::ALL
         .iter()
         .enumerate()
-        .map(|(i, &k)| match i.checked_sub(1) {
-            None => natural(ui, header_text(k), list.iter().map(|c| c.name(v.names))),
-            Some(col) => natural(ui, header_text(k), rows.iter().filter_map(|r| r.get(col).cloned())),
+        .map(|(i, &k)| {
+            let header_w = crate::controls::table_sort_header_width(ui, k.label().1);
+            let col_w = match i.checked_sub(1) {
+                None => natural(ui, header_text(k), list.iter().map(|c| c.name(v.names))),
+                Some(col) => natural(ui, header_text(k), rows.iter().filter_map(|r| r.get(col).cloned())),
+            };
+            col_w.max(header_w)
         })
         .collect();
     fitted_table(ui, "credits_table", &widths, &CONTRIBUTOR_GROW)
         .header(h + 4.0, |mut header| {
             for k in SortKey::ALL {
                 header.col(|ui| {
-                    let r = aligned(ui, k != SortKey::Name, |ui| ui.choice(v.key == k, header_text(k))).on_hover_text(k.label().0);
+                    let r = aligned(ui, k != SortKey::Name, |ui| crate::controls::table_sort_header(ui, k.label().1, v.key == k, k.label().0));
 
                     if r.clicked() {
                         if v.key == k {
