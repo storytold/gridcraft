@@ -2398,6 +2398,28 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
 }
 
 #[test]
+fn page_setup_errors_sets_how_cell_errors_print() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=1/0"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(#DIV/0!) Tj"));
+    for (mode, text) in [("blank", None), ("dash", Some("--")), ("NA", Some("#N/A")), ("displayed", Some("#DIV/0!"))] {
+        s.execute("pageLayout.pageSetup", json!({"errors": mode})).unwrap();
+        let (pdf, _) = pdf_of(&mut s, json!({}));
+        for candidate in ["#DIV/0!", "--", "#N/A"] {
+            assert_eq!(contains(&pdf, &format!("({candidate}) Tj")), text == Some(candidate), "{mode}");
+        }
+    }
+    s.execute("pageLayout.pageSetup", json!({"errors": "blank"})).unwrap();
+    for bad in [json!("hidden"), json!("Blank"), json!(""), json!(1), json!(null)] {
+        let e = s.execute("pageLayout.pageSetup", json!({"errors": bad, "orientation": "landscape"})).unwrap_err();
+        assert!(e.to_string().contains("errors"), "{bad}: {e}");
+    }
+    let pr = &s.doc().unwrap().wb.active().unwrap().print;
+    assert_eq!((pr.error_print_mode, pr.orientation), (Some(gridcraft_model::ErrorPrintMode::Blank), Orientation::Portrait));
+}
+
+#[test]
 fn text_no_font_can_draw_still_exports_and_warns_the_caller() {
     // U+0A84 is an unassigned Gujarati code point: no font draws it, whether or not a Gujarati
     // face is installed, so the export continues with a missing glyph.
