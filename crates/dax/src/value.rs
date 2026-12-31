@@ -508,8 +508,9 @@ fn currency_cents_of_major(major: f64) -> Option<i64> {
 /// large amounts: `144_115_188_075_870_000` cents is exactly `14_411_518_807_587` major units,
 /// but the cast loses precision and the division gives `14_411_518_807_587.002`. Rounding the
 /// exact integer ratio `cents / 10_000` to the nearest float (ties to even) keeps the value
-/// exact in both [`relationship_key_of`] and [`exact_number`].
-fn currency_major_of_cents(cents: i64) -> f64 {
+/// exact in both [`relationship_key_of`] and [`exact_number`], and it is the conversion every
+/// caller that turns a `Scalar::Currency` into major units should use.
+pub fn currency_major_of_cents(cents: i64) -> f64 {
     if cents == 0 {
         return 0.0;
     }

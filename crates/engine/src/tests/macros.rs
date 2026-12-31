@@ -378,12 +378,15 @@ fn stop_action_stops_a_macro_being_debugged() {
     assert!(!s.in_group(s.doc().unwrap().uid));
     set(&mut s, "A1", "free");
     assert!(s.execute("macro.debug", json!({"action": "step"})).unwrap_err().to_string().contains("No macro is being debugged"));
-    // Stop Action on another workbook leaves the debugger alone.
+    // Stop Action on another workbook leaves the debugger alone: it targets the active workbook,
+    // so the debugged workbook's group stays open and its run keeps going.
     s.execute("macro.debug", json!({"action": "start", "name": "Totals", "inputs": "B2:C5"})).unwrap();
+    let debugged = s.doc().unwrap().uid;
     s.new_workbook();
     let r = s.execute("automate.stopAction", json!({})).unwrap();
     assert_eq!(r, json!({"stopped": false}));
-    assert!(s.macro_debug.is_some());
+    assert!(s.macro_debug.is_some(), "the debugger keeps running");
+    assert!(s.in_group(debugged), "the debugged workbook's group is still open");
 }
 
 #[test]

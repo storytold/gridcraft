@@ -747,6 +747,10 @@ pub struct Session {
     rolled_back_groups: std::collections::BTreeSet<u64>,
     /// Documents whose undo history contains a command whose journal record is not replayable.
     history_unsafe: std::collections::BTreeSet<u64>,
+    /// Documents whose live workbook has lost changes the replayed one still holds: a skipped Undo
+    /// removed edits replay had applied, so the two diverge from there on. The divergence outlives
+    /// the Undo that caused it, so a later Undo must not clear the document's unsafe history.
+    history_diverged: std::collections::BTreeSet<u64>,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -1883,7 +1887,7 @@ impl Session {
         self.mark_rolled_back_journal(g.journal_start, g.doc, std::slice::from_ref(&g.id));
         let doc_id = g.doc;
         self.derived_groups.insert(doc_id, g.derived_groups);
-        if g.history_unsafe {
+        if g.history_unsafe || self.history_diverged.contains(&doc_id) {
             self.history_unsafe.insert(doc_id);
         } else {
             self.history_unsafe.remove(&doc_id);

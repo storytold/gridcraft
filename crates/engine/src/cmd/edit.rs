@@ -254,9 +254,13 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {
         if undo_skipped && replayed {
             deps.history_unsafe = true;
+            // Replay skips this Undo (the history was unsafe) while it applies the edits the Undo
+            // removed, so the replayed workbook keeps changes the live one dropped: the two
+            // diverge from here on, and a later Undo must not clear the unsafe flag for it.
+            s.history_diverged.insert(uid);
         }
         s.derived_groups.insert(uid, deps.derived_groups);
-        if deps.history_unsafe {
+        if deps.history_unsafe || s.history_diverged.contains(&uid) {
             s.history_unsafe.insert(uid);
         } else {
             s.history_unsafe.remove(&uid);
@@ -334,7 +338,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             deps.history_unsafe = true;
         }
         s.derived_groups.insert(uid, deps.derived_groups);
-        if deps.history_unsafe {
+        if deps.history_unsafe || s.history_diverged.contains(&uid) {
             s.history_unsafe.insert(uid);
         } else {
             s.history_unsafe.remove(&uid);

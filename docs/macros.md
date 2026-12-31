@@ -147,8 +147,9 @@ doesn't exist, a cell outside the grid), is refused before anything runs:
 Session Data Model (`dataModel.*`) steps edit the session-wide model, so they are not part of the
 workbook's undo step: a successful run commits its model changes as it goes — a model-only macro
 leaves no undo entry, and Undo after a macro that changed both restores the workbook only. An
-error, Stop without Keep, Stop Action, or closing the debugged workbook rolls the model back to the
-snapshot the run started with and allocates a fresh model revision when the run changed the model
+error, Stop without Keep, Stop Action while the debugged workbook is active, or closing the
+debugged workbook rolls the model back to the snapshot the run started with and allocates a fresh
+model revision when the run changed the model
 revision (a Data View sort change and its rollback do not advance it, and a run that returns the model
 to its starting state releases the redundant snapshot and keeps the current revision while still
 marking journal revision divergence); the rolled-back commands are
@@ -208,8 +209,10 @@ first", also when another command runs it (stopping Record Actions saves a scrip
 workbooks stay editable. The person may look around between steps: before the next step runs, the
 debugger puts the active sheet and the selection back where the run left them, so the run goes on
 as `macro.run` would run it. A zoom change made meanwhile is part of the run, and is undone with
-it. Stop Action rolls the run back and ends it, and its answer names the macro. The debugger runs
-on its own, never as a step of a script or macro, and is never recorded.
+it. Stop Action rolls the run back and ends it, and its answer names the macro. Stop Action acts
+on the active workbook: with another workbook active it targets that workbook and leaves the
+debugger running, and the model is not rolled back, so activate the debugged workbook first. The
+debugger runs on its own, never as a step of a script or macro, and is never recorded.
 
 ## Recording
 

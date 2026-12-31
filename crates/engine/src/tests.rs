@@ -9081,3 +9081,99 @@ fn a_refused_cut_paste_leaves_the_cut_to_paste_plainly() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!((v(&s, "E1"), v(&s, "C3"), v(&s, "D3")), (Value::Empty, Value::Number(1.0), Value::Number(2.0)));
 }
+
+/// A skipped Undo that removed an edit replay applied leaves the live and replayed workbooks
+/// apart: a later Undo, of the audit-only paste, must not clear the unsafe flag while they differ.
+#[test]
+fn a_second_undo_does_not_clear_the_divergence_a_skipped_undo_left() {
+    let dir = std::env::temp_dir().join(format!("gc-export-undo-diverged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    // Workbook A: a workbook-changing macro makes A's history unsafe, so the copy is audit-only.
+    s.execute("macro.save", json!({"name": "M", "steps": [{"command": "cell.set", "params": {"cell": "A1", "input": "from macro"}}]})).unwrap();
+    s.execute("macro.run", json!({"name": "M"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "copied"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    // Workbook B: the paste consumes the audit-only clipboard; the explicit cell edit is replayable.
+    s.new_workbook();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": 7})).unwrap();
+    // Undoing the cell edit is skipped by replay, so replay keeps the edit: live and replay differ.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty, "the cell edit is undone live");
+    // Undoing the paste in a separate call must not clear that divergence.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Empty, "the paste is undone live");
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    let export = s.journal_records().into_iter().rev().find(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "live and replay still differ, so the export is audit-only: {export}");
+    assert!(
+        export.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the diverged history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A kept cut refreshed by an insertion that is its group's first edit depends on the group too:
+/// rolling the group back marks another workbook's paste audit-only, since replay would rebuild
+/// the cut from its original snapshot.
+#[test]
+fn a_kept_cut_refreshed_by_a_groups_first_edit_depends_on_it() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "C2", "input": 20})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": 30})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=$C$2"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A2"})).unwrap();
+    let group = s.group_begin("Insert").unwrap();
+    // The group's first edit: the insertion moves the cut to A3 and rewrites its formula to =$C$3.
+    s.execute("home.insertRows", json!({"rows": "1:1", "keepClipboard": true})).unwrap();
+    assert!(!s.clipboard_groups.is_empty(), "the refreshed snapshot depends on the group that inserted the row");
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "C2", "input": 20})).unwrap();
+    s.execute("cell.set", json!({"cell": "C3", "input": 30})).unwrap();
+    s.execute("edit.paste", json!({"at": "A1"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(30.0), "the live paste reads the refreshed formula");
+    s.group_rollback(group).unwrap();
+    let records = s.journal_records();
+    let paste = records.iter().rfind(|r| r["command"] == "edit.paste").expect("paste record");
+    assert_eq!(paste["replayable"], json!(false), "the paste read a snapshot the rollback discards: {paste}");
+    assert!(
+        paste.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the paste depends on the rolled-back group: {paste}"
+    );
+}
+
+/// Record Actions keeps a macro run as the steps it ran: a macro bearing a model command is saved
+/// without its `macro.run` wrapper, so the script runs and never reaches the model command.
+#[test]
+fn a_recorded_macro_run_is_saved_as_the_steps_it_ran() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#}),
+    )
+    .unwrap();
+    s.execute(
+        "macro.save",
+        json!({"name": "M", "steps": [
+            {"command": "cell.set", "params": {"cell": "A1", "input": "from macro"}},
+            {"command": "dataModel.setShowHidden", "params": {"show": true}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("macro.run", json!({"name": "M"})).unwrap();
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Rec"})).unwrap();
+    assert_eq!(r["steps"], json!(1), "the model step and the wrapper are left out: {r}");
+    let script = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").map(|n| n.formula.clone()).unwrap();
+    assert!(!script.contains("macro.run"), "the wrapper is not saved: {script}");
+    // The saved script runs: it replays the worksheet step and leaves the model's view alone.
+    s.execute("dataModel.setShowHidden", json!({"show": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": ""})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Rec"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from("from macro"), "the script ran the macro's worksheet step");
+    let status = s.execute("dataModel.status", json!({})).unwrap();
+    assert_eq!(status["view"]["show_hidden"], json!(false), "the script never runs the model command: {status}");
+}

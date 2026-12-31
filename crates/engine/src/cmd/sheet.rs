@@ -364,9 +364,11 @@ fn keep_clipboard_after_insert(s: &mut Session, moved: Option<(RangeRef, RangeRe
     }
     s.clipboard = Some(clip);
     if kept_cut {
-        // The refreshed snapshot can hold edits an open group made: a paste that reads it (for
+        // The refreshed snapshot can hold edits open groups made: a paste that reads it (for
         // example into another workbook) depends on those groups, so a rollback discards the paste.
-        for group in s.groups.iter().filter(|group| Some(group.doc) == uid && group.workbook_edited) {
+        // This insertion is part of every group open on the document, so the dependency is attached
+        // here, before the outer command marks the groups `workbook_edited`.
+        for group in s.groups.iter().filter(|group| Some(group.doc) == uid) {
             if !s.clipboard_groups.contains(&group.id) {
                 s.clipboard_groups.push(group.id);
             }

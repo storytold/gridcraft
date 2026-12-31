@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use gridcraft_core::{DateSystem, Value as CoreValue};
 use gridcraft_dax::model::{ColumnMetadata, ModelColumn, ModelMetadata, ModelTable, summarize_by_name};
 use gridcraft_dax::{
-    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, dax_datetime, dax_serial_from_ymd, parse_expression,
-    pivot_cross, pivot_fields,
+    Binder, DataModel, Evaluator, Expr, ExprKind, Measure, Relationship, Scalar, ScalarKey, currency_major_of_cents, dax_datetime,
+    dax_serial_from_ymd, parse_expression, pivot_cross, pivot_fields,
 };
 use gridcraft_numfmt::{NumberFormat, format_value, format_value_selecting_date};
 use serde_json::{Value as Json, json};
@@ -522,7 +522,7 @@ impl ModelType {
                 Scalar::Decimal(number) if number.is_finite() => Some(Scalar::Decimal(*number)),
                 Scalar::Integer(number) => Some(Scalar::Decimal(*number as f64)),
                 Scalar::Boolean(flag) => Some(Scalar::Decimal(if *flag { 1.0 } else { 0.0 })),
-                Scalar::Currency(number) => Some(Scalar::Decimal(*number as f64 / 10_000.0)),
+                Scalar::Currency(number) => Some(Scalar::Decimal(currency_major_of_cents(*number))),
                 Scalar::String(text) => finite(text).map(Scalar::Decimal),
                 _ => None,
             },
@@ -625,15 +625,23 @@ fn signed_currency(negative: bool, magnitude: u128) -> Option<i64> {
 /// `1900-02-28` is serial 60 and the fictitious `1900-02-29` is rejected. `None` for anything
 /// else, including an out-of-range day such as `2024-02-31`.
 fn iso_date_serial(text: &str) -> Option<f64> {
+    // An integer field is digits only: `parse` would accept a leading `+`, so `"2024-+1-01"`
+    // and `"2024-01-+1"` would otherwise pass as January 1.
+    fn digits<T: std::str::FromStr>(field: &str) -> Option<T> {
+        if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        field.parse().ok()
+    }
     let text = text.trim();
     let date = text.get(..10)?;
     let bytes = date.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let year: i64 = date.get(0..4)?.parse().ok()?;
-    let month: i64 = date.get(5..7)?.parse().ok()?;
-    let day: i64 = date.get(8..10)?.parse().ok()?;
+    let year: i64 = digits(date.get(0..4)?)?;
+    let month: i64 = digits(date.get(5..7)?)?;
+    let day: i64 = digits(date.get(8..10)?)?;
     let serial = dax_serial_from_ymd(year, month, day)?;
     let tail = text.get(10..)?;
     let rest = if tail.is_empty() { "" } else { tail.strip_prefix(['T', ' '])?.trim_start_matches(['T', ' ']) };
@@ -650,10 +658,10 @@ fn iso_date_serial(text: &str) -> Option<f64> {
         None => (rest, None),
     };
     let mut parts = clock.split(':');
-    let hour: u32 = parts.next()?.parse().ok()?;
-    let minute: u32 = parts.next()?.parse().ok()?;
+    let hour: u32 = digits(parts.next()?)?;
+    let minute: u32 = digits(parts.next()?)?;
     let (second, has_seconds) = match parts.next() {
-        Some(second) => (second.parse().ok()?, true),
+        Some(second) => (digits(second)?, true),
         None => (0, false),
     };
     if parts.next().is_some() || hour > 23 || minute > 59 || second > 59 {
@@ -723,7 +731,7 @@ fn display_scalar(value: &Scalar, format: Option<&str>) -> String {
         Scalar::Blank | Scalar::String(_) => return scalar_text(value),
         Scalar::Boolean(value) => CoreValue::Bool(*value),
         Scalar::Integer(value) => CoreValue::Number(*value as f64),
-        Scalar::Currency(value) => CoreValue::Number(*value as f64 / 10_000.0),
+        Scalar::Currency(value) => CoreValue::Number(currency_major_of_cents(*value)),
         Scalar::Decimal(value) => CoreValue::Number(*value),
         Scalar::DateTime(value) => CoreValue::Number(*value),
     };
@@ -3948,5 +3956,52 @@ mod tests {
         let pivot = s.execute("dataModel.pivot", json!({"measure": "Total", "rows": ["Sales[Year]"]})).expect("pivot");
         assert_eq!(pivot["display_rows"][0][0], json!("2024"), "the group key stays plain: {pivot}");
         assert_eq!(pivot["display_rows"][0][1], json!("$2,024.00"), "the value cell is formatted: {pivot}");
+    }
+
+    /// A Currency converts to Double with one rounding step from the exact ratio: the direct
+    /// conversion agrees with converting the amount through its String text. `cents as f64 /
+    /// 10_000.0` double-rounds 14_411_518_807_587 major units to 14_411_518_807_587.002.
+    #[test]
+    fn a_large_currency_converts_to_double_like_its_string_text() {
+        let json = r#"{
+            "tables": [{"name":"Money","columns":[{"name":"Amount","data_type":"String"}],"rows":[["14411518807587"]]}],
+            "relationships": [], "measures": []
+        }"#;
+        let convert = |types: &[&str]| {
+            let mut s = Session::new();
+            s.execute("dataModel.load", json!({"json": json})).expect("load");
+            s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": "Currency"})).expect("currency");
+            for data_type in types {
+                s.execute("dataModel.setColumnType", json!({"table": "Money", "column": "Amount", "data_type": data_type})).expect(data_type);
+            }
+            s.execute("dataModel.view", json!({"table": "Money"})).expect("view")
+        };
+        let direct = convert(&["Double"]);
+        assert_eq!(direct["rows"][0][0], json!(14_411_518_807_587.0), "the direct conversion keeps every digit: {direct}");
+        let through_text = convert(&["String", "Double"]);
+        assert_eq!(through_text["rows"][0][0], direct["rows"][0][0], "direct and through-String agree: {through_text}");
+    }
+
+    /// ISO date fields are decimal digits: `parse` would accept a leading `+`, so a `+1` month or
+    /// day is refused instead of becoming January 1, without changing the column.
+    #[test]
+    fn iso_date_fields_must_be_decimal_digits() {
+        for bad in ["2024-+1-01", "2024-01-+1"] {
+            let json = format!(
+                r#"{{"tables":[{{"name":"Dates","columns":[{{"name":"Date","data_type":"String"}}],"rows":[["{bad}"]]}}],"relationships":[],"measures":[]}}"#
+            );
+            let mut s = Session::new();
+            s.execute("dataModel.load", json!({"json": json})).expect("load");
+            assert!(
+                s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).is_err(),
+                "{bad} is not an ISO date"
+            );
+            let status = s.execute("dataModel.status", json!({})).expect("status");
+            assert_eq!(status["tables"][0]["columns"][0]["type"], json!("String"), "the column is unchanged: {status}");
+        }
+        let ok = r#"{"tables":[{"name":"Dates","columns":[{"name":"Date","data_type":"String"}],"rows":[["2024-01-01"]]}],"relationships":[],"measures":[]}"#;
+        let mut s = Session::new();
+        s.execute("dataModel.load", json!({"json": ok})).expect("load");
+        s.execute("dataModel.setColumnType", json!({"table": "Dates", "column": "Date", "data_type": "DateTime"})).expect("2024-01-01 converts");
     }
 }

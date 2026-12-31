@@ -3,11 +3,20 @@ use super::{EngineError, Json, Result, SCRIPTS_NAME, Session, Workbook, bad, boo
 pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "stop").unwrap_or(false) || s.recording.is_some() {
         let Some(start) = s.recording.take() else { return Ok(json!({"recording": false})) };
+        // A recorded macro run is kept as the steps it ran: the journal holds each one as its own
+        // record (the wrapper is audit-only for replay), so the `macro.run` wrapper is dropped —
+        // once for running the macro a second time, and it would reach model steps a stored script
+        // refuses.
         let cmds: Vec<Json> = s
             .journal
             .iter()
             .skip(start)
-            .filter(|(id, _)| !id.starts_with("automate.") && !id.starts_with("dataModel.") && !crate::record::NOT_RECORDED.contains(&id.as_str()))
+            .filter(|(id, _)| {
+                !id.starts_with("automate.")
+                    && !id.starts_with("dataModel.")
+                    && id != "macro.run"
+                    && !crate::record::NOT_RECORDED.contains(&id.as_str())
+            })
             .map(|(id, p)| json!({"command": id, "params": p}))
             .collect();
         let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| format!("Script {}", start));

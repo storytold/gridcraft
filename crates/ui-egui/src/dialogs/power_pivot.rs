@@ -1883,6 +1883,16 @@ pub(super) fn discard_pending_model_load(d: &mut Dialog) {
     d.values.remove("modelJson");
 }
 
+/// Whether the model box holds pasted JSON rather than a file name.
+///
+/// A pasted document starts with `{` or `[`; a file name may too (`[model].json`, `{model}.json`),
+/// so a name ending in the model's `.json` extension stays on the path route. A malformed pasted
+/// document keeps the JSON route, so its parse error is the one reported.
+fn model_box_is_json(text: &str) -> bool {
+    let trimmed = text.trim();
+    (trimmed.starts_with('{') || trimmed.starts_with('[')) && !trimmed.to_ascii_lowercase().ends_with(".json")
+}
+
 fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     // A browser picker hands back the file's bytes as JSON text; native hosts pass a filesystem
     // path. Pasted JSON is accepted too, so a browser without a picker still works.
@@ -1895,9 +1905,7 @@ fn power_pivot_load(app: &mut SheetApp, d: &mut Dialog) {
     } else if trimmed_path.is_empty() {
         d.values.insert("error".into(), json!("Choose a model JSON file, enter its path, or paste the model JSON."));
         return;
-    } else if !d.values.get("modelPickedPath").and_then(Json::as_bool).unwrap_or(false)
-        && (trimmed_path.starts_with('{') || trimmed_path.starts_with('['))
-    {
+    } else if !d.values.get("modelPickedPath").and_then(Json::as_bool).unwrap_or(false) && model_box_is_json(trimmed_path) {
         json!({"json": trimmed_path})
     } else {
         json!({"path": path})
@@ -3791,6 +3799,16 @@ mod tests {
     fn measure_references_escape_closing_brackets() {
         assert_eq!(power_pivot_measure_ref("A]B"), "[A]]B]");
         assert_eq!(power_pivot_bare_measure(&power_pivot_measure_ref("A]B")), Some("A]B".to_string()));
+    }
+
+    #[test]
+    fn a_model_file_name_starting_with_a_brace_or_bracket_is_not_pasted_json() {
+        assert!(model_box_is_json("{\"tables\": []}"), "a pasted document uses the JSON route");
+        assert!(model_box_is_json("{not json"), "a malformed pasted document still reports a JSON error");
+        assert!(!model_box_is_json("[model].json"), "a file name ending in .json stays on the path route");
+        assert!(!model_box_is_json("{model}.json"));
+        assert!(!model_box_is_json("model.json"));
+        assert!(!model_box_is_json("C:\\models\\[model].json"));
     }
 
     #[test]
