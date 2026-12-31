@@ -308,6 +308,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
 
 pub(super) fn insert_chart(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, chart) = build_chart(s, p)?;
+    crate::cmd::controls::check_drawings_unlocked(s, sheet)?;
     let id = chart.id;
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.charts.push(chart);
@@ -328,6 +329,7 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
 
 pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     let at = cell_param_on(s, p, "at", si)?;
     let quartiles = p
         .get("quartiles")
@@ -442,6 +444,7 @@ pub(crate) fn update_data_table(c: &mut Chart, p: &Json, on: Option<bool>) -> Re
 
 pub(super) fn chart_switch(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(si) else { return Ok(Json::Null) };
         let Some(c) = sh.charts.get(ci) else { return Ok(Json::Null) };
@@ -497,6 +500,7 @@ fn series_block(series: &[Series]) -> Option<(String, bool)> {
 
 pub(super) fn chart_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
+    crate::cmd::controls::check_drawings_unlocked(s, si)?;
     edit(s, |cx| {
         cx.sheet_mut(si)?.charts.remove(ci);
         Ok(Json::Null)
