@@ -8,7 +8,7 @@ fn fallback_faces_are_appended_to_every_family() {
     // (after the Latin/default fonts) so Latin still wins for Latin text, in the language's order.
     for han in [HanOrder::Chinese, HanOrder::Japanese] {
         let language = if han == HanOrder::Japanese { Language::Ja } else { Language::Zh };
-        let fonts = font_definitions_for_language(language);
+        let fonts = font_definitions_with_scripts(language, &[], FallbackScripts::ALL);
         let fb_keys: Vec<String> = fallback_faces(han).into_iter().map(|(k, _)| k.to_string()).filter(|k| fonts.font_data.contains_key(k)).collect();
         if fb_keys.is_empty() {
             return; // no fallback face on this machine (minimal Linux)
@@ -205,7 +205,7 @@ fn fallback_faces_load_each_file_once() {
     // The region-merged Noto Sans CJK .ttc serves Japanese, Chinese and Hangul; it must be loaded
     // once, not once per script (tens of MB each).
     for language in [Language::En, Language::Ja] {
-        let fonts = font_definitions_for_language(language);
+        let fonts = font_definitions_with_scripts(language, &[], FallbackScripts::ALL);
         let present: Vec<&Arc<FontData>> = fallback_faces(HanOrder::of(language)).into_iter().filter_map(|(k, _)| fonts.font_data.get(k)).collect();
         for (i, a) in present.iter().enumerate() {
             for b in present.iter().skip(i + 1) {
@@ -251,7 +251,7 @@ fn fallback_covers_its_script() {
     ];
     for language in [Language::En, Language::Ja] {
         let ctx = egui::Context::default();
-        ctx.set_fonts(font_definitions_for_language(language));
+        ctx.set_fonts(font_definitions_with_scripts(language, &[], FallbackScripts::ALL));
         let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
         out.textures_delta.clear(); // nothing consumes the atlas in a headless test
         for family in [FontFamily::Proportional, FontFamily::Name(CELL.into())] {
@@ -305,7 +305,7 @@ fn with_installed_latin_font() -> std::io::Result<FontDefinitions> {
     let path = dir.join("Ubuntu-Light.ttf");
     std::fs::write(&path, epaint_default_fonts::UBUNTU_LIGHT)?;
     let face = crate::fonts::Face { family: "Ubuntu".into(), names: vec!["Ubuntu".into()], path, index: 0, weight: 300.0, italic: false };
-    let fonts = font_definitions_impl(Language::En, vec![("Ubuntu".into(), vec![face])], true);
+    let fonts = font_definitions_impl(Language::En, vec![("Ubuntu".into(), vec![face])], true, FallbackScripts::ALL);
     std::fs::remove_dir_all(&dir)?;
     Ok(fonts)
 }
@@ -390,7 +390,7 @@ fn the_fontconfig_arabic_choice_comes_first() {
     assert_eq!(parse_fc_match(""), None);
     assert!(!covers_arabic(epaint_default_fonts::UBUNTU_LIGHT, 0), "a Latin-only face is not an Arabic choice");
     if fontconfig_arabic().is_some() {
-        let fonts = font_definitions();
+        let fonts = font_definitions_with_scripts(Language::En, &[], FallbackScripts::ARABIC);
         for (family, chain) in fonts.families.iter().filter(|(_, chain)| chain.iter().any(|key| key.starts_with("sys-"))) {
             let preferred = chain.iter().position(|key| key == PREFERRED_ARABIC);
             let other_arabic = chain.iter().position(|key| key == "sys-arabic" || key.starts_with("craft-"));
@@ -553,7 +553,7 @@ fn indic_text_is_shaped_not_drawn_letter_by_letter() {
     // and a split vowel sign is drawn on both sides of its consonant. Drawn per character, क्ष
     // would show three glyphs (क, a visible virama, ष) and கொ two.
     let ctx = egui::Context::default();
-    ctx.set_fonts(font_definitions());
+    ctx.set_fonts(font_definitions_with_scripts(Language::En, &[], FallbackScripts::DEVANAGARI | FallbackScripts::TAMIL));
     let mut out = ctx.run_ui(egui::RawInput::default(), |_ui| {});
     out.textures_delta.clear(); // nothing consumes the atlas in a headless test
     let drawn = |text: &str| {
@@ -623,4 +623,145 @@ fn indic_faces_reach_fedora_and_flatpak_layouts() {
             assert!(paths.contains(&expected), "{script:?} doesn't probe {expected}");
         }
     }
+}
+
+/// Every non-Latin script fallback key (excluding the UI symbol faces).
+const ALL_SCRIPT_KEYS: &[&str] = &[
+    "sys-cjk-han-ja",
+    "sys-cjk-han-zh",
+    "sys-cjk-hangul",
+    "sys-thai",
+    "sys-lao",
+    "sys-hebrew",
+    "sys-arabic",
+    PREFERRED_ARABIC,
+    "sys-devanagari",
+    "sys-bengali",
+    "sys-gurmukhi",
+    "sys-gujarati",
+    "sys-odia",
+    "sys-tamil",
+    "sys-telugu",
+    "sys-kannada",
+    "sys-malayalam",
+];
+
+#[test]
+/// Startup font definitions for Latin/Greek/Cyrillic languages do not eagerly read unused CJK,
+/// Thai, Lao, Hebrew, Arabic or Indic fallback fonts.
+fn startup_font_definitions_skip_unused_system_script_fallbacks() {
+    for language in [Language::En, Language::Fr, Language::De, Language::Ru, Language::El] {
+        let fonts = font_definitions_for_language(language);
+        for key in ALL_SCRIPT_KEYS {
+            assert!(!fonts.font_data.contains_key(*key), "{language:?} startup eagerly loaded {key}");
+            assert!(fonts.families.values().all(|chain| !chain.iter().any(|k| k == key)), "{language:?} startup chained unused fallback {key}");
+        }
+    }
+    let default_fonts = font_definitions();
+    for key in ALL_SCRIPT_KEYS {
+        assert!(!default_fonts.font_data.contains_key(*key), "default font_definitions() eagerly loaded {key}");
+    }
+}
+
+#[test]
+/// Requesting a single script loads only that script's fallback face(s), keeps Han order, CJK
+/// baseline alignment and deduplication, and never loads unrelated scripts.
+fn requesting_one_script_loads_only_that_script() {
+    use egui::epaint::text::FallbackAlign;
+
+    let cases: &[(FallbackScripts, &[&str])] = &[
+        (FallbackScripts::HAN, &["sys-cjk-han-ja", "sys-cjk-han-zh"]),
+        (FallbackScripts::HANGUL, &["sys-cjk-hangul"]),
+        (FallbackScripts::THAI, &["sys-thai"]),
+        (FallbackScripts::LAO, &["sys-lao"]),
+        (FallbackScripts::HEBREW, &["sys-hebrew"]),
+        (FallbackScripts::ARABIC, &["sys-arabic", PREFERRED_ARABIC]),
+        (FallbackScripts::DEVANAGARI, &["sys-devanagari"]),
+    ];
+    for &(script, allowed) in cases {
+        let fonts = font_definitions_with_scripts(Language::En, &[], script);
+        for key in ALL_SCRIPT_KEYS {
+            if !allowed.contains(key) {
+                assert!(!fonts.font_data.contains_key(*key), "requesting {script:?} unexpectedly loaded {key}");
+            }
+        }
+        // Any loaded CJK face keeps baseline alignment; non-CJK keeps center alignment.
+        for key in allowed {
+            if let Some(fd) = fonts.font_data.get(*key) {
+                let expected = if key.starts_with("sys-cjk-") { FallbackAlign::Baseline } else { FallbackAlign::Center };
+                assert_eq!(fd.tweak.fallback_align, expected, "{key} baseline alignment");
+            }
+        }
+    }
+
+    // Japanese vs Chinese HanOrder preserves the relative order of Han faces without loading other scripts.
+    for (language, first, second) in [(Language::Ja, "sys-cjk-han-ja", "sys-cjk-han-zh"), (Language::Zh, "sys-cjk-han-zh", "sys-cjk-han-ja")] {
+        let fonts = font_definitions_for_language(language);
+        assert!(!fonts.font_data.contains_key("sys-cjk-hangul"), "{language:?} should not load Hangul");
+        assert!(!fonts.font_data.contains_key("sys-thai"), "{language:?} should not load Thai");
+        assert!(!fonts.font_data.contains_key("sys-hebrew"), "{language:?} should not load Hebrew");
+        assert!(!fonts.font_data.contains_key("sys-arabic"), "{language:?} should not load Arabic");
+        let chain = fonts.families.get(&FontFamily::Proportional).expect("proportional family");
+        if let (Some(a), Some(b)) = (chain.iter().position(|k| k == first), chain.iter().position(|k| k == second)) {
+            assert!(a < b, "{language:?} must order {first} before {second}: {chain:?}");
+        }
+        let faces: Vec<&str> = fallback_faces_for(HanOrder::of(language), FallbackScripts::HAN).into_iter().map(|(k, _)| k).collect();
+        assert_eq!(faces, [first, second, "sys-symbols", "sys-symbols-2"]);
+    }
+
+    // Requesting scripts that share a file (e.g. Thai + Lao on Windows, Han + Hangul on Noto CJK) still loads each file once.
+    let shared = font_definitions_with_scripts(
+        Language::En,
+        &[],
+        FallbackScripts::HAN | FallbackScripts::HANGUL | FallbackScripts::THAI | FallbackScripts::LAO,
+    );
+    let present: Vec<&Arc<FontData>> = ALL_SCRIPT_KEYS.iter().filter_map(|k| shared.font_data.get(*k)).collect();
+    for (i, a) in present.iter().enumerate() {
+        for b in present.iter().skip(i + 1) {
+            assert!(!std::sync::Arc::ptr_eq(&a.font, &b.font), "shared fallback font file was loaded twice");
+        }
+    }
+}
+
+#[test]
+/// Script detection classifies ASCII, Latin, Greek, Cyrillic, symbols and BOM as empty, and maps
+/// each non-Latin script to its exact flag.
+fn fallback_scripts_classifier_detects_only_non_latin_scripts() {
+    for plain in ["", "Hello 123 =SUM(A1:B2)", "Příliš žluťoučký kůň", "Русский", "Ελληνικά", "▾ ✓ ✕ ▲ ↳ ⇧ ⌘ 📋", "\u{FEFF}BOM"]
+    {
+        assert_eq!(FallbackScripts::of_text(plain), FallbackScripts::EMPTY, "plain text {plain:?} needs no script fallback");
+    }
+    let cases = [
+        ("中文", FallbackScripts::HAN),
+        ("日本語", FallbackScripts::HAN),
+        ("ひらがな", FallbackScripts::HAN),
+        ("カタカナ", FallbackScripts::HAN),
+        ("ＡＢＣ", FallbackScripts::HAN),
+        ("한글", FallbackScripts::HANGUL),
+        ("ㄱㄴㄷ", FallbackScripts::HANGUL),
+        ("ทดสอบ", FallbackScripts::THAI),
+        ("ພາສາລາວ", FallbackScripts::LAO),
+        ("עברית", FallbackScripts::HEBREW),
+        ("العربية١٢٣", FallbackScripts::ARABIC),
+        ("हिन्दी", FallbackScripts::DEVANAGARI),
+        ("বাংলা", FallbackScripts::BENGALI),
+        ("ਪੰਜਾਬੀ", FallbackScripts::GURMUKHI),
+        ("ગુજરાતી", FallbackScripts::GUJARATI),
+        ("ଓଡ଼ିଆ", FallbackScripts::ODIA),
+        ("தமிழ்", FallbackScripts::TAMIL),
+        ("తెలుగు", FallbackScripts::TELUGU),
+        ("ಕನ್ನಡ", FallbackScripts::KANNADA),
+        ("മലയാളം", FallbackScripts::MALAYALAM),
+    ];
+    for (sample, expected) in cases {
+        assert_eq!(FallbackScripts::of_text(sample), expected, "sample {sample:?}");
+    }
+    assert_eq!(
+        FallbackScripts::of_text("Hello 中文 한글 ทดสอบ עברית العربية"),
+        FallbackScripts::HAN | FallbackScripts::HANGUL | FallbackScripts::THAI | FallbackScripts::HEBREW | FallbackScripts::ARABIC
+    );
+    assert_eq!(FallbackScripts::of_language(Language::En), FallbackScripts::EMPTY);
+    assert_eq!(FallbackScripts::of_language(Language::Ja), FallbackScripts::HAN);
+    assert_eq!(FallbackScripts::of_language(Language::Zh), FallbackScripts::HAN);
+    assert_eq!(FallbackScripts::of_language(Language::Ko), FallbackScripts::HANGUL);
 }
