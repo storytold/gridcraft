@@ -234,19 +234,8 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     while ch(j).is_some_and(|c| is_word_char(c) && !(array_depth > 0 && c == locale.array_column_separator())) {
         j += 1;
     }
-    let local = !after_workbook_prefix(out, start);
-    let sheet_end = sheet_name_tail(chars, locale, array_depth, j, local);
-    let sheet = &src[start..byte_pos(src, chars, sheet_end)];
-    if ch(sheet_end) == Some('!') {
-        emit(src, chars, out, Tok::Sheet(sheet.to_string(), None), start, sheet_end + 1);
-        return sheet_end + 1;
-    }
-    if ch(sheet_end) == Some(':')
-        && let Some(end) = sheet_range_end(chars, locale, array_depth, sheet, sheet_end, out, local)
-    {
-        let last = &src[byte_pos(src, chars, sheet_end + 1)..byte_pos(src, chars, end)];
-        emit(src, chars, out, Tok::Sheet(sheet.to_string(), Some(last.to_string())), start, end + 1);
-        return end + 1;
+    if let Some(end) = sheet_prefix(src, chars, locale, array_depth, j, start, out) {
+        return end;
     }
     let value = src[start..byte_pos(src, chars, j)].to_string();
     if ch(j) == Some('(') {
@@ -267,6 +256,37 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
     }
 }
 
+/// Reads an unquoted `Sheet1!` or `Sheet1:Sheet3!` whose first name starts at `start` and is known
+/// up to `j`, and returns the index after the `!`.
+fn sheet_prefix(
+    src: &str,
+    chars: &[(usize, char)],
+    locale: crate::FormulaLocale,
+    array_depth: usize,
+    j: usize,
+    start: usize,
+    out: &mut Vec<Token>,
+) -> Option<usize> {
+    let local = !after_workbook_prefix(out, start);
+    let sheet_end = sheet_name_tail(chars, locale, array_depth, j, local);
+    let sheet = &src[start..byte_pos(src, chars, sheet_end)];
+    if sheet.is_empty() {
+        return None;
+    }
+    if char_at(chars, sheet_end) == Some('!') {
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), None), start, sheet_end + 1);
+        return Some(sheet_end + 1);
+    }
+    if char_at(chars, sheet_end) == Some(':')
+        && let Some(end) = sheet_range_end(chars, locale, array_depth, sheet, sheet_end, out, local)
+    {
+        let last = &src[byte_pos(src, chars, sheet_end + 1)..byte_pos(src, chars, end)];
+        emit(src, chars, out, Tok::Sheet(sheet.to_string(), Some(last.to_string())), start, end + 1);
+        return Some(end + 1);
+    }
+    None
+}
+
 /// A bracketed workbook prefix can precede either a sheet or a 3D range. A range whose
 /// second endpoint did not qualify on the first scan can reach the next word after the colon.
 fn after_workbook_prefix(tokens: &[Token], start: usize) -> bool {
@@ -282,14 +302,26 @@ fn after_workbook_prefix(tokens: &[Token], start: usize) -> bool {
     }
 }
 
-/// Looks past combining marks after a valid sheet-name stem. Only local sheet qualifiers accept
-/// the extra characters. The word scan still determines the end of a bare name or function.
+/// Whether an unquoted sheet name can hold `c` besides word characters. What the grammar excludes
+/// (`sheet-name-character`, ISO/IEC 29500-1 §18.17.2.3) is all ASCII, and so are the operators; a
+/// space is the intersection operator.
+fn is_sheet_char(c: char) -> bool {
+    !c.is_ascii() && !c.is_whitespace() && !c.is_control()
+}
+
+/// Whether `c`, not a word character, can start an unquoted sheet name: a combining mark can't, as
+/// it belongs to the character before it.
+fn starts_sheet_name(c: char) -> bool {
+    use GeneralCategory::{EnclosingMark, NonspacingMark, SpacingMark};
+    is_sheet_char(c) && !matches!(get_general_category(c), NonspacingMark | SpacingMark | EnclosingMark)
+}
+
+/// Looks past the characters only a sheet name can hold (`A、B!`). Only local sheet qualifiers accept
+/// them. The word scan still determines the end of a bare name or function.
 fn sheet_name_tail(chars: &[(usize, char)], locale: crate::FormulaLocale, array_depth: usize, mut end: usize, local: bool) -> usize {
-    while char_at(chars, end).is_some_and(|c| {
-        (array_depth == 0 || c != locale.array_column_separator())
-            && (is_word_char(c)
-                || (local && !c.is_ascii() && matches!(get_general_category(c), GeneralCategory::NonspacingMark | GeneralCategory::SpacingMark)))
-    }) {
+    while char_at(chars, end)
+        .is_some_and(|c| (array_depth == 0 || c != locale.array_column_separator()) && (is_word_char(c) || (local && is_sheet_char(c))))
+    {
         end += 1;
     }
     end
@@ -305,7 +337,9 @@ fn sheet_range_end(
     local: bool,
 ) -> Option<usize> {
     let start = colon + 1;
-    if !char_at(chars, start).is_some_and(|c| is_word_char(c) && (array_depth == 0 || c != locale.array_column_separator())) {
+    if !char_at(chars, start)
+        .is_some_and(|c| (is_word_char(c) || (local && starts_sheet_name(c))) && (array_depth == 0 || c != locale.array_column_separator()))
+    {
         return None;
     }
     let end = sheet_name_tail(chars, locale, array_depth, start + 1, local);
@@ -441,7 +475,12 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 i += len;
             }
             c if is_word_char(c) => i = word(src, &chars, locale, array_depth, i, start, &mut out),
-            other => return Err(LexError { msg: format!("unexpected character `{other}`"), pos: start }),
+            other => {
+                // Right after a word it is the rest of a name the word scan refused: `[1]A、B!`.
+                let new_name = starts_sheet_name(other) && !matches!(out.last(), Some(Token { tok: Tok::Word(_), end, .. }) if *end == start);
+                let sheet = if new_name { sheet_prefix(src, &chars, locale, array_depth, i, start, &mut out) } else { None };
+                i = sheet.ok_or_else(|| LexError { msg: format!("unexpected character `{other}`"), pos: start })?;
+            }
         }
     }
     out.push(Token { tok: Tok::Eof, start: src.len(), end: src.len() });

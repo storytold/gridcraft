@@ -588,6 +588,45 @@ fn combining_marks_in_unquoted_sheet_prefixes_keep_source_spans() -> Result<(), 
     Ok(())
 }
 
+/// #3640: `、` in a sheet name written without quotes ended the name, so the formula was not read.
+#[test]
+fn unquoted_sheet_names_hold_any_character_that_is_no_delimiter() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::lexer::{Tok, tokenize, tokenize_locale};
+
+    for (first, last) in [
+        ("金库、道北离行", Some("灵石新建街")),
+        ("灵石新建街", Some("金库、道北离行")),
+        ("金库、道北离行", None),
+        // The full-width forms of `!`, `:` and `,` are no delimiters.
+        ("甲！乙：丙，丁", None),
+        ("Q1–Q2", Some("Über€")),
+        ("（甲）", Some("「乙」")),
+    ] {
+        let name = last.map_or_else(|| first.to_string(), |last| format!("{first}:{last}"));
+        let text = format!("1+{name}!B2:O1000");
+        let tokens = tokenize(&text)?;
+        assert_eq!(tokens[2].tok, Tok::Sheet(first.to_string(), last.map(str::to_string)), "{text}");
+        assert_eq!(&text[tokens[2].start..tokens[2].end], format!("{name}!"));
+        assert_eq!(&text[tokens[3].start..tokens[3].end], "B2");
+        assert_eq!(rt(&text), format!("1+'{name}'!B2:O1000"));
+        assert_eq!(parse(&text)?, parse(&rt(&text))?);
+    }
+    assert_eq!(parse("（甲）!A1:（甲）!B2")?, parse("'（甲）'!A1:'（甲）'!B2")?);
+    // The column separator of an array constant still ends what stands before it.
+    let spanish = tokenize_locale("{甲、乙!A1\\丙、丁!A1}", crate::FormulaLocale::Es)?;
+    let expected = [("甲、乙", 1), ("丙、丁", 4)];
+    assert!(expected.iter().all(|(name, at)| spanish[*at].tok == Tok::Sheet((*name).into(), None)), "{spanish:?}");
+
+    // Without a `!` after it, or across a space, it is no sheet name.
+    for (text, at) in
+        [("A、B", 1), ("A、B+1", 1), ("SUM(A、B)", 5), ("（甲）", 0), ("A、B:C", 1), ("甲\u{3000}乙!A1", 3), ("[1]甲、乙!A1", 6), ("[1]（甲）!A1", 3)]
+    {
+        assert_eq!(tokenize(text).map_err(|e| e.pos), Err(at), "{text}");
+    }
+    assert_eq!(tokenize("\"A、B!\"")?[0].tok, Tok::Text("A、B!".into()));
+    Ok(())
+}
+
 #[test]
 fn three_d_span_and_cell_start_still_lex_as_span() {
     assert_eq!(rt("SUM(Sheet1:Sheet3!A1)"), "SUM(Sheet1:Sheet3!A1)");
