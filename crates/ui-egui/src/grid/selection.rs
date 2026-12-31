@@ -103,11 +103,12 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
     // Editing a formula: outline its references instead of the selection.
     if let Some(ed) = &app.editor
         && ed.is_formula()
-        && app.session.active().is_some_and(|d| d.uid == ed.doc)
+        && let Some(d) = app.session.active().filter(|d| d.uid == ed.doc)
+        && let Some(shown) = d.wb.sheet_index(&sh.name)
     {
-        let origin = app.session.active().and_then(|d| d.wb.sheet(ed.sheet)).map_or(sh.name.as_str(), |o| o.name.as_str());
-        for (_, _, r, sheet, idx) in crate::editor::formula_refs(&ed.text) {
-            if !crate::editor::ref_is_on_sheet(sheet.as_deref(), origin, &sh.name) {
+        for (start, end, r, first, idx) in crate::editor::formula_refs_with_locale(&ed.text, ed.locale) {
+            let sheet = crate::editor::outline_reference_sheet(&ed.text[start..end], first, ed.locale);
+            if !crate::editor::reference_covers_sheet(&d.wb, &sheet, ed.sheet, shown) {
                 continue;
             }
             if !range_in_pane(r, rows, cols) {
