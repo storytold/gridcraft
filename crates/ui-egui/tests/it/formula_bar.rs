@@ -462,7 +462,7 @@ fn locked_formula_copy_follows_programmatic_cell_and_sheet_changes() {
         let clipboard = h.state().session.clipboard.as_ref().expect("Copy goes to the grid");
         assert_eq!(clipboard.selected.a1(), target);
         assert_eq!(clipboard.wb.sheet(clipboard.sheet).unwrap().uid.get(), expected_sheet);
-        assert_eq!(clipboard.text, "11\n");
+        assert_eq!(clipboard.text, "11");
         assert!(h.output().platform_output.commands.contains(&egui::OutputCommand::CopyText(clipboard.text.clone())));
     }
 }

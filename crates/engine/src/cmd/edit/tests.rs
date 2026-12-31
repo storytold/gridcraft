@@ -807,6 +807,10 @@ fn tsv() {
     // #2225: a quote that doesn't close the field leaves it as written, as Excel pastes it.
     assert_eq!(parse_tsv("\"hi\" there\tx\n"), vec![vec!["\"hi\" there", "x"]]);
     assert_eq!(parse_tsv("say \"hi\"\n"), vec![vec!["say \"hi\""]]);
+    // An empty field in quotes is a cell, also where no line break ends it.
+    assert_eq!(parse_tsv("\"\""), vec![vec![""]]);
+    assert_eq!(parse_tsv("a\n\"\""), vec![vec!["a"], vec![""]]);
+    assert_eq!(parse_tsv("\"\"\n"), vec![vec![""]]);
 }
 
 #[test]
