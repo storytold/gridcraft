@@ -128,6 +128,7 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                     frame.finish_cell();
                     frame.flush_nested();
                     frame.grid.start_row();
+                    frame.grid.blank_rows = xl_row_span(attrs) - 1;
                 }
             }
             ("td" | "th", false) => {
@@ -175,6 +176,8 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
 fn close_frame(mut frame: TableFrame, parent: Option<&mut TableFrame>) -> Vec<Vec<HtmlCell>> {
     frame.finish_cell();
     frame.flush_nested();
+    // A `<tr>` styled `mso-xlrowspan` also stands for its blank rows when it is the last row.
+    frame.grid.open_blank_rows();
     let used_budget = frame.initial_budget.saturating_sub(frame.grid.budget);
     if let Some(parent) = parent {
         parent.grid.budget = parent.grid.budget.saturating_sub(used_budget);
@@ -227,6 +230,88 @@ fn span(attrs: &str, name: &str, max: usize) -> usize {
     attr(attrs, name).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, max)
 }
 
+/// How many sheet rows a `<tr>` stands for. Excel's Web Page export writes a run of blank rows as
+/// one row styled `mso-xlrowspan:N`, and Excel reads it back as N rows (#4327). At least 1, at
+/// most the sheet's height.
+fn xl_row_span(attrs: &str) -> usize {
+    const KEY: &str = "mso-xlrowspan";
+    // The browser decodes character references in the attribute before it reads the CSS, so
+    // `&quot;` is a quote and `&#59;` is a `;`: decode first, then split.
+    let Some(style) = attr(attrs, "style").map(decode) else { return 1 };
+    // Only a declaration whose whole name is `mso-xlrowspan` counts: `--x-mso-xlrowspan: 5` does not.
+    // A `;` or `:` inside a quoted value (`font-family:'a;b'`) does not end a declaration or name one.
+    let Some(value) = unquoted_pieces(&style, ';').find_map(|decl| {
+        let (name, value) = unquoted_split_once(decl, ':')?;
+        name.trim().eq_ignore_ascii_case(KEY).then_some(value)
+    }) else {
+        return 1;
+    };
+    // The whole declaration value must be a count: `2x` or `2.5` is one row, not 2.
+    let count = value.trim();
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return 1;
+    }
+    // A count past `usize` is still a count: it clamps to the sheet's height.
+    count.parse::<usize>().unwrap_or(MAX_ROW_SPAN).clamp(1, MAX_ROW_SPAN)
+}
+
+/// Byte indexes of each `sep` in `s` that is at the top level: outside a quoted value, outside a
+/// CSS comment, and outside any `()`, `[]` or `{}` block, which are single component values. A
+/// backslash escapes the next character, so an escaped quote (`"a\";b"`) does not close its string.
+fn top_level_seps(s: &str, sep: char) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        if quote.is_none() && c == '/' && chars.peek().is_some_and(|&(_, n)| n == '*') {
+            // A comment runs to its `*/`; nothing inside it is a quote, a block or a separator.
+            chars.next();
+            let mut prev = '\0';
+            for (_, n) in chars.by_ref() {
+                if prev == '*' && n == '/' {
+                    break;
+                }
+                prev = n;
+            }
+            continue;
+        }
+        match (quote, c) {
+            (_, '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c == sep && depth == 0 => found.push(i),
+            (None, '(' | '[' | '{') => depth = depth.saturating_add(1),
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The pieces of `s` cut at each top-level `sep` (see [`top_level_seps`]).
+fn unquoted_pieces(s: &str, sep: char) -> std::vec::IntoIter<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for i in top_level_seps(s, sep) {
+        pieces.push(s.get(start..i).unwrap_or_default());
+        start = i + sep.len_utf8();
+    }
+    pieces.push(s.get(start..).unwrap_or_default());
+    pieces.into_iter()
+}
+
+/// Splits `s` at its first top-level `sep` (see [`top_level_seps`]).
+fn unquoted_split_once(s: &str, sep: char) -> Option<(&str, &str)> {
+    let i = *top_level_seps(s, sep).first()?;
+    Some((s.get(..i)?, s.get(i + sep.len_utf8()..)?))
+}
+
 /// A cell whose closing tag hasn't been seen yet.
 struct OpenCell {
     cell: HtmlCell,
@@ -251,6 +336,8 @@ struct Grid {
     /// The row or cell budget ran out: this table takes no more cells. Reading stops only when the
     /// outermost table is full; a full nested table is still read to its end.
     full: bool,
+    /// Blank rows the last `<tr>` still stands for (`mso-xlrowspan`), opened before the next row or at the table's end.
+    blank_rows: usize,
 }
 
 impl Grid {
@@ -258,16 +345,33 @@ impl Grid {
         let max_rows = max_rows.min(MAX_ROW_SPAN);
         let max_cols = max_cols.min(MAX_SPAN);
         let budget = max_budget.min(MAX_HTML_CELLS).min(max_rows.saturating_mul(max_cols));
-        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false }
+        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false, blank_rows: 0 }
     }
 
-    /// Opens a new row, or marks the grid full when the pasted text has no more rows.
+    /// Opens a new row, after the blank rows the previous one stood for, or marks the grid full
+    /// when the pasted text has no more rows.
     fn start_row(&mut self) {
+        if !self.open_blank_rows() {
+            return;
+        }
         if self.rows.len() >= self.max_rows {
             self.full = true;
         } else {
             self.rows.push(Vec::new());
         }
+    }
+
+    /// Opens the blank rows the last `<tr>` still stands for; false (and the grid marked full)
+    /// when the pasted text has no room for them.
+    fn open_blank_rows(&mut self) -> bool {
+        for _ in 0..std::mem::take(&mut self.blank_rows) {
+            if self.rows.len() >= self.max_rows {
+                self.full = true;
+                return false;
+            }
+            self.rows.push(Vec::new());
+        }
+        true
     }
 
     /// Appends one cell to the current row; false when the row or the cell budget is used up.
@@ -444,7 +548,9 @@ fn decode(raw: &str) -> String {
         rest = rest.get(amp..).unwrap_or_default();
         // `.min(len)` (not an `unwrap_or(rest)`) — a `get(..12)` that fails on a multibyte
         // boundary used to fall back to the complete suffix, re-scanning per '&'.
-        let semi = rest.get(..ENTITY_WINDOW.min(rest.len())).and_then(|w| w.find(';'));
+        // Searched as bytes: a window that ends inside a multibyte character must still find a `;`
+        // before that cut, or the entity in front of it would stop decoding.
+        let semi = rest.as_bytes().iter().take(ENTITY_WINDOW).position(|&b| b == b';');
         let entity = semi.and_then(|e| rest.get(1..e));
         let ch = entity.and_then(|e| match e {
             "amp" => Some('&'),
@@ -611,6 +717,110 @@ mod tests {
         assert_eq!(rows[0][0].num, Some(1.0));
         assert!(table_cells(&html, 0, 5).is_empty());
         assert!(table_cells(&html, 4, 0).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn an_excel_row_span_of_blank_rows_keeps_later_rows_in_place() {
+        // #4327: Excel writes blank rows 3 and 4 as one `<tr>` styled `mso-xlrowspan:2`, and reads
+        // the value after them back at row 5.
+        let html = "<table><tr><td>one</td></tr><tr><td>two</td></tr>\
+            <tr height=40 style='height:30.0pt;mso-xlrowspan:2'><td colspan=2 style='mso-ignore:colspan'></td></tr>\
+            <tr><td>five</td><td x:num=\"5\">5</td></tr><tr style='MSO-XLROWSPAN: 3'><td></td></tr><tr><td>nine</td></tr></table>";
+        let rows = table_cells(html, 20, 3);
+        let first: Vec<&str> = rows.iter().map(|r| r.first().map_or("", |c| c.text.as_str())).collect();
+        assert_eq!(first, ["one", "two", "", "", "five", "", "", "", "nine"]);
+        assert_eq!(rows[4][1].num, Some(5.0));
+        // Without the style, or with a value that isn't a count, a row is one row.
+        for style in [
+            "",
+            " style='height:15pt'",
+            " style='mso-xlrowspan:x'",
+            " style='mso-xlrowspan:0'",
+            " style='mso-xlrowspan:2x'",
+            " style='mso-xlrowspan:2.5'",
+            " style='mso-xlrowspan:-2'",
+            " style='mso-xlrowspan:'",
+        ] {
+            let html = format!("<table><tr{style}><td></td></tr><tr><td>b</td></tr></table>");
+            assert_eq!(table_cells(&html, 5, 1).len(), 2, "{style}");
+        }
+        // The count ends at the declaration's `;`, with spaces around it.
+        let html = "<table><tr style='mso-xlrowspan: 2 ;height:30pt'><td></td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 5, 1).len(), 3);
+        // A hostile span, even one past `usize`, stops at the row limit.
+        for n in ["99999999999999", "999999999999999999999999999999"] {
+            let html = format!("<table><tr style='mso-xlrowspan:{n}'><td>a</td></tr><tr><td>b</td></tr></table>");
+            assert_eq!(table_cells(&html, 10, 1).len(), 10, "{n}");
+        }
+        // A custom property or other name that only ends in `mso-xlrowspan` is not that declaration.
+        for style in ["--my-mso-xlrowspan: 3", "x-mso-xlrowspan:3", "mso-xlrowspan-extra:3"] {
+            let html = format!("<table><tr style='{style}'><td>a</td></tr><tr><td>b</td></tr></table>");
+            assert_eq!(table_cells(&html, 10, 1).len(), 2, "{style}");
+        }
+        // The real declaration still counts when a lookalike comes first.
+        let html = "<table><tr style='--my-mso-xlrowspan:9;mso-xlrowspan:2'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 3);
+    }
+
+    #[test]
+    fn a_row_span_on_the_last_row_still_stands_for_its_blank_rows() {
+        // The table ends on a row styled `mso-xlrowspan:3`: it is three rows, its own and two blank.
+        let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:3'><td>two</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        let first: Vec<&str> = rows.iter().map(|r| r.first().map_or("", |c| c.text.as_str())).collect();
+        assert_eq!(first, ["one", "two", "", ""]);
+        // The same when the last row has no cell at all, and the sheet's height still bounds it.
+        let html = "<table><tr><td>one</td></tr><tr style='mso-xlrowspan:2'></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 3);
+        assert_eq!(table_cells(html, 2, 1).len(), 2);
+    }
+
+    #[test]
+    fn a_quoted_semicolon_does_not_end_a_style_declaration() {
+        // The `;` inside `'a;mso-xlrowspan:7'` is part of one value; the real declaration after it counts.
+        let html = "<table><tr style=\"content:'a;mso-xlrowspan:7'; mso-xlrowspan:3\"><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 4);
+    }
+
+    #[test]
+    fn a_style_value_is_read_as_the_browser_reads_it() {
+        // `&quot;` is a quote in the CSS, so the `;` inside it is not a declaration end.
+        let html = "<table><tr style='content:&quot;a;mso-xlrowspan:7;b&quot;'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
+        // A double quote inside a single-quoted value opens a string, so its `;` is not a declaration end.
+        let html = "<table><tr style='content:\"a;mso-xlrowspan:3;b\"'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
+        // A backslash-escaped quote does not close a CSS string, so the `;` after it stays inside.
+        let html = "<table><tr style='font-family:\"a\\\";mso-xlrowspan:3;b\"'><td>a</td></tr><tr><td>b</td></tr></table>";
+        assert_eq!(table_cells(html, 10, 1).len(), 2);
+    }
+
+    #[test]
+    fn an_entity_is_decoded_whatever_multibyte_text_is_near_it() {
+        // The 12-byte entity window ends inside the third `é`; the entity before the `;` still decodes,
+        // so the span after it counts and `b` lands at row 4 (index 3), not row 2.
+        let html = "<table><tr style='font-family:&quot;aééé&quot;;mso-xlrowspan:3'></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3][0].text, "b");
+    }
+
+    #[test]
+    fn a_parenthesized_block_is_not_a_declaration_boundary() {
+        // `(a;mso-xlrowspan:3;b)` is one custom-property value: its semicolons are inside a block.
+        let html = "<table><tr style='--note:(a;mso-xlrowspan:3;b)'><td>a</td></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][0].text, "b");
+    }
+
+    #[test]
+    fn a_css_comment_is_not_a_declaration() {
+        // The comment's contents are not CSS, so the `mso-xlrowspan` inside it counts for nothing.
+        let html = "<table><tr style='/* ;mso-xlrowspan:3; */'><td>a</td></tr><tr><td>b</td></tr></table>";
+        let rows = table_cells(html, 10, 1);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1][0].text, "b");
     }
 
     #[test]
