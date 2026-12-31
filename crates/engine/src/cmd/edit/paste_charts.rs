@@ -38,7 +38,6 @@ pub(super) struct ChartPaste<'a> {
     pub(super) cut_move: bool,
     pub(super) src: RangeRef,
     pub(super) charts_packed: bool,
-    pub(super) empty_filtered: bool,
     pub(super) packed_area_shifts: &'a [(RangeRef, i64, i64)],
     pub(super) chart_pack_shifts: &'a [(u32, i64, i64)],
     pub(super) dest_sheet: usize,
@@ -575,9 +574,6 @@ fn remap_chart_sheets(ch: &mut Chart, src_wb: &Workbook, clip_sheet: usize, live
 
 /// Maps each actually-pasted source rectangle to its destination shift `(dr, dc)`.
 fn cross_wb_rebase_areas(p: &ChartPaste<'_>, dr: i64, dc: i64) -> Vec<(RangeRef, i64, i64)> {
-    if p.empty_filtered {
-        return Vec::new();
-    }
     if p.packed_area_shifts.is_empty() {
         return vec![(p.src, dr, dc)];
     }
@@ -843,9 +839,11 @@ fn eval_untruncated_categories_literal(src_wb: &Workbook, clip_sheet: usize, for
             for (sh_idx, mut range) in areas {
                 let Some(sh) = src_wb.sheet(sh_idx) else { continue };
                 if range.is_full_rows() || range.is_full_cols() {
-                    let Some(used) = sh.used_range() else { continue };
-                    let Some(clipped) = range.intersection(&used) else { continue };
-                    range = clipped;
+                    let end = match sh.used_range() {
+                        Some(u) => CellRef::new(range.end.row.min(u.end.row.max(range.start.row)), range.end.col.min(u.end.col.max(range.start.col))),
+                        None => range.start,
+                    };
+                    range = RangeRef::new(range.start, end);
                 }
                 if narrow_innermost && let Some(lv) = gridcraft_core::category_levels(&range, value_range.as_ref()) {
                     range = if lv.by_columns {
@@ -925,7 +923,7 @@ fn shift_line_force(v: u32, d: i64, max: u32) -> Option<u32> {
 fn has_unrebasable_nodes(expr: &Expr) -> bool {
     let mut blocked = false;
     expr.walk(&mut |node| match node {
-        Expr::Name(_) | Expr::Struct(_) | Expr::Invoke(..) | Expr::Unary(UnOp::Spill, _) => {
+        Expr::Name(_) | Expr::Struct(_) | Expr::Invoke(..) | Expr::Unary(UnOp::Spill, _) | Expr::Binary(BinOp::Range | BinOp::Intersect, ..) => {
             blocked = true;
         }
         Expr::Call(name, _)

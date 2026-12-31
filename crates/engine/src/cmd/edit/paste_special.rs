@@ -116,50 +116,6 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let src_index = live_src.unwrap_or(clip.sheet);
     let src_sheet_name = live_src.and_then(|i| s.doc().ok()?.wb.sheet(i).map(|sh| sh.name.clone())).unwrap_or_else(|| src_sheet.name.clone());
-    if clip.empty_filtered {
-        let plain_all = what == What::All && !link && !transpose && op == "none" && !skip_blanks;
-        let mut chart_warnings: Vec<String> = Vec::new();
-        if plain_all && !src_sheet.charts.is_empty() {
-            edit(s, |cx| {
-                let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
-                chart_warnings = paste_charts(
-                    cx,
-                    ChartPaste {
-                        src_wb: &src_wb,
-                        raw_src_wb: clip.raw_wb.as_deref().unwrap_or(&src_wb),
-                        clip_sheet: clip.sheet,
-                        src_sheet,
-                        src_sheet_name: &src_sheet_name,
-                        src_index,
-                        live_src,
-                        same_doc,
-                        cut_move: false,
-                        src: clip.range,
-                        charts_packed: clip.charts_packed,
-                        empty_filtered: true,
-                        packed_area_shifts: &[],
-                        chart_pack_shifts: &clip.chart_pack_shifts,
-                        dest_sheet,
-                        dest_name: &dest_name,
-                        at,
-                        tiles: (1, 1),
-                        skip_rows: &Default::default(),
-                    },
-                )?;
-                Ok(())
-            })?;
-            if !same_doc {
-                let d = s.doc_mut()?;
-                d.trust = d.trust.receive(clip.trust);
-            }
-        }
-        let mut out = json!({"pasted": at.a1()});
-        if !chart_warnings.is_empty() {
-            s.ui_requests.push(crate::UiRequest::Message(chart_warnings.join(" ")));
-            out["warnings"] = json!(chart_warnings);
-        }
-        return Ok(out);
-    }
     // A cut moves its block as it is, as Excel's does: it can't be transposed, tiled over a
     // larger selection or pasted skipping blanks (the move's references, rules and arrays follow
     // the whole block unturned, and its rules replace the destination's under every cell).
@@ -597,7 +553,6 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     cut_move,
                     src,
                     charts_packed: clip.charts_packed,
-                    empty_filtered: false,
                     packed_area_shifts: &clip.packed_area_shifts,
                     chart_pack_shifts: &clip.chart_pack_shifts,
                     dest_sheet,

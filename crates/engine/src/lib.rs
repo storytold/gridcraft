@@ -161,8 +161,6 @@ pub struct Clipboard {
     /// True when `wb`'s source sheet already holds the exact pre-filtered, pre-shifted charts for
     /// this copy (multi-area or filtered copies, including fully-filtered copies with 0 charts).
     pub charts_packed: bool,
-    /// True when an AutoFilter hid every copied cell row, so pasting writes zero cells.
-    pub empty_filtered: bool,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }
