@@ -110,9 +110,11 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Whether a cell on the active sheet is empty.
+/// Whether a cell on the active sheet is empty. One that a formula spills over isn't, even without
+/// a value: a total there would block the formula.
 fn blank(sh: &gridcraft_model::sheet::Sheet, row: u32, col: u32) -> bool {
-    sh.value(CellRef::new(row, col)).is_empty()
+    let c = CellRef::new(row, col);
+    sh.value(c).is_empty() && !sh.spill.contains_key(&c)
 }
 
 fn sum_formula(func: &str, from: CellRef, to: CellRef) -> String {
@@ -125,7 +127,7 @@ fn selection_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, func: &st
     // past it: to the right of a single row, below each column of anything taller. Columns
     // past the sheet's data get no total (a whole-row selection doesn't write 16,384
     // formulas), nor do rows past it, and all totals are one edit (one undo step).
-    let Some(used) = sh.cells.used_range() else { return Ok(None) };
+    let Some(used) = sh.used_range() else { return Ok(None) };
     if sel.start.row == sel.end.row { single_row_totals(sh, sel, used, func).map(Some) } else { block_totals(sh, sel, used, func).map(Some) }
 }
 
@@ -142,7 +144,15 @@ fn single_row_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, used: Ra
 }
 
 /// A block of rows: each column's total below it, and each row's total in an empty last column.
-fn block_totals(sh: &gridcraft_model::sheet::Sheet, sel: RangeRef, used: RangeRef, func: &str) -> Result<Vec<(CellRef, String)>> {
+fn block_totals(sh: &gridcraft_model::sheet::Sheet, mut sel: RangeRef, used: RangeRef, func: &str) -> Result<Vec<(CellRef, String)>> {
+    // Whole columns end with the data in them: not down in the sheet's last row, nor below what
+    // other columns hold.
+    if sel.is_full_cols() {
+        let held = sh.cells.iter_range(sel).filter(|(_, cell)| cell.has_content()).map(|(c, _)| c.row);
+        let spilled = sh.spill.keys().filter(|c| sel.contains(**c)).map(|c| c.row);
+        let Some(last) = held.chain(spilled).max() else { return Ok(Vec::new()) };
+        sel.end.row = last;
+    }
     let mut writes: Vec<(CellRef, String)> = Vec::new();
     let last_col = used.end.col.min(sel.end.col);
     // An empty last column takes each row's total; rows past the data get none.
@@ -207,7 +217,8 @@ fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
         None => d.selection.current(),
     };
     if !sel.is_single() {
-        let Some(writes) = selection_totals(sh, sel, &func)? else { return ok() };
+        // Without totals there is nothing to undo either.
+        let Some(writes) = selection_totals(sh, sel, &func)?.filter(|w| !w.is_empty()) else { return ok() };
         let sheet = d.wb.active_sheet();
         edit(s, |cx| {
             // The totals are entered as typed formulas are (one cell goes through `cell.set`).
