@@ -195,7 +195,32 @@ fn guessed_range(sh: &gridcraft_model::sheet::Sheet, at: CellRef) -> Option<Rang
         }
         range = Some(RangeRef::new(CellRef::new(at.row, left), CellRef::new(at.row, at.col - 1)));
     }
-    range
+    if range.is_some() {
+        return range;
+    }
+    // No numbers next to the cell: empty cells above it, else to its left, lead to the numbers
+    // beyond them, and the range takes in the empty cells too.
+    // The sheet's used range takes in spilled values, which `sh.value` reads but `cells` lacks.
+    let used = sh.used_range()?;
+    past_empty(sh, at.row, (used.start.row, used.end.row), |r| CellRef::new(r, at.col))
+        .or_else(|| past_empty(sh, at.col, (used.start.col, used.end.col), |c| CellRef::new(at.row, c)))
+}
+
+/// From the cell before index `at` back towards 0 (`cell` maps an index to its cell): a run of
+/// empty cells, then a run of numbers; the range from the first number to the cell before `at`.
+/// `data` is the span of indexes the sheet's data takes, so empty cells outside it are not read.
+fn past_empty(sh: &gridcraft_model::sheet::Sheet, at: u32, data: (u32, u32), cell: impl Fn(u32) -> CellRef) -> Option<RangeRef> {
+    let mut i = at.checked_sub(1)?.min(data.1);
+    while sh.value(cell(i)).is_empty() {
+        i = i.checked_sub(1).filter(|&i| i >= data.0)?;
+    }
+    if !sh.value(cell(i)).is_number() {
+        return None;
+    }
+    while i > 0 && sh.value(cell(i - 1)).is_number() {
+        i -= 1;
+    }
+    Some(RangeRef::new(cell(i), cell(at - 1)))
 }
 
 fn auto_sum(s: &mut Session, p: &Json) -> Result<Json> {
