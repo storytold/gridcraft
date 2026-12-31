@@ -206,8 +206,22 @@ settings. `ui.printSubmit` explicitly submits the current print-ready PDF withou
 dialog; inspect `ui.printSettings` until `busy` becomes false and check `status`/`detail`. The
 browser keeps its own print hook. PDF export remains
 separate. GridCraft accepts the existing `file.print` sheet/pagination params on
-`ui.printSubmit`, and the page range of `ui.printSettings` when the call names neither `from` nor
-`to`; the engine `file.print` command returns the PDF without spooling.
+`ui.printSubmit`, and the pages in `ui.printSettings` unless the call supplies `pageRanges`, `from` or
+`to` (even `null`); the engine `file.print` command returns the PDF without spooling.
+
+`file.print`, `file.exportPdf`, `file.printPreview`, `ui.printSettings` and `ui.printSubmit` also accept
+`{"pageRanges":"1; 3–5, 8"}` instead of `from` and `to`. Use positive page numbers and complete
+ranges separated by commas or semicolons. Spaces may surround separators and dashes
+(`-`, `‐`, `‑`, `–`, `—`, `−`). Both ends must exist. Reversed ranges select the same pages,
+and overlapping entries print once in workbook order. A blank or malformed list fails.
+Set `pageRanges` to `null` to clear it. Changing to bounds clears a stored list and vice versa.
+Settings check syntax before updating. Submission checks page availability in the requested
+scope. Preview and output count pages after pagination, preserving the original numbers.
+
+For example, choose the entire workbook under Print or Create PDF, check Custom and enter
+`1; 3–5, 8`. For the same PDF through automation, call `file.exportPdf` with
+`{"sheets":"all","pageRanges":"1; 3–5, 8"}`. On an eight-page job the result has five pages.
+Clear Custom for all pages or enter a single interval in the two bounds.
 
 `file.print`, `file.exportPdf` and `file.printPreview` take the same `from` and `to`. Only those
 pages print, and their headers and footers keep the whole job's `&P` and `&N`. A range that

@@ -98,18 +98,41 @@ impl PrintOptions {
         Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), from, to })
     }
 
-    /// The first and last page that print out of a job of `total` pages (1-based, inclusive),
-    /// as Excel measures them: `from` after the last page is an error (nothing to print), `to`
-    /// past the last page stops at the last page, and `from` greater than `to` prints the pages
-    /// between them (3 to 2 prints pages 2 and 3).
-    pub(super) fn page_span(&self, total: usize, cmd: &str) -> Result<(usize, usize)> {
+    /// Resolve the output filter only once the whole job has been paginated. Both preview
+    /// and rendering walk this same set in sheet order, keeping the original one-based numbers.
+    pub(super) fn output_pages(&self, p: &Json, total: usize, cmd: &str) -> Result<Vec<usize>> {
+        if let Some(value) = p.get("pageRanges").filter(|v| !v.is_null()) {
+            if self.from.is_some() || self.to.is_some() {
+                return Err(bad(cmd, "use either pageRanges or from/to"));
+            }
+            let text = value.as_str().ok_or_else(|| bad(cmd, "pageRanges must be a page list such as 1, 3-5"))?;
+            return parse_output_pages(text, total).map_err(|e| bad(cmd, format!("pageRanges: {e}")));
+        }
+        // Preserve the interval contract: reverse bounds are exchanged, and an end
+        // past the job is clipped. Lists instead require both endpoints to be available.
         let span = craft_pages::range::print_page_span(total, self.from, self.to).map_err(|first| {
             let pages = if total == 1 { "1 page".to_string() } else { format!("{total} pages") };
             bad(cmd, format!("nothing to print: the job has {pages} and the page range starts at page {first}"))
         })?;
-        Ok((span.start + 1, span.end))
+        Ok((span.start + 1..=span.end).collect())
     }
 }
+
+/// Parse an explicit list against a known job size. Blank custom input is unfinished,
+/// never a request for every page. The provider checks both ends before expanding a span.
+pub fn parse_output_pages(text: &str, total: usize) -> std::result::Result<Vec<usize>, PageRangeError> {
+    use craft_pages::range::{MAX_RANGE_TEXT, parse_pages};
+    if text.len() > MAX_RANGE_TEXT {
+        return Err(PageRangeError::TooLong);
+    }
+    if text.trim().is_empty() {
+        return Err(PageRangeError::NotAPage(String::new()));
+    }
+    let normalized = text.replace(['‐', '‑', '–', '—', '−'], "-");
+    parse_pages(&normalized, total).map(|indices| indices.into_iter().map(|i| i + 1).collect())
+}
+
+pub use craft_pages::range::PageRangeError;
 
 /// A page-number param (`from`, `to`): a whole number from 1, as a number or as text. Absent,
 /// `null` or empty text means no bound.

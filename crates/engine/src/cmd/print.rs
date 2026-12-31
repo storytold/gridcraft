@@ -8,7 +8,7 @@
 //! to the standard 14 PDF fonts), merged cells, wrapping, overflow into empty neighbours,
 //! conditional formats, table styles, charts, images, shapes and sparklines. Headers and footers
 //! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes. A page range
-//! (`from`/`to`, File › Print's Pages … to …) prints some of the job's pages, each still numbered
+//! (`pageRanges` or `from`/`to`) prints some of the job's pages, each still numbered
 //! as in the whole job.
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
@@ -58,7 +58,7 @@ const MAX_CHART_PRIMS: usize = 4_000_000;
 #[cfg(test)]
 use layout::bands;
 pub(crate) use layout::split_bands;
-pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
+pub use layout::{PageRangeError, PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, parse_output_pages, print_range};
 use layout::{seg_size, segments};
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
@@ -87,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page, pageRanges?: string instead of bounds, e.g. '1; 3–5, 8' (unique pages in job order, both endpoints required and in range)} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
             has_doc,
             export_pdf
         ),
@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
+            "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page, pageRanges?: string instead of bounds} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
             has_doc,
             print
         ),
@@ -105,7 +105,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?, from?: page, to?: page} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
+            "{page? (1-based), sheets?: active|all, range?, fitToPage?, from?: page, to?: page, pageRanges?: string instead of bounds} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
             has_doc,
             print_preview
         ),
@@ -148,12 +148,12 @@ fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX)
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, |_| true)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
-/// to exercise the cap without building gigabytes of pictures), for the pages numbered `pages`
-/// (1-based, over the whole job). Pages outside it are skipped, and `&P` and `&N` keep the
+/// to exercise the cap without building gigabytes of pictures), for the pages `selected` accepts
+/// (1-based, over the whole job). Other pages are skipped, and `&P` and `&N` keep the
 /// numbers of the whole job.
 fn render_pdf_with_image_budget(
     wb: &Workbook,
@@ -161,7 +161,7 @@ fn render_pdf_with_image_budget(
     file: &str,
     path: &str,
     image_bytes: u64,
-    pages: std::ops::RangeInclusive<usize>,
+    selected: impl Fn(usize) -> bool,
 ) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
@@ -185,7 +185,7 @@ fn render_pdf_with_image_budget(
         let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
-            if !pages.contains(&page_no) {
+            if !selected(page_no) {
                 continue;
             }
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
@@ -271,9 +271,10 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Op
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
-    let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
+    let pages = opts.output_pages(p, lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
+    let selected = |n| pages.binary_search(&n).is_ok();
+    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, selected)?;
     let warning = missing_font_warning(&pdf);
     if let Some(warning) = warning {
         s.ui_requests.push(crate::UiRequest::Message(warning.into()));
@@ -317,14 +318,14 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();
-    let (first, last) = opts.page_span(total, CMD)?;
+    let pages = opts.output_pages(p, total, CMD)?;
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
         let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
-            if !(first..=last).contains(&n) {
+            if pages.binary_search(&n).is_err() {
                 continue;
             }
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
@@ -353,7 +354,7 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .find(|pg| pg["page"].as_u64() == Some(page as u64))
             .cloned()
-            .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print ({first} to {last})")))?;
+            .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print")))?;
         return Ok(json!({"pages": list.len(), "total": total, "page": one}));
     }
     Ok(json!({"pages": list.len(), "total": total, "pageList": list}))
