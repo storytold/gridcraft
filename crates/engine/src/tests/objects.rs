@@ -366,6 +366,32 @@ fn object_ids_stay_unique_when_a_file_used_the_largest_id() {
     assert_eq!(ids.len(), 6, "every shape id is distinct across both sheets");
 }
 
+/// #4697: a group read from a file lists its members by id. A copied sheet's group lists the
+/// copies, and a new object never takes the id of a deleted member, which would put it in the
+/// group on the next save.
+#[test]
+fn groups_follow_their_members_and_keep_their_ids_from_new_objects() {
+    use gridcraft_model::{GroupMember, ObjectGroup};
+    let mut s = s();
+    let a = id_of(&s.execute("insert.shape", json!({"kind": "rectangle", "at": "B2"})).unwrap(), "shape");
+    let b = id_of(&s.execute("insert.shape", json!({"kind": "ellipse", "at": "D2"})).unwrap(), "shape");
+    // The group as a loaded file would leave it, set on the model.
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().groups =
+        vec![ObjectGroup { name: "Pair".into(), members: vec![GroupMember::Object(a), GroupMember::Object(b)] }];
+
+    // `b` has the largest id, the one a new object would otherwise take next.
+    s.execute("object.delete", json!({"kind": "shape", "id": b})).unwrap();
+    let c = id_of(&s.execute("insert.shape", json!({"kind": "triangle", "at": "F2"})).unwrap(), "shape");
+    assert_ne!(c, b, "the new shape does not take the deleted member's id");
+    assert!(!sheet(&s, 0).groups[0].object_ids().contains(&c));
+
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    let copy = sheet(&s, 1);
+    let members = copy.groups[0].object_ids();
+    let rect = copy.shapes.iter().find(|o| o.kind == gridcraft_model::ShapeKind::Rectangle).unwrap().id;
+    assert_eq!(members, vec![rect], "the copy's group lists the copy of its one remaining member");
+}
+
 /// A copied sheet's form controls take free ids like its other objects: a file's control can
 /// carry the largest id, and the ids the copy asks for count the controls.
 #[test]

@@ -168,9 +168,19 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             }
             let mut ids = ids.into_iter();
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
-            sh.charts.iter_mut().for_each(|o| o.id = fresh());
-            sh.images.iter_mut().for_each(|o| o.id = fresh());
-            sh.shapes.iter_mut().for_each(|o| o.id = fresh());
+            // Groups follow their members to the new ids.
+            let mut renamed = std::collections::HashMap::new();
+            let mut fresh_for = |id: &mut u32| {
+                let new = fresh();
+                renamed.insert(*id, new);
+                *id = new;
+            };
+            sh.charts.iter_mut().for_each(|o| fresh_for(&mut o.id));
+            sh.images.iter_mut().for_each(|o| fresh_for(&mut o.id));
+            sh.shapes.iter_mut().for_each(|o| fresh_for(&mut o.id));
+            for g in &mut sh.groups {
+                g.remap_ids(&mut |id| renamed.get(&id).copied());
+            }
             sh.slicers.iter_mut().for_each(|o| o.id = fresh());
             sh.controls.iter_mut().for_each(|o| o.id = fresh());
             let at = to.min(n);
