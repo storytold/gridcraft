@@ -553,6 +553,11 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         })
         .collect();
     let series_labels = dc.series.iter().any(|s| s.data_labels == Some(true));
+    // The only series has a name: text, or a cell that the file didn't cache as empty.
+    let lone_name = match (dc.series.as_slice(), ser_els.first()) {
+        ([s], Some((e, ..))) => !s.name.is_empty() || s.refs.name.is_some() && e.path(&["tx", "strRef", "strCache"]).is_none(),
+        _ => false,
+    };
     let pivot = dc.pivot_source.as_deref().map(strip_book).filter(|n| !n.is_empty()).map(str::to_string);
     let series = dc
         .series
@@ -641,12 +646,15 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     };
     let hole_size =
         if plot.is_some_and(|p| p.child("doughnutChart").is_some()) { (dc.hole_size * 100.0).round().clamp(10.0, 90.0) as u8 } else { 75 };
-    // No `<c:title>`: an automatic title (a lone series' name), unless the file deleted it.
+    // No `<c:title>`, or one without text (`tx` is optional): an automatic title (a lone series'
+    // name), unless the file deleted it. A title element that has no such name to show keeps the
+    // shared reader's placeholder.
     let title = match root.and_then(|r| r.child("chart")) {
         Some(c) => match c.child("title") {
-            Some(t) => rich_title(t).or(dc.title),
-            None if c.child("autoTitleDeleted").is_some_and(|d| d.flag("val", true)) => Some(String::new()),
-            None => None,
+            Some(t) if t.child("tx").is_some() => rich_title(t).or(dc.title),
+            _ if c.child("autoTitleDeleted").is_some_and(|d| d.flag("val", true)) => Some(String::new()),
+            Some(_) if !lone_name => dc.title,
+            _ => None,
         },
         None => dc.title,
     };

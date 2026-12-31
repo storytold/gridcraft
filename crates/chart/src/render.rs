@@ -19,7 +19,8 @@ mod table;
 mod trend;
 
 use cartesian::{cartesian, scatter};
-use frame::{Bx, axis_titles, chart_title};
+pub use frame::chart_title;
+use frame::{Bx, axis_titles};
 #[cfg(test)]
 pub(crate) use kinds::UNMERGED;
 use kinds::{box_whisker, doughnut, funnel, histogram, pareto, pie, radar, stock, treemap, waterfall};
