@@ -6,6 +6,11 @@ const MAX_XML_PART: u64 = 64 * 1024 * 1024;
 /// Most zip entries looked at while validating a written package.
 const MAX_ENTRIES: usize = 200_000;
 
+/// Most elements and attributes, counted together, collected from one XML part: each becomes heap
+/// strings, so the byte cap alone lets a 64 MB part of tiny elements or attributes expand to about a
+/// gigabyte.
+const MAX_XML_ITEMS: usize = 1_000_000;
+
 /// Decompressed bytes that comparing one package's relationship kinds may read in total: the
 /// relationship parts themselves and the targets whose content is checked.
 const RELATIONSHIP_BUDGET: u64 = 512 * 1024 * 1024;
@@ -23,18 +28,27 @@ fn local_name(name: &str) -> &str {
 /// `(element local name, attributes)` for every start/empty element of an XML part.
 type XmlElement = (String, Vec<(String, String)>);
 
+/// The [`xml_elements`] error for a part holding more than [`MAX_XML_ITEMS`].
+fn over_item_limit() -> String {
+    format!("more than {MAX_XML_ITEMS} elements and attributes")
+}
+
 fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut out = Vec::new();
+    let mut items = 0usize;
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
-                let attrs = e
+                // Attributes past what is left aren't collected: the element itself already goes over.
+                let left = MAX_XML_ITEMS.saturating_sub(items);
+                let attrs: Vec<(String, String)> = e
                     .attributes()
                     .with_checks(false)
                     .flatten()
+                    .take(left)
                     .map(|a| {
                         let v = match a.normalized_value(quick_xml::XmlVersion::Explicit1_0) {
                             Ok(v) => v.into_owned(),
@@ -43,6 +57,10 @@ fn xml_elements(xml: &[u8]) -> Result<Vec<XmlElement>, String> {
                         (local_name(a.key.as_ref()).to_string(), v)
                     })
                     .collect();
+                items += 1 + attrs.len();
+                if items > MAX_XML_ITEMS {
+                    return Err(over_item_limit());
+                }
                 out.push((local_name(e.name().as_ref()).to_string(), attrs));
             }
             Ok(Event::Eof) => break,
@@ -151,7 +169,8 @@ fn read_zip_part_within(zip: &mut Zip<'_>, index: usize, budget: &mut u64) -> Re
 }
 
 /// Whether the producer flagged its cached results as stale with `<calcPr fullCalcOnLoad="1">`:
-/// libraries that don't calculate write it, and store 0 or nothing as every formula's value.
+/// libraries that don't calculate write it, and store 0 or nothing as every formula's value. A
+/// package with too much XML to look for the flag counts as flagged.
 pub(super) fn full_calc_on_load(bytes: &[u8]) -> bool {
     let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
     let names = zip_names(&mut zip);
@@ -159,21 +178,26 @@ pub(super) fn full_calc_on_load(bytes: &[u8]) -> bool {
     let mut workbook = "xl/workbook.xml".to_string();
     if let Some((i, rels)) = find("_rels/.rels")
         && let Ok(xml) = read_zip_part(&mut zip, i, &rels)
-        && let Ok(els) = xml_elements(&xml)
-        && let Some(target) = els
-            .iter()
-            .find(|(e, a)| e == "Relationship" && attr(a, "Type").is_some_and(|t| t.ends_with("/officeDocument")))
-            .and_then(|(_, a)| attr(a, "Target"))
     {
-        workbook = resolve_target("", target);
+        match xml_elements(&xml) {
+            Ok(els) => {
+                if let Some(target) = els
+                    .iter()
+                    .find(|(e, a)| e == "Relationship" && attr(a, "Type").is_some_and(|t| t.ends_with("/officeDocument")))
+                    .and_then(|(_, a)| attr(a, "Target"))
+                {
+                    workbook = resolve_target("", target);
+                }
+            }
+            // The workbook part can't be located, so its cached values aren't trusted either.
+            Err(e) if e == over_item_limit() => return true,
+            Err(_) => {}
+        }
     }
     let Some((i, name)) = find(&part_key(&workbook)) else { return false };
     let Ok(xml) = read_zip_part(&mut zip, i, &name) else { return false };
-    xml_elements(&xml)
-        .ok()
-        .into_iter()
-        .flatten()
-        .any(|(e, a)| e == "calcPr" && attr(&a, "fullCalcOnLoad").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
+    let Ok(elements) = xml_elements(&xml) else { return true };
+    elements.iter().any(|(e, a)| e == "calcPr" && attr(a, "fullCalcOnLoad").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
 }
 
 /// Problems Excel would repair in a written package: parts without a content type, content-type
@@ -269,7 +293,7 @@ pub(super) fn relationship_kinds(bytes: &[u8]) -> Result<BTreeMap<String, String
 }
 
 /// [`relationship_kinds`] reading at most `budget` decompressed bytes. `Err` once the relationship
-/// parts alone need more: their kinds can't be listed completely.
+/// parts alone need more, or one holds too much XML: their kinds can't be listed completely.
 fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<String, String>, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a zip package: {e}"))?;
     let names = zip_names(&mut zip);
@@ -288,7 +312,11 @@ fn relationship_kinds_within(bytes: &[u8], mut budget: u64) -> Result<BTreeMap<S
             Err(PartError::OverBudget) => return Err(format!("{n}: relationship check stopped at its decompression limit")),
             Err(PartError::Unreadable) => continue,
         };
-        let Ok(els) = xml_elements(&xml) else { continue };
+        let els = match xml_elements(&xml) {
+            Ok(els) => els,
+            Err(e) if e == over_item_limit() => return Err(format!("{n}: {e}")),
+            Err(_) => continue,
+        };
         for (_, attrs) in els.iter().filter(|(el, _)| el == "Relationship") {
             let Some(kind) = attr(attrs, "Type").and_then(|t| t.rsplit('/').next()) else { continue };
             let target = attr(attrs, "Target").unwrap_or("");
@@ -379,6 +407,42 @@ mod tests {
     use std::io::Write as _;
 
     use super::*;
+
+    #[test]
+    fn xml_elements_rejects_too_many_elements() {
+        let mut xml = b"<r>".to_vec();
+        for _ in 0..MAX_XML_ITEMS {
+            xml.extend_from_slice(b"<a/>");
+        }
+        xml.extend_from_slice(b"</r>");
+        assert!(xml_elements(&xml).is_err());
+        assert_eq!(xml_elements(b"<r><a/></r>").map(|v| v.len()), Ok(2));
+    }
+
+    #[test]
+    fn xml_elements_rejects_too_many_attributes() {
+        let mut xml = b"<r".to_vec();
+        for _ in 0..MAX_XML_ITEMS {
+            xml.extend_from_slice(b" a=\"\"");
+        }
+        xml.extend_from_slice(b"/>");
+        assert!(xml_elements(&xml).is_err());
+        assert_eq!(xml_elements(b"<r a=\"1\" b=\"2\"/>").map(|v| v.len()), Ok(1));
+    }
+
+    /// The flag can't be looked for past a part over the limit, so the cached values aren't trusted.
+    #[test]
+    fn a_part_over_the_limit_counts_as_flagged() {
+        let package = |part: &str, attributes: usize| {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            z.start_file(part, zip::write::SimpleFileOptions::default()).unwrap();
+            write!(z, "<workbook{}/>", " a=\"\"".repeat(attributes)).unwrap();
+            z.finish().unwrap().into_inner()
+        };
+        assert!(full_calc_on_load(&package("xl/workbook.xml", MAX_XML_ITEMS)));
+        assert!(full_calc_on_load(&package("_rels/.rels", MAX_XML_ITEMS)));
+        assert!(!full_calc_on_load(&package("xl/workbook.xml", 1)));
+    }
 
     /// A package with `count` relationship parts of `size` bytes each, none of them describing an
     /// existing part.

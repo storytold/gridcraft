@@ -16,12 +16,17 @@ pub fn round_trip(wb: &Workbook, source: &[u8], opts: &Options) -> RoundTrip {
         Ok(issues) => issues.into_iter().for_each(|i| package.push(|| i)),
         Err(e) => package.push(|| e),
     }
-    if let (Ok(before), Ok(after)) = (relationship_kinds(source), relationship_kinds(&bytes)) {
-        for (key, kind) in &before {
-            if !after.contains_key(key) && !REBUILT_KINDS.contains(&key.as_str()) {
-                package.push(|| format!("lost relationship {kind}"));
+    match (relationship_kinds(source), relationship_kinds(&bytes)) {
+        (Ok(before), Ok(after)) => {
+            for (key, kind) in &before {
+                if !after.contains_key(key) && !REBUILT_KINDS.contains(&key.as_str()) {
+                    package.push(|| format!("lost relationship {kind}"));
+                }
             }
         }
+        // An incomplete list can hide a lost kind. A source that isn't a zip package has none to list.
+        (Err(e), _) | (_, Err(e)) if source.starts_with(b"PK") => package.push(|| e),
+        _ => {}
     }
     let mut back = match gridcraft_engine::io::open_bytes("roundtrip.xlsx", &bytes) {
         Ok((b, _)) => b,

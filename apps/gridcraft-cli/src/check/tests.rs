@@ -389,6 +389,14 @@ fn package_reports_relationship_kinds_the_output_lost() {
     assert!(check_bytes("t.xlsx", &plain(), &Options::default()).round_trip.is_clean());
 }
 
+#[test]
+fn a_relationship_part_over_the_xml_limit_is_reported() {
+    let rels = format!("<Relationships{}/>", " a=\"\"".repeat(1_000_000));
+    let source = with_rels(&plain(), &[], &[("xl/_rels/extra.xml.rels", &rels)]);
+    let examples = package_of(&source);
+    assert!(examples.iter().any(|e| e.starts_with("xl/_rels/extra.xml.rels:")), "{examples:?}");
+}
+
 // In the three tests below the made-up kind stays lost, so the comparison is known to run.
 
 #[test]
