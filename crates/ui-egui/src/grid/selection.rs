@@ -390,6 +390,52 @@ mod pane_tests {
     }
 
     #[test]
+    fn vertical_scroll_past_row_100_does_not_move_the_first_column() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut sh = Sheet::new("S");
+        let at = |sh: &Sheet, scroll: egui::Vec2| Geo::new(sh, rect, scroll);
+        let top = at(&sh, vec2(0.0, 0.0));
+        // Old sizing grew when the row-100 lookup (`+200` past the viewport) reached
+        // row index 99; straddle that derived threshold by one unit either side.
+        let threshold = 99.0 * sh.default_row_height - rect.height() / top.z - 200.0;
+        let scrolls = [(threshold - 1.0).max(0.0), (threshold + 1.0).max(0.0), threshold + 1000.0];
+        // One fixed interior point near the far edge of the first column.
+        let probe = top.x(&sh, 0) + sh.col_width(0) * top.z - 1.0;
+        let mut previous = None;
+        for y in scrolls {
+            let geo = at(&sh, vec2(0.0, y));
+            // Wide enough for seven-digit row numbers, narrower than eight digits.
+            assert!(geo.header_w >= 7.0 * 7.0 + 14.0 && geo.header_w < 8.0 * 7.0 + 14.0, "header_w {}", geo.header_w);
+            assert_eq!(geo.x(&sh, 0), top.x(&sh, 0));
+            assert_eq!(geo.col_at(&sh, probe), 0);
+            if let Some((left, width)) = previous {
+                assert_eq!(geo.cells.left(), left);
+                assert_eq!(geo.header_w, width);
+            }
+            previous = Some((geo.cells.left(), geo.header_w));
+        }
+        // Hidden headings reserve nothing at either side of the boundary.
+        sh.show_headings = false;
+        for y in scrolls {
+            let geo = at(&sh, vec2(0.0, y));
+            assert_eq!(geo.header_w, 0.0);
+            assert_eq!(geo.cells.left(), rect.left());
+        }
+        // Frozen columns keep the same fixed hit boundary while rows scroll.
+        sh.show_headings = true;
+        sh.freeze = Some((2, 2));
+        let frozen_probe = at(&sh, vec2(3.0 * sh.default_col_width + 8.0, 0.0));
+        let frozen_x = frozen_probe.x(&sh, 0);
+        let frozen_hit = frozen_probe.x_end(&sh, 1) - 1.0;
+        for y in scrolls {
+            let geo = at(&sh, vec2(3.0 * sh.default_col_width + 8.0, y));
+            assert_eq!(geo.cells.left(), frozen_probe.cells.left());
+            assert_eq!(geo.x(&sh, 0), frozen_x);
+            assert_eq!(geo.col_at(&sh, frozen_hit), 1);
+        }
+    }
+
+    #[test]
     fn the_edge_just_past_a_hidden_line_unhides_it() {
         let mut sh = Sheet::new("S");
         sh.cols.entry(11).or_default().hidden = true; // L
