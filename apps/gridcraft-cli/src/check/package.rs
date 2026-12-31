@@ -164,7 +164,8 @@ fn read_zip_part_within(zip: &mut Zip<'_>, index: usize, budget: &mut u64) -> Re
 }
 
 /// Whether the producer flagged its cached results as stale with `<calcPr fullCalcOnLoad="1">`:
-/// libraries that don't calculate write it, and store 0 or nothing as every formula's value.
+/// libraries that don't calculate write it, and store 0 or nothing as every formula's value. A
+/// workbook part with too much XML to look for the flag counts as flagged.
 pub(super) fn full_calc_on_load(bytes: &[u8]) -> bool {
     let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
     let names = zip_names(&mut zip);
@@ -182,11 +183,8 @@ pub(super) fn full_calc_on_load(bytes: &[u8]) -> bool {
     }
     let Some((i, name)) = find(&part_key(&workbook)) else { return false };
     let Ok(xml) = read_zip_part(&mut zip, i, &name) else { return false };
-    xml_elements(&xml)
-        .ok()
-        .into_iter()
-        .flatten()
-        .any(|(e, a)| e == "calcPr" && attr(&a, "fullCalcOnLoad").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
+    let Ok(elements) = xml_elements(&xml) else { return true };
+    elements.iter().any(|(e, a)| e == "calcPr" && attr(a, "fullCalcOnLoad").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")))
 }
 
 /// Problems Excel would repair in a written package: parts without a content type, content-type
@@ -413,6 +411,19 @@ mod tests {
         xml.extend_from_slice(b"/>");
         assert!(xml_elements(&xml).is_err());
         assert_eq!(xml_elements(b"<r a=\"1\" b=\"2\"/>").map(|v| v.len()), Ok(1));
+    }
+
+    /// The flag can't be looked for in a workbook part over the limit, so its cached values aren't trusted.
+    #[test]
+    fn a_workbook_part_over_the_limit_counts_as_flagged() {
+        let workbook = |attributes: usize| {
+            let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            z.start_file("xl/workbook.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            write!(z, "<workbook{}/>", " a=\"\"".repeat(attributes)).unwrap();
+            z.finish().unwrap().into_inner()
+        };
+        assert!(full_calc_on_load(&workbook(MAX_XML_ITEMS)));
+        assert!(!full_calc_on_load(&workbook(1)));
     }
 
     /// A package with `count` relationship parts of `size` bytes each, none of them describing an
