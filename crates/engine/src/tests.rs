@@ -4784,6 +4784,40 @@ fn save_as_into_another_folder_keeps_linked_workbooks_on_the_same_file() {
     std::fs::remove_dir_all(a).unwrap();
 }
 
+/// A formula that reads a linked workbook keeps the value the file saved with it, as in Excel
+/// until the links are updated, through open, Calculate Now, an edit elsewhere and a save that is
+/// opened again. One typed or edited afterwards has no saved value to show and is `#REF!`. (The
+/// calculation itself is covered in `gridcraft-calc`; this is the file round trip.)
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn formulas_reading_a_linked_workbook_keep_their_saved_value_through_open_and_save() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-saved-link-{}-{}", std::process::id(), unique_nonce()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let book = dir.join("Book.xlsx");
+    std::fs::write(&book, linked_workbook("Source.xlsx")).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", json!({"path": book})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::Number(10.0));
+    // Calculate Now (F9), an edit elsewhere, and a formula that reads the linked cell leave it alone.
+    s.execute("formulas.calculateNow", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "=B1+1"})).unwrap();
+    assert_eq!((v(&s, "B1"), v(&s, "C1")), (Value::Number(10.0), Value::Number(11.0)));
+    // Saved and opened again, the formula and its value are both still there.
+    let copy = dir.join("Copy.xlsx");
+    s.execute("file.saveAs", json!({"path": copy})).unwrap();
+    let mut again = Session::new();
+    again.execute("file.open", json!({"path": copy})).unwrap();
+    again.execute("formulas.calculateNow", json!({})).unwrap();
+    assert_eq!(v(&again, "B1"), Value::Number(10.0));
+    assert_eq!(again.execute("cell.get", json!({"cell": "B1"})).unwrap()["formula"], "=[1]Sheet1!A1");
+    // Typing the formula again, or a new one into the linked workbook, calculates it: `#REF!`.
+    s.execute("cell.set", json!({"cell": "B1", "input": "='[1]Sheet1'!A1*2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "D1", "input": "='[1]Sheet1'!A1"})).unwrap();
+    assert_eq!((v(&s, "B1"), v(&s, "D1")), (Value::Error(gridcraft_core::CellError::Ref), Value::Error(gridcraft_core::CellError::Ref)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A typo like `report.cvs` must not quietly write an XLSX under that name and adopt it as the
 /// document's file.
 #[test]
