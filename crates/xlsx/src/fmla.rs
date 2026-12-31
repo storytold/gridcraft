@@ -1,9 +1,13 @@
 //! Formula text conversion between the model (canonical text, no `=`) and files (`_xlfn.`
 //! prefixes for newer functions).
 
+use std::collections::HashSet;
+
 use gridcraft_core::quote_sheet;
-use gridcraft_formula::Expr;
-use gridcraft_model::{Formula, Sheet};
+use gridcraft_formula::{Expr, same_name};
+use gridcraft_model::{Formula, Sheet, Workbook};
+
+use crate::FunctionInfo;
 
 struct Xlsx;
 
@@ -13,25 +17,65 @@ impl gridcraft_formula::printer::Dialect for Xlsx {
     }
 }
 
+/// Which bare names of a workbook's formulas are functions passed by name, as the engine reads them.
+pub struct FunctionNames {
+    is_function_name: fn(&str) -> bool,
+    /// The upper-case defined names (with their scope) and table names spelled like a function.
+    defined: HashSet<(String, Option<usize>)>,
+    /// The sheet the formulas being written are on; `None` for a workbook-wide definition.
+    pub sheet: Option<usize>,
+}
+
+impl FunctionNames {
+    pub fn new(wb: &Workbook, functions: FunctionInfo) -> Self {
+        let is_function_name = functions.is_function_name;
+        let names = wb.names.iter().map(|n| (n.name.as_str(), n.scope));
+        let tables = wb.sheets.iter().flat_map(|s| &s.tables).map(|t| (t.name.as_str(), None));
+        let defined = names.chain(tables).filter(|(n, _)| is_function_name(n)).map(|(n, scope)| (n.to_ascii_uppercase(), scope)).collect();
+        FunctionNames { is_function_name, defined, sheet: None }
+    }
+
+    /// For text that only refers to cells and names, such as a chart's.
+    pub fn none() -> Self {
+        FunctionNames { is_function_name: |_| false, defined: HashSet::new(), sheet: None }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        (self.is_function_name)(name) && !has_file_prefix(name) && !self.is_defined(name)
+    }
+
+    fn is_defined(&self, name: &str) -> bool {
+        let is_defined_in = |scope| self.defined.contains(&(name.to_ascii_uppercase(), scope));
+        !self.defined.is_empty() && (is_defined_in(None) || is_defined_in(self.sheet))
+    }
+}
+
+/// Whether a name was entered with a prefix, as `_xlfn.MAX`. It is kept as it is: it means the
+/// function even beside a name or variable `MAX`, which `_xleta.MAX` would read back as.
+fn has_file_prefix(name: &str) -> bool {
+    name.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("_xl"))
+}
+
 /// Formula text for a file.
-pub fn to_file(f: &Formula) -> String {
+pub fn to_file(f: &Formula, functions: &FunctionNames) -> String {
     match f.expr_arc() {
         // Most formulas have nothing the file spells differently: print them without copying.
-        Some(e) if !needs_file_spelling(&e) => gridcraft_formula::printer::print_with(&e, &Xlsx),
-        Some(e) => expr_to_file(Expr::clone(&e)),
+        Some(e) if !needs_file_spelling(&e, functions) => gridcraft_formula::printer::print_with(&e, &Xlsx),
+        Some(e) => expr_to_file(Expr::clone(&e), functions),
         None => f.text.clone(),
     }
 }
 
 /// Whether [`expr_to_file`] would change anything in `e`: a LET or LAMBDA (parameter prefixes),
-/// a function with a file prefix, a spill, `@` or trim operator, or a structured reference.
-fn needs_file_spelling(e: &Expr) -> bool {
+/// a function with a file prefix or passed by name, a spill, `@` or trim operator, or a structured reference.
+fn needs_file_spelling(e: &Expr, functions: &FunctionNames) -> bool {
     let mut found = false;
     e.walk(&mut |x| {
         found |= match x {
             Expr::Call(name, _) => name == "LET" || name == "LAMBDA" || crate::tables::file_function_name(name).is_some(),
             Expr::Unary(gridcraft_formula::UnOp::Spill | gridcraft_formula::UnOp::At | gridcraft_formula::UnOp::Trim(_), _) => true,
             Expr::Struct(_) => true,
+            Expr::Name(n) => functions.contains(n),
             _ => false,
         }
     });
@@ -39,21 +83,24 @@ fn needs_file_spelling(e: &Expr) -> bool {
 }
 
 /// Arbitrary formula text (names, CF, validation) for a file. Unparseable text is kept.
-pub fn text_to_file(text: &str) -> String {
+pub fn text_to_file(text: &str, functions: &FunctionNames) -> String {
     let body = text.strip_prefix('=').unwrap_or(text);
     match gridcraft_formula::parse(body) {
-        Ok(e) => expr_to_file(e),
+        Ok(e) => expr_to_file(e, functions),
         Err(_) => body.to_string(),
     }
 }
 
 const PARAM_PREFIX: &str = "_xlpm.";
 
+/// Marks a function passed by name; a newer function takes no `_xlfn.` after it.
+const FUNCTION_PREFIX: &str = "_xleta.";
+
 /// Adds Excel's `_xlpm.` prefix to LET/LAMBDA parameter names, at the declaration and at every use in scope.
 fn prefix_params(e: Expr, scope: &[String]) -> Expr {
     let sub = |x: Box<Expr>, sc: &[String]| Box::new(prefix_params(*x, sc));
     match e {
-        Expr::Name(n) if scope.iter().any(|s| s.eq_ignore_ascii_case(&n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
+        Expr::Name(n) if scope.iter().any(|s| same_name(s, &n)) => Expr::Name(format!("{PARAM_PREFIX}{n}")),
         Expr::Unary(op, x) => Expr::Unary(op, sub(x, scope)),
         Expr::Paren(x) => Expr::Paren(sub(x, scope)),
         Expr::Binary(op, a, b) if !matches!(*a, Expr::Binary(..)) => Expr::Binary(op, sub(a, scope), sub(b, scope)),
@@ -102,7 +149,7 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
             Expr::Call(name, out)
         }
         // A LET-bound LAMBDA called by name, e.g. `f(3)`.
-        Expr::Call(name, args) if scope.iter().any(|s| s.eq_ignore_ascii_case(&name)) => {
+        Expr::Call(name, args) if scope.iter().any(|s| same_name(s, &name)) => {
             Expr::Call(format!("{PARAM_PREFIX}{name}"), args.into_iter().map(|a| prefix_params(a, scope)).collect())
         }
         Expr::Call(name, args) => Expr::Call(name, args.into_iter().map(|a| prefix_params(a, scope)).collect()),
@@ -110,13 +157,15 @@ fn prefix_params(e: Expr, scope: &[String]) -> Expr {
     }
 }
 
-fn expr_to_file(e: Expr) -> String {
+fn expr_to_file(e: Expr, functions: &FunctionNames) -> String {
     let e = prefix_params(e, &[]);
     let e = e.map(&mut |x| match x {
         Expr::Call(name, args) => match crate::tables::file_function_name(&name) {
             Some(n) => Expr::Call(n, args),
             None => Expr::Call(name, args),
         },
+        // LET and LAMBDA variables have their own prefix by now.
+        Expr::Name(n) if functions.contains(&n) => Expr::Name(format!("{FUNCTION_PREFIX}{}", n.to_ascii_uppercase())),
         // Files have no `#` operator: Excel writes `A1#` as `_xlfn.ANCHORARRAY(A1)`, and a spill
         // reference that became `#REF!` (its cell was deleted) as plain `#REF!`.
         Expr::Unary(gridcraft_formula::UnOp::Spill, r) if matches!(*r, Expr::Error(_)) => *r,
@@ -363,6 +412,90 @@ mod tests {
         assert_eq!(text_to_file(&input), expected);
     }
     use super::*;
+
+    fn to_file(f: &Formula) -> String {
+        super::to_file(f, &FunctionNames::none())
+    }
+
+    fn text_to_file(text: &str) -> String {
+        super::text_to_file(text, &FunctionNames::none())
+    }
+
+    fn expr_to_file(e: Expr) -> String {
+        super::expr_to_file(e, &FunctionNames::none())
+    }
+
+    fn library() -> FunctionInfo {
+        FunctionInfo { is_function_name: test_known_function, ..Default::default() }
+    }
+
+    #[test]
+    fn functions_passed_by_name_are_marked() {
+        let functions = FunctionNames::new(&Workbook::new(), library());
+        for (text, file) in [
+            ("GROUPBY(A1:A3,B1:B3,SUM)", "_xlfn.GROUPBY(A1:A3,B1:B3,_xleta.SUM)"),
+            ("PIVOTBY(A1:A3,B1:B3,C1:C3,SUM)", "_xlfn.PIVOTBY(A1:A3,B1:B3,C1:C3,_xleta.SUM)"),
+            ("REDUCE(0,A1:A3,SUM)", "_xlfn.REDUCE(0,A1:A3,_xleta.SUM)"),
+            ("1+SUM(BYROW(MAP(A1:B3,ABS),SUM))", "1+SUM(_xlfn.BYROW(_xlfn.MAP(A1:B3,_xleta.ABS),_xleta.SUM))"),
+            // A newer function takes no second prefix.
+            ("BYCOL(A1:B3,CONCAT)&CONCAT(A1:B3)", "_xlfn.BYCOL(A1:B3,_xleta.CONCAT)&_xlfn.CONCAT(A1:B3)"),
+            ("BYROW(A1:B3,STDEV.S)", "_xlfn.BYROW(A1:B3,_xleta.STDEV.S)"),
+            // A function the evaluator handles itself.
+            ("MAP(A1:A3,B1:B3,C1:C3,IF)", "_xlfn.MAP(A1:A3,B1:B3,C1:C3,_xleta.IF)"),
+            ("LET(f,SUM,BYROW(A1:B2,f))", "_xlfn.LET(_xlpm.f,_xleta.SUM,_xlfn.BYROW(A1:B2,_xlpm.f))"),
+            // A variable spelled like a function is the variable, only within its scope.
+            ("LET(sum,LAMBDA(r,MAX(r)),BYROW(A1:B2,sum))", "_xlfn.LET(_xlpm.sum,_xlfn.LAMBDA(_xlpm.r,MAX(_xlpm.r)),_xlfn.BYROW(A1:B2,_xlpm.sum))"),
+            ("LAMBDA(rate,rate*2)(3)+BYROW(A1:B2,SUM)", "_xlfn.LAMBDA(_xlpm.rate,_xlpm.rate*2)(3)+_xlfn.BYROW(A1:B2,_xleta.SUM)"),
+            // In any script and case, as the evaluator compares variables.
+            ("LET(ſum,LAMBDA(r,MAX(r)),BYROW(A1:B2,SUM))", "_xlfn.LET(_xlpm.ſum,_xlfn.LAMBDA(_xlpm.r,MAX(_xlpm.r)),_xlfn.BYROW(A1:B2,_xlpm.SUM))"),
+            (
+                "LET(dług,LAMBDA(x,x*2),DŁUG(3))+LET(été,5,ÉTÉ+1)",
+                "_xlfn.LET(_xlpm.dług,_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2),_xlpm.DŁUG(3))+_xlfn.LET(_xlpm.été,5,_xlpm.ÉTÉ+1)",
+            ),
+            // `LOG10` is a cell, `Total` is no function, and a qualified name is never one.
+            ("SUM(LOG10,Total,Sheet2!SUM)", "SUM(LOG10,Total,Sheet2!SUM)"),
+        ] {
+            let f = Formula::new(text);
+            assert_eq!(super::to_file(&f, &functions), file);
+            assert_eq!(super::text_to_file(&format!("={text}"), &functions), file);
+            assert_eq!(from_file(file), f.text);
+        }
+        assert_eq!(super::to_file(&Formula::new(" byrow( A1:B2 , sum ) "), &functions), "_xlfn.BYROW(A1:B2,_xleta.SUM)");
+        assert_eq!(from_file("_xlfn.BYROW(A1:B2,_xleta._xlfn.CONCAT)"), "BYROW(A1:B2,CONCAT)");
+    }
+
+    /// A function entered with its file prefix keeps it, whatever else is called `MAX`.
+    #[test]
+    fn a_function_entered_with_its_prefix_keeps_it() {
+        let max = gridcraft_model::DefinedName { name: "Max".into(), scope: None, formula: "7".into(), comment: String::new(), hidden: false };
+        let mut defined = Workbook::new();
+        defined.names_mut().push(max);
+        for wb in [Workbook::new(), defined] {
+            let functions = FunctionNames::new(&wb, library());
+            for name in ["_xlfn.MAX", "_xlws.MAX", "_xlfn._xlws.MAX", "_xlws._xlfn.MAX", "_XLFN._xlfn.max"] {
+                for (text, file) in [
+                    (format!("BYROW(A1:B2,{name})"), format!("_xlfn.BYROW(A1:B2,{name})")),
+                    (format!("LET(max,1,BYROW(A1:B2,{name}))"), format!("_xlfn.LET(_xlpm.max,1,_xlfn.BYROW(A1:B2,{name}))")),
+                ] {
+                    let f = Formula::new(&text);
+                    assert_eq!(super::to_file(&f, &functions), file);
+                    assert_eq!(from_file(&file), f.text);
+                }
+            }
+        }
+    }
+
+    /// Every function reads back from its file spelling, and none is missed by the fast path.
+    #[test]
+    fn every_function_passed_by_name_reads_back() {
+        let functions = FunctionNames::new(&Workbook::new(), library());
+        for spec in gridcraft_functions::all() {
+            let f = Formula::new(&format!("SUM({})", spec.name));
+            let file = super::to_file(&f, &functions);
+            assert_eq!(file, super::expr_to_file(f.expr().unwrap(), &functions));
+            assert_eq!(from_file(&file), f.text);
+        }
+    }
 
     /// Formulas without a file spelling skip the rewrite; the text must be what it would give.
     #[test]

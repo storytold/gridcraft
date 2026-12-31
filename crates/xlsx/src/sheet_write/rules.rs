@@ -13,14 +13,14 @@ fn cf_op_name(op: CfOperator) -> &'static str {
     }
 }
 
-fn cfvo_xml(v: &CfValueKind) -> String {
+fn cfvo_xml(v: &CfValueKind, functions: &FunctionNames) -> String {
     match v {
         CfValueKind::Min => "<cfvo type=\"min\"/>".into(),
         CfValueKind::Max => "<cfvo type=\"max\"/>".into(),
         CfValueKind::Number(n) => format!("<cfvo type=\"num\" val=\"{}\"/>", num(*n)),
         CfValueKind::Percent(n) => format!("<cfvo type=\"percent\" val=\"{}\"/>", num(*n)),
         CfValueKind::Percentile(n) => format!("<cfvo type=\"percentile\" val=\"{}\"/>", num(*n)),
-        CfValueKind::Formula(f) => format!("<cfvo type=\"formula\" val=\"{}\"/>", esc_attr(&text_to_file(f))),
+        CfValueKind::Formula(f) => format!("<cfvo type=\"formula\" val=\"{}\"/>", esc_attr(&text_to_file(f, functions))),
     }
 }
 
@@ -40,14 +40,14 @@ fn solid_bar_ext(priority: u32) -> String {
 }
 
 /// An x14 `cfvo`: unlike the 2006 one it has no `val` attribute, the value is an `xm:f` child.
-pub(super) fn x14_cfvo(v: &CfValueKind) -> String {
+pub(super) fn x14_cfvo(v: &CfValueKind, functions: &FunctionNames) -> String {
     let (ty, val) = match v {
         CfValueKind::Min => return "<x14:cfvo type=\"min\"/>".into(),
         CfValueKind::Max => return "<x14:cfvo type=\"max\"/>".into(),
         CfValueKind::Number(n) => ("num", num(*n)),
         CfValueKind::Percent(n) => ("percent", num(*n)),
         CfValueKind::Percentile(n) => ("percentile", num(*n)),
-        CfValueKind::Formula(f) => ("formula", text_to_file(f)),
+        CfValueKind::Formula(f) => ("formula", text_to_file(f, functions)),
     };
     format!("<x14:cfvo type=\"{ty}\"><xm:f>{}</xm:f></x14:cfvo>", esc(&val))
 }
@@ -58,7 +58,7 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
     let tl = RangeRef::top_left(&cf.ranges).map(|c| c.a1()).unwrap_or_else(|| "A1".into());
     let stop = if cf.stop_if_true { " stopIfTrue=\"1\"" } else { "" };
     let mut dxf = |st: &Style| dxf_id(&mut out.dxfs, st);
-    let f = |x: &str| format!("<formula>{}</formula>", esc(&text_to_file(x)));
+    let f = |x: &str| format!("<formula>{}</formula>", esc(&text_to_file(x, &out.function_names)));
     let simple = |ty: &str, st: &Style, extra: &str, body: String, dxf: &mut dyn FnMut(&Style) -> u32| {
         format!("<cfRule type=\"{ty}\" dxfId=\"{}\" priority=\"{priority}\"{stop}{extra}>{body}</cfRule>", dxf(st))
     };
@@ -141,7 +141,7 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
         CfRule::ColorScale { stops } => {
             let mut b = String::from("<colorScale>");
             for (v, _) in stops {
-                b.push_str(&cfvo_xml(v));
+                b.push_str(&cfvo_xml(v, &out.function_names));
             }
             for (_, c) in stops {
                 let _ = write!(b, "<color {}/>", color_attrs(c));
@@ -152,8 +152,8 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
         CfRule::DataBar { min, max, color, show_value, gradient } => format!(
             "<cfRule type=\"dataBar\" priority=\"{priority}\"{stop}><dataBar{}>{}{}<color {}/></dataBar>{}</cfRule>",
             if *show_value { "" } else { " showValue=\"0\"" },
-            cfvo_xml(min),
-            cfvo_xml(max),
+            cfvo_xml(min, &out.function_names),
+            cfvo_xml(max, &out.function_names),
             if *color == Color::Auto { "rgb=\"FF638EC6\"".to_string() } else { color_attrs(color) },
             if *gradient { String::new() } else { solid_bar_ext(priority) }
         ),
@@ -175,7 +175,7 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
                 _ => defaults.iter().collect(),
             };
             for t in cfvos {
-                b.push_str(&cfvo_xml(t));
+                b.push_str(&cfvo_xml(t, &out.function_names));
             }
             b.push_str("</iconSet>");
             format!("<cfRule type=\"iconSet\" priority=\"{priority}\"{stop}>{b}</cfRule>")
@@ -186,9 +186,9 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
 /// The x14 rule a solid data bar's `cfRule` links to (it holds the fill); `None` for other rules.
 /// GridCraft draws negative values in the bar's colour from the low end, with no axis; the x14
 /// defaults are an automatic axis and a separate negative colour, so both are written out.
-pub(super) fn solid_bar_x14(cf: &CondFormat, priority: u32) -> Option<String> {
+pub(super) fn solid_bar_x14(cf: &CondFormat, priority: u32, functions: &FunctionNames) -> Option<String> {
     let CfRule::DataBar { min, max, gradient: false, .. } = &cf.rule else { return None };
-    let (id, lo, hi) = (solid_bar_id(priority), x14_cfvo(min), x14_cfvo(max));
+    let (id, lo, hi) = (solid_bar_id(priority), x14_cfvo(min, functions), x14_cfvo(max, functions));
     Some(format!(
         "<x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar gradient=\"0\" negativeBarColorSameAsPositive=\"1\" axisPosition=\"none\">{lo}{hi}</x14:dataBar></x14:cfRule>"
     ))
@@ -230,22 +230,25 @@ pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &m
         x14_cf_rule_guid(out.x14_cf_rules)
     );
     for f in formulas {
-        let _ = write!(s, "<xm:f>{}</xm:f>", esc(&text_to_file(f)));
+        let _ = write!(s, "<xm:f>{}</xm:f>", esc(&text_to_file(f, &out.function_names)));
     }
     s.push_str(&dxf_xml("x14:dxf", style, &mut out.num_fmts));
     s.push_str("</x14:cfRule>");
     Some(s)
 }
 
-fn validation_formula(f: &str) -> String {
+fn validation_formula(f: &str, functions: &FunctionNames) -> String {
     let f = f.trim();
     if f.starts_with('"') {
         return esc(f);
     }
-    esc(&text_to_file(f.strip_prefix('=').unwrap_or(f)))
+    // A word alone is a list of one entry or a name; it is never passed to a function.
+    let is_word = matches!(gridcraft_formula::parse(f.trim_start_matches('=')), Ok(gridcraft_formula::Expr::Name(_)));
+    let nothing_passed = FunctionNames::none();
+    esc(&text_to_file(f.strip_prefix('=').unwrap_or(f), if is_word { &nothing_passed } else { functions }))
 }
 
-pub(super) fn validation_xml(v: &Validation) -> String {
+pub(super) fn validation_xml(v: &Validation, functions: &FunctionNames) -> String {
     let ty = match v.kind {
         ValidationKind::Any => "none",
         ValidationKind::Whole => "whole",
@@ -284,10 +287,10 @@ pub(super) fn validation_xml(v: &Validation) -> String {
     }
     let _ = write!(s, " sqref=\"{}\">", sqref(&v.ranges));
     if !v.f1.is_empty() {
-        let _ = write!(s, "<formula1>{}</formula1>", validation_formula(&v.f1));
+        let _ = write!(s, "<formula1>{}</formula1>", validation_formula(&v.f1, functions));
     }
     if let Some(f2) = v.f2.as_ref().filter(|f| !f.is_empty()) {
-        let _ = write!(s, "<formula2>{}</formula2>", validation_formula(f2));
+        let _ = write!(s, "<formula2>{}</formula2>", validation_formula(f2, functions));
     }
     s.push_str("</dataValidation>");
     s
