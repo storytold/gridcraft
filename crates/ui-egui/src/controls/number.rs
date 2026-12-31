@@ -12,10 +12,11 @@ pub struct Number<'a, T> {
     step: f64,
     range: Option<RangeInclusive<f64>>,
     unit: &'a str,
+    decimal: char,
 }
 impl<'a, T: Numeric> Number<'a, T> {
     pub fn new(value: &'a mut T) -> Self {
-        Self { value, step: 1., range: None, unit: "" }
+        Self { value, step: 1., range: None, unit: "", decimal: '.' }
     }
     pub fn speed(mut self, step: impl Into<f64>) -> Self {
         self.step = step.into();
@@ -23,6 +24,11 @@ impl<'a, T: Numeric> Number<'a, T> {
     }
     pub fn range<V: Numeric>(mut self, bounds: RangeInclusive<V>) -> Self {
         self.range = Some(bounds.start().to_f64()..=bounds.end().to_f64());
+        self
+    }
+    /// The decimal separator shown and read; a point is read as well. A field inside a menu keeps the point.
+    pub fn decimal(mut self, decimal: char) -> Self {
+        self.decimal = decimal;
         self
     }
     pub fn suffix(mut self, suffix: &'a str) -> Self {
@@ -52,9 +58,14 @@ pub(crate) fn float_decimals(current: f64) -> usize {
     }
 }
 
-pub(crate) fn number_codec(integral: bool, current: f64) -> NumberCodec {
+#[cfg(test)]
+fn number_codec(integral: bool, current: f64) -> NumberCodec {
+    decimal_codec(integral, current, '.')
+}
+
+fn decimal_codec(integral: bool, current: f64, decimal: char) -> NumberCodec {
     let digits = if integral { 0 } else { float_decimals(current) };
-    NumberCodec::new(Reader::new(), digits).at_least(0).or_parse(parse_scientific)
+    NumberCodec::new(Reader::new().decimal(decimal), digits).at_least(0).or_parse(parse_scientific)
 }
 
 impl<T: Numeric> egui::Widget for Number<'_, T> {
@@ -73,7 +84,7 @@ impl<T: Numeric> egui::Widget for Number<'_, T> {
         let current = self.value.to_f64();
         let mut shown = Some(current);
         let mut field = NumberField::new(self.unit.to_owned(), Bind::bound(&mut shown))
-            .codec(number_codec(T::INTEGRAL, current))
+            .codec(decimal_codec(T::INTEGRAL, current, self.decimal))
             .sizing(Sizing::Content)
             .fit(NumberFit::Value)
             .step(self.step)

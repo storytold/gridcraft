@@ -1,10 +1,11 @@
 //! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart.
 
-use crate::controls::EditorUi as _;
+use crate::controls::number::Number;
+use crate::controls::{EditorUi as _, Picker};
 use egui::{Color32, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use gridcraft_engine::model::{ObjKind, ObjRef};
+use gridcraft_engine::model::{ObjKind, ObjRef, Trendline, TrendlineKind};
 
 use crate::SheetApp;
 use crate::theme::{self, Tokens};
@@ -197,7 +198,7 @@ fn selection(app: &mut SheetApp, ui: &mut Ui) {
     }
 }
 
-/// Draws the chart format pane: title, type, legend, elements/axis titles, series colors, palettes/layouts and size.
+/// Draws the chart format pane: title, type, legend, elements/axis titles, series colors, palettes/layouts, size and trendlines.
 fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
     let Some(id) = app.selected_chart() else {
         ui.caption(egui::RichText::new("Select a chart to format it.").italics());
@@ -386,6 +387,108 @@ fn format_chart(app: &mut SheetApp, ui: &mut Ui) {
             ui.data_mut(|d| d.remove::<(f32, f32)>(draft));
         }
     });
+    trendline_section(app, ui, &chart);
+}
+
+/// The Trendline section: adds a trendline to the chosen series and removes that series'
+/// trendlines. Left out for a chart none of whose series can have one.
+fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::model::Chart) {
+    let kinds = chart.series_kinds();
+    let eligible: Vec<usize> = (0..kinds.len()).filter(|i| gridcraft_chart::supports_trendline(kinds[*i])).collect();
+    let Some(&first) = eligible.first() else { return };
+    let lang = crate::i18n::current(ui.ctx());
+    ui.collapsing(lang.tr("Trendline"), |ui| {
+        let data = app.session.active().map(|d| gridcraft_chart::resolve(&d.wb, d.wb.active_sheet(), chart));
+        let name = |i: usize| {
+            data.as_ref().and_then(|d| d.series.get(i)).map(|x| x.name.clone()).unwrap_or_else(|| format!("{} {}", lang.tr("Series"), i + 1))
+        };
+        // The choices stay in the pane until Add Trendline sends them. Chart ids start over in every workbook.
+        let doc = app.session.active().map(|d| d.uid);
+        let draft = egui::Id::unique(("gridcraft.chart_trendline_draft", doc, chart.id));
+        let (mut series, mut t) = ui.data_mut(|d| d.get_temp::<(usize, Trendline)>(draft)).unwrap_or((first, Trendline::default()));
+        if !eligible.contains(&series) {
+            series = first;
+        }
+        Picker::from_label(lang.tr("Trendline series")).selected_text(name(series)).show_ui(ui, |ui| {
+            for &i in &eligible {
+                ui.choose(&mut series, i, name(i));
+            }
+        });
+        Picker::from_label(lang.tr("Trendline type")).selected_text(lang.tr(trendline_type(t.kind).0)).show_ui(ui, |ui| {
+            for kind in [
+                TrendlineKind::Linear,
+                TrendlineKind::Exponential,
+                TrendlineKind::Logarithmic,
+                TrendlineKind::Power,
+                TrendlineKind::Polynomial(2),
+                TrendlineKind::MovingAverage(2),
+            ] {
+                let current = std::mem::discriminant(&kind) == std::mem::discriminant(&t.kind);
+                if ui.choice(current, lang.tr(trendline_type(kind).0)).clicked() && !current {
+                    t.kind = kind;
+                }
+            }
+        });
+        match &mut t.kind {
+            TrendlineKind::Polynomial(order) => labelled_number(ui, lang.tr("Polynomial order"), Number::new(order).range(2..=6)),
+            TrendlineKind::MovingAverage(period) => labelled_number(ui, lang.tr("Moving average period"), Number::new(period).range(2..=255)),
+            _ => {}
+        }
+        // A moving average has no curve to extend and no equation.
+        let new = if matches!(t.kind, TrendlineKind::MovingAverage(_)) {
+            Trendline { kind: t.kind, ..Trendline::default() }
+        } else {
+            for (label, periods) in [("Forecast forward", &mut t.forward), ("Forecast backward", &mut t.backward)] {
+                labelled_number(
+                    ui,
+                    lang.tr(label),
+                    Number::new(periods).speed(0.5).range(0.0..=Trendline::MAX_FORECAST).decimal(lang.ui_decimal_separator()),
+                );
+            }
+            ui.check(&mut t.display_equation, lang.tr("Show equation"));
+            ui.check(&mut t.display_r_squared, lang.tr("Show R²"));
+            t.clone()
+        };
+        let existing = chart.series.get(series).map_or(&[][..], |s| &s.trendlines);
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(!existing.contains(&new), |ui| ui.action(lang.tr("Add Trendline"))).inner.clicked() {
+                let mut args = json!({
+                    "chart": chart.id, "element": "trendline", "series": series, "type": trendline_type(new.kind).1,
+                    "forward": new.forward, "backward": new.backward,
+                    "displayEquation": new.display_equation, "displayRSquared": new.display_r_squared,
+                });
+                match new.kind {
+                    TrendlineKind::Polynomial(order) => args["order"] = json!(order),
+                    TrendlineKind::MovingAverage(period) => args["period"] = json!(period),
+                    _ => {}
+                }
+                app.run_or_alert("chart.addElement", args);
+            }
+            if ui.add_enabled_ui(!existing.is_empty(), |ui| ui.action(lang.tr("Remove Trendlines"))).inner.clicked() {
+                app.run_or_alert("chart.addElement", json!({"chart": chart.id, "element": "trendline", "series": series, "on": false}));
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(draft, (series, t)));
+    });
+}
+
+fn labelled_number<T: egui::emath::Numeric>(ui: &mut Ui, label: &str, field: Number<T>) {
+    ui.horizontal(|ui| {
+        let label = ui.caption(label);
+        ui.add(field).labelled_by(label.id);
+    });
+}
+
+/// A trendline type's label and its name in `chart.addElement`.
+fn trendline_type(kind: TrendlineKind) -> (&'static str, &'static str) {
+    match kind {
+        TrendlineKind::Linear => ("Linear", "linear"),
+        TrendlineKind::Exponential => ("Exponential", "exponential"),
+        TrendlineKind::Logarithmic => ("Logarithmic", "logarithmic"),
+        TrendlineKind::Power => ("Power", "power"),
+        TrendlineKind::Polynomial(_) => ("Polynomial", "polynomial"),
+        TrendlineKind::MovingAverage(_) => ("Moving Average", "movingAverage"),
+    }
 }
 
 /// A chart slider that keeps the value being dragged in a per-chart draft and submits it once
