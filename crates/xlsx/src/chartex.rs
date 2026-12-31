@@ -6,10 +6,10 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
+use gridcraft_model::{Chart, ChartAxis, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
 
 use crate::drawing::srgb;
-use crate::xml::{El, esc, esc_attr};
+use crate::xml::{El, esc, esc_attr, num};
 
 pub const CT_CHARTEX: &str = "application/vnd.ms-office.chartex+xml";
 pub const REL_CHARTEX: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
@@ -174,6 +174,43 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
+    let read_chartex_val_axis = || -> ChartAxis {
+        let Some(pa) = root.and_then(|r| r.path(&["chart", "plotArea"])) else {
+            return ChartAxis::default();
+        };
+        let Some(ax) =
+            pa.kids("axis").find(|a| a.child("valScaling").is_some() && a.child("units").and_then(|u| u.attr("unit")) != Some("percentage"))
+        else {
+            return ChartAxis::default();
+        };
+        let scaling = ax.child("valScaling");
+        let num_attr = |k: &str| {
+            scaling
+                .and_then(|s| s.attr(k))
+                .map(str::trim)
+                .filter(|v| !v.eq_ignore_ascii_case("auto"))
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+        };
+        let min = num_attr("min");
+        let max = num_attr("max");
+        let major_unit = num_attr("majorUnit").filter(|v| *v > 0.0);
+        let minor_unit = num_attr("minorUnit").filter(|v| *v > 0.0);
+        let num_fmt = ax.child("numFmt").and_then(|nf| {
+            let code = nf.attr("formatCode")?.trim();
+            if code.is_empty() {
+                return None;
+            }
+            match nf.attr_bool("sourceLinked") {
+                Some(true) => None,
+                Some(false) => Some(code.to_string()),
+                None if code.eq_ignore_ascii_case("General") => None,
+                None => Some(code.to_string()),
+            }
+        });
+        ChartAxis { min, max, major_unit, minor_unit, num_fmt }
+    };
+    let y_axis = if kind == ChartKind::BoxWhisker { read_chartex_val_axis() } else { ChartAxis::default() };
     Some(Chart {
         id: 0,
         kind,
@@ -190,7 +227,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
         y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
         x_axis: Default::default(),
-        y_axis: Default::default(),
+        y_axis,
         y2_axis: Default::default(),
         source: None,
         by_rows: false,
@@ -318,6 +355,46 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
+fn write_chartex_val_axis(s: &mut String, ch: &Chart, title_xml: &str) {
+    let mut scaling = String::from("<cx:valScaling");
+    let min = ch.y_axis.min.filter(|v| v.is_finite());
+    let max = ch.y_axis.max.filter(|v| v.is_finite());
+    let (min, max) = match (min, max) {
+        (Some(lo), Some(hi)) if lo >= hi => (None, None),
+        pair => pair,
+    };
+    if let Some(v) = max {
+        let _ = write!(scaling, " max=\"{}\"", num(v));
+    }
+    if let Some(v) = min {
+        let _ = write!(scaling, " min=\"{}\"", num(v));
+    }
+    if let Some(v) = ch.y_axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(scaling, " majorUnit=\"{}\"", num(v));
+    }
+    if let Some(v) = ch.y_axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0) {
+        let _ = write!(scaling, " minorUnit=\"{}\"", num(v));
+    }
+    scaling.push_str("/>");
+    let num_fmt = ch
+        .y_axis
+        .num_fmt
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(|c| format!("<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(c)))
+        .unwrap_or_default();
+    let _ = write!(
+        s,
+        "<cx:axis id=\"1\">{scaling}{title_xml}{}<cx:tickLabels/>{num_fmt}</cx:axis>",
+        if ch.gridlines {
+            format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
+        } else {
+            String::new()
+        }
+    );
+}
+
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
@@ -435,16 +512,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         let _ =
             write!(s, "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/></cx:axis>", esc_attr(gap), title(ch.x_title.as_deref()));
         if ch.kind != ChartKind::Funnel {
-            let _ = write!(
-                s,
-                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/></cx:axis>",
-                title(ch.y_title.as_deref()),
-                if ch.gridlines {
-                    format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
-                } else {
-                    String::new()
-                }
-            );
+            write_chartex_val_axis(&mut s, ch, &title(ch.y_title.as_deref()));
         }
     }
     if pareto {

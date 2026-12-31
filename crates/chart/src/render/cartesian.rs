@@ -278,7 +278,14 @@ fn scale_percent(lo: f64, hi: f64, cfg: &ChartAxis) -> Scale {
     Scale { min, max, step }
 }
 
-fn axis_scales(chart: &Chart, data: &ChartData, fams: &[Fam], sec: &[bool], spans: &[Vec<Option<(f64, f64)>>]) -> Vec<(Scale, Fmt)> {
+fn axis_scales(
+    chart: &Chart,
+    data: &ChartData,
+    fams: &[Fam],
+    sec: &[bool],
+    spans: &[Vec<Option<(f64, f64)>>],
+    promoted_secondary: bool,
+) -> Vec<(Scale, Fmt)> {
     // Axis scales.
     let mut axes: Vec<(Scale, Fmt)> = Vec::new();
     for axis in [false, true] {
@@ -286,7 +293,7 @@ fn axis_scales(chart: &Chart, data: &ChartData, fams: &[Fam], sec: &[bool], span
         if members.is_empty() {
             continue;
         }
-        let cfg = if axis { &chart.y2_axis } else { &chart.y_axis };
+        let cfg = if axis || promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
         let force_zero = members.iter().any(|i| fams.get(*i).is_some_and(|f| !is_line(*f)));
         let all100 = members.iter().all(|i| fams.get(*i).is_some_and(|f| is_100(*f)));
         let range = value_range(members.iter().flat_map(|i| {
@@ -394,6 +401,68 @@ fn draw_line_series(
     }
 }
 
+/// Builds paired `(top, base)` pixel edges for an area series clipped to `[sc.min, sc.max]` by
+/// inserting exact boundary-crossing vertices wherever the top or bottom edge crosses `sc.min` or
+/// `sc.max`. Preserves paired x-coordinates (`top[i][0] == base[i][0]`) for `decimate_area` and
+/// `area_mesh` while keeping exact edge slopes.
+fn clipped_area_edges(raw: &[(f32, f64, f64)], sc: &Scale, vpos: &dyn Fn(f64, &Scale) -> f32) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let mut top = Vec::with_capacity(raw.len() * 2);
+    let mut base = Vec::with_capacity(raw.len() * 2);
+    let mut push_pair = |x: f32, b: f64, t: f64| {
+        let cb = b.clamp(sc.min, sc.max);
+        let ct = t.clamp(sc.min, sc.max);
+        top.push([x, vpos(ct, sc)]);
+        base.push([x, vpos(cb, sc)]);
+    };
+    let mut any_visible = false;
+    for (idx, &(x0, b0, t0)) in raw.iter().enumerate() {
+        if idx == 0 {
+            push_pair(x0, b0, t0);
+        }
+        if b0.max(t0) > sc.min && b0.min(t0) < sc.max {
+            any_visible = true;
+        }
+        let Some(&(x1, b1, t1)) = raw.get(idx + 1) else { continue };
+        let mut us = [f64::NAN; 4];
+        let mut n = 0usize;
+        for (a, b) in [(t0, t1), (b0, b1)] {
+            let d = b - a;
+            if d.is_finite() && d != 0.0 {
+                for bound in [sc.min, sc.max] {
+                    let u = (bound - a) / d;
+                    if u > 1e-9 && u < 1.0 - 1e-9 {
+                        us[n] = u;
+                        n += 1;
+                    }
+                }
+            }
+        }
+        let slice = &mut us[..n];
+        slice.sort_by(f64::total_cmp);
+        let mut last_u = 0.0;
+        for &u in slice.iter() {
+            if u - last_u > 1e-9 {
+                let x = x0 + u as f32 * (x1 - x0);
+                let b = b0 + u * (b1 - b0);
+                let t = t0 + u * (t1 - t0);
+                if b.max(t) > sc.min && b.min(t) < sc.max {
+                    any_visible = true;
+                }
+                push_pair(x, b, t);
+                last_u = u;
+            }
+        }
+        if b1.max(t1) > sc.min && b1.min(t1) < sc.max {
+            any_visible = true;
+        }
+        push_pair(x1, b1, t1);
+    }
+    if !any_visible {
+        return (Vec::new(), Vec::new());
+    }
+    (top, base)
+}
+
 /// Renders Cartesian column, bar, line, area, and combination charts.
 ///
 /// Resolves series families and their axes, calculates stacking and
@@ -409,11 +478,12 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let kinds: Vec<ChartKind> = data.series.iter().map(|s| if horizontal { chart.kind } else { s.kind }).collect();
     let fams: Vec<Fam> = kinds.iter().map(|k| family(*k)).collect();
     let any_primary = data.series.iter().any(|s| !s.secondary);
+    let promoted_secondary = !any_primary && data.series.iter().any(|s| s.secondary);
     let sec: Vec<bool> = data.series.iter().map(|s| s.secondary && any_primary && !horizontal).collect();
 
     let spans = series_spans(data, &fams, &sec, ncat);
 
-    let axes = axis_scales(chart, data, &fams, &sec, &spans);
+    let axes = axis_scales(chart, data, &fams, &sec, &spans, promoted_secondary);
     let Some((s1, f1)) = axes.first() else { return };
     let y1 = ValAxis { scale: *s1, fmt: f1 };
     let y2 = axes.get(1).map(|(s, f)| ValAxis { scale: *s, fmt: f });
@@ -469,14 +539,11 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
             };
             match pass {
                 0 => {
-                    let mut top = Vec::with_capacity(ncat * 2);
-                    let mut base = Vec::with_capacity(ncat);
+                    let mut raw: Vec<(f32, f64, f64)> = Vec::with_capacity(ncat);
                     for (j, sp) in row.iter().enumerate() {
                         let (b, t) = sp.unwrap_or((0.0, 0.0));
-                        let (cb, ct) = (b.clamp(sc.min, sc.max), t.clamp(sc.min, sc.max));
                         let c = center(j);
-                        top.push([c, vpos(ct, &sc)]);
-                        base.push([c, vpos(cb, &sc)]);
+                        raw.push((c, b, t));
                         // Source values (not stack totals), just above the top edge like the line labels.
                         if labels_on
                             && sp.is_some()
@@ -484,16 +551,16 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                             && t <= sc.max
                             && let Some(v) = s.values.get(j).copied().flatten()
                         {
-                            area_labels.push((c, vpos(ct, &sc) - 5.0, fmt.format(v, None)));
+                            area_labels.push((c, vpos(t, &sc) - 5.0, fmt.format(v, None)));
                         }
                     }
-                    if top.len() == 1 {
+                    if raw.len() == 1
+                        && let Some(&(c, b, t)) = raw.first()
+                    {
                         // A single point: give it some width.
-                        if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {
-                            top = vec![[t[0] - cw * 0.3, t[1]], [t[0] + cw * 0.3, t[1]]];
-                            base = vec![[b[0] - cw * 0.3, b[1]], [b[0] + cw * 0.3, b[1]]];
-                        }
+                        raw = vec![(c - cw * 0.3, b, t), (c + cw * 0.3, b, t)];
                     }
+                    let (top, base) = clipped_area_edges(&raw, &sc, &vpos);
                     let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
                     if poly.len() >= 3 {
                         ctx.out.push(Prim::Polygon { pts: poly, fill: s.color, stroke: None });
@@ -593,19 +660,51 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             xhi = xhi.max(hi + max_forward(s));
         }
     }
-    let Some((ylo, yhi)) = value_range(all.iter().flatten().flatten().map(|p| p.1)) else { return };
+    let any_primary = data.series.iter().any(|s| !s.secondary);
+    let promoted_secondary = !any_primary && data.series.iter().any(|s| s.secondary);
+    let sec: Vec<bool> = data.series.iter().map(|s| s.secondary && any_primary).collect();
+    let y_range_for = |want_sec: bool| {
+        value_range(
+            all.iter()
+                .enumerate()
+                .filter(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
+                .flat_map(|(_, pts)| pts.iter().flatten().map(|p| p.1)),
+        )
+    };
+    let Some((ylo1, yhi1)) = y_range_for(false).or_else(|| y_range_for(true)) else { return };
+    let y1_cfg = if promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
     let xs = nice_scale_with(xlo, xhi, false, &chart.x_axis);
-    let ys = nice_scale_with(ylo, yhi, false, &chart.y_axis);
+    let ys1 = nice_scale_with(ylo1, yhi1, false, y1_cfg);
     let fx = Fmt::new(chart.x_axis.num_fmt.as_deref().unwrap_or("General"));
-    let fy = Fmt::new(chart.y_axis.num_fmt.as_deref().unwrap_or_else(|| data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General")));
-    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys, fmt: &fy }, None, false, chart.gridlines);
+    let first_fmt = |want_sec: bool| {
+        data.series
+            .iter()
+            .enumerate()
+            .find(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
+            .map(|(_, s)| s.number_format.as_str())
+            .unwrap_or("General")
+    };
+    let fy1 = Fmt::new(y1_cfg.num_fmt.as_deref().unwrap_or_else(|| first_fmt(false)));
+    let y2_pair = if sec.iter().any(|&b| b) {
+        y_range_for(true).map(|(ylo2, yhi2)| {
+            let ys2 = nice_scale_with(ylo2, yhi2, false, &chart.y2_axis);
+            let fy2 = Fmt::new(chart.y2_axis.num_fmt.as_deref().unwrap_or_else(|| first_fmt(true)));
+            (ys2, fy2)
+        })
+    } else {
+        None
+    };
+    let y2_axis = y2_pair.as_ref().map(|(s, f)| ValAxis { scale: *s, fmt: f });
+    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys1, fmt: &fy1 }, y2_axis.as_ref(), false, chart.gridlines);
     if !plot.ok() {
         return;
     }
-    let to_unit = |(x, y): (f64, f64)| -> Option<(f64, f64)> { Some((xs.frac_f64(x)?, ys.frac_f64(y)?)) };
+    let y_scale_of = |i: usize| if sec.get(i).copied().unwrap_or(false) { y2_pair.as_ref().map_or(ys1, |(s, _)| *s) } else { ys1 };
     let bubble = chart.kind == ChartKind::Bubble;
     let rmax = plot.w.min(plot.h) * 0.12;
-    for (s, pts) in data.series.iter().zip(&all) {
+    for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
+        let ys = y_scale_of(i);
+        let to_unit = |(x, y): (f64, f64)| -> Option<(f64, f64)> { Some((xs.frac_f64(x)?, ys.frac_f64(y)?)) };
         let unit: Vec<Option<(f64, f64)>> = pts.iter().map(|p| p.and_then(to_unit)).collect();
         if bubble {
             let sizes = s.sizes.as_deref().unwrap_or(&[]);
@@ -654,10 +753,11 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         }
     }
     let mut trend_labels = Vec::new();
-    for (s, pts) in data.series.iter().zip(&all) {
+    for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
         if s.trendlines.is_empty() {
             continue;
         }
+        let ys = y_scale_of(i);
         let pts: Vec<(f64, f64)> = pts.iter().flatten().copied().collect();
         let frac = |x: f64, y: f64| ((x - xs.min) / (xs.max - xs.min), (y - ys.min) / (ys.max - ys.min));
         let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];

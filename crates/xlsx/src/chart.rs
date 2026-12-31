@@ -1476,7 +1476,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     };
     let (mut primary, mut sec) = if stock { (groups(false), Vec::new()) } else { (groups(false), groups(true)) };
     // With every series on the secondary axis, that axis is the only one.
-    if primary.is_empty() {
+    let promoted_secondary = primary.is_empty() && !sec.is_empty();
+    if promoted_secondary {
         std::mem::swap(&mut primary, &mut sec);
     }
     // A chart without series still has a group of its kind, or it would not be read back (a
@@ -1524,7 +1525,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             grid: ch.gridlines,
             title: ch.y_title.as_deref(),
             crosses_max: false,
-            axis: &ch.y_axis,
+            axis: if promoted_secondary { &ch.y2_axis } else { &ch.y_axis },
         }));
     }
     // The secondary axes: their categories (or x values) hidden, their values on the far side.

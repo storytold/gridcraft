@@ -465,31 +465,53 @@ fn clip_label(s: &str, room: usize) -> String {
     s.get(..end).unwrap_or_default().to_string()
 }
 
-/// The label of category `i` (value `v`) in at most `room` bytes: formatted with its source
-/// cell's number format when it is a number.
+/// Parsed category-axis number format (prepared once per category table so oversized custom
+/// format codes are never re-parsed per category label).
+enum AxisCatFmt {
+    Source,
+    General,
+    Custom(NumberFormat),
+}
+
+impl AxisCatFmt {
+    fn parse(code: Option<&str>) -> Self {
+        match code.map(str::trim).filter(|c| !c.is_empty()) {
+            None => Self::Source,
+            Some(c) if c.eq_ignore_ascii_case("general") => Self::General,
+            Some(c) => Self::Custom(NumberFormat::parse_cached(c)),
+        }
+    }
+}
+
+/// The label of category `i` (value `v`) in at most `room` bytes: formatted with its explicit
+/// axis format or source cell's number format when it is a number.
 fn category_label(
     wb: &Workbook,
     src: Option<(&gridcraft_model::Sheet, RangeRef)>,
     i: usize,
     v: &Value,
     room: usize,
-    axis_fmt: Option<&str>,
+    axis_fmt: &AxisCatFmt,
 ) -> String {
     if room == 0 {
         return String::new(); // nothing fits: skip the number formatting
     }
     if let Value::Number(_) = v {
-        if let Some(code) = axis_fmt.map(str::trim).filter(|c| !c.is_empty()) {
-            if !code.eq_ignore_ascii_case("general") {
-                return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+        match axis_fmt {
+            AxisCatFmt::Custom(fmt) => {
+                return clip_label(&format_value(v, fmt, wb.date_system).text, room);
             }
-        } else if let Some((s, r)) = src {
-            let w = r.width().max(1) as usize;
-            let at = r.start.offset((i / w) as i64, (i % w) as i64);
-            if let Some(c) = at {
-                let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
-                if !code.eq_ignore_ascii_case("general") {
-                    return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+            AxisCatFmt::General => {}
+            AxisCatFmt::Source => {
+                if let Some((s, r)) = src {
+                    let w = r.width().max(1) as usize;
+                    let at = r.start.offset((i / w) as i64, (i % w) as i64);
+                    if let Some(c) = at {
+                        let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
+                        if !code.eq_ignore_ascii_case("general") {
+                            return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+                        }
+                    }
                 }
             }
         }
@@ -558,6 +580,7 @@ fn category_table(
     });
     let kept =
         |i: usize| layout.is_none_or(|(l, w, h)| if l.by_columns { i % w + 1 + l.outer as usize >= w } else { i / w + 1 + l.outer as usize >= h });
+    let parsed_axis_fmt = AxisCatFmt::parse(axis_fmt);
     let mut room = MAX_CATEGORY_BYTES;
     let texts: Vec<String> = vals
         .iter()
@@ -566,7 +589,7 @@ fn category_table(
             if !kept(i) {
                 return String::new();
             }
-            let label = category_label(wb, src, i, v, room, axis_fmt);
+            let label = category_label(wb, src, i, v, room, &parsed_axis_fmt);
             room = room.saturating_sub(label.len());
             label
         })

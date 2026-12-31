@@ -156,6 +156,15 @@ pub(crate) fn nice_step_for_span(span: f64) -> f64 {
     span
 }
 
+/// A positive finite delta guaranteed to move `anchor` in `f64` (even at huge magnitudes like
+/// `1e20` where `anchor + 1.0 == anchor`).
+fn fallback_delta(anchor: f64, fix_step: Option<f64>) -> f64 {
+    let base = fix_step.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+    let min_rel = (anchor.abs() * 1e-6).max(1e-12);
+    let d = base.max(min_rel);
+    if d.is_finite() && d > 0.0 { d } else { 1.0 }
+}
+
 /// Picks a linear axis scale covering `lo..=hi`, honouring any explicit limits (`min`, `max`)
 /// and `major_unit` set on `axis`. When all three are `None`, behaves identically to [`nice_scale`].
 pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> Scale {
@@ -186,9 +195,10 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             let raw_hi = if base_hi > min {
                 if force_zero && base_hi == 0.0 { 0.0 } else { base_hi + (base_hi - min) * 0.05 }
             } else {
-                min + fix_step.unwrap_or(1.0)
+                min + fallback_delta(min, fix_step)
             };
             let raw_hi = if force_zero && min < 0.0 && base_hi <= 0.0 { raw_hi.min(0.0) } else { raw_hi };
+            let raw_hi = if raw_hi.is_finite() && raw_hi > min { raw_hi } else { min + fallback_delta(min, None) };
             let span = (raw_hi - min).max(1e-12);
             let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
             let intervals = ((raw_hi - min) / step - 1e-9).ceil().max(1.0);
@@ -196,16 +206,22 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             if force_zero && min < 0.0 && base_hi <= 0.0 {
                 max = max.min(0.0);
             }
-            if max.is_finite() && max > min { Scale { min, max, step } } else { Scale { min, max: raw_hi, step } }
+            if max.is_finite() && max > min {
+                Scale { min, max, step }
+            } else {
+                let step = if step.is_finite() && step > 0.0 { step } else { nice_step_for_span(raw_hi - min) };
+                Scale { min, max: raw_hi, step }
+            }
         }
         (None, Some(max)) => {
             let base_lo = if force_zero && max > 0.0 { dlo.min(0.0) } else { dlo };
             let raw_lo = if base_lo < max {
                 if force_zero && base_lo == 0.0 { 0.0 } else { base_lo - (max - base_lo) * 0.05 }
             } else {
-                max - fix_step.unwrap_or(1.0)
+                max - fallback_delta(max, fix_step)
             };
             let raw_lo = if force_zero && max > 0.0 && base_lo >= 0.0 { raw_lo.max(0.0) } else { raw_lo };
+            let raw_lo = if raw_lo.is_finite() && raw_lo < max { raw_lo } else { max - fallback_delta(max, None) };
             let span = (max - raw_lo).max(1e-12);
             let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
             let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
@@ -213,7 +229,12 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             if force_zero && max > 0.0 && base_lo >= 0.0 {
                 min = min.max(0.0);
             }
-            if min.is_finite() && max > min { Scale { min, max, step } } else { Scale { min: raw_lo, max, step } }
+            if min.is_finite() && max > min {
+                Scale { min, max, step }
+            } else {
+                let step = if step.is_finite() && step > 0.0 { step } else { nice_step_for_span(max - raw_lo) };
+                Scale { min: raw_lo, max, step }
+            }
         }
         (None, None) => {
             let auto = nice_scale(dlo, dhi, force_zero);
@@ -226,10 +247,16 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
                 return auto;
             }
             if max <= min {
-                max = min + step;
+                max = min + fallback_delta(min, Some(step));
             }
             if min == base_lo && base_lo < 0.0 {
-                min = snap_zero(min - step, step);
+                let shifted = snap_zero(min - step, step);
+                if shifted.is_finite() && shifted < min {
+                    min = shifted;
+                }
+            }
+            if !(min.is_finite() && max.is_finite() && max > min) {
+                return auto;
             }
             Scale { min, max, step }
         }

@@ -89,6 +89,11 @@ pub fn chart_series(sheet: &str, origin: CellRef, out: &Output) -> Vec<Series> {
         .collect()
 }
 
+fn norm_series_name(n: &str) -> String {
+    let t = n.trim();
+    t.strip_prefix('"').and_then(|q| q.strip_suffix('"')).map(|q| q.replace("\"\"", "\"")).unwrap_or_else(|| t.to_string())
+}
+
 /// Rebuilds the series of every PivotChart of a PivotTable after its report was written.
 pub(super) fn rebind_charts(wb: &mut Workbook, sheet: &str, pivot: &str, origin: CellRef, out: &Output) {
     let linked = |ch: &Chart| ch.pivot.as_deref().is_some_and(|l| links_to(l, sheet, pivot));
@@ -100,7 +105,20 @@ pub(super) fn rebind_charts(wb: &mut Workbook, sheet: &str, pivot: &str, origin:
     for i in hits {
         let Some(sh) = wb.sheet_mut(i) else { continue };
         for ch in sh.charts.iter_mut().filter(|c| linked(c)) {
-            ch.series = series.clone();
+            let mut next = series.clone();
+            // Preserve explicit markers on surviving series matched by name (or position if unnamed).
+            for (idx, s) in next.iter_mut().enumerate() {
+                let prev = s
+                    .name
+                    .as_deref()
+                    .map(norm_series_name)
+                    .and_then(|key| ch.series.iter().find(|old| old.name.as_deref().map(norm_series_name).as_deref() == Some(key.as_str())))
+                    .or_else(|| ch.series.get(idx).filter(|old| old.name.is_none() && s.name.is_none()));
+                if let Some(old) = prev {
+                    s.marker = old.marker;
+                }
+            }
+            ch.series = next;
         }
     }
 }
@@ -133,5 +151,59 @@ mod tests {
             data: vec![],
         };
         assert_eq!(chart_series("Sheet1", CellRef::new(0, 0), &out).len(), MAX_CHART_SERIES);
+    }
+
+    #[test]
+    fn rebind_charts_preserves_existing_series_markers_and_defaults_new_series() {
+        use gridcraft_model::{Anchor, ChartAxis, ChartKind, LegendPos, Marker, MarkerSymbol};
+        let mut wb = Workbook::new();
+        let marker_north = Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) };
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.charts.push(Chart {
+                id: 1,
+                kind: ChartKind::LineMarkers,
+                anchor: Anchor::default(),
+                title: None,
+                series: vec![
+                    Series { name: Some("\"North\"".into()), values: "Sheet1!$B$2:$B$4".into(), marker: marker_north, ..Series::default() },
+                    Series {
+                        name: Some("\"Removed\"".into()),
+                        values: "Sheet1!$C$2:$C$4".into(),
+                        marker: Marker { symbol: Some(MarkerSymbol::Triangle), size: Some(8) },
+                        ..Series::default()
+                    },
+                ],
+                legend: LegendPos::Bottom,
+                data_labels: false,
+                data_table: None,
+                gridlines: true,
+                style: 2,
+                hole_size: 75,
+                first_slice_angle: 0,
+                x_title: None,
+                y_title: None,
+                x_axis: ChartAxis::default(),
+                y_axis: ChartAxis::default(),
+                y2_axis: ChartAxis::default(),
+                source: None,
+                by_rows: false,
+                pivot: Some("Sheet1!PT1".into()),
+            });
+        }
+        let out = Output {
+            grid: vec![],
+            row_kinds: vec![],
+            body_offset: 0,
+            width: 3,
+            chart_rows: vec![1, 2, 3],
+            chart_cols: vec![(1, "West".into()), (2, "North".into())],
+            label_col: Some(0),
+            data: vec![],
+        };
+        rebind_charts(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &out);
+        let sers = &wb.sheet(0).unwrap().charts[0].series;
+        assert_eq!(sers.len(), 2);
+        assert_eq!(sers[0].marker, Marker::default(), "new series West gets default marker");
+        assert_eq!(sers[1].marker, marker_north, "surviving series North preserves its marker even after reorder");
     }
 }

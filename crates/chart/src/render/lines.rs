@@ -206,13 +206,13 @@ fn clip_unit_to_px(pts: &[(f64, f64)], plot: Bx) -> Vec<Vec<[f32; 2]>> {
 }
 
 /// When clipping a dense oscillating series splits one polyline into thousands of tiny sub-pixel
-/// runs, merges sub-pixel runs sharing a pixel column into one vertical envelope segment so
-/// primitive count stays bounded.
+/// runs, merges sub-pixel runs sharing a pixel column into one vertical envelope segment and
+/// reduces wide runs by preserving min/max y-extrema per chunk so primitive count stays bounded.
 fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     if runs.len() <= MAX_LINE_PTS {
         return runs;
     }
-    let mut wide: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut wide: Vec<(Vec<[f32; 2]>, f32, f32)> = Vec::new();
     let mut cols: std::collections::BTreeMap<i32, (f32, f32, f32)> = std::collections::BTreeMap::new();
     for r in runs {
         let (mut x0, mut x1, mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
@@ -231,23 +231,113 @@ fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
                 })
                 .or_insert(((x0 + x1) * 0.5, y0, y1));
         } else {
-            wide.push(r);
+            wide.push((r, y0, y1));
         }
     }
-    if wide.len() > MAX_LINE_PTS {
-        let step = wide.len().div_ceil(MAX_LINE_PTS);
-        wide = wide.into_iter().step_by(step).collect();
-    }
+    let mut out: Vec<Vec<[f32; 2]>> = if wide.len() > MAX_LINE_PTS {
+        let max_groups = (MAX_LINE_PTS / 2).max(1);
+        let group_size = wide.len().div_ceil(max_groups);
+        let mut kept = Vec::with_capacity(MAX_LINE_PTS);
+        for chunk in wide.chunks(group_size) {
+            let min_i = chunk.iter().enumerate().min_by(|(_, a), (_, b)| a.1.total_cmp(&b.1)).map(|(i, _)| i).unwrap_or(0);
+            let max_i = chunk.iter().enumerate().max_by(|(_, a), (_, b)| a.2.total_cmp(&b.2)).map(|(i, _)| i).unwrap_or(0);
+            let (first, second) = if min_i <= max_i { (min_i, max_i) } else { (max_i, min_i) };
+            if let Some((r, _, _)) = chunk.get(first) {
+                kept.push(r.clone());
+            }
+            if second != first
+                && let Some((r, _, _)) = chunk.get(second)
+            {
+                kept.push(r.clone());
+            }
+        }
+        kept
+    } else {
+        wide.into_iter().map(|(r, _, _)| r).collect()
+    };
     for (_, (x, y0, y1)) in cols {
-        wide.push(vec![[x, y0], [x, y1]]);
+        out.push(vec![[x, y0], [x, y1]]);
     }
-    wide
+    out
+}
+
+/// Catmull–Rom interpolation in normalized `f64` coordinates.
+fn catmull_f64(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), t: f64) -> (f64, f64) {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let eval = |a0: f64, a1: f64, a2: f64, a3: f64| {
+        0.5 * ((2.0 * a1) + (-a0 + a2) * t + (2.0 * a0 - 5.0 * a1 + 4.0 * a2 - a3) * t2 + (-a0 + 3.0 * a1 - 3.0 * a2 + a3) * t3)
+    };
+    (eval(p0.0, p1.0, p2.0, p3.0), eval(p0.1, p1.1, p2.1, p3.1))
+}
+
+/// Conservative bound check: whether a Catmull–Rom segment `(p0, p1, p2, p3)` can intersect
+/// `[0, 1] × [0, 1]`. Because outer basis weights satisfy `|w0|, |w3| < 0.075`, any point on
+/// the curve stays within `0.15 * spread` of `[min(p1, p2), max(p1, p2)]`.
+fn stencil_may_hit_unit(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64)) -> bool {
+    let axis_hits = |a0: f64, a1: f64, a2: f64, a3: f64| {
+        let min_all = a0.min(a1).min(a2).min(a3);
+        let max_all = a0.max(a1).max(a2).max(a3);
+        let margin = (max_all - min_all) * 0.16;
+        let lo = a1.min(a2) - margin;
+        let hi = a1.max(a2) + margin;
+        hi >= 0.0 && lo <= 1.0
+    };
+    axis_hits(p0.0, p1.0, p2.0, p3.0) && axis_hits(p0.1, p1.1, p2.1, p3.1)
+}
+
+/// Interpolates a run with out-of-bounds control points in normalized `f64` coordinates before
+/// clipping, so curves that dip into `[0, 1]` keep exact shape and tangents while respecting the
+/// shared smoothing budget.
+fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize) -> Vec<Vec<[f32; 2]>> {
+    let n = run.len();
+    if n < 3 {
+        return bound_clipped_runs(clip_unit_to_px(run, plot));
+    }
+    let at = |i: isize| -> (f64, f64) {
+        let j = i.clamp(0, n as isize - 1) as usize;
+        run.get(j).copied().unwrap_or((0.0, 0.0))
+    };
+    let mut active_segs: Vec<usize> = Vec::new();
+    for i in 0..n.saturating_sub(1) {
+        let (p0, p1, p2, p3) = (at(i as isize - 1), at(i as isize), at(i as isize + 1), at(i as isize + 2));
+        if stencil_may_hit_unit(p0, p1, p2, p3) {
+            active_segs.push(i);
+        }
+    }
+    if active_segs.is_empty() {
+        return Vec::new();
+    }
+    let steps = (*budget / active_segs.len().max(1)).clamp(1, 100);
+    let mut all_runs: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut sampled: Vec<(f64, f64)> = Vec::new();
+    let mut prev_seg: Option<usize> = None;
+    for i in active_segs {
+        if prev_seg.is_some_and(|p| p + 1 != i) {
+            all_runs.extend(clip_unit_to_px(&sampled, plot));
+            sampled.clear();
+        }
+        let (p0, p1, p2, p3) = (at(i as isize - 1), at(i as isize), at(i as isize + 1), at(i as isize + 2));
+        if sampled.is_empty() {
+            sampled.push(p1);
+        }
+        for s in 1..=steps {
+            let t = s as f64 / steps as f64;
+            sampled.push(catmull_f64(p0, p1, p2, p3, t));
+        }
+        *budget = budget.saturating_sub(steps);
+        prev_seg = Some(i);
+    }
+    if sampled.len() >= 2 {
+        all_runs.extend(clip_unit_to_px(&sampled, plot));
+    }
+    bound_clipped_runs(all_runs)
 }
 
 /// Draws a polyline in normalized `[0, 1] × [0, 1]` plot coordinates split at gaps (`None`),
 /// clipping in unclamped `f64` to the plot box before projecting to `f32` pixels and decimating.
-/// With `smooth`, each visible run is interpolated with a Catmull-Rom spline within a shared
-/// point budget across all runs of the line.
+/// With `smooth`, each run is interpolated with a Catmull-Rom spline before clipping (so curves
+/// dipping into the plot keep exact tangents) within a shared point budget across all runs.
 pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx, color: Rgba, width: f32, smooth: bool) {
     let px = |(fx, fy): (f64, f64)| [plot.x + fx as f32 * plot.w, plot.bottom() - fy as f32 * plot.h];
     let mut budget = MAX_LINE_PTS * 2;
@@ -258,9 +348,8 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
             _ => {
                 if run.len() >= 2 {
                     let all_in = run.iter().all(|(fx, fy)| (0.0..=1.0).contains(fx) && (0.0..=1.0).contains(fy));
-                    let subs = if all_in { vec![run.iter().copied().map(px).collect()] } else { bound_clipped_runs(clip_unit_to_px(&run, plot)) };
-                    for sub in subs {
-                        let r = decimate(sub, MAX_LINE_PTS);
+                    if all_in {
+                        let r = decimate(run.iter().copied().map(px).collect(), MAX_LINE_PTS);
                         let r = if smooth {
                             let r = smooth_run(r, plot, budget);
                             budget = budget.saturating_sub(r.len());
@@ -269,6 +358,14 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
                             r
                         };
                         ctx.line(r, color, width);
+                    } else if smooth {
+                        for sub in smooth_clipped_unit(&run, plot, &mut budget) {
+                            ctx.line(decimate(sub, MAX_LINE_PTS), color, width);
+                        }
+                    } else {
+                        for sub in bound_clipped_runs(clip_unit_to_px(&run, plot)) {
+                            ctx.line(decimate(sub, MAX_LINE_PTS), color, width);
+                        }
                     }
                 }
                 run.clear();

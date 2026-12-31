@@ -398,4 +398,81 @@ fn dual_axis_hidden_primary_scatter_y2_and_inverted_bounds_are_handled_cleanly()
         let xml = write_chart(&wb, 0, &bad, "Book1");
         assert!(!xml.contains("<c:min ") && !xml.contains("<c:max "), "inverted/equal bounds must be omitted: {xml}");
     }
+
+    // Promoted secondary-only series write y2_axis onto the lone value axis, not y_axis.
+    let promoted = Chart {
+        id: 1,
+        kind: ChartKind::Line,
+        anchor: Anchor::default(),
+        title: None,
+        series: vec![Series { values: "Data!$B$2:$B$4".into(), secondary: true, ..Series::default() }],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        x_axis: ChartAxis::default(),
+        y_axis: ChartAxis { min: Some(0.0), max: Some(10.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0".into()) },
+        y2_axis: ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0.0".into()) },
+        source: None,
+        by_rows: false,
+        pivot: None,
+    };
+    let prom_xml = write_chart(&wb, 0, &promoted, "Book1");
+    let prom_back = read_chart(&parse(prom_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(prom_back.y_axis, promoted.y2_axis, "{prom_xml}");
+}
+
+#[test]
+fn chartex_box_whisker_reads_and_roundtrips_val_scaling_and_numfmt() {
+    let xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex">
+<cx:chart><cx:plotArea><cx:plotAreaRegion>
+  <cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series>
+</cx:plotAreaRegion>
+<cx:axis id="0"><cx:catScaling gapWidth="1"/><cx:tickLabels/></cx:axis>
+<cx:axis id="1"><cx:valScaling max="30" min="20" majorUnit="5" minorUnit="1"/><cx:tickLabels/><cx:numFmt formatCode="0.0" sourceLinked="0"/></cx:axis>
+</cx:plotArea></cx:chart></cx:chartSpace>"#;
+    let ch = crate::chartex::read_chartex(&parse(xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(ch.kind, ChartKind::BoxWhisker);
+    assert_eq!(ch.y_axis, ChartAxis { min: Some(20.0), max: Some(30.0), major_unit: Some(5.0), minor_unit: Some(1.0), num_fmt: Some("0.0".into()) });
+
+    // "auto" attributes and sourceLinked="1" stay unset.
+    let auto_xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex">
+<cx:chart><cx:plotArea><cx:plotAreaRegion>
+  <cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series>
+</cx:plotAreaRegion>
+<cx:axis id="1"><cx:valScaling max="auto" min="auto" majorUnit="auto" minorUnit="0"/><cx:tickLabels/><cx:numFmt formatCode="0.0" sourceLinked="1"/></cx:axis>
+</cx:plotArea></cx:chart></cx:chartSpace>"#;
+    let auto_ch = crate::chartex::read_chartex(&parse(auto_xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(auto_ch.y_axis, ChartAxis::default());
+
+    // Non-BoxWhisker chartex (e.g. Waterfall) keeps y_axis defaulted.
+    let wf_xml = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex">
+<cx:chart><cx:plotArea><cx:plotAreaRegion>
+  <cx:series layoutId="waterfall"><cx:dataId val="0"/></cx:series>
+</cx:plotAreaRegion>
+<cx:axis id="1"><cx:valScaling max="30" min="20"/><cx:tickLabels/><cx:numFmt formatCode="0.0" sourceLinked="0"/></cx:axis>
+</cx:plotArea></cx:chart></cx:chartSpace>"#;
+    let wf_ch = crate::chartex::read_chartex(&parse(wf_xml.as_bytes()).unwrap()).unwrap();
+    assert_eq!(wf_ch.y_axis, ChartAxis::default());
+
+    // Full XLSX write + reopen round-trip for BoxWhisker y_axis.
+    let mut wb = Workbook::default();
+    let mut sh = Sheet::new("Data");
+    for (r, v) in [21.0, 24.0, 27.0, 29.0].iter().enumerate() {
+        sh.set_value(CellRef::new((r + 1) as u32, 0), Value::Number(*v));
+    }
+    let mut bw = ch;
+    bw.id = 1;
+    bw.anchor = Anchor { cell: CellRef::new(0, 2), width: 420.0, height: 280.0, ..Anchor::default() };
+    bw.series = vec![Series { name: Some("Dist".into()), values: "Data!$A$2:$A$5".into(), ..Series::default() }];
+    sh.charts.push(bw.clone());
+    wb.sheets = vec![Arc::new(sh)];
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let (reopened, _) = crate::read_xlsx(&saved).unwrap();
+    assert_eq!(reopened.sheets[0].charts[0].y_axis, bw.y_axis);
 }
