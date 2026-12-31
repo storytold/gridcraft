@@ -262,6 +262,7 @@ fn cancel_copy_mode(s: &mut Session) {
     let uid = s.doc().map(|d| d.uid).ok();
     if s.clipboard.as_ref().is_some_and(|c| Some(c.doc_uid) == uid) {
         s.clipboard = None;
+        s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
     }
 }
 

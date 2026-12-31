@@ -21,8 +21,9 @@ pub const RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Commands never recorded: recovery actions and the debugger, not steps of the person's work. A
 /// recording that replayed Stop Action would stop the run it is a step of, and the debugger runs
-/// on its own, never as a step of a script or macro.
-pub const NOT_RECORDED: [&str; 2] = ["automate.stopAction", "macro.debug"];
+/// on its own, never as a step of a script or macro. Undo groups outlive the call that opens them,
+/// so a script or macro (which is one undo step already) refuses them as steps.
+pub const NOT_RECORDED: [&str; 4] = ["automate.stopAction", "macro.debug", "history.beginGroup", "history.endGroup"];
 
 /// One recorded command and where it ran.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -70,6 +71,38 @@ impl Default for Recorder {
         let generation = NEXT_RECORDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Recorder { steps: Vec::new(), dropped: 0, bytes: 0, ran: BTreeMap::new(), generation, next_seq: 0, seqs: Vec::new() }
     }
+}
+
+/// Commands whose effect is on the session, not on the workbook they run in: rolling back an undo
+/// group leaves it.
+const LASTING: &[&str] = &[
+    "app.region",
+    "automate.trustScripts",
+    "draw.eraser",
+    "draw.lasso",
+    "draw.pen",
+    "review.addToDictionary",
+    "view.arrangeAll",
+    "view.hideWindow",
+    "view.newWindow",
+    "view.ruler",
+    "view.unhideWindow",
+];
+
+/// Whether what the command did outlasts the rollback of an undo group it ran in.
+pub(crate) fn lasts(id: &str) -> bool {
+    LASTING.contains(&id)
+}
+
+/// Leaves only the steps of a journaled Run Script that outlast a rollback ([`lasts`]). Returns
+/// whether there are any.
+pub(crate) fn keep_lasting_steps((id, params): &mut (String, Json)) -> bool {
+    if id != "automate.runScript" {
+        return false;
+    }
+    let Some(steps) = params.get_mut("commands").and_then(Json::as_array_mut) else { return false };
+    steps.retain(|step| step.get("command").and_then(Json::as_str).is_some_and(lasts));
+    !steps.is_empty()
 }
 
 /// `params` with the state a toggle set (Bold's `on`, from the command's result), as Excel

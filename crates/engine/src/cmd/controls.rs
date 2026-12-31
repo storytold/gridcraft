@@ -17,7 +17,7 @@ use super::{
     CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command,
     has_doc, split_sheet, stash, str_param, u32_param,
 };
-use crate::macros::policy::{Policy, macro_policy};
+use crate::macros::policy::{self, Policy};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -385,7 +385,7 @@ const BUTTON_DENIED: &[(&str, &str)] = &[("link.open", "buttons don't open web p
 fn button_policy(id: &str, params: &Json, trust: crate::Trust) -> Policy {
     match BUTTON_DENIED.iter().find(|(d, _)| *d == id) {
         Some((_, why)) => Policy::Deny((*why).into()),
-        None => macro_policy(id, params, trust),
+        None => policy::button_policy(id, params, trust),
     }
 }
 

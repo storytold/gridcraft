@@ -60,8 +60,9 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
-    let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, trust: d.trust };
+    let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, id: Clipboard::next_id(), trust: d.trust };
     s.clipboard = Some(clip);
+    s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
     let mut result = json!({"range": range.a1(), "text": text});
     if let Some(html) = html {
         result["html"] = Json::String(html);
@@ -308,9 +309,12 @@ pub(super) fn cut(s: &mut Session, p: &Json) -> Result<Json> {
     copy_impl(s, p, true)
 }
 
-pub(super) fn clear_clipboard(s: &mut Session, _: &Json) -> Result<Json> {
+pub(super) fn clear_clipboard(s: &mut Session, p: &Json) -> Result<Json> {
     s.clipboard = None;
-    s.format_painter = None;
+    s.clipboard_writes = s.clipboard_writes.wrapping_add(1);
+    if bool_param(p, "keepFormatPainter") != Some(true) {
+        s.format_painter = None;
+    }
     ok()
 }
 
