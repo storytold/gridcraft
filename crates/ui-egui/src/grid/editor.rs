@@ -3,6 +3,7 @@ use super::geo::Geo;
 use super::{
     Align2, Arc, CellRef, Color32, FontId, PatternType, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, Workbook, json, pos2, theme, vec2,
 };
+use crate::controls::EditorUi as _;
 
 /// Room the in-cell editor keeps right of its text. It is sized from the text of the last frame, so
 /// the next typed character must still fit: a fixed 14 px was less than one glyph at high zoom,
@@ -88,7 +89,14 @@ pub(super) fn in_cell_editor(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, s
 /// Test the popup itself, not whether the pointer is over any part of the app.
 /// A trigger can sit outside its popup, so its opening click must be ignored.
 pub(super) fn popup_dismissed(response: &egui::Response, was_open: bool) -> bool {
-    response.ctx.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) || (was_open && response.clicked_elsewhere())
+    if response.ctx.input(|i| !i.focused) || (was_open && response.clicked_elsewhere()) {
+        return true;
+    }
+    if crate::framework::escape_pressed(&response.ctx) {
+        crate::framework::consume_escape(&response.ctx);
+        return true;
+    }
+    false
 }
 
 /// The dropdown arrow beside a cell with an in-cell list validation.
@@ -124,7 +132,7 @@ fn list_row_height(ui: &egui::Ui) -> f32 {
 /// to its text, and text is laid out to the tallest face its glyphs fall back to, rounded to whole
 /// pixels, so its height is not always `list_row_height`. `show_rows` places rows by `row_h`: rows
 /// that advance by anything else drift out of the popup and under the note below it.
-fn list_row(ui: &mut egui::Ui, width: f32, row_h: f32, button: egui::Button<'_>) -> egui::Response {
+fn list_row(ui: &mut egui::Ui, width: f32, row_h: f32, button: crate::controls::Action) -> egui::Response {
     let (slot, _) = ui.allocate_exact_size(vec2(width, row_h), egui::Sense::hover());
     // A child placed on the slot: whatever the button asks for, the popup advances by the slot.
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -199,7 +207,7 @@ pub(super) fn list_search(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: 
             let out = area.show_rows(ui, row_h, list.matches.len(), |ui, rows| {
                 for row in rows {
                     let Some(text) = list.matches.get(row).and_then(|&i| list.items.get(i)) else { continue };
-                    if list_row(ui, width, row_h, egui::Button::selectable(row == list.index, text.as_str())).clicked() {
+                    if list_row(ui, width, row_h, crate::controls::Action::choice(row == list.index, text.as_str()).truncate()).clicked() {
                         pick = Some(row);
                     }
                 }
@@ -207,7 +215,7 @@ pub(super) fn list_search(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: 
             top = Some((out.state.clamped_offset().y / row_h).floor().max(0.0) as usize);
             if more {
                 ui.add_space(2.0);
-                ui.weak(lang.tr(LIST_MORE_NOTE));
+                ui.caption(egui::RichText::new(lang.tr(LIST_MORE_NOTE)).weak());
             }
         });
     });
@@ -248,24 +256,42 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     // Read the list once while it stays open on the same cell of the same workbook version, and
     // within the search budget, so a list over a huge column can't stall every frame.
     // Taken out while the popup draws (a click runs a command on `app`), put back below.
-    let list = match app.grid.list_picker_items.take() {
+    let mut list = match app.grid.list_picker_items.take() {
         Some(l) if Arc::ptr_eq(&l.wb, &wb) && l.sheet == si && l.cell == c => l,
         _ => {
             let budget = gridcraft_engine::cmd::data::LIST_SOURCE_BUDGET;
             let source = gridcraft_engine::cmd::data::list_search_source(&wb, si, c, dv, budget);
-            super::ListPickerItems { wb: wb.clone(), sheet: si, cell: c, source }
+            super::ListPickerItems { wb: wb.clone(), sheet: si, cell: c, source, text_width: None }
         }
     };
-    let (items, truncated) = (&list.source.items, list.source.truncated);
     let r = geo.cell_rect(sh, c);
     // Fit the popup to its rows (up to LIST_PICKER_MAX_ROWS); without a minimum the scroll area collapses to its 64 px default.
     let gap = ui.spacing().item_spacing.y;
     // A row is as tall as its button really is, so the popup shows LIST_PICKER_MAX_ROWS of them.
     let row_h = list_row_height(ui);
+    // Wide enough for the longest of the first entries, within reason. Measured once per open.
+    let longest = match list.text_width {
+        Some(w) => w,
+        None => {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let w = list
+                .source
+                .items
+                .iter()
+                .take(200)
+                .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::BLACK).size().x)
+                .fold(0.0_f32, f32::max);
+            list.text_width = Some(w);
+            w
+        }
+    };
+    let (items, truncated) = (&list.source.items, list.source.truncated);
     let height = list_picker_height(items.len(), row_h, gap);
     let note = if truncated { row_h + gap } else { 0.0 };
     // Open below the cell, or above it when the rows would run past the bottom of the window (as Excel does).
     let screen = ui.ctx().content_rect();
+    let max_width = (screen.width() - 16.0).clamp(100.0, 480.0);
+    let width = r.width().max(100.0).max((longest + 24.0).min(max_width));
     let (outer, top_room) = (height + note + LIST_PICKER_CHROME, r.top() - height - note - LIST_PICKER_CHROME);
     let above = r.bottom() + outer > screen.bottom() && top_room >= screen.top();
     let (at, pivot) = match (above, geo.rtl) {
@@ -278,18 +304,19 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let mut close = false;
     let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
-            ui.set_min_width(r.width().max(100.0));
+            ui.set_min_width(width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             // Only the rows in view are drawn: a long list costs what eight rows cost.
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
                 for it in rows.filter_map(|i| items.get(i)) {
-                    if list_row(ui, r.width().max(100.0), row_h, egui::Button::new(it.as_str()).frame_when_inactive(false)).clicked() {
+                    if list_row(ui, width, row_h, crate::controls::Action::new(it.as_str()).frame(false).truncate()).clicked() {
                         app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
                         close = true;
                     }
                 }
             });
             if truncated {
-                ui.weak(lang.tr(LIST_MORE_NOTE));
+                ui.caption(egui::RichText::new(lang.tr(LIST_MORE_NOTE)).weak());
             }
         });
     });

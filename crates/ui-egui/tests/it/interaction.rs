@@ -638,9 +638,10 @@ fn language_switch_renders_the_ribbon_and_persists() {
     // A minimal CI image has egui's bundled faces but no Japanese/Korean/Chinese face. Those
     // catalogs are exercised when the pinned craft-fonts input is present; skipping them here is
     // the documented no-font gap, not a missing-glyph or accessibility opt-out.
-    let languages: Vec<Language> = Language::ALL
+    let languages: Vec<Language> = Language::offered()
         .into_iter()
         .filter(|l| gridcraft_ui_egui::theme::craft_fonts_loaded() || !matches!(l, Language::Ja | Language::Ko | Language::Zh))
+        .filter(|l| crate::support::indian_script_drawable(*l))
         .collect();
     for language in languages {
         h.state_mut().run("app.language.set", json!({"language": language.code()})).unwrap();
@@ -734,8 +735,8 @@ fn format_cells_still_highlights_accounting_after_the_default_currency_changes()
     h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
     h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
     h.run_steps(3);
-    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
-    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the listbox option.
+    let highlighted = h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Accounting").accesskit_node().is_selected() == Some(true);
     assert!(highlighted, "a dollar Accounting cell is still Accounting");
 }
 
