@@ -978,6 +978,33 @@ fn draft_text(h: &H) -> Option<String> {
 }
 
 #[test]
+fn a_text_box_draft_is_not_saved_to_another_sheet_that_took_its_index() {
+    let (mut s, id) = draft_workbook();
+    s.execute("sheet.activate", json!({"sheet": 2})).unwrap();
+    let new_box = json!({"at": "D2", "width": 200, "height": 100, "text": "Scratch note"});
+    let other = s.execute("insert.textBox", new_box).unwrap()["shape"].as_u64().unwrap() as u32;
+    // Scratch's text box gets the draft's id, so shape.setText on Scratch would find it.
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(2).unwrap().shapes.iter_mut().find(|sh| sh.id == other).unwrap().id = id;
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    let mut h = harness(s);
+    assert!(h.state_mut().begin_text_box_edit(id));
+    h.state_mut().text_box_editor.as_mut().unwrap().text = "Picked note".into();
+    // A script moves the draft's sheet away and shows the sheet that now has its index.
+    h.state_mut().session.execute("sheet.move", json!({"sheet": 1, "to": 2})).unwrap();
+    h.state_mut().session.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    assert_eq!(sheet_names(&h)[1], "Scratch");
+    assert!(h.state_mut().commit_text_box_edit().is_err(), "the draft's own worksheet is not the active one");
+    assert!(h.state().text_box_editor.is_some(), "the draft is kept");
+    let shape_text = |h: &H, name: &str| {
+        let wb = &h.state().session.active().unwrap().wb;
+        wb.sheets.iter().find(|sh| sh.name == name).unwrap().shapes.iter().find(|sh| sh.id == id).unwrap().text.clone()
+    };
+    assert_eq!(shape_text(&h, "Scratch"), "Scratch note");
+    assert_eq!(shape_text(&h, "O'Brien Rates"), "Rate note");
+}
+
+#[test]
 fn a_draft_that_cannot_be_saved_stops_a_confirm_after_a_cross_sheet_pick() {
     let (s, id) = draft_workbook();
     let mut h = harness(s);
