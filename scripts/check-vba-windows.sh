@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if ! python -c 'import sys; sys.exit("craft-vba-bridge" not in open("Cargo.toml").read())'; then
+python_bin="$(command -v python3 || command -v python)" || {
+  echo 'Python is required to prepare or run the VBA checks.' >&2
+  exit 1
+}
+[[ -f Cargo.toml ]] || { echo 'Run from the GridCraft repository root.' >&2; exit 1; }
+if ! "$python_bin" -c 'import sys; sys.exit("craft-vba-bridge" not in open("Cargo.toml").read())'; then
   echo 'VBA integration is absent from this tree; there are no VBA Windows tests yet.'
   exit 0
 fi
