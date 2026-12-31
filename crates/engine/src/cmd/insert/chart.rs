@@ -302,6 +302,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         x_title: None,
         y_title: None,
         x_axis: Default::default(),
+        x2_axis: Default::default(),
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
@@ -352,6 +353,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             if kind != c.kind && kind != ChartKind::Combo {
                 for series in &mut c.series {
                     series.kind = None;
+                    series.marker = Default::default();
                 }
             }
             c.kind = kind;
@@ -506,4 +508,37 @@ pub(super) fn chart_delete(s: &mut Session, p: &Json) -> Result<Json> {
         cx.sheet_mut(si)?.charts.remove(ci);
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_model::{Marker, MarkerSymbol};
+    use serde_json::json;
+
+    #[test]
+    fn chart_set_type_change_clears_series_markers() {
+        let mut s = Session::new();
+        s.run("file.new", json!({})).unwrap();
+        s.run("range.setValues", json!({"range": "A1:B3", "values": [[1, 10], [2, 20], [3, 30]]})).unwrap();
+        let res = s.run("insert.chart", json!({"range": "A1:B3", "type": "scatter", "subtype": "lines"})).unwrap();
+        let id = res["chart"].as_u64().unwrap() as u32;
+        // Simulate imported scatterStyle="line" (which stores MarkerSymbol::None).
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0].series[0].marker =
+            Marker { symbol: Some(MarkerSymbol::None), size: None };
+        // Switching ScatterLines -> Scatter must reset series.marker so Scatter is not blank.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Scatter);
+        assert_eq!(ch.series[0].marker, Marker::default());
+
+        // Switching LineMarkers (with explicit Diamond) -> Line must not leak markers.
+        s.run("chart.set", json!({"chart": id, "type": "line", "subtype": "markers"})).unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0].series[0].marker =
+            Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) };
+        s.run("chart.set", json!({"chart": id, "type": "line"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Line);
+        assert_eq!(ch.series[0].marker, Marker::default());
+    }
 }

@@ -614,7 +614,6 @@ pub enum MarkerSymbol {
     Diamond,
     Dot,
     None,
-    Picture,
     Plus,
     Square,
     Star,
@@ -819,6 +818,9 @@ pub struct Chart {
     /// Primary X axis (horizontal value axis on scatter/bubble, category axis otherwise).
     #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
     pub x_axis: ChartAxis,
+    /// Secondary X axis (secondary horizontal value axis on dual-axis scatter/bubble charts).
+    #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
+    pub x2_axis: ChartAxis,
     /// Primary value axis (left on vertical/scatter charts, bottom on horizontal bar charts).
     #[serde(default, skip_serializing_if = "ChartAxis::is_default")]
     pub y_axis: ChartAxis,
@@ -1592,6 +1594,7 @@ mod series_kind_tests {
             x_title: None,
             y_title: None,
             x_axis: Default::default(),
+            x2_axis: Default::default(),
             y_axis: Default::default(),
             y2_axis: Default::default(),
             source: None,
@@ -1758,6 +1761,7 @@ mod tests {
             x_title: None,
             y_title: None,
             x_axis: Default::default(),
+            x2_axis: Default::default(),
             y_axis: Default::default(),
             y2_axis: Default::default(),
             source: None,

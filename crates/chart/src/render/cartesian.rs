@@ -268,13 +268,20 @@ fn scale_percent(lo: f64, hi: f64, cfg: &ChartAxis) -> Scale {
     }
     let fix_min = cfg.min.filter(|v| v.is_finite()).map(clean);
     let fix_max = cfg.max.filter(|v| v.is_finite()).map(clean);
+    let fix_step = cfg.major_unit.filter(|v| v.is_finite() && *v > 0.0).map(clean);
     let (min, max) = match (fix_min, fix_max) {
         (Some(a), Some(b)) if a < b => (a, b),
-        (Some(a), None) if a < default_max => (a, default_max),
-        (None, Some(b)) if default_min < b => (default_min, b),
+        (Some(a), None) => {
+            let hi = if a < default_max { default_max } else { a + crate::axis::fallback_delta(a, fix_step.or(Some(0.2))) };
+            if hi.is_finite() && hi > a { (a, hi) } else { (default_min, default_max) }
+        }
+        (None, Some(b)) => {
+            let lo = if default_min < b { default_min } else { b - crate::axis::fallback_delta(b, fix_step.or(Some(0.2))) };
+            if lo.is_finite() && lo < b { (lo, b) } else { (default_min, default_max) }
+        }
         _ => (default_min, default_max),
     };
-    let step = cfg.major_unit.filter(|v| v.is_finite() && *v > 0.0).map(clean).unwrap_or_else(|| nice_step_for_span(max - min));
+    let step = fix_step.unwrap_or_else(|| nice_step_for_span(max - min));
     Scale { min, max, step }
 }
 
@@ -430,7 +437,7 @@ fn clipped_area_edges(raw: &[(f32, f64, f64)], sc: &Scale, vpos: &dyn Fn(f64, &S
             if d.is_finite() && d != 0.0 {
                 for bound in [sc.min, sc.max] {
                     let u = (bound - a) / d;
-                    if u > 1e-9 && u < 1.0 - 1e-9 {
+                    if u > 0.0 && u < 1.0 {
                         us[n] = u;
                         n += 1;
                     }
@@ -441,7 +448,7 @@ fn clipped_area_edges(raw: &[(f32, f64, f64)], sc: &Scale, vpos: &dyn Fn(f64, &S
         slice.sort_by(f64::total_cmp);
         let mut last_u = 0.0;
         for &u in slice.iter() {
-            if u - last_u > 1e-9 {
+            if u > last_u {
                 let x = x0 + u as f32 * (x1 - x0);
                 let b = b0 + u * (b1 - b0);
                 let t = t0 + u * (t1 - t0);
@@ -652,57 +659,18 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             .collect()
     };
     let all: Vec<Vec<Option<(f64, f64)>>> = data.series.iter().map(pts_of).collect();
-    let Some((mut xlo, mut xhi)) = value_range(all.iter().flatten().flatten().map(|p| p.0)) else { return };
-    // Forecasts extend the x axis to the trendline's ends.
-    for (s, pts) in data.series.iter().zip(&all) {
-        if let Some((lo, hi)) = value_range(pts.iter().flatten().map(|p| p.0)).filter(|_| !s.trendlines.is_empty()) {
-            xlo = xlo.min(lo - max_backward(s));
-            xhi = xhi.max(hi + max_forward(s));
-        }
-    }
-    let any_primary = data.series.iter().any(|s| !s.secondary);
-    let promoted_secondary = !any_primary && data.series.iter().any(|s| s.secondary);
-    let sec: Vec<bool> = data.series.iter().map(|s| s.secondary && any_primary).collect();
-    let y_range_for = |want_sec: bool| {
-        value_range(
-            all.iter()
-                .enumerate()
-                .filter(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
-                .flat_map(|(_, pts)| pts.iter().flatten().map(|p| p.1)),
-        )
-    };
-    let Some((ylo1, yhi1)) = y_range_for(false).or_else(|| y_range_for(true)) else { return };
-    let y1_cfg = if promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
-    let xs = nice_scale_with(xlo, xhi, false, &chart.x_axis);
-    let ys1 = nice_scale_with(ylo1, yhi1, false, y1_cfg);
-    let fx = Fmt::new(chart.x_axis.num_fmt.as_deref().unwrap_or("General"));
-    let first_fmt = |want_sec: bool| {
-        data.series
-            .iter()
-            .enumerate()
-            .find(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
-            .map(|(_, s)| s.number_format.as_str())
-            .unwrap_or("General")
-    };
-    let fy1 = Fmt::new(y1_cfg.num_fmt.as_deref().unwrap_or_else(|| first_fmt(false)));
-    let y2_pair = if sec.iter().any(|&b| b) {
-        y_range_for(true).map(|(ylo2, yhi2)| {
-            let ys2 = nice_scale_with(ylo2, yhi2, false, &chart.y2_axis);
-            let fy2 = Fmt::new(chart.y2_axis.num_fmt.as_deref().unwrap_or_else(|| first_fmt(true)));
-            (ys2, fy2)
-        })
-    } else {
-        None
-    };
-    let y2_axis = y2_pair.as_ref().map(|(s, f)| ValAxis { scale: *s, fmt: f });
-    let plot = frame(ctx, area, CatAxis::Numeric(xs, &fx), &ValAxis { scale: ys1, fmt: &fy1 }, y2_axis.as_ref(), false, chart.gridlines);
+    let Some(sc) = scatter_scales(chart, data, &all) else { return };
+    let y2_axis = sc.y2_pair.as_ref().map(|(s, f)| ValAxis { scale: *s, fmt: f });
+    let plot = frame(ctx, area, CatAxis::Numeric(sc.xs1, &sc.fx), &ValAxis { scale: sc.ys1, fmt: &sc.fy1 }, y2_axis.as_ref(), false, chart.gridlines);
     if !plot.ok() {
         return;
     }
-    let y_scale_of = |i: usize| if sec.get(i).copied().unwrap_or(false) { y2_pair.as_ref().map_or(ys1, |(s, _)| *s) } else { ys1 };
+    let x_scale_of = |i: usize| if sc.sec.get(i).copied().unwrap_or(false) { sc.xs2.unwrap_or(sc.xs1) } else { sc.xs1 };
+    let y_scale_of = |i: usize| if sc.sec.get(i).copied().unwrap_or(false) { sc.y2_pair.as_ref().map_or(sc.ys1, |(s, _)| *s) } else { sc.ys1 };
     let bubble = chart.kind == ChartKind::Bubble;
     let rmax = plot.w.min(plot.h) * 0.12;
     for (i, (s, pts)) in data.series.iter().zip(&all).enumerate() {
+        let xs = x_scale_of(i);
         let ys = y_scale_of(i);
         let to_unit = |(x, y): (f64, f64)| -> Option<(f64, f64)> { Some((xs.frac_f64(x)?, ys.frac_f64(y)?)) };
         let unit: Vec<Option<(f64, f64)>> = pts.iter().map(|p| p.and_then(to_unit)).collect();
@@ -733,7 +701,9 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             if lines {
                 draw_runs_unit(ctx, &unit, plot, s.color, 2.0, s.smooth);
             }
-            let show_markers = s.marker.symbol != Some(MarkerSymbol::None) && (!lines || unit.len() <= 500);
+            let explicit_marker = s.marker.symbol.is_some() || s.marker.size.is_some();
+            let show_markers = s.marker.symbol != Some(MarkerSymbol::None)
+                && (!lines || explicit_marker || unit.iter().flatten().filter(|p| in_unit(**p)).count() <= 500);
             if show_markers {
                 let symbol = s.marker.symbol.unwrap_or(MarkerSymbol::Auto);
                 let r = marker_radius(s.marker);
@@ -757,6 +727,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         if s.trendlines.is_empty() {
             continue;
         }
+        let xs = x_scale_of(i);
         let ys = y_scale_of(i);
         let pts: Vec<(f64, f64)> = pts.iter().flatten().copied().collect();
         let frac = |x: f64, y: f64| ((x - xs.min) / (xs.max - xs.min), (y - ys.min) / (ys.max - ys.min));
@@ -764,6 +735,73 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         draw_trendlines(ctx, s, &pts, &frac, &px, &mut trend_labels, (xs.min, xs.max));
     }
     draw_trend_labels(ctx, plot, &trend_labels);
+}
+
+struct ScatterScales {
+    sec: Vec<bool>,
+    xs1: Scale,
+    xs2: Option<Scale>,
+    ys1: Scale,
+    y2_pair: Option<(Scale, Fmt)>,
+    fx: Fmt,
+    fy1: Fmt,
+}
+
+fn scatter_scales(chart: &Chart, data: &ChartData, all: &[Vec<Option<(f64, f64)>>]) -> Option<ScatterScales> {
+    let any_primary = data.series.iter().any(|s| !s.secondary);
+    let promoted_secondary = !any_primary && data.series.iter().any(|s| s.secondary);
+    let sec: Vec<bool> = data.series.iter().map(|s| s.secondary && any_primary).collect();
+    let has_sec = sec.iter().any(|&b| b);
+    let split_x = has_sec && !chart.x2_axis.is_default();
+    let x_range_for = |want_sec: Option<bool>| {
+        let matches = |i: usize| want_sec.is_none_or(|w| sec.get(i).copied().unwrap_or(false) == w);
+        let (mut xlo, mut xhi) =
+            value_range(all.iter().enumerate().filter(|(i, _)| matches(*i)).flat_map(|(_, pts)| pts.iter().flatten().map(|p| p.0)))?;
+        for (i, (s, pts)) in data.series.iter().zip(all).enumerate() {
+            if matches(i)
+                && let Some((lo, hi)) = value_range(pts.iter().flatten().map(|p| p.0)).filter(|_| !s.trendlines.is_empty())
+            {
+                xlo = xlo.min(lo - max_backward(s));
+                xhi = xhi.max(hi + max_forward(s));
+            }
+        }
+        Some((xlo, xhi))
+    };
+    let y_range_for = |want_sec: bool| {
+        value_range(
+            all.iter()
+                .enumerate()
+                .filter(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
+                .flat_map(|(_, pts)| pts.iter().flatten().map(|p| p.1)),
+        )
+    };
+    let (xlo1, xhi1) = if split_x { x_range_for(Some(false)).or_else(|| x_range_for(Some(true)))? } else { x_range_for(None)? };
+    let (ylo1, yhi1) = y_range_for(false).or_else(|| y_range_for(true))?;
+    let x1_cfg = if promoted_secondary && !chart.x2_axis.is_default() { &chart.x2_axis } else { &chart.x_axis };
+    let y1_cfg = if promoted_secondary { &chart.y2_axis } else { &chart.y_axis };
+    let xs1 = nice_scale_with(xlo1, xhi1, false, x1_cfg);
+    let ys1 = nice_scale_with(ylo1, yhi1, false, y1_cfg);
+    let fx = Fmt::new(x1_cfg.num_fmt.as_deref().unwrap_or("General"));
+    let first_fmt = |want_sec: bool| {
+        data.series
+            .iter()
+            .enumerate()
+            .find(|(i, _)| sec.get(*i).copied().unwrap_or(false) == want_sec)
+            .map(|(_, s)| s.number_format.as_str())
+            .unwrap_or("General")
+    };
+    let fy1 = Fmt::new(y1_cfg.num_fmt.as_deref().unwrap_or_else(|| first_fmt(false)));
+    let xs2 = if split_x { x_range_for(Some(true)).map(|(xlo2, xhi2)| nice_scale_with(xlo2, xhi2, false, &chart.x2_axis)) } else { None };
+    let y2_pair = if has_sec {
+        y_range_for(true).map(|(ylo2, yhi2)| {
+            let ys2 = nice_scale_with(ylo2, yhi2, false, &chart.y2_axis);
+            let fy2 = Fmt::new(chart.y2_axis.num_fmt.as_deref().unwrap_or_else(|| first_fmt(true)));
+            (ys2, fy2)
+        })
+    } else {
+        None
+    };
+    Some(ScatterScales { sec, xs1, xs2, ys1, y2_pair, fx, fy1 })
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ fn workbook(categories: &str, values: &str) -> Workbook {
         x_title: None,
         y_title: None,
         x_axis: Default::default(),
+        x2_axis: Default::default(),
         y_axis: Default::default(),
         y2_axis: Default::default(),
         source: None,

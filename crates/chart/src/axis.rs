@@ -22,7 +22,9 @@ impl Scale {
         if !(span.is_finite() && self.step.is_finite() && self.step > 0.0 && span > 0.0) {
             return vec![self.min];
         }
-        let raw_count = (span / self.step + 1e-9).floor();
+        let scale_mag = self.min.abs().max(self.max.abs());
+        let step_tol = |step: f64| (8.0 * f64::EPSILON * scale_mag / step).clamp(1e-9, 1e-3);
+        let raw_count = (span / self.step + step_tol(self.step)).floor();
         if raw_count < 1.0 {
             return vec![self.min];
         }
@@ -35,18 +37,20 @@ impl Scale {
             if !(step.is_finite() && step > 0.0) {
                 return vec![self.min, self.max];
             }
-            let n = ((span / step + 1e-9).floor() as i64).clamp(1, 50);
+            let n = ((span / step + step_tol(step)).floor() as i64).clamp(1, 50);
             (step, n)
         } else {
             (self.step, raw_count as i64)
         };
+        let v_tol = (step * 1e-9).max(8.0 * f64::EPSILON * scale_mag).min(step * 1e-3);
         (0..=n)
             .map(|i| {
-                let v = self.min + i as f64 * step;
+                let raw = self.min + i as f64 * step;
+                let v = if i == n && (raw - self.max).abs() <= v_tol { self.max } else { raw };
                 // Snap away accumulated float error, but only onto a multiple of the step that is
                 // really that close: a `min` off the step grid must keep its own ticks.
                 let snapped = (v / step).round() * step;
-                let v = if (snapped - v).abs() < step * 1e-9 { snapped } else { v };
+                let v = if (snapped - v).abs() <= v_tol { snapped } else { v };
                 if v.abs() < step * 1e-9 { 0.0 } else { v }
             })
             .collect()
@@ -158,7 +162,7 @@ pub(crate) fn nice_step_for_span(span: f64) -> f64 {
 
 /// A positive finite delta guaranteed to move `anchor` in `f64` (even at huge magnitudes like
 /// `1e20` where `anchor + 1.0 == anchor`).
-fn fallback_delta(anchor: f64, fix_step: Option<f64>) -> f64 {
+pub(crate) fn fallback_delta(anchor: f64, fix_step: Option<f64>) -> f64 {
     let base = fix_step.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     let min_rel = (anchor.abs() * 1e-6).max(1e-12);
     let d = base.max(min_rel);
@@ -197,13 +201,13 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             } else {
                 min + fallback_delta(min, fix_step)
             };
-            let raw_hi = if force_zero && min < 0.0 && base_hi <= 0.0 { raw_hi.min(0.0) } else { raw_hi };
+            let raw_hi = if min < 0.0 && base_hi <= 0.0 { raw_hi.min(0.0) } else { raw_hi };
             let raw_hi = if raw_hi.is_finite() && raw_hi > min { raw_hi } else { min + fallback_delta(min, None) };
             let span = (raw_hi - min).max(1e-12);
             let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
             let intervals = ((raw_hi - min) / step - 1e-9).ceil().max(1.0);
             let mut max = snap_zero(min + intervals * step, step);
-            if force_zero && min < 0.0 && base_hi <= 0.0 {
+            if min < 0.0 && base_hi <= 0.0 {
                 max = max.min(0.0);
             }
             if max.is_finite() && max > min {
@@ -220,13 +224,13 @@ pub fn nice_scale_with(lo: f64, hi: f64, force_zero: bool, axis: &ChartAxis) -> 
             } else {
                 max - fallback_delta(max, fix_step)
             };
-            let raw_lo = if force_zero && max > 0.0 && base_lo >= 0.0 { raw_lo.max(0.0) } else { raw_lo };
+            let raw_lo = if max > 0.0 && base_lo >= 0.0 { raw_lo.max(0.0) } else { raw_lo };
             let raw_lo = if raw_lo.is_finite() && raw_lo < max { raw_lo } else { max - fallback_delta(max, None) };
             let span = (max - raw_lo).max(1e-12);
             let step = fix_step.unwrap_or_else(|| nice_step_for_span(span));
             let intervals = ((max - raw_lo) / step - 1e-9).ceil().max(1.0);
             let mut min = snap_zero(max - intervals * step, step);
-            if force_zero && max > 0.0 && base_lo >= 0.0 {
+            if max > 0.0 && base_lo >= 0.0 {
                 min = min.max(0.0);
             }
             if min.is_finite() && max > min {
@@ -275,8 +279,19 @@ impl Fmt {
         let general = t.is_empty() || t.eq_ignore_ascii_case("general");
         Fmt { general, fmt: NumberFormat::parse_cached(if general { "General" } else { t }) }
     }
-    /// Formats `v`; `step` (axis labels) fixes the decimals for General.
+    /// Formats `v`; `step` fixes the decimals for General (e.g. histogram bin edges).
     pub fn format(&self, v: f64, step: Option<f64>) -> String {
+        self.format_inner(v, step, false)
+    }
+
+    /// Formats an axis tick value `v` with tick interval `step`: keeps full General precision for
+    /// off-grid fixed axis ticks (e.g. `min = 0.25` with `step = 0.1`) while rounding on-grid
+    /// floating-point noise cleanly.
+    pub fn format_tick(&self, v: f64, step: f64) -> String {
+        self.format_inner(v, Some(step), true)
+    }
+
+    fn format_inner(&self, v: f64, step: Option<f64>, preserve_off_grid: bool) -> String {
         let mut v = clean(v);
         if let Some(s) = step
             && s > 0.0
@@ -285,7 +300,7 @@ impl Fmt {
             v = 0.0;
         }
         if self.general {
-            return general_text(v, step);
+            return general_text(v, step, preserve_off_grid);
         }
         let mut t = format_value(&Value::Number(v), &self.fmt, DateSystem::D1900).text;
         if t.chars().count() > 40 {
@@ -295,7 +310,7 @@ impl Fmt {
     }
 }
 
-fn general_text(v: f64, step: Option<f64>) -> String {
+fn general_text(v: f64, step: Option<f64>, preserve_off_grid: bool) -> String {
     if v == 0.0 {
         return "0".into();
     }
@@ -304,8 +319,9 @@ fn general_text(v: f64, step: Option<f64>) -> String {
             let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
             let scale = 10f64.powi(d as i32);
             let rounded = (v * scale).round() / scale;
-            if (v - rounded).abs() <= s * 1e-9 {
-                let t = format!("{:.*}", d, rounded);
+            let tol = (s * 1e-9).max(8.0 * f64::EPSILON * v.abs()).min(s * 1e-3);
+            if !preserve_off_grid || (v - rounded).abs() <= tol {
+                let t = format!("{:.*}", d, if preserve_off_grid { rounded } else { v });
                 if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
             } else {
                 number_to_text(v)

@@ -378,14 +378,13 @@ const DASHES: [(LineDash, &str); 11] = [
     (LineDash::SysDashDotDot, "sysDashDotDot"),
 ];
 
-const MARKER_SYMBOLS: [(MarkerSymbol, &str); 12] = [
+const MARKER_SYMBOLS: [(MarkerSymbol, &str); 11] = [
     (MarkerSymbol::Auto, "auto"),
     (MarkerSymbol::Circle, "circle"),
     (MarkerSymbol::Dash, "dash"),
     (MarkerSymbol::Diamond, "diamond"),
     (MarkerSymbol::Dot, "dot"),
     (MarkerSymbol::None, "none"),
-    (MarkerSymbol::Picture, "picture"),
     (MarkerSymbol::Plus, "plus"),
     (MarkerSymbol::Square, "square"),
     (MarkerSymbol::Star, "star"),
@@ -400,6 +399,33 @@ fn parse_marker_symbol(val: &str) -> Option<MarkerSymbol> {
 
 fn marker_symbol_xml(sym: MarkerSymbol) -> &'static str {
     MARKER_SYMBOLS.iter().find(|(s, _)| *s == sym).map_or("auto", |(_, name)| *name)
+}
+
+fn pick_xy_axes<'a>(plot: Option<&'a El>, ids: &[&str]) -> (Option<&'a El>, Option<&'a El>) {
+    let Some(plot) = plot else { return (None, None) };
+    let shown = |a: &El| !a.child("delete").is_some_and(|d| d.flag("val", true));
+    let in_pair = |a: &El| ids.is_empty() || a.child_val("axId").is_some_and(|id| ids.contains(&id));
+    let by_id = |id: Option<&&str>| {
+        let id = *id?;
+        plot.children.iter().find(|a| a.name == "valAx" && a.child_val("axId") == Some(id))
+    };
+    let pick = |pos: &[&str], exclude_id: Option<&str>| -> Option<&'a El> {
+        let fits = |a: &&El| {
+            a.name == "valAx"
+                && in_pair(a)
+                && (exclude_id.is_none() || a.child_val("axId") != exclude_id)
+                && a.child_val("axPos").is_some_and(|p| pos.contains(&p))
+        };
+        let axes = plot.children.iter().filter(fits);
+        let ranked: [&dyn Fn(&El) -> bool; 2] = [&shown, &|_| true];
+        ranked.into_iter().find_map(|r| axes.clone().find(|a| r(a)))
+    };
+    let x = pick(&["b", "t"], None).or_else(|| by_id(ids.first()));
+    let x_id = x.and_then(|a| a.child_val("axId"));
+    let y = pick(&["l", "r"], x_id)
+        .or_else(|| by_id(ids.get(1)).filter(|a| x_id.is_none() || a.child_val("axId") != x_id))
+        .or_else(|| by_id(ids.first()).filter(|a| x_id.is_none() || a.child_val("axId") != x_id));
+    (x, y)
 }
 
 fn read_axis(ax: Option<&El>) -> ChartAxis {
@@ -613,46 +639,41 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     };
     // The primary pair's group says whether its axes are both value axes (a scatter's).
     let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map_or(first_kind, |((_, k), _)| *k);
-    let by_id = |id: Option<&&str>| {
-        let id = *id?;
-        plot?.children.iter().find(|a| a.name == "valAx" && a.child_val("axId") == Some(id))
-    };
     let is_xy = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     let (x_ax_title, y_ax_title) = if is_xy {
         (first_of(&["valAx"], &["b", "t"]), first_of(&["valAx"], &["l", "r"]))
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
-    let (x_ax, y_ax) = if is_xy {
-        (
-            primary_of(&["valAx"], &["b", "t"]).or_else(|| by_id(primary_axes.first())),
-            primary_of(&["valAx"], &["l", "r"]).or_else(|| by_id(primary_axes.get(1))),
-        )
-    } else {
-        (primary_of(&["catAx", "dateAx"], &[]), primary_of(&["valAx"], &[]))
-    };
+    let (x_ax, y_ax) = if is_xy { pick_xy_axes(plot, &primary_axes) } else { (primary_of(&["catAx", "dateAx"], &[]), primary_of(&["valAx"], &[])) };
     let sec_pair = drawing.iter().zip(&pairs).find(|(_, ids)| !ids.is_empty() && **ids != primary_axes);
-    let y2_ax = if let Some(((_, sec_kind), sec_axes)) = sec_pair {
-        let in_sec = |a: &&El| a.name == "valAx" && a.child_val("axId").is_some_and(|id| sec_axes.contains(&id));
-        let axes = plot.into_iter().flat_map(|p| p.children.iter()).filter(in_sec);
-        let horizontal_sec = matches!(sec_kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
-        let is_val_side = |a: &El| a.child_val("axPos").is_some_and(|p| if horizontal_sec { matches!(p, "t" | "b") } else { matches!(p, "r" | "l") });
-        let is_second = |a: &El| sec_axes.get(1).is_some_and(|id| a.child_val("axId") == Some(*id));
-        let ranked: [&dyn Fn(&El) -> bool; 6] = [
-            &|a| shown(a) && is_val_side(a) && is_second(a),
-            &|a| shown(a) && is_second(a),
-            &|a| shown(a) && is_val_side(a),
-            &is_second,
-            &shown,
-            &|_| true,
-        ];
-        ranked.into_iter().find_map(|r| axes.clone().find(|a| r(a)))
+    let (x2_ax, y2_ax) = if let Some(((_, sec_kind), sec_axes)) = sec_pair {
+        if matches!(sec_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
+            pick_xy_axes(plot, sec_axes)
+        } else {
+            let in_sec = |a: &&El| a.name == "valAx" && a.child_val("axId").is_some_and(|id| sec_axes.contains(&id));
+            let axes = plot.into_iter().flat_map(|p| p.children.iter()).filter(in_sec);
+            let horizontal_sec = matches!(sec_kind, ChartKind::BarClustered | ChartKind::BarStacked | ChartKind::BarStacked100);
+            let is_val_side =
+                |a: &El| a.child_val("axPos").is_some_and(|p| if horizontal_sec { matches!(p, "t" | "b") } else { matches!(p, "r" | "l") });
+            let is_second = |a: &El| sec_axes.get(1).is_some_and(|id| a.child_val("axId") == Some(*id));
+            let ranked: [&dyn Fn(&El) -> bool; 6] = [
+                &|a| shown(a) && is_val_side(a) && is_second(a),
+                &|a| shown(a) && is_second(a),
+                &|a| shown(a) && is_val_side(a),
+                &is_second,
+                &shown,
+                &|_| true,
+            ];
+            (None, ranked.into_iter().find_map(|r| axes.clone().find(|a| r(a))))
+        }
     } else {
-        None
+        (None, None)
     };
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax_title), title_of(y_ax_title)) } else { dc.axis_titles.clone() };
     let x_axis = read_axis(x_ax);
+    let x2_axis = read_axis(x2_ax);
     let y_axis = read_axis(y_ax);
     let y2_axis = read_axis(y2_ax);
     // Each series element with its group, axes and the kind its group draws it as (a line's
@@ -797,6 +818,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         x_title: axis_titles.0,
         y_title: axis_titles.1,
         x_axis,
+        x2_axis,
         y_axis,
         y2_axis,
         source: None,
@@ -1160,11 +1182,17 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
     }
     match g {
         G::Bar { .. } | G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
-        G::Line { .. } | G::Scatter { .. } | G::Radar => {
+        G::Line { .. } | G::Scatter { .. } | G::Radar | G::Stock => {
             let marker_fill = scatter_no_line.then_some(color.as_deref()).flatten();
-            let sym = s.marker.symbol.or_else(|| matches!(g, G::Line { markers: false, .. }).then_some(MarkerSymbol::None));
-            let sz = s.marker.size.filter(|&n| (2..=72).contains(&n));
+            let default_scatter_marker = marker_fill.is_some() && s.marker.symbol.is_none();
+            let sym = s.marker.symbol.or(if matches!(g, G::Line { markers: false, .. } | G::Stock) {
+                Some(MarkerSymbol::None)
+            } else if default_scatter_marker {
+                Some(MarkerSymbol::Circle)
+            } else {
+                None
+            });
+            let sz = s.marker.size.filter(|&n| (2..=72).contains(&n)).or(default_scatter_marker.then_some(5));
             if sym.is_some() || sz.is_some() || marker_fill.is_some() {
                 x.push_str("<c:marker>");
                 if let Some(sym) = sym {
@@ -1340,16 +1368,26 @@ struct Ax<'a> {
 }
 
 fn axis_xml(a: &Ax<'_>) -> String {
-    let mut s = format!("<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/>", if a.cat { "catAx" } else { "valAx" }, a.id,);
-    if !a.cat {
+    // Omit inverted or degenerate bounds (`min >= max`), which Excel rejects.
+    let min = a.axis.min.filter(|v| v.is_finite());
+    let max = a.axis.max.filter(|v| v.is_finite());
+    let (min, max) = match (min, max) {
+        (Some(lo), Some(hi)) if lo >= hi => (None, None),
+        pair => pair,
+    };
+    let major_unit = a.axis.major_unit.filter(|v| v.is_finite() && *v > 0.0);
+    let minor_unit = a.axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0);
+    let has_scaling = min.is_some() || max.is_some() || major_unit.is_some() || minor_unit.is_some();
+    let tag = if !a.cat {
+        "valAx"
+    } else if has_scaling {
+        "dateAx"
+    } else {
+        "catAx"
+    };
+    let mut s = format!("<c:{tag}><c:axId val=\"{}\"/><c:scaling><c:orientation val=\"minMax\"/>", a.id);
+    if tag != "catAx" {
         // OOXML CT_Scaling child order: logBase, orientation, max, min.
-        // Omit inverted or degenerate bounds (`min >= max`), which Excel rejects.
-        let min = a.axis.min.filter(|v| v.is_finite());
-        let max = a.axis.max.filter(|v| v.is_finite());
-        let (min, max) = match (min, max) {
-            (Some(lo), Some(hi)) if lo >= hi => (None, None),
-            pair => pair,
-        };
         if let Some(max) = max {
             let _ = write!(s, "<c:max val=\"{}\"/>", num(max));
         }
@@ -1376,17 +1414,30 @@ fn axis_xml(a: &Ax<'_>) -> String {
         a.cross,
         if a.crosses_max { "max" } else { "autoZero" }
     );
-    if a.cat {
-        s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
-    } else {
-        s.push_str("<c:crossBetween val=\"between\"/>");
-        if let Some(u) = a.axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
-            let _ = write!(s, "<c:majorUnit val=\"{}\"/>", num(u));
+    match tag {
+        "catAx" => {
+            s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
         }
-        if let Some(u) = a.axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0) {
-            let _ = write!(s, "<c:minorUnit val=\"{}\"/>", num(u));
+        "dateAx" => {
+            s.push_str("<c:auto val=\"1\"/><c:lblOffset val=\"100\"/>");
+            if let Some(u) = major_unit {
+                let _ = write!(s, "<c:majorUnit val=\"{}\"/>", num(u));
+            }
+            if let Some(u) = minor_unit {
+                let _ = write!(s, "<c:minorUnit val=\"{}\"/>", num(u));
+            }
+            s.push_str("</c:dateAx>");
         }
-        s.push_str("</c:valAx>");
+        _ => {
+            s.push_str("<c:crossBetween val=\"between\"/>");
+            if let Some(u) = major_unit {
+                let _ = write!(s, "<c:majorUnit val=\"{}\"/>", num(u));
+            }
+            if let Some(u) = minor_unit {
+                let _ = write!(s, "<c:minorUnit val=\"{}\"/>", num(u));
+            }
+            s.push_str("</c:valAx>");
+        }
     }
     s
 }
@@ -1514,7 +1565,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             grid: false,
             title: ch.x_title.as_deref(),
             crosses_max: false,
-            axis: &ch.x_axis,
+            axis: if promoted_secondary && !ch.x2_axis.is_default() { &ch.x2_axis } else { &ch.x_axis },
         }));
         s.push_str(&axis_xml(&Ax {
             cat: false,
@@ -1528,16 +1579,29 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             axis: if promoted_secondary { &ch.y2_axis } else { &ch.y_axis },
         }));
     }
-    // The secondary axes: their categories (or x values) hidden, their values on the far side.
-    let (cat, cat_pos, val_pos) = match family(&sec) {
+    // The secondary axes: their categories (or x values) hidden unless x2_axis is configured,
+    // their values on the far side.
+    let sec_axes = family(&sec);
+    let (cat, cat_pos, val_pos) = match sec_axes {
         Axes::None => (true, "", ""),
-        Axes::Values => (false, "b", "r"),
+        Axes::Values => (false, if ch.x2_axis.is_default() { "b" } else { "t" }, "r"),
         Axes::Horizontal => (true, "l", "t"),
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
         let hidden = ChartAxis::default();
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false, axis: &hidden }));
+        let (x2_cfg, x2_delete) = if sec_axes == Axes::Values { (&ch.x2_axis, ch.x2_axis.is_default()) } else { (&hidden, true) };
+        s.push_str(&axis_xml(&Ax {
+            cat,
+            id: 3,
+            cross: 4,
+            pos: cat_pos,
+            delete: x2_delete,
+            grid: false,
+            title: None,
+            crosses_max: false,
+            axis: x2_cfg,
+        }));
         s.push_str(&axis_xml(&Ax {
             cat: false,
             id: 4,

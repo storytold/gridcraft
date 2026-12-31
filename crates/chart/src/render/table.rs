@@ -1,8 +1,8 @@
 //! The chart data table uses the same primitives as the plot, including in print/PDF output.
 
 use super::frame::{Bx, CatAxis, Labels, level_groups};
-use super::legend::{Swatch, cat_label, draw_swatch};
-use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, TEXT, VAlign};
+use super::legend::{cat_label, draw_swatch_marker, series_swatch};
+use super::{AXIS, Chart, ChartData, Ctx, Fmt, HAlign, LABEL_SIZE, TEXT, VAlign};
 
 pub(super) struct Layout {
     top: f32,
@@ -70,12 +70,8 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
         let y = top + (layout.headers as f32 + i as f32 + 0.5) * layout.row_height;
         let name_x = if settings.show_keys { x0 + 25.0 } else { x0 + 4.0 };
         if settings.show_keys {
-            let swatch = match series.kind {
-                ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 => Swatch::Line,
-                ChartKind::LineMarkers | ChartKind::LineStacked100Markers => Swatch::LineMarker,
-                _ => Swatch::Box,
-            };
-            draw_swatch(ctx, swatch, x0 + 4.0, y, 7.0, series.color);
+            let (swatch, sym) = series_swatch(series.kind, series.marker.symbol);
+            draw_swatch_marker(ctx, swatch, sym, x0 + 4.0, y, 7.0, series.color);
         }
         let name = ctx.fit(&series.name, LABEL_SIZE, plot.x - name_x - 4.0);
         ctx.text(name_x, y, &name, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));

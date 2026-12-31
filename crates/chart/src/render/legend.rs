@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
 use super::frame::Bx;
+use super::lines::draw_marker_styled;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, MarkerSymbol, Rgba, TEXT, Theme, UP, VAlign, auto_name,
     points_per_series, series_color,
 };
 use gridcraft_model::LegendPos;
@@ -64,10 +65,36 @@ pub fn legend_entries_with(chart: &Chart, data: &ChartData, labels: &ChartLabels
     legend_entries_capped(chart, data, labels, None)
 }
 
+pub(super) fn series_swatch(kind: ChartKind, sym: Option<MarkerSymbol>) -> (Swatch, MarkerSymbol) {
+    match kind {
+        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::Radar | ChartKind::ScatterLines => match sym {
+            Some(m) if m != MarkerSymbol::None => (Swatch::LineMarker, m),
+            _ => (Swatch::Line, MarkerSymbol::None),
+        },
+        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => match sym {
+            Some(MarkerSymbol::None) => (Swatch::Line, MarkerSymbol::None),
+            Some(m) => (Swatch::LineMarker, m),
+            None => (Swatch::LineMarker, MarkerSymbol::Auto),
+        },
+        ChartKind::Scatter => (Swatch::Marker, sym.unwrap_or(MarkerSymbol::Auto)),
+        ChartKind::Bubble => (Swatch::Marker, MarkerSymbol::Circle),
+        _ => (Swatch::Box, MarkerSymbol::Auto),
+    }
+}
+
 /// [`legend_entries_with`] for a caller that draws at most what fits in `area` (see [`legend_capacity`]):
 /// a pie-family legend lists one entry per point, up to 100,000, so it builds only those that can fit.
 /// Other charts list at most one entry per series and trendline.
 pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &ChartLabels<'_>, area: Option<Bx>) -> Vec<(String, Rgba, Swatch)> {
+    legend_entries_capped_with_markers(chart, data, labels, area).into_iter().map(|(n, c, sw, _)| (n, c, sw)).collect()
+}
+
+pub(super) fn legend_entries_capped_with_markers(
+    chart: &Chart,
+    data: &ChartData,
+    labels: &ChartLabels<'_>,
+    area: Option<Bx>,
+) -> Vec<(String, Rgba, Swatch, MarkerSymbol)> {
     if chart.legend == LegendPos::None {
         return vec![];
     }
@@ -77,11 +104,14 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
         ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
             let n = first_len(data).min(points_per_series(data.series.len()));
             let n = area.map_or(n, |area| legend_capacity(chart.legend, area, n));
-            (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
+            (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box, MarkerSymbol::Auto)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
         ChartKind::Pareto => match data.series.first() {
-            Some(s) => vec![(s.name.clone(), s.color, Swatch::Box), (labels.cumulative.to_string(), pareto_line_color(data), Swatch::Line)],
+            Some(s) => vec![
+                (s.name.clone(), s.color, Swatch::Box, MarkerSymbol::Auto),
+                (labels.cumulative.to_string(), pareto_line_color(data), Swatch::Line, MarkerSymbol::None),
+            ],
             None => vec![],
         },
         ChartKind::Waterfall => {
@@ -89,28 +119,25 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
                 return vec![];
             }
             let total = data.series.first().map(|s| s.color).unwrap_or(TEXT);
-            vec![("Increase".into(), UP, Swatch::Box), ("Decrease".into(), DOWN, Swatch::Box), ("Total".into(), total, Swatch::Box)]
+            vec![
+                ("Increase".into(), UP, Swatch::Box, MarkerSymbol::Auto),
+                ("Decrease".into(), DOWN, Swatch::Box, MarkerSymbol::Auto),
+                ("Total".into(), total, Swatch::Box, MarkerSymbol::Auto),
+            ]
         }
         _ => {
             let series = data.series.iter().take(MAX_SERIES);
-            let mut out: Vec<(String, Rgba, Swatch)> = series
+            let mut out: Vec<(String, Rgba, Swatch, MarkerSymbol)> = series
                 .clone()
                 .map(|s| {
-                    let sw = match s.kind {
-                        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::Radar | ChartKind::ScatterLines => {
-                            Swatch::Line
-                        }
-                        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => Swatch::LineMarker,
-                        ChartKind::Scatter | ChartKind::Bubble => Swatch::Marker,
-                        _ => Swatch::Box,
-                    };
-                    (s.name.clone(), s.color, sw)
+                    let (sw, sym) = series_swatch(s.kind, s.marker.symbol);
+                    (s.name.clone(), s.color, sw, sym)
                 })
                 .collect();
             // Trendlines follow the series, named "Linear (Sales)" unless given a name.
             for s in series.filter(|s| supports_trendline(s.kind)) {
                 for t in s.trendlines.iter().take(MAX_TRENDLINES) {
-                    out.push((t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name)), t.color, Swatch::Line));
+                    out.push((t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name)), t.color, Swatch::Line, MarkerSymbol::None));
                 }
             }
             out
@@ -124,15 +151,15 @@ pub(super) fn swatch_w(sw: Swatch, s: f32) -> f32 {
     if sw == Swatch::Box { s } else { s * 2.0 }
 }
 
-pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, color: Rgba) {
+pub(super) fn draw_swatch_marker(ctx: &mut Ctx, sw: Swatch, sym: MarkerSymbol, x: f32, yc: f32, s: f32, color: Rgba) {
     match sw {
         Swatch::Box => ctx.rect(x, yc - s / 2.0, s, s, color, None),
         Swatch::Line => ctx.hline(x, x + 2.0 * s, yc, color, 2.0),
         Swatch::LineMarker => {
             ctx.hline(x, x + 2.0 * s, yc, color, 2.0);
-            ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: s * 0.35, fill: Some(color), stroke: None });
+            draw_marker_styled(ctx, [x + s, yc], s * 0.35, color, sym, None);
         }
-        Swatch::Marker => ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: s * 0.4, fill: Some(color), stroke: None }),
+        Swatch::Marker => draw_marker_styled(ctx, [x + s, yc], s * 0.4, color, sym, None),
     }
 }
 
@@ -167,9 +194,15 @@ pub(super) fn legend_capacity(pos: LegendPos, area: Bx, entries: usize) -> usize
     }
 }
 
+#[cfg(test)]
 pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos: LegendPos, area: Bx) -> Bx {
+    let with_markers: Vec<(String, Rgba, Swatch, MarkerSymbol)> = entries.iter().map(|(n, c, sw)| (n.clone(), *c, *sw, MarkerSymbol::Auto)).collect();
+    draw_legend_with_markers(ctx, &with_markers, pos, area)
+}
+
+pub(super) fn draw_legend_with_markers(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch, MarkerSymbol)], pos: LegendPos, area: Bx) -> Bx {
     let (size, row_h, s, gap, spacing) = legend_metrics();
-    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
+    let item_w = |ctx: &Ctx, e: &(String, Rgba, Swatch, MarkerSymbol)| swatch_w(e.2, s) + gap + ctx.tw(&e.0, size);
     match pos {
         LegendPos::None => area,
         LegendPos::Top | LegendPos::Bottom => {
@@ -199,7 +232,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 let yc = y0 + ri as f32 * row_h + row_h / 2.0;
                 for &(i, iw) in row {
                     if let Some(e) = entries.get(i) {
-                        draw_swatch(ctx, e.2, x, yc, s, e.1);
+                        draw_swatch_marker(ctx, e.2, e.3, x, yc, s, e.1);
                         let sx = swatch_w(e.2, s) + gap;
                         let t = ctx.fit(&e.0, size, (iw - sx).max(0.0) + 0.5);
                         ctx.text(x + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));
@@ -228,7 +261,7 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
             let x0 = if pos == LegendPos::Right { area.right() - colw } else { area.x };
             for (i, e) in entries.iter().take(n).enumerate() {
                 let yc = y0 + i as f32 * row_h + row_h / 2.0;
-                draw_swatch(ctx, e.2, x0, yc, s, e.1);
+                draw_swatch_marker(ctx, e.2, e.3, x0, yc, s, e.1);
                 let sx = swatch_w(e.2, s) + gap;
                 let t = ctx.fit(&e.0, size, (colw - sx).max(0.0) + 0.5);
                 ctx.text(x0 + sx, yc, &t, size, TEXT, (HAlign::Left, VAlign::Middle));

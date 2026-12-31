@@ -1,3 +1,8 @@
+use std::collections::HashMap;
+
+use gridcraft_formula::{Expr, SheetSel};
+use gridcraft_model::Marker;
+
 use super::output::Output;
 use super::{CellRef, Chart, PivotLookup, Series, Workbook, quote_sheet};
 
@@ -94,8 +99,72 @@ fn norm_series_name(n: &str) -> String {
     t.strip_prefix('"').and_then(|q| q.strip_suffix('"')).map(|q| q.replace("\"\"", "\"")).unwrap_or_else(|| t.to_string())
 }
 
+/// Resolves a series' name formula (quoted literal or cell/range reference such as `Data!$B$1` or
+/// `=Data!$B$1:$B$2`) against `wb` so imported PivotCharts match rebuilt literal series names.
+fn resolve_series_name(wb: &Workbook, sheet: usize, name: Option<&str>) -> Option<String> {
+    let t = name?.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        return Some(norm_series_name(t));
+    }
+    let expr_text = t.trim_start_matches('=').trim();
+    if let Ok(Expr::Ref(r)) = gridcraft_formula::parse(expr_text) {
+        let target = match &r.sheet {
+            SheetSel::Current => Some(sheet),
+            SheetSel::Named(n) => wb.sheet_index(n),
+            SheetSel::Span(..) => None,
+        };
+        if let Some(sh) = target.and_then(|idx| wb.sheet(idx)) {
+            let rr = r.range();
+            let mut parts = Vec::new();
+            let mut seen = 0usize;
+            'outer: for row in rr.start.row..=rr.end.row {
+                for col in rr.start.col..=rr.end.col {
+                    if seen >= 8 {
+                        break 'outer;
+                    }
+                    seen += 1;
+                    let v = sh.value(CellRef::new(row, col));
+                    if !v.is_empty() {
+                        parts.push(v.display());
+                    }
+                }
+            }
+            if !parts.is_empty() {
+                return Some(parts.join(" - "));
+            }
+        }
+    }
+    Some(norm_series_name(t))
+}
+
+pub(super) type MarkerSnapshot = HashMap<(usize, u32), Vec<(Option<String>, Marker)>>;
+
+/// Snapshots resolved `(series_name, marker)` pairs for every PivotChart linked to `pivot` on
+/// `sheet` before the old pivot report cells are cleared or overwritten.
+pub(super) fn snapshot_chart_markers(wb: &Workbook, sheet: &str, pivot: &str) -> MarkerSnapshot {
+    let linked = |ch: &Chart| ch.pivot.as_deref().is_some_and(|l| links_to(l, sheet, pivot));
+    let mut snap = MarkerSnapshot::new();
+    for (si, sh) in wb.sheets.iter().enumerate() {
+        for ch in sh.charts.iter().filter(|c| linked(c)) {
+            let entries = ch.series.iter().map(|old| (resolve_series_name(wb, si, old.name.as_deref()), old.marker)).collect();
+            snap.insert((si, ch.id), entries);
+        }
+    }
+    snap
+}
+
 /// Rebuilds the series of every PivotChart of a PivotTable after its report was written.
+#[cfg(test)]
 pub(super) fn rebind_charts(wb: &mut Workbook, sheet: &str, pivot: &str, origin: CellRef, out: &Output) {
+    let snap = snapshot_chart_markers(wb, sheet, pivot);
+    rebind_charts_with(wb, sheet, pivot, origin, out, &snap);
+}
+
+/// Rebuilds the series of every PivotChart of a PivotTable using a pre-refresh marker snapshot.
+pub(super) fn rebind_charts_with(wb: &mut Workbook, sheet: &str, pivot: &str, origin: CellRef, out: &Output, snap: &MarkerSnapshot) {
     let linked = |ch: &Chart| ch.pivot.as_deref().is_some_and(|l| links_to(l, sheet, pivot));
     let hits: Vec<usize> = (0..wb.sheets.len()).filter(|i| wb.sheet(*i).is_some_and(|sh| sh.charts.iter().any(linked))).collect();
     if hits.is_empty() {
@@ -106,16 +175,24 @@ pub(super) fn rebind_charts(wb: &mut Workbook, sheet: &str, pivot: &str, origin:
         let Some(sh) = wb.sheet_mut(i) else { continue };
         for ch in sh.charts.iter_mut().filter(|c| linked(c)) {
             let mut next = series.clone();
-            // Preserve explicit markers on surviving series matched by name (or position if unnamed).
+            let old_entries: Vec<(Option<String>, Marker)> = snap
+                .get(&(i, ch.id))
+                .cloned()
+                .unwrap_or_else(|| ch.series.iter().map(|old| (old.name.as_deref().map(norm_series_name), old.marker)).collect());
+            let mut used = vec![false; old_entries.len()];
+            // Preserve explicit markers on surviving series matched 1-to-1 by resolved name (or
+            // position when both are unnamed) so duplicate names never alias the first series.
             for (idx, s) in next.iter_mut().enumerate() {
-                let prev = s
-                    .name
-                    .as_deref()
-                    .map(norm_series_name)
-                    .and_then(|key| ch.series.iter().find(|old| old.name.as_deref().map(norm_series_name).as_deref() == Some(key.as_str())))
-                    .or_else(|| ch.series.get(idx).filter(|old| old.name.is_none() && s.name.is_none()));
-                if let Some(old) = prev {
-                    s.marker = old.marker;
+                let matched = if let Some(key) = s.name.as_deref().map(norm_series_name) {
+                    old_entries.iter().enumerate().find(|(j, (old_name, _))| !used[*j] && old_name.as_deref() == Some(key.as_str())).map(|(j, _)| j)
+                } else {
+                    old_entries.get(idx).filter(|(old_name, _)| !used[idx] && old_name.is_none()).map(|_| idx)
+                };
+                if let Some(j) = matched
+                    && let Some((_, marker)) = old_entries.get(j)
+                {
+                    used[j] = true;
+                    s.marker = *marker;
                 }
             }
             ch.series = next;
@@ -183,6 +260,7 @@ mod tests {
                 x_title: None,
                 y_title: None,
                 x_axis: ChartAxis::default(),
+                x2_axis: ChartAxis::default(),
                 y_axis: ChartAxis::default(),
                 y2_axis: ChartAxis::default(),
                 source: None,
@@ -205,5 +283,65 @@ mod tests {
         assert_eq!(sers.len(), 2);
         assert_eq!(sers[0].marker, Marker::default(), "new series West gets default marker");
         assert_eq!(sers[1].marker, marker_north, "surviving series North preserves its marker even after reorder");
+
+        // A10: Cell-reference series names (e.g. imported PivotChart `Sheet1!$B$1`) resolve
+        // before headers are overwritten, and duplicate series names consume matches 1-to-1.
+        let marker_d1 = Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) };
+        let marker_d2 = Marker { symbol: Some(MarkerSymbol::Square), size: Some(7) };
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Text("North".into()));
+            sh.set_value(CellRef::new(0, 2), gridcraft_core::Value::Text("North".into()));
+            sh.charts[0].series = vec![
+                Series { name: Some("Sheet1!$B$1".into()), values: "Sheet1!$B$2:$B$4".into(), marker: marker_d1, ..Series::default() },
+                Series { name: Some("Sheet1!$C$1".into()), values: "Sheet1!$C$2:$C$4".into(), marker: marker_d2, ..Series::default() },
+            ];
+        }
+        let snap = snapshot_chart_markers(&wb, "Sheet1", "PT1");
+        // Overwrite header cells as pivot refresh does before rebinding.
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Empty);
+            sh.set_value(CellRef::new(0, 2), gridcraft_core::Value::Empty);
+        }
+        let dup_out = Output {
+            grid: vec![],
+            row_kinds: vec![],
+            body_offset: 0,
+            width: 3,
+            chart_rows: vec![1, 2, 3],
+            chart_cols: vec![(1, "North".into()), (2, "North".into())],
+            label_col: Some(0),
+            data: vec![],
+        };
+        rebind_charts_with(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &dup_out, &snap);
+        let sers = &wb.sheet(0).unwrap().charts[0].series;
+        assert_eq!(sers.len(), 2);
+        assert_eq!(sers[0].marker, marker_d1);
+        assert_eq!(sers[1].marker, marker_d2, "second duplicate-named series must keep its own distinct marker");
+
+        // Leading '=' cell refs and multi-level column PivotTable headers (`B1:B2` -> "2024 - North").
+        let marker_ml = Marker { symbol: Some(MarkerSymbol::Star), size: Some(9) };
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Text("2024".into()));
+            sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Text("North".into()));
+            sh.charts[0].series =
+                vec![Series { name: Some("=Sheet1!$B$1:$B$2".into()), values: "Sheet1!$B$3:$B$5".into(), marker: marker_ml, ..Series::default() }];
+        }
+        let ml_snap = snapshot_chart_markers(&wb, "Sheet1", "PT1");
+        if let Some(sh) = wb.sheet_mut(0) {
+            sh.set_value(CellRef::new(0, 1), gridcraft_core::Value::Empty);
+            sh.set_value(CellRef::new(1, 1), gridcraft_core::Value::Empty);
+        }
+        let ml_out = Output {
+            grid: vec![],
+            row_kinds: vec![],
+            body_offset: 0,
+            width: 2,
+            chart_rows: vec![2, 3, 4],
+            chart_cols: vec![(1, "2024 - North".into())],
+            label_col: Some(0),
+            data: vec![],
+        };
+        rebind_charts_with(&mut wb, "Sheet1", "PT1", CellRef::new(0, 0), &ml_out, &ml_snap);
+        assert_eq!(wb.sheet(0).unwrap().charts[0].series[0].marker, marker_ml);
     }
 }

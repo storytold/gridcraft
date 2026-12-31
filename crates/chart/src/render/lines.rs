@@ -136,37 +136,59 @@ pub(super) fn decimate_area(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, max: usize)
 
 type ClippedUnitSegment = ((f64, f64), (f64, f64), bool, bool);
 
-/// Liang–Barsky clip of a normalized segment `a`–`b` against `[0, 1] × [0, 1]` in full `f64`
-/// precision (no pre-clamping, so steep zoomed crossings keep exact slope).
+/// Exact `f64` slope-intercept clip of a normalized segment `a`–`b` against `[0, 1] × [0, 1]`.
+/// Evaluates the intercept via FMA from the endpoint closer to the origin so extreme zoom segments
+/// (e.g. `(-1e20, -1e20) -> (1e20, 1e20)`) avoid catastrophic cancellation and keep exact slope.
 fn clip_segment_unit(a: (f64, f64), b: (f64, f64)) -> Option<ClippedUnitSegment> {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    if !(dx.is_finite() && dy.is_finite()) {
+    if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
         return None;
     }
-    let (mut t0, mut t1) = (0.0f64, 1.0f64);
-    for (p, q) in [(-dx, a.0), (dx, 1.0 - a.0), (-dy, a.1), (dy, 1.0 - a.1)] {
-        if p == 0.0 {
-            if q < 0.0 {
+    if a.0.max(b.0) < 0.0 || a.0.min(b.0) > 1.0 || a.1.max(b.1) < 0.0 || a.1.min(b.1) > 1.0 {
+        return None;
+    }
+    let (dx, dy) = {
+        let (rx, ry) = (b.0 - a.0, b.1 - a.1);
+        if rx.is_finite() && ry.is_finite() { (rx, ry) } else { (b.0 * 0.5 - a.0 * 0.5, b.1 * 0.5 - a.1 * 0.5) }
+    };
+    if dx == 0.0 && dy == 0.0 {
+        return Some((a, b, false, false));
+    }
+    let cut_start = !(0.0..=1.0).contains(&a.0) || !(0.0..=1.0).contains(&a.1);
+    let cut_end = !(0.0..=1.0).contains(&b.0) || !(0.0..=1.0).contains(&b.1);
+    let clip_major = |a0: f64, a1: f64, b0: f64, b1: f64, d_maj: f64, d_min: f64| -> Option<((f64, f64), (f64, f64))> {
+        let m = d_min / d_maj;
+        let (r0, r1) = if a0.abs() <= b0.abs() { (a0, a1) } else { (b0, b1) };
+        let intercept = (-r0).mul_add(m, r1);
+        if !intercept.is_finite() {
+            return None;
+        }
+        let mut lo = a0.min(b0).max(0.0);
+        let mut hi = a0.max(b0).min(1.0);
+        if m == 0.0 {
+            if !(0.0..=1.0).contains(&intercept) {
                 return None;
             }
         } else {
-            let r = q / p;
-            if p < 0.0 {
-                if r > t1 {
-                    return None;
-                }
-                t0 = t0.max(r);
-            } else {
-                if r < t0 {
-                    return None;
-                }
-                t1 = t1.min(r);
-            }
+            let u0 = -intercept / m;
+            let u1 = (1.0 - intercept) / m;
+            lo = lo.max(u0.min(u1));
+            hi = hi.min(u0.max(u1));
         }
-    }
-    let p0 = ((a.0 + t0 * dx).clamp(0.0, 1.0), (a.1 + t0 * dy).clamp(0.0, 1.0));
-    let p1 = ((a.0 + t1 * dx).clamp(0.0, 1.0), (a.1 + t1 * dy).clamp(0.0, 1.0));
-    Some((p0, p1, t0 > 0.0, t1 < 1.0))
+        if lo > hi {
+            return None;
+        }
+        let (c0, c1) = if d_maj >= 0.0 { (lo, hi) } else { (hi, lo) };
+        let p0 = (c0.clamp(0.0, 1.0), m.mul_add(c0, intercept).clamp(0.0, 1.0));
+        let p1 = (c1.clamp(0.0, 1.0), m.mul_add(c1, intercept).clamp(0.0, 1.0));
+        Some((p0, p1))
+    };
+    let (p0, p1) = if dx.abs() >= dy.abs() {
+        clip_major(a.0, a.1, b.0, b.1, dx, dy)?
+    } else {
+        let ((y0, x0), (y1, x1)) = clip_major(a.1, a.0, b.1, b.0, dy, dx)?;
+        ((x0, y0), (x1, y1))
+    };
+    Some((p0, p1, cut_start, cut_end))
 }
 
 /// Clips a normalized polyline in `f64` to `[0, 1] × [0, 1]` and maps visible sub-runs to pixels.
@@ -205,15 +227,39 @@ fn clip_unit_to_px(pts: &[(f64, f64)], plot: Bx) -> Vec<Vec<[f32; 2]>> {
     runs
 }
 
+fn reduce_runs_extrema(items: Vec<(Vec<[f32; 2]>, f32, f32)>, cap: usize) -> Vec<Vec<[f32; 2]>> {
+    if items.len() <= cap {
+        return items.into_iter().map(|(r, _, _)| r).collect();
+    }
+    let max_groups = (cap / 2).max(1);
+    let group_size = items.len().div_ceil(max_groups);
+    let mut kept = Vec::with_capacity(cap);
+    for chunk in items.chunks(group_size) {
+        let min_i = chunk.iter().enumerate().min_by(|(_, a), (_, b)| a.1.total_cmp(&b.1)).map(|(i, _)| i).unwrap_or(0);
+        let max_i = chunk.iter().enumerate().max_by(|(_, a), (_, b)| a.2.total_cmp(&b.2)).map(|(i, _)| i).unwrap_or(0);
+        let (first, second) = if min_i <= max_i { (min_i, max_i) } else { (max_i, min_i) };
+        if let Some((r, _, _)) = chunk.get(first) {
+            kept.push(r.clone());
+        }
+        if second != first
+            && let Some((r, _, _)) = chunk.get(second)
+        {
+            kept.push(r.clone());
+        }
+    }
+    kept
+}
+
 /// When clipping a dense oscillating series splits one polyline into thousands of tiny sub-pixel
-/// runs, merges sub-pixel runs sharing a pixel column into one vertical envelope segment and
-/// reduces wide runs by preserving min/max y-extrema per chunk so primitive count stays bounded.
+/// runs, coalesces overlapping/adjacent (<= 1px) vertical intervals per pixel column (so disjoint
+/// vertical clusters never bridge empty space) and reduces excess runs by preserving min/max
+/// y-extrema per chunk so primitive count stays bounded.
 fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
     if runs.len() <= MAX_LINE_PTS {
         return runs;
     }
     let mut wide: Vec<(Vec<[f32; 2]>, f32, f32)> = Vec::new();
-    let mut cols: std::collections::BTreeMap<i32, (f32, f32, f32)> = std::collections::BTreeMap::new();
+    let mut cols: std::collections::BTreeMap<i32, Vec<(f32, f32, f32)>> = std::collections::BTreeMap::new();
     for r in runs {
         let (mut x0, mut x1, mut y0, mut y1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
         for p in &r {
@@ -224,40 +270,30 @@ fn bound_clipped_runs(runs: Vec<Vec<[f32; 2]>>) -> Vec<Vec<[f32; 2]>> {
         }
         if x1 - x0 < 1.0 {
             let col = x0.floor() as i32;
-            cols.entry(col)
-                .and_modify(|e| {
-                    e.1 = e.1.min(y0);
-                    e.2 = e.2.max(y1);
-                })
-                .or_insert(((x0 + x1) * 0.5, y0, y1));
+            cols.entry(col).or_default().push(((x0 + x1) * 0.5, y0, y1));
         } else {
             wide.push((r, y0, y1));
         }
     }
-    let mut out: Vec<Vec<[f32; 2]>> = if wide.len() > MAX_LINE_PTS {
-        let max_groups = (MAX_LINE_PTS / 2).max(1);
-        let group_size = wide.len().div_ceil(max_groups);
-        let mut kept = Vec::with_capacity(MAX_LINE_PTS);
-        for chunk in wide.chunks(group_size) {
-            let min_i = chunk.iter().enumerate().min_by(|(_, a), (_, b)| a.1.total_cmp(&b.1)).map(|(i, _)| i).unwrap_or(0);
-            let max_i = chunk.iter().enumerate().max_by(|(_, a), (_, b)| a.2.total_cmp(&b.2)).map(|(i, _)| i).unwrap_or(0);
-            let (first, second) = if min_i <= max_i { (min_i, max_i) } else { (max_i, min_i) };
-            if let Some((r, _, _)) = chunk.get(first) {
-                kept.push(r.clone());
-            }
-            if second != first
-                && let Some((r, _, _)) = chunk.get(second)
+    let mut out = reduce_runs_extrema(wide, MAX_LINE_PTS);
+    let mut sub_runs: Vec<(Vec<[f32; 2]>, f32, f32)> = Vec::new();
+    for (_, mut segs) in cols {
+        segs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+        let mut merged: Vec<(f32, f32, f32)> = Vec::new();
+        for (x, y0, y1) in segs {
+            if let Some(last) = merged.last_mut()
+                && y0 <= last.2 + 1.0
             {
-                kept.push(r.clone());
+                last.2 = last.2.max(y1);
+            } else {
+                merged.push((x, y0, y1));
             }
         }
-        kept
-    } else {
-        wide.into_iter().map(|(r, _, _)| r).collect()
-    };
-    for (_, (x, y0, y1)) in cols {
-        out.push(vec![[x, y0], [x, y1]]);
+        for (x, y0, y1) in merged {
+            sub_runs.push((vec![[x, y0], [x, y1]], y0, y1));
+        }
     }
+    out.extend(reduce_runs_extrema(sub_runs, MAX_LINE_PTS));
     out
 }
 
@@ -308,7 +344,10 @@ fn smooth_clipped_unit(run: &[(f64, f64)], plot: Bx, budget: &mut usize) -> Vec<
     if active_segs.is_empty() {
         return Vec::new();
     }
-    let steps = (*budget / active_segs.len().max(1)).clamp(1, 100);
+    if *budget < active_segs.len() {
+        return bound_clipped_runs(clip_unit_to_px(run, plot));
+    }
+    let steps = (*budget / active_segs.len()).clamp(1, 100);
     let mut all_runs: Vec<Vec<[f32; 2]>> = Vec::new();
     let mut sampled: Vec<(f64, f64)> = Vec::new();
     let mut prev_seg: Option<usize> = None;
@@ -347,21 +386,12 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
             Some(p) if p.0.is_finite() && p.1.is_finite() => run.push(*p),
             _ => {
                 if run.len() >= 2 {
-                    let all_in = run.iter().all(|(fx, fy)| (0.0..=1.0).contains(fx) && (0.0..=1.0).contains(fy));
-                    if all_in {
-                        let r = decimate(run.iter().copied().map(px).collect(), MAX_LINE_PTS);
-                        let r = if smooth {
-                            let r = smooth_run(r, plot, budget);
-                            budget = budget.saturating_sub(r.len());
-                            r
-                        } else {
-                            r
-                        };
-                        ctx.line(r, color, width);
-                    } else if smooth {
+                    if smooth {
                         for sub in smooth_clipped_unit(&run, plot, &mut budget) {
                             ctx.line(decimate(sub, MAX_LINE_PTS), color, width);
                         }
+                    } else if run.iter().all(|(fx, fy)| (0.0..=1.0).contains(fx) && (0.0..=1.0).contains(fy)) {
+                        ctx.line(decimate(run.iter().copied().map(px).collect(), MAX_LINE_PTS), color, width);
                     } else {
                         for sub in bound_clipped_runs(clip_unit_to_px(&run, plot)) {
                             ctx.line(decimate(sub, MAX_LINE_PTS), color, width);
@@ -379,6 +409,7 @@ pub(super) fn draw_runs_unit(ctx: &mut Ctx, pts: &[Option<(f64, f64)>], plot: Bx
 /// smaller than that). Endpoints are
 /// duplicated so the curve passes through the first and last points, and the curve is clamped
 /// to the `plot` box (a spline overshoots its data near sharp turns).
+#[cfg(test)]
 fn smooth_run(pts: Vec<[f32; 2]>, plot: Bx, cap: usize) -> Vec<[f32; 2]> {
     let n = pts.len();
     if n < 3 {
@@ -405,6 +436,7 @@ fn smooth_run(pts: Vec<[f32; 2]>, plot: Bx, cap: usize) -> Vec<[f32; 2]> {
 }
 
 /// One Catmull-Rom point between `p1` and `p2` (uniform parameterisation), tangent-scaled by 0.5.
+#[cfg(test)]
 fn catmull(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
     let t2 = t * t;
     let t3 = t2 * t;
@@ -425,12 +457,11 @@ pub(super) fn marker_radius(marker: Marker) -> f32 {
     marker.size.map_or(DEFAULT_MARKER_RADIUS, |sz| f32::from(sz.clamp(2, 72)) * 0.5)
 }
 
-fn draw_marker(ctx: &mut Ctx, [cx, cy]: [f32; 2], r: f32, color: Rgba, symbol: MarkerSymbol) {
-    let outline = Some((WHITE, 0.75));
+pub(super) fn draw_marker_styled(ctx: &mut Ctx, [cx, cy]: [f32; 2], r: f32, color: Rgba, symbol: MarkerSymbol, outline: Option<(Rgba, f32)>) {
     let sw = (r * 0.35).clamp(1.0, 4.0);
     match symbol {
         MarkerSymbol::None => {}
-        MarkerSymbol::Auto | MarkerSymbol::Circle | MarkerSymbol::Picture => {
+        MarkerSymbol::Auto | MarkerSymbol::Circle => {
             ctx.out.push(Prim::Circle { cx, cy, r, fill: Some(color), stroke: outline });
         }
         MarkerSymbol::Diamond => {
@@ -479,7 +510,7 @@ pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
-            draw_marker(ctx, p, r, color, symbol);
+            draw_marker_styled(ctx, p, r, color, symbol, Some((WHITE, 0.75)));
         }
     }
 }

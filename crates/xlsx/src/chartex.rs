@@ -227,6 +227,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
         y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
         x_axis: Default::default(),
+        x2_axis: Default::default(),
         y_axis,
         y2_axis: Default::default(),
         source: None,
@@ -357,33 +358,36 @@ fn accent(i: usize) -> String {
 
 fn write_chartex_val_axis(s: &mut String, ch: &Chart, title_xml: &str) {
     let mut scaling = String::from("<cx:valScaling");
-    let min = ch.y_axis.min.filter(|v| v.is_finite());
-    let max = ch.y_axis.max.filter(|v| v.is_finite());
-    let (min, max) = match (min, max) {
-        (Some(lo), Some(hi)) if lo >= hi => (None, None),
-        pair => pair,
+    let num_fmt = if ch.kind == ChartKind::BoxWhisker {
+        let min = ch.y_axis.min.filter(|v| v.is_finite());
+        let max = ch.y_axis.max.filter(|v| v.is_finite());
+        let (min, max) = match (min, max) {
+            (Some(lo), Some(hi)) if lo >= hi => (None, None),
+            pair => pair,
+        };
+        if let Some(v) = max {
+            let _ = write!(scaling, " max=\"{}\"", num(v));
+        }
+        if let Some(v) = min {
+            let _ = write!(scaling, " min=\"{}\"", num(v));
+        }
+        if let Some(v) = ch.y_axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
+            let _ = write!(scaling, " majorUnit=\"{}\"", num(v));
+        }
+        if let Some(v) = ch.y_axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0) {
+            let _ = write!(scaling, " minorUnit=\"{}\"", num(v));
+        }
+        ch.y_axis
+            .num_fmt
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(|c| format!("<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(c)))
+            .unwrap_or_default()
+    } else {
+        String::new()
     };
-    if let Some(v) = max {
-        let _ = write!(scaling, " max=\"{}\"", num(v));
-    }
-    if let Some(v) = min {
-        let _ = write!(scaling, " min=\"{}\"", num(v));
-    }
-    if let Some(v) = ch.y_axis.major_unit.filter(|v| v.is_finite() && *v > 0.0) {
-        let _ = write!(scaling, " majorUnit=\"{}\"", num(v));
-    }
-    if let Some(v) = ch.y_axis.minor_unit.filter(|v| v.is_finite() && *v > 0.0) {
-        let _ = write!(scaling, " minorUnit=\"{}\"", num(v));
-    }
     scaling.push_str("/>");
-    let num_fmt = ch
-        .y_axis
-        .num_fmt
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .map(|c| format!("<cx:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", esc_attr(c)))
-        .unwrap_or_default();
     let _ = write!(
         s,
         "<cx:axis id=\"1\">{scaling}{title_xml}{}<cx:tickLabels/>{num_fmt}</cx:axis>",

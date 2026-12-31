@@ -158,6 +158,7 @@ fn axis_scaling_numfmt_and_minor_unit_roundtrip_on_combo_and_cartesian_charts() 
         x_title: None,
         y_title: None,
         x_axis: ChartAxis { num_fmt: Some("mmm".into()), ..ChartAxis::default() },
+        x2_axis: ChartAxis::default(),
         y_axis: ChartAxis { min: Some(5.0), max: Some(50.0), major_unit: Some(5.0), minor_unit: Some(1.0), num_fmt: Some("#,##0".into()) },
         y2_axis: ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.25), minor_unit: Some(0.05), num_fmt: Some("0%".into()) },
         source: None,
@@ -209,7 +210,6 @@ fn marker_symbols_and_sizes_roundtrip_across_scatter_and_line_charts() {
         MarkerSymbol::Diamond,
         MarkerSymbol::Dot,
         MarkerSymbol::None,
-        MarkerSymbol::Picture,
         MarkerSymbol::Plus,
         MarkerSymbol::Square,
         MarkerSymbol::Star,
@@ -243,6 +243,7 @@ fn marker_symbols_and_sizes_roundtrip_across_scatter_and_line_charts() {
                 x_title: None,
                 y_title: None,
                 x_axis: ChartAxis::default(),
+                x2_axis: ChartAxis::default(),
                 y_axis: ChartAxis::default(),
                 y2_axis: ChartAxis::default(),
                 source: None,
@@ -293,6 +294,7 @@ fn marker_symbols_and_sizes_roundtrip_across_scatter_and_line_charts() {
         x_title: None,
         y_title: None,
         x_axis: ChartAxis::default(),
+        x2_axis: ChartAxis::default(),
         y_axis: ChartAxis::default(),
         y2_axis: ChartAxis::default(),
         source: None,
@@ -331,6 +333,7 @@ fn chart_json_omits_default_axis_and_marker_fields_and_reads_legacy_json() {
         x_title: None,
         y_title: None,
         x_axis: ChartAxis::default(),
+        x2_axis: ChartAxis::default(),
         y_axis: ChartAxis::default(),
         y2_axis: ChartAxis::default(),
         source: None,
@@ -339,7 +342,7 @@ fn chart_json_omits_default_axis_and_marker_fields_and_reads_legacy_json() {
     };
     let json = serde_json::to_value(&ch).unwrap();
     let obj = json.as_object().unwrap();
-    assert!(!obj.contains_key("x_axis") && !obj.contains_key("y_axis") && !obj.contains_key("y2_axis"), "{json}");
+    assert!(!obj.contains_key("x_axis") && !obj.contains_key("x2_axis") && !obj.contains_key("y_axis") && !obj.contains_key("y2_axis"), "{json}");
     assert!(!obj["series"][0].as_object().unwrap().contains_key("marker"), "{json}");
     let back: Chart = serde_json::from_value(json).unwrap();
     assert_eq!(back, ch);
@@ -386,6 +389,7 @@ fn dual_axis_hidden_primary_scatter_y2_and_inverted_bounds_are_handled_cleanly()
 </c:plotArea></c:chart></c:chartSpace>"#
     );
     let sc = read_chart(&parse(scatter_sec.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!((sc.x2_axis.min, sc.x2_axis.max), (Some(100.0), Some(200.0)));
     assert_eq!((sc.y2_axis.min, sc.y2_axis.max), (Some(0.0), Some(5.0)));
 
     // Inverted (`min >= max`) bounds are omitted when writing OOXML instead of emitting invalid scaling.
@@ -394,6 +398,7 @@ fn dual_axis_hidden_primary_scatter_y2_and_inverted_bounds_are_handled_cleanly()
         let mut bad = sc.clone();
         bad.y_axis = ChartAxis { min: Some(min), max: Some(max), major_unit: Some(10.0), ..ChartAxis::default() };
         bad.x_axis = ChartAxis::default();
+        bad.x2_axis = ChartAxis::default();
         bad.y2_axis = ChartAxis::default();
         let xml = write_chart(&wb, 0, &bad, "Book1");
         assert!(!xml.contains("<c:min ") && !xml.contains("<c:max "), "inverted/equal bounds must be omitted: {xml}");
@@ -416,6 +421,7 @@ fn dual_axis_hidden_primary_scatter_y2_and_inverted_bounds_are_handled_cleanly()
         x_title: None,
         y_title: None,
         x_axis: ChartAxis::default(),
+        x2_axis: ChartAxis::default(),
         y_axis: ChartAxis { min: Some(0.0), max: Some(10.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0".into()) },
         y2_axis: ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(50.0), minor_unit: None, num_fmt: Some("0.0".into()) },
         source: None,
@@ -475,4 +481,153 @@ fn chartex_box_whisker_reads_and_roundtrips_val_scaling_and_numfmt() {
     let saved = crate::write_xlsx(&wb).unwrap();
     let (reopened, _) = crate::read_xlsx(&saved).unwrap();
     assert_eq!(reopened.sheets[0].charts[0].y_axis, bw.y_axis);
+}
+
+#[test]
+fn cross_model_review_xlsx_x2_axis_same_axpos_stock_dateax_picture_chartex() {
+    let wb = Workbook::default();
+
+    // A1: Dual-axis scatter x2_axis round-trips through write_chart / read_chart.
+    let dual_sc = Chart {
+        id: 1,
+        kind: ChartKind::Scatter,
+        anchor: Anchor::default(),
+        title: None,
+        series: vec![
+            Series { categories: Some("Data!$A$2:$A$4".into()), values: "Data!$B$2:$B$4".into(), ..Series::default() },
+            Series { categories: Some("Data!$C$2:$C$4".into()), values: "Data!$D$2:$D$4".into(), secondary: true, ..Series::default() },
+        ],
+        legend: LegendPos::Bottom,
+        data_labels: false,
+        data_table: None,
+        gridlines: true,
+        style: 2,
+        hole_size: 75,
+        first_slice_angle: 0,
+        x_title: None,
+        y_title: None,
+        x_axis: ChartAxis { min: Some(0.0), max: Some(10.0), major_unit: Some(2.0), minor_unit: None, num_fmt: Some("0".into()) },
+        x2_axis: ChartAxis { min: Some(100.0), max: Some(200.0), major_unit: Some(25.0), minor_unit: None, num_fmt: Some("0.0".into()) },
+        y_axis: ChartAxis { min: Some(0.0), max: Some(20.0), major_unit: Some(5.0), minor_unit: None, num_fmt: Some("0".into()) },
+        y2_axis: ChartAxis { min: Some(0.0), max: Some(1.0), major_unit: Some(0.25), minor_unit: None, num_fmt: Some("0%".into()) },
+        source: None,
+        by_rows: false,
+        pivot: None,
+    };
+    let dual_xml = write_chart(&wb, 0, &dual_sc, "Book1");
+    let dual_back = read_chart(&parse(dual_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(dual_back.x_axis, dual_sc.x_axis);
+    assert_eq!(dual_back.x2_axis, dual_sc.x2_axis, "{dual_xml}");
+    assert_eq!(dual_back.y_axis, dual_sc.y_axis);
+    assert_eq!(dual_back.y2_axis, dual_sc.y2_axis);
+
+    // A2: Scatter with both valAx having axPos="l" binds distinct axes to x_axis and y_axis.
+    let same_pos = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="10"/><c:axId val="20"/>
+</c:scatterChart>
+<c:valAx><c:axId val="10"/><c:scaling><c:orientation val="minMax"/><c:max val="760"/><c:min val="590"/></c:scaling><c:axPos val="l"/><c:crossAx val="20"/></c:valAx>
+<c:valAx><c:axId val="20"/><c:scaling><c:orientation val="minMax"/><c:max val="0.6"/><c:min val="0.25"/></c:scaling><c:axPos val="l"/><c:crossAx val="10"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let sp = read_chart(&parse(same_pos.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!((sp.x_axis.min, sp.x_axis.max), (Some(590.0), Some(760.0)));
+    assert_eq!((sp.y_axis.min, sp.y_axis.max), (Some(0.25), Some(0.6)));
+
+    // Primary same-axPos="l" pair with a shown secondary top valAx must not steal secondary valAx 3 for x_axis.
+    let same_pos_with_sec = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="1"/><c:axId val="2"/>
+</c:scatterChart>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+  <c:ser><c:idx val="1"/><c:order val="1"/><c:xVal><c:numRef><c:f>Data!$C$2:$C$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$D$2:$D$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="3"/><c:axId val="4"/>
+</c:scatterChart>
+<c:valAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/><c:max val="10"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="2"/></c:valAx>
+<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/><c:max val="20"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+<c:valAx><c:axId val="3"/><c:scaling><c:orientation val="minMax"/><c:max val="200"/><c:min val="100"/></c:scaling><c:delete val="0"/><c:axPos val="t"/><c:crossAx val="4"/></c:valAx>
+<c:valAx><c:axId val="4"/><c:scaling><c:orientation val="minMax"/><c:max val="5"/><c:min val="0"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:crossAx val="3"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let sps = read_chart(&parse(same_pos_with_sec.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!((sps.x_axis.min, sps.x_axis.max), (Some(0.0), Some(10.0)));
+    assert_eq!((sps.y_axis.min, sps.y_axis.max), (Some(0.0), Some(20.0)));
+    assert_eq!((sps.x2_axis.min, sps.x2_axis.max), (Some(100.0), Some(200.0)));
+    assert_eq!((sps.y2_axis.min, sps.y2_axis.max), (Some(0.0), Some(5.0)));
+
+    // A12: Stock chart preserves explicit series marker on export/re-import.
+    let mut stock = dual_sc.clone();
+    stock.kind = ChartKind::Stock;
+    stock.x_axis = ChartAxis::default();
+    stock.x2_axis = ChartAxis::default();
+    stock.y_axis = ChartAxis::default();
+    stock.y2_axis = ChartAxis::default();
+    stock.series = vec![
+        Series { values: "Data!$B$2:$B$4".into(), ..Series::default() },
+        Series { values: "Data!$C$2:$C$4".into(), ..Series::default() },
+        Series { values: "Data!$D$2:$D$4".into(), marker: Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(8) }, ..Series::default() },
+    ];
+    let stock_xml = write_chart(&wb, 0, &stock, "Book1");
+    let stock_back = read_chart(&parse(stock_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(stock_back.series[2].marker, Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(8) }, "{stock_xml}");
+
+    // A13: dateAx scaling/units round-trip via <c:dateAx> (valid CT_DateAx without lblAlgn).
+    let date_xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:lineChart><c:grouping val="standard"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:cat><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:val></c:ser>
+  <c:axId val="1"/><c:axId val="2"/>
+</c:lineChart>
+<c:dateAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/><c:max val="45658"/><c:min val="45292"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:numFmt formatCode="yyyy-mm" sourceLinked="0"/><c:crossAx val="2"/><c:majorUnit val="30"/><c:minorUnit val="7"/></c:dateAx>
+<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let date_ch = read_chart(&parse(date_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(
+        date_ch.x_axis,
+        ChartAxis { min: Some(45292.0), max: Some(45658.0), major_unit: Some(30.0), minor_unit: Some(7.0), num_fmt: Some("yyyy-mm".into()) }
+    );
+    let date_out = write_chart(&wb, 0, &date_ch, "Book1");
+    assert!(date_out.contains("<c:dateAx>") && date_out.contains("</c:dateAx>") && !date_out.contains("<c:lblAlgn"), "{date_out}");
+    let date_back = read_chart(&parse(date_out.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(date_back.x_axis, date_ch.x_axis);
+
+    // A16: Unsupported picture marker degrades cleanly instead of exporting broken symbol="picture".
+    let pic_xml = format!(
+        r#"<c:chartSpace {NS}><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="marker"/>
+  <c:ser><c:idx val="0"/><c:order val="0"/><c:marker><c:symbol val="picture"/><c:size val="8"/></c:marker><c:xVal><c:numRef><c:f>Data!$A$2:$A$4</c:f></c:numRef></c:xVal><c:yVal><c:numRef><c:f>Data!$B$2:$B$4</c:f></c:numRef></c:yVal></c:ser>
+  <c:axId val="1"/><c:axId val="2"/>
+</c:scatterChart>
+<c:valAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:valAx>
+<c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>"#
+    );
+    let pic_ch = read_chart(&parse(pic_xml.as_bytes()).unwrap()).unwrap().0;
+    assert_eq!(pic_ch.series[0].marker.symbol, None);
+    let pic_out = write_chart(&wb, 0, &pic_ch, "Book1");
+    assert!(!pic_out.contains(r#"val="picture""#), "{pic_out}");
+
+    // O5: Non-BoxWhisker ChartEx (Waterfall) writes bare <cx:valScaling/> symmetric with read/render.
+    let mut wf = dual_sc.clone();
+    wf.kind = ChartKind::Waterfall;
+    wf.series = vec![Series { values: "Data!$B$2:$B$4".into(), ..Series::default() }];
+    let mut names = Vec::new();
+    let wf_xml = crate::chartex::write_chartex(&wb, 0, &wf, &mut names);
+    assert!(wf_xml.contains("<cx:valScaling/>") && !wf_xml.contains("<cx:numFmt"), "{wf_xml}");
+
+    // O6: Coloured default Scatter (no lines) preserves <c:symbol val="circle"/><c:size val="5"/>.
+    let mut col_sc = dual_sc;
+    col_sc.series = vec![Series {
+        categories: Some("Data!$A$2:$A$4".into()),
+        values: "Data!$B$2:$B$4".into(),
+        color: Some(Color::Rgb(0x336699)),
+        ..Series::default()
+    }];
+    let col_xml = write_chart(&wb, 0, &col_sc, "Book1");
+    assert!(col_xml.contains(r#"<c:marker><c:symbol val="circle"/><c:size val="5"/><c:spPr><a:solidFill>"#), "{col_xml}");
 }
