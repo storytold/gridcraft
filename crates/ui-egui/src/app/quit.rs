@@ -3,6 +3,9 @@ use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
 
 use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
+/// Saves handed to `download` and not yet reported written; older ones are dropped beyond this.
+const MAX_PENDING_SAVES: usize = 8;
+
 impl SheetApp {
     /// The root window was asked to close (the close button, Alt+F4, the OS quitting the app): whether it closes
     /// now. A running print job holds it. With a native window per workbook the close is that window's
@@ -204,6 +207,15 @@ impl SheetApp {
                     && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
                 {
                     deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+                    // Only a download that reports back can be matched; the host bridge's cannot.
+                    if let Some(log) = &self.services.delivered
+                        && let Some(d) = self.session.active()
+                    {
+                        self.pending_saves.push((log.last_started(), d.uid, d.wb.clone()));
+                        while self.pending_saves.len() > MAX_PENDING_SAVES {
+                            self.pending_saves.remove(0);
+                        }
+                    }
                 }
             }
             Err(e) => self.alert(e),
