@@ -145,6 +145,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
             .enumerate()
             .map(|(i, s)| SeriesData {
                 name: s.name.clone(),
+                default_name: s.default_name,
                 values: sanitize_vals(&s.values),
                 x: s.x.as_deref().map(sanitize_vals),
                 sizes: s.sizes.as_deref().map(sanitize_vals),

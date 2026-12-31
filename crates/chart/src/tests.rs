@@ -67,6 +67,7 @@ fn chart(kind: ChartKind) -> Chart {
 fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesData {
     SeriesData {
         name: name.into(),
+        default_name: false,
         values: values.iter().map(|v| Some(*v)).collect(),
         x: Some(values.iter().enumerate().map(|(i, _)| Some(i as f64 * 1.5 + 2.0)).collect()),
         sizes: Some(values.iter().map(|v| Some(v.abs() + 1.0)).collect()),
@@ -1157,6 +1158,7 @@ fn fuzz_random_data_and_sizes() {
         let series: Vec<SeriesData> = (0..nser)
             .map(|i| SeriesData {
                 name: format!("S{i}"),
+                default_name: false,
                 values: (0..npts).map(|_| val(&mut r)).collect(),
                 x: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
                 sizes: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
@@ -2655,5 +2657,83 @@ fn narrow_style_9_bars_retain_visible_fill() {
 
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
+    }
+}
+
+/// A chart with a single unnamed series must not use the synthesized `"Series1"` legend placeholder
+/// as its automatic chart title (#5642).
+#[test]
+fn single_unnamed_series_has_no_automatic_chart_title() {
+    use gridcraft_core::{CellRef, Value};
+    use gridcraft_model::{Series, Workbook};
+
+    let mut wb = Workbook::new();
+    let sh = wb.sheet_mut(0).unwrap();
+    for (row, val) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        sh.set_value(CellRef::new(row as u32 + 1, 0), Value::Number(val));
+    }
+
+    let make_chart = |name: Option<&str>, legend: LegendPos| {
+        let mut c = chart(ChartKind::ColumnClustered);
+        c.title = None;
+        c.x_title = None;
+        c.y_title = None;
+        c.legend = legend;
+        c.data_labels = false;
+        c.series = vec![Series {
+            name: name.map(str::to_string),
+            categories: None,
+            values: "Sheet1!$A$2:$A$4".into(),
+            bubble_sizes: None,
+            color: None,
+            secondary: false,
+            kind: None,
+            quartiles: Default::default(),
+            smooth: false,
+            trendlines: Vec::new(),
+            number_format: None,
+            innermost_categories: false,
+        }];
+        c
+    };
+
+    let has_centered_title = |prims: &[Prim], expected: &str| {
+        prims.iter().any(|p| matches!(p, Prim::Text { text, align: HAlign::Center, valign: VAlign::Top, .. } if text == expected))
+    };
+
+    // Unnamed series (`name: None`): no title, even though the legend still falls back to "Series1".
+    let c = make_chart(None, LegendPos::None);
+    let data = resolve(&wb, 0, &c);
+    assert_eq!(data.series[0].name, "Series1");
+    let prims = render(&c, &data, 480.0, 288.0, &ApproxMeasure);
+    assert!(!texts(&prims).contains(&"Series1"), "unexpected Series1 title: {:?}", texts(&prims));
+
+    let c_with_legend = make_chart(None, LegendPos::Bottom);
+    let data_with_legend = resolve(&wb, 0, &c_with_legend);
+    let prims_with_legend = render(&c_with_legend, &data_with_legend, 480.0, 288.0, &ApproxMeasure);
+    assert!(!has_centered_title(&prims_with_legend, "Series1"), "Series1 must not be rendered as chart title");
+    assert!(texts(&prims_with_legend).contains(&"Series1"), "legend should still label the unnamed series");
+
+    // A series whose name reference evaluates to an empty cell also gets no automatic title.
+    let c_empty_ref = make_chart(Some("Sheet1!$A$1"), LegendPos::None);
+    let data_empty_ref = resolve(&wb, 0, &c_empty_ref);
+    assert_eq!(data_empty_ref.series[0].name, "Series1");
+    let prims_empty_ref = render(&c_empty_ref, &data_empty_ref, 480.0, 288.0, &ApproxMeasure);
+    assert!(!texts(&prims_empty_ref).contains(&"Series1"), "empty series-name cell must not title the chart Series1");
+
+    // The sanitized render path (triggered here by a NaN value) preserves the unnamed flag.
+    let mut sanitized_data = data.clone();
+    sanitized_data.series[0].values.push(Some(f64::NAN));
+    let prims_sanitized = render(&c, &sanitized_data, 480.0, 288.0, &ApproxMeasure);
+    assert!(!texts(&prims_sanitized).contains(&"Series1"), "sanitized render path must not title the chart Series1");
+
+    // An explicitly named single series (including one literally named "Series1") still supplies
+    // the automatic chart title.
+    for explicit in ["Revenue", "Series1"] {
+        wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::Text(explicit.into()));
+        let c_named = make_chart(Some("Sheet1!$A$1"), LegendPos::None);
+        let data_named = resolve(&wb, 0, &c_named);
+        let prims_named = render(&c_named, &data_named, 480.0, 288.0, &ApproxMeasure);
+        assert!(has_centered_title(&prims_named, explicit), "explicit single series name {explicit:?} must be drawn as automatic title");
     }
 }
