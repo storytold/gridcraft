@@ -46,10 +46,25 @@ fn masked_numbers(target: &Array, mask: &[bool]) -> R<Vec<f64>> {
     Ok(out)
 }
 
+/// The cells left out of COUNTIFS' ranges ([`Arg::unread_blanks`]) that count: all of them when
+/// every range leaves out as many and every criterion meets a blank cell, else none.
+fn unread_matches(a: &[Arg]) -> u64 {
+    let unread = a.first().map_or(0, |range| range.unread_blanks);
+    let single_pair = a.len() == 2;
+    let met = a.chunks(2).all(|pair| {
+        let (Some(range), Some(crit)) = (pair.first(), pair.get(1)) else { return false };
+        let scalar = crit.value.scalar();
+        let c = if single_pair { Criterion::parse_arg(&scalar) } else { Ok(Criterion::parse_arg_truncated(&scalar)) };
+        range.unread_blanks == unread && c.is_ok_and(|c| c.matches(&Value::Empty))
+    });
+    if met { unread } else { 0 }
+}
+
 pub(super) fn countifs(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     let first = as_array(&crate::util::arg(a, 0)?.value);
     let mask = criteria_mask(a, 0, first.rows, first.cols)?;
-    num_val(mask.iter().filter(|m| **m).count() as f64)
+    let read = mask.iter().filter(|m| **m).count() as u64;
+    num_val(read.saturating_add(unread_matches(a)) as f64)
 }
 
 /// The values of the `*IFS` target range with the mask from its pairs.
@@ -82,9 +97,12 @@ pub(super) fn minifs(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 }
 
 pub(super) fn countif(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let range = as_array(&crate::util::arg(a, 0)?.value);
+    let arg = crate::util::arg(a, 0)?;
+    let range = as_array(&arg.value);
     let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
-    num_val(range.iter().filter(|v| c.matches(v)).count() as f64)
+    let unread = if c.matches(&Value::Empty) { arg.unread_blanks } else { 0 };
+    let read = range.iter().filter(|v| c.matches(v)).count() as u64;
+    num_val(read.saturating_add(unread) as f64)
 }
 
 /// SUMIF / AVERAGEIF: matched numbers from the sum range, read at the criteria range's positions.

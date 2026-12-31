@@ -355,7 +355,7 @@ pub(super) fn countblank(a: &[Arg], _: C) -> R<Value> {
         Value::Array(arr) => arr.iter().filter(|x| blank(x)).count(),
         x => usize::from(blank(x)),
     };
-    num_val(c as f64)
+    num_val((c as u64).saturating_add(range.unread_blanks) as f64)
 }
 
 pub(super) fn mode_mult(a: &[Arg], _: C) -> R<Value> {

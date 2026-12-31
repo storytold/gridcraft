@@ -1,7 +1,7 @@
 use super::array::{Acc, Agg, zip2, zip3};
 use super::format::same_kind;
 use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
-use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
+use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, MAX_CELLS, Pipe, Value, compare, err};
 use std::sync::Arc;
 
 /// What a call of a function can evaluate to, by [`Evaluator::call`]'s dispatch (see
@@ -358,6 +358,8 @@ impl<'h> Evaluator<'h> {
         let mut criteria_shape = None;
         // Database functions: the criteria range (argument 2), whose formulas are computed criteria.
         let mut criteria = None;
+        // The single-area references among the arguments: (argument, height, width) as written.
+        let mut written: Vec<(usize, u32, u32)> = Vec::new();
         // GROUPBY/PIVOTBY: the LAMBDA given as their function.
         let mut lambda = None;
         let lambda_at = match name {
@@ -391,23 +393,47 @@ impl<'h> Evaluator<'h> {
                 }
             }
             let from_ref = matches!(ev, Ev::R(_));
+            let mut unread_blanks = 0u64;
             let value = match ev {
-                Ev::R(areas) if areas.len() > 1 => {
-                    // Multi-area references (unions): flatten into one row for aggregates.
-                    let mut vals = Vec::new();
-                    for ar in &areas {
-                        match self.area_value(ar) {
-                            Value::Array(a) => vals.extend(a.data.iter().cloned()),
-                            v => vals.push(v),
+                Ev::R(areas) => match areas.as_slice() {
+                    [area] => match self.read_area(area) {
+                        Ok((value, unread)) => {
+                            unread_blanks = unread;
+                            written.push((i, area.range.height(), area.range.width()));
+                            value
                         }
+                        Err(e) => Value::Error(e),
+                    },
+                    [] => Value::Error(CellError::Value),
+                    // Multi-area references (unions): flatten into one row for aggregates.
+                    areas => {
+                        let mut vals = Vec::new();
+                        for ar in areas {
+                            let (value, unread) = self.read_area(ar).unwrap_or_else(|e| (Value::Error(e), 0));
+                            unread_blanks = unread_blanks.saturating_add(unread);
+                            match value {
+                                Value::Array(a) => vals.extend(a.data.iter().cloned()),
+                                v => vals.push(v),
+                            }
+                        }
+                        Value::from(Array::row(vals))
                     }
-                    Value::from(Array::row(vals))
-                }
+                },
                 ev => self.deref(ev),
             };
             // Only an argument left out (`f(a,,b)`) is omitted; one that computes a blank is given.
             let blank_value = !from_ref && value == Value::Empty && lambda_at != Some(i) && !matches!(a, Expr::Missing);
-            evaluated.push(Arg { value, from_ref, blank_value });
+            evaluated.push(Arg { value, from_ref, blank_value, unread_blanks });
+        }
+        if pairs_ranges(spec.name) {
+            written.retain(|(i, _, _)| !spec.is_scalar_arg(*i));
+            if let Err(e) = self.align_ranges(&mut evaluated, &written) {
+                return err(e);
+            }
+            // After the alignment, which sets the counts of the blocks it pads.
+            if spec.name == "COUNTIFS" && evaluated.len() > 2 {
+                forget_unpaired_blanks(&mut evaluated, &written);
+            }
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
@@ -424,6 +450,61 @@ impl<'h> Evaluator<'h> {
             return err(CellError::Calc);
         }
         Ev::V(v)
+    }
+
+    /// Ranges written at the same size can be read at different ones, each cut to its own sheet's
+    /// used range. When all of them are written at one size, fills each with blanks up to the
+    /// largest block read, so they pair row by row; ranges written at several sizes stay as read.
+    /// `written` holds (argument, height, width) of the references. The padded blocks are charged
+    /// before any is built; `Err` is the result of the call when they can't be.
+    fn align_ranges(&mut self, args: &mut [Arg], written: &[(usize, u32, u32)]) -> Result<(), CellError> {
+        let shape = |value: &Value| match value {
+            Value::Array(a) => (a.rows, a.cols),
+            _ => (1, 1),
+        };
+        let Some(&(_, height, width)) = written.first() else { return Ok(()) };
+        if written.iter().any(|&(_, h, w)| (h, w) != (height, width)) {
+            return Ok(());
+        }
+        let blocks = written.iter().filter_map(|&(i, ..)| args.get(i)).map(|arg| shape(&arg.value));
+        let (rows, cols) = blocks.fold((0, 0), |max, block| (max.0.max(block.0), max.1.max(block.1)));
+        // The arguments to pad.
+        let pads: Vec<usize> =
+            written.iter().map(|&(i, ..)| i).filter(|&i| args.get(i).is_some_and(|arg| shape(&arg.value) != (rows, cols))).collect();
+        if pads.is_empty() {
+            return Ok(());
+        }
+        let cells = (rows as u64).saturating_mul(cols as u64);
+        if cells > MAX_CELLS {
+            return Err(CellError::Num);
+        }
+        if !self.spend(cells.saturating_mul(pads.len() as u64)) {
+            return Err(CellError::Calc);
+        }
+        let unread = (u64::from(height) * u64::from(width)).saturating_sub(cells);
+        for i in pads {
+            let Some(arg) = args.get_mut(i) else { continue };
+            let mut data = vec![Value::Empty; rows * cols];
+            match &arg.value {
+                Value::Array(block) => {
+                    for (to, from) in data.chunks_mut(cols).zip(block.data.chunks(block.cols.max(1))) {
+                        for (to, from) in to.iter_mut().zip(from) {
+                            *to = from.clone();
+                        }
+                    }
+                }
+                value => {
+                    if let Some(first) = data.first_mut() {
+                        *first = value.clone();
+                    }
+                }
+            }
+            if let Some(block) = Array::new(rows, cols, data) {
+                arg.value = Value::from(block);
+                arg.unread_blanks = unread;
+            }
+        }
+        Ok(())
     }
 
     /// Performs aggregation operations without copying its ranges: blocks are folded over the stored
@@ -493,7 +574,7 @@ impl<'h> Evaluator<'h> {
         let Some(count) = gridcraft_functions::lookup("COUNT") else {
             return Err(err(CellError::Name));
         };
-        let args = [Arg { value, from_ref, blank_value: false }];
+        let args = [Arg { value, from_ref, blank_value: false, unread_blanks: 0 }];
         if kind != Agg::Count {
             match gridcraft_functions::numbers(&args) {
                 Ok(ns) => ns.into_iter().for_each(|n| acc.add(n)),
@@ -519,6 +600,23 @@ impl<'h> Evaluator<'h> {
         }
         let u = n.to_ascii_uppercase();
         gridcraft_functions::lookup(&u).map(|_| u)
+    }
+}
+
+/// The functions that test one range's cells against criteria and take what they count or add at
+/// the same positions of their ranges.
+fn pairs_ranges(name: &str) -> bool {
+    matches!(name, "COUNTIFS" | "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS")
+}
+
+/// The blanks left out of COUNTIFS' ranges pair only between ranges written at one size: unless
+/// every pair has such a range, no left-out cell counts. `written` holds (argument, height, width)
+/// of the ranges.
+fn forget_unpaired_blanks(args: &mut [Arg], written: &[(usize, u32, u32)]) {
+    let size = |&(_, height, width): &(usize, u32, u32)| (height, width);
+    let one_size = written.len().saturating_mul(2) == args.len() && written.iter().map(size).all(|s| Some(s) == written.first().map(size));
+    if !one_size {
+        args.iter_mut().for_each(|a| a.unread_blanks = 0);
     }
 }
 
