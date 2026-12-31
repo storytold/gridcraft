@@ -269,11 +269,13 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
         return;
     }
-    let prev = if axis == Axis::Rows { sh.rows.get(&(at - 1)).copied() } else { sh.cols.get(&(at - 1)).copied() };
-    if let Some(info) = prev {
+    let lines = if axis == Axis::Rows { &sh.rows } else { &sh.cols };
+    if let Some(info) = lines.get(&(at - 1)).copied() {
+        // In the groups that go on past the new lines, so none is split in two.
+        let outline = info.outline.min(lines.get(&(at + count)).map_or(0, |next| next.outline));
         for i in at..at + count {
             let map = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
-            map.insert(i, gridcraft_model::LineInfo { hidden: false, outline: 0, collapsed: false, ..info });
+            map.insert(i, gridcraft_model::LineInfo { hidden: false, outline, collapsed: false, ..info });
         }
     }
 }
