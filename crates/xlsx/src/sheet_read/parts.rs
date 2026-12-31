@@ -8,8 +8,9 @@ use quick_xml::events::Event;
 
 use super::{
     AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
-    TotalsFn, XmlColumnPr, from_file, xml,
+    TotalsFn, XmlColumnPr, xml,
 };
+use crate::fmla::from_file;
 use crate::write::NS_MAIN;
 
 /// `rels` maps relationship ids to relationships (the first of duplicate ids). `budget` counts the

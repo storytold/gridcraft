@@ -241,19 +241,20 @@ fn describe(t: &Tok) -> String {
 /// operand and the start of another.
 fn significant_spaces(toks: Vec<Token>) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::with_capacity(toks.len());
-    for (i, t) in toks.iter().enumerate() {
+    let mut iter = toks.into_iter().peekable();
+    while let Some(t) = iter.next() {
         if t.tok == Tok::Space {
             // `Tok::Ref` only comes from another syntax's tokenizer (see `parse_tokens`).
             let prev_end = out.last().is_some_and(|p| matches!(p.tok, Tok::Word(_) | Tok::RParen | Tok::Struct(_) | Tok::Error(_) | Tok::Ref(_)));
-            let next_start = toks
-                .get(i + 1)
+            let next_start = iter
+                .peek()
                 .is_some_and(|n| matches!(n.tok, Tok::Word(_) | Tok::Sheet(..) | Tok::LParen | Tok::Func(_) | Tok::Error(_) | Tok::Ref(_)));
             if prev_end && next_start {
-                out.push(t.clone());
+                out.push(t);
             }
             continue;
         }
-        out.push(t.clone());
+        out.push(t);
     }
     out
 }

@@ -170,6 +170,32 @@ pub fn from_file(text: &str) -> String {
     }
 }
 
+/// The expression a formula read from a file holds, parsed once: prefixes stripped, Google
+/// Sheets export wrappers replaced. `known` says whether a function GridCraft can calculate is
+/// known (as [`from_file`] and [`unwrap_google_sheets`] check); `unwrapped` reports that a
+/// wrapper was replaced. `None` when the text doesn't parse.
+pub fn from_file_expr(text: &str, known: Option<&dyn Fn(&str) -> bool>, unwrapped: &mut bool) -> Option<gridcraft_formula::Expr> {
+    let body = text.strip_prefix('=').unwrap_or(text);
+    let e = gridcraft_formula::parse(body).ok()?;
+    // `unwrap_dummy_functions` takes the tree by value, and the rare wrappers it replaces are
+    // the only case worth a copy; everything else keeps the single parse.
+    if let Some(known) = known
+        && mentions_dummy_function(body)
+        && let Some(u) = unwrap_dummy_functions(e.clone(), known)
+    {
+        *unwrapped = true;
+        return Some(normalize_file_numbers(strip_param_prefixes(u)));
+    }
+    Some(normalize_file_numbers(strip_param_prefixes(e)))
+}
+
+fn normalize_file_numbers(e: Expr) -> Expr {
+    e.map(&mut |x| match x {
+        Expr::Number(n) => gridcraft_formula::print(&Expr::Number(n)).parse::<f64>().map_or(Expr::Number(n), Expr::Number),
+        other => other,
+    })
+}
+
 fn strip_param_prefixes(e: Expr) -> Expr {
     e.map(&mut |x| match x {
         Expr::Name(n) => Expr::Name(strip_param_prefix(n)),
@@ -190,6 +216,7 @@ pub(crate) fn mentions_dummy_function(text: &str) -> bool {
 
 /// The model text of `text` (a formula as read, see [`from_file`]) with its Google Sheets export
 /// wrappers replaced (see [`crate::read_xlsx_with`]), or `None` when nothing changes.
+#[cfg(test)]
 pub(crate) fn unwrap_google_sheets(text: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
     if !mentions_dummy_function(text) {
         return None;
@@ -537,6 +564,28 @@ mod tests {
             read("IFERROR(__xludf.DUMMYFUNCTION(\"A1*2\"),2)+IFERROR(__xludf.DUMMYFUNCTION(\"GOOGLETRANSLATE(A1)\"),0)"),
             "(A1*2)+IFERROR(__XLUDF.DUMMYFUNCTION(\"GOOGLETRANSLATE(A1)\"),0)"
         );
+    }
+
+    #[test]
+    fn file_expression_numeric_values_match_printed_text() {
+        for (input, wrapper) in [
+            ("(1234567890123456-1234567890123460)", false),
+            ("IFERROR(__xludf.DUMMYFUNCTION(\"1234567890123456-1234567890123460\"),0)", true),
+        ] {
+            let mut unwrapped = false;
+            let expr = from_file_expr(input, Some(&test_known_function), &mut unwrapped).unwrap();
+            let mut numbers = Vec::new();
+            expr.walk(&mut |e| {
+                if let Expr::Number(n) = e {
+                    numbers.push(*n);
+                }
+            });
+            assert_eq!(numbers.len(), 2, "{input}");
+            assert!(numbers.iter().all(|n| *n == numbers[0]), "{input}: {numbers:?}");
+            assert_eq!(unwrapped, wrapper, "{input}");
+            let retained = gridcraft_formula::print(&expr);
+            assert_eq!(retained, gridcraft_formula::print(&gridcraft_formula::parse(&retained).unwrap()), "{input}");
+        }
     }
 
     /// Text that doesn't parse, calls a function GridCraft lacks, or shapes that aren't exactly
