@@ -10,6 +10,7 @@ use super::{
     clamp_interface_scale, clean_error, control, desktop_theme, dialogs, editor, floating_pictures, formula_bar, formula_locale, grid, i18n, json,
     keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
 };
+pub(crate) use pick::{AfterPick, PendingPick};
 
 mod clipboard;
 mod commands;
@@ -20,6 +21,7 @@ mod files;
 mod fonts;
 mod input;
 mod keys;
+mod pick;
 mod prefs;
 mod print;
 mod quit;
@@ -99,6 +101,7 @@ impl SheetApp {
             macros: macro_ui::MacroUi::default(),
             started: now_ms(),
             allow_close: false,
+            pending_pick: None,
             window_controls: false,
             viewport_commands: Vec::new(),
             bring_forward: false,
@@ -162,6 +165,7 @@ impl SheetApp {
         // issues the capture command (after every widget, so a command cannot be missed).
         control::drain_screenshots(self, ctx);
         control::poll(self, ctx);
+        self.poll_pick(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         control::poll_agents(self, ctx);
         // Printing feedback is polled once per frame, here, so hidden windows and logic-only
