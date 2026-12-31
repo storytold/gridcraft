@@ -231,6 +231,16 @@ struct SheetMove {
     epochs: Vec<(String, String, u64)>,
 }
 
+/// A property a load cached under a speculative worksheet rename's destination while the request
+/// itself named the source worksheet. A rejected rename moves the value back to its source
+/// unless a newer load or assignment owns the destination property.
+struct DelayedSheetLoad {
+    source_key: String,
+    dest_key: String,
+    prop: String,
+    generation: u64,
+}
+
 #[derive(Default)]
 pub struct Ctx {
     queue: Vec<Json>,
@@ -254,6 +264,9 @@ pub struct Ctx {
     collection_epochs: HashMap<String, u64>,
     /// Worksheet cache moves made in the current batch, for rollback.
     sheet_moves: HashMap<u64, SheetMove>,
+    /// Properties cached at a speculative worksheet destination by loads whose own path named
+    /// the source; moved back when the rename is rejected.
+    sheet_delayed_loads: Vec<DelayedSheetLoad>,
     /// Per-property write generation counter, retained across syncs so an older load
     /// cannot overwrite a newer assignment taken by another sync.
     write_gen: u64,
@@ -294,10 +307,10 @@ pub struct Ctx {
 /// The name a worksheet had once the renames queued at or after `captured` are replayed
 /// onto `name`. `skip` leaves out one rename (the one being applied), so the name before
 /// that rename is what remains.
-fn replayed_name(renames: &[(String, String, u64)], name: &str, captured: u64, skip: Option<u64>) -> String {
+fn replayed_name(renames: &[(String, String, u64)], name: &str, captured: u64, skip: Option<u64>, skip_ids: Option<&HashSet<u64>>) -> String {
     let mut current = name.to_string();
     for (from, to, id) in renames {
-        if Some(*id) == skip {
+        if Some(*id) == skip || skip_ids.is_some_and(|ids| ids.contains(id)) {
             continue;
         }
         if *id >= captured && from.eq_ignore_ascii_case(&current) {
@@ -305,6 +318,28 @@ fn replayed_name(renames: &[(String, String, u64)], name: &str, captured: u64, s
         }
     }
     current
+}
+
+/// A canonical worksheet cache key with `renames` replayed onto its sheet steps.
+fn remap_sheet_key(source_key: &str, renames: &[(String, String, u64)]) -> String {
+    let Ok(mut path) = serde_json::from_str::<Path>(source_key) else { return source_key.to_string() };
+    for i in 1..path.len() {
+        if path[i - 1].get("p").and_then(Json::as_str) != Some("worksheets") || path[i].get("m").and_then(Json::as_str) != Some("getItem") {
+            continue;
+        }
+        let Some(name) = path[i].get("a").and_then(|a| a.get(0)).and_then(Json::as_str).map(str::to_string) else { continue };
+        let mut current = name;
+        for (from, to, _) in renames {
+            if from.eq_ignore_ascii_case(&current) {
+                current = to.clone();
+            }
+        }
+        if let Some(args) = path[i].get_mut("a").and_then(|a| a.as_array_mut()) {
+            args[0] = json!(current);
+        }
+        break;
+    }
+    key(&path)
 }
 
 impl Ctx {
@@ -745,7 +780,7 @@ impl Ctx {
                                 // before it: the name it had, with the renames after its own
                                 // observation replayed onto it.
                                 Some((known, captured)) => {
-                                    replayed_name(sheet_renames, known, *captured, Some(rename_id)).eq_ignore_ascii_case(old)
+                                    replayed_name(sheet_renames, known, *captured, Some(rename_id), None).eq_ignore_ascii_case(old)
                                         && rename_id >= *captured
                                 }
                                 None => rename_id >= path[i].get("epoch").and_then(Json::as_u64).unwrap_or(0),
@@ -1096,12 +1131,19 @@ impl Ctx {
     }
 
     fn replayed_name(&self, name: &str, captured: u64, skip: Option<u64>) -> String {
-        replayed_name(&self.sheet_renames, name, captured, skip)
+        replayed_name(&self.sheet_renames, name, captured, skip, None)
     }
 
     /// Rewrites a lookup only for renames that happened after the proxy was obtained.
     pub fn with_current_names(&self, path: &[Json]) -> Path {
-        self.rewrite_names(path, true)
+        self.rewrite_names(path, true, None)
+    }
+
+    /// Rewrites a path as if the still-speculative worksheet renames had not been queued: the
+    /// worksheet identity a delayed load actually observed.
+    fn with_source_names(&self, path: &[Json]) -> Path {
+        let skip: HashSet<u64> = self.sheet_moves.keys().copied().collect();
+        self.rewrite_names(path, true, Some(&skip))
     }
 
     /// A worksheet action's wire path after renames older than its own rename only.
@@ -1147,14 +1189,18 @@ impl Ctx {
         Some(current)
     }
 
-    fn rewrite_names(&self, path: &[Json], worksheets: bool) -> Path {
+    fn rewrite_names(&self, path: &[Json], worksheets: bool, skip_ids: Option<&HashSet<u64>>) -> Path {
         let mut p = path.to_vec();
         let renamed = !self.rename_history.is_empty() || !self.rename_log.is_empty();
         for i in 0..p.len() {
             if p[i].get("m").and_then(Json::as_str) == Some("getActiveWorksheet") {
                 let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                 let proxy = p[i].get("proxy").and_then(Json::as_u64);
-                if let Some(name) = self.active_proxy_name(proxy, epoch) {
+                let resolved = match (skip_ids, proxy.and_then(|id| self.active_proxy_names.get(&id))) {
+                    (Some(skip), Some((name, captured))) => Some(replayed_name(&self.sheet_renames, name, *captured, None, Some(skip))),
+                    _ => self.active_proxy_name(proxy, epoch),
+                };
+                if let Some(name) = resolved {
                     // The resolved name already followed every rename of that worksheet; the
                     // generic worksheet replay below must not apply them a second time.
                     p[i] = method("getItem", vec![json!(name)]);
@@ -1175,6 +1221,9 @@ impl Ctx {
                     let epoch = p[i].get("epoch").and_then(Json::as_u64).unwrap_or(0);
                     let mut current = name.clone();
                     for (from, to, id) in &self.sheet_renames {
+                        if skip_ids.is_some_and(|ids| ids.contains(id)) {
+                            continue;
+                        }
                         if *id >= epoch && from.eq_ignore_ascii_case(&current) {
                             current = to.clone();
                         }
@@ -1309,6 +1358,7 @@ impl Ctx {
                 for id in &sheet_ids {
                     self.sheet_moves.remove(id);
                 }
+                self.accept_delayed_sheet_loads(&sheet_ids);
                 return Err(OfficeError::new("GeneralException", message));
             }
             Err(e) if reply.get("error").is_some() => Answer::Failed(e),
@@ -1319,6 +1369,7 @@ impl Ctx {
                 for id in &sheet_ids {
                     self.sheet_moves.remove(id);
                 }
+                self.accept_delayed_sheet_loads(&sheet_ids);
                 return Err(e);
             }
         };
@@ -1329,6 +1380,7 @@ impl Ctx {
                 }
                 self.record_host_renames(reply, &sheet_ids, &pending.active_renames);
                 self.bind_active_from_reply(&pending, reply);
+                self.accept_delayed_sheet_loads(&sheet_ids);
                 r
             }
             Answer::Failed(e) => {
@@ -1349,6 +1401,7 @@ impl Ctx {
                     }
                 }
                 self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
+                self.rollback_delayed_sheet_loads(&pending.sheet_renames);
                 let rejected: Vec<u64> = pending.table_ops.iter().copied().filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
@@ -1520,6 +1573,7 @@ impl Ctx {
             // The wire path was normalized when the load was queued; replaying worksheet renames
             // here would apply them a second time. Table renames may still have happened since.
             let path = self.with_current_names(&raw_path);
+            let source_path = self.with_source_names(&raw_path);
             let props = results
                 .get(i)
                 .and_then(Json::as_object)
@@ -1541,7 +1595,7 @@ impl Ctx {
             let loaded_items = props.contains_key("items");
             // A collection's items become objects of their own: `worksheets.items[0].name`.
             let is_collection = path.last().and_then(|s| s.get("p")).and_then(Json::as_str).is_some_and(|p| matches!(p, "tables" | "worksheets"));
-            let mut members: Vec<(Path, Map<String, Json>)> = Vec::new();
+            let mut members: Vec<(Path, Path, Map<String, Json>)> = Vec::new();
             if let Some(Json::Array(items)) = props.get("items") {
                 for item in items {
                     if let Some(name) = item.get("name").and_then(Json::as_str)
@@ -1550,12 +1604,15 @@ impl Ctx {
                         // Build members from the queued path (whose worksheet lookups keep their
                         // proxy epoch), so an already-normalized parent is not renamed again.
                         let mut at = child(&raw_path, method("getItem", vec![json!(name)]));
+                        let mut source_at = at.clone();
                         if is_collection && let Some(epoch) = load_epoch {
                             if let Some(obj) = at.last_mut().and_then(Json::as_object_mut) {
                                 obj.insert("epoch".into(), json!(epoch));
                             }
+                            source_at = at.clone();
                             at = self.with_current_names(&at);
                         }
+                        let source_at = self.with_source_names(&source_at);
                         let member_key = key(&at);
                         let fields: Map<String, Json> = fields
                             .iter()
@@ -1563,22 +1620,25 @@ impl Ctx {
                             .map(|(prop, value)| (prop.clone(), value.clone()))
                             .collect();
                         if !fields.is_empty() {
-                            members.push((at, fields));
+                            members.push((at, source_at, fields));
                         }
                     }
                 }
             }
-            for (at, fields) in members {
+            for (at, source_at, fields) in members {
                 self.cache.entry(key(&at)).or_default().extend(fields.clone());
-                for prop in fields.keys() {
+                let loaded_members: Vec<String> = fields.keys().cloned().collect();
+                for prop in &loaded_members {
                     self.touch_cache(&at, prop);
                 }
+                self.track_delayed_sheet_load(&source_at, &at, &loaded_members);
             }
             let loaded: Vec<String> = props.keys().cloned().collect();
             self.cache.entry(key(&path)).or_default().extend(props);
-            for prop in loaded {
-                self.touch_cache(&path, &prop);
+            for prop in &loaded {
+                self.touch_cache(&path, prop);
             }
+            self.track_delayed_sheet_load(&source_path, &path, &loaded);
             if let Some(epoch) = load_epoch
                 && loaded_items
             {
@@ -1588,6 +1648,99 @@ impl Ctx {
         Ok(())
     }
 
+    /// Records properties a load cached under a speculative worksheet destination while the
+    /// request itself named the source worksheet, so a rejection can move them back.
+    fn track_delayed_sheet_load(&mut self, source: &[Json], dest: &[Json], props: &[String]) {
+        if props.is_empty() {
+            return;
+        }
+        let source_key = key(source);
+        let dest_key = key(dest);
+        if source_key == dest_key {
+            return;
+        }
+        for prop in props {
+            let Some(generation) = self.cache_gen.get(&format!("{dest_key}::{prop}")).copied() else { continue };
+            if generation == 0 {
+                continue;
+            }
+            self.sheet_delayed_loads.retain(|e| !(e.dest_key == dest_key && e.prop == *prop));
+            self.sheet_delayed_loads.push(DelayedSheetLoad {
+                source_key: source_key.clone(),
+                dest_key: dest_key.clone(),
+                prop: prop.clone(),
+                generation,
+            });
+        }
+    }
+
+    /// Settles delayed sheet loads whose speculative rename was accepted: their destination is
+    /// now permanent, so only renames still in flight keep tracking them.
+    fn accept_delayed_sheet_loads(&mut self, accepted: &[u64]) {
+        if accepted.is_empty() || self.sheet_delayed_loads.is_empty() {
+            return;
+        }
+        let renames: Vec<(String, String, u64)> = self.sheet_renames.iter().filter(|(_, _, id)| accepted.contains(id)).cloned().collect();
+        let tracked = std::mem::take(&mut self.sheet_delayed_loads);
+        for mut entry in tracked {
+            let source = remap_sheet_key(&entry.source_key, &renames);
+            if source == entry.dest_key {
+                continue;
+            }
+            entry.source_key = source;
+            if self.cache_gen.get(&format!("{}::{}", entry.dest_key, entry.prop)).copied().unwrap_or(0) != entry.generation {
+                continue;
+            }
+            self.sheet_delayed_loads.push(entry);
+        }
+    }
+
+    /// Moves delayed sheet load values back to the source identity their request named when a
+    /// speculative rename is rejected, without touching properties independently loaded under the
+    /// destination or overwritten by a newer load/write.
+    fn rollback_delayed_sheet_loads(&mut self, rejected: &[u64]) {
+        if self.sheet_delayed_loads.is_empty() {
+            return;
+        }
+        let rejected_set: HashSet<u64> = rejected.iter().copied().collect();
+        let remaining: Vec<(String, String, u64)> =
+            self.sheet_renames.iter().filter(|(_, _, id)| self.sheet_moves.contains_key(id) && !rejected_set.contains(id)).cloned().collect();
+        let tracked = std::mem::take(&mut self.sheet_delayed_loads);
+        for mut entry in tracked {
+            let target = remap_sheet_key(&entry.source_key, &remaining);
+            let dest_gen_key = format!("{}::{}", entry.dest_key, entry.prop);
+            if self.cache_gen.get(&dest_gen_key).copied().unwrap_or(0) != entry.generation {
+                continue;
+            }
+            if target == entry.dest_key {
+                self.sheet_delayed_loads.push(entry);
+                continue;
+            }
+            let Some(value) = self.cache.get_mut(&entry.dest_key).and_then(|m| m.remove(&entry.prop)) else { continue };
+            if self.cache.get(&entry.dest_key).is_some_and(Map::is_empty) {
+                self.cache.remove(&entry.dest_key);
+            }
+            self.cache_gen.remove(&dest_gen_key);
+            let write = self.latest_write.remove(&dest_gen_key);
+            let target_gen_key = format!("{target}::{}", entry.prop);
+            let target_gen = self.cache_gen.get(&target_gen_key).copied().unwrap_or(0);
+            if target_gen > entry.generation {
+                continue;
+            }
+            self.cache.entry(target.clone()).or_default().insert(entry.prop.clone(), value);
+            if entry.generation > 0 {
+                self.cache_gen.insert(target_gen_key.clone(), entry.generation);
+            }
+            if let Some(w) = write {
+                self.latest_write.insert(target_gen_key, w);
+            }
+            if target != entry.source_key {
+                entry.dest_key = target;
+                self.sheet_delayed_loads.push(entry);
+            }
+        }
+    }
+
     /// A batch whose outcome is unknown (transport failure or timeout): keep speculative renames
     /// and writes, because the host may have committed them, but settle the rename bookkeeping.
     pub fn apply_unknown(&mut self, pending: Pending) {
@@ -1595,6 +1748,7 @@ impl Ctx {
         for id in &pending.sheet_renames {
             self.sheet_moves.remove(id);
         }
+        self.accept_delayed_sheet_loads(&pending.sheet_renames);
     }
 }
 
@@ -2718,19 +2872,32 @@ fn a_refused_rename_leaves_the_active_proxy_on_the_worksheet_it_was_observed_on(
     p_step["epoch"] = json!(c.rename_epoch());
     p_step["proxy"] = json!(c.allocate_sheet_proxy());
     let active = child(&sheets, p_step);
-    // The proxy loads its name; the answer is still on its way.
-    c.load(&active, &["name".into()]);
+    // Sheet2 already has its own range values cached.
+    let sheet2 = child(&sheets, method("getItem", vec![json!("Sheet2")]));
+    let range2 = child(&sheet2, method("getRange", vec![json!("A1")]));
+    c.load(&range2, &["values".into()]);
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"values": [[9]]}]})).unwrap();
+    // The proxy loads its range; the answer is still on its way.
+    let range = child(&active, method("getRange", vec![json!("A1")]));
+    c.load(&range, &["values".into()]);
     let (_, pending) = c.take();
     // Before the answer arrives, the worksheet is renamed to a name that is already taken.
     let sheet1 = child(&sheets, method("getItem", vec![json!("Sheet1")]));
     c.set(&sheet1, "name", json!("Sheet2"));
-    // The answer reports the worksheet the proxy resolved to.
-    c.apply(pending, &json!({"results": [{"name": "Sheet1"}], "active": ["Sheet1"]})).unwrap();
+    // The answer reports the worksheet the proxy resolved to, with the range's loaded values.
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, {"values": [[1]]}], "active": ["Sheet1", "Sheet1"]})).unwrap();
     // The host refuses the duplicate name: nothing was renamed.
     let (_, pending) = c.take();
     c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate worksheet name"}})).unwrap_err();
+    // The delayed load returns to the observed worksheet, and Sheet2 keeps its own values.
+    assert_eq!(
+        c.get(&c.with_current_names(&range), "values"),
+        Some(&json!([[1]])),
+        "the delayed range load is restored to the worksheet it was observed on"
+    );
+    assert_eq!(c.get(&range2, "values"), Some(&json!([[9]])), "Sheet2's independently loaded range keeps its own values");
     // The proxy still identifies the worksheet it was observed on.
-    let range = child(&active, method("getRange", vec![json!("A1")]));
     c.set(&range, "values", json!([[1]]));
     let (queue, _) = c.take();
     let wire = serde_json::to_string(&queue).unwrap();
