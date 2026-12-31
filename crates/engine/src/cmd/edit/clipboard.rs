@@ -475,7 +475,7 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
 fn numeric_from_html(cell: &mut Cell, field: &str, html: Option<&crate::clip_html::HtmlCell>, wb: &mut gridcraft_model::Workbook) {
     let Some(hc) = html else { return };
     let Some(n) = hc.num else { return };
-    if cell.formula.is_some() || !matches!(cell.value, Value::Text(_)) || wb.styles.get(cell.style).num_fmt.as_str() == "@" {
+    if cell.formula.is_some() || !matches!(cell.value, Value::Text(_)) || crate::display::is_text_format(wb.styles.get(cell.style).num_fmt.as_str()) {
         return;
     }
     if crate::clip_html::normalized(&hc.text) != crate::clip_html::normalized(field) {

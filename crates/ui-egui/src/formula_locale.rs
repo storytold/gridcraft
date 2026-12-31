@@ -1,5 +1,6 @@
 //! UI formula syntax boundary. Engine commands, control/API callers and XLSX keep English.
 use crate::i18n::Language;
+use gridcraft_engine::display::is_text_format;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
@@ -11,17 +12,35 @@ pub(crate) fn canonical(
     cell: gridcraft_engine::core::CellRef,
     numbers: Option<&gridcraft_engine::core::Region>,
 ) -> Result<String, ParseError> {
+    if let Some(stored) = unchanged_udf(text, locale, wb, sheet, cell) {
+        return Ok(stored);
+    }
+    if wb.sheet(sheet).is_some_and(|sh| is_text_format(wb.styles.get(sh.style_id(cell)).num_fmt.as_str())) {
+        return Ok(text.to_string());
+    }
+    canonical_value(text, locale, wb, sheet, numbers)
+}
+
+pub(crate) fn unchanged_udf(text: &str, locale: FormulaLocale, wb: &Workbook, sheet: usize, cell: gridcraft_engine::core::CellRef) -> Option<String> {
     // The editor hid the `_xludf.` prefixes of this cell's formula; confirming it unchanged keeps
     // the user-defined calls instead of binding them to the built-ins of the same name.
     if let Some(stored) = wb.sheet(sheet).and_then(|sh| sh.cell(cell)).filter(|c| c.formula.is_some()).map(|c| c.input_text())
         && has_udf_prefix(&stored)
         && text == display(&stored, locale, wb, sheet)
     {
-        return Ok(stored);
+        return Some(stored);
     }
-    if wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(cell)).num_fmt.as_str() == "@") {
-        return Ok(text.to_string());
-    }
+    None
+}
+
+/// Formula previews and non-Text cells in a fill are independent of the active cell's format.
+pub(crate) fn canonical_value(
+    text: &str,
+    locale: FormulaLocale,
+    wb: &Workbook,
+    sheet: usize,
+    numbers: Option<&gridcraft_engine::core::Region>,
+) -> Result<String, ParseError> {
     if let Some(region) = numbers
         && let Some(canonical) = gridcraft_engine::core::parse::canonical_typed_input(text, wb.date_system, region)
     {
@@ -43,7 +62,7 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !locale_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
+        return Ok(canonical_value(&format!("={body}"), locale, wb, sheet, numbers).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
@@ -325,5 +344,21 @@ mod tests {
         assert_eq!(entry("--").as_deref(), Some("'--"));
         assert_eq!(entry("+34 612 345 678").as_deref(), Some("'+34 612 345 678"));
         assert_eq!(entry("=--"), None);
+    }
+
+    #[test]
+    fn a_text_cell_with_a_colour_takes_the_entry_as_typed_in_spanish_too() {
+        let entry = |code: &str, text: &str| {
+            let mut wb = Workbook::new();
+            let at = CellRef::parse("A1").unwrap();
+            let style = wb.styles.derive(gridcraft_engine::model::StyleId::DEFAULT, |s| s.num_fmt = gridcraft_engine::model::NumFmt::new(code));
+            wb.sheet_mut(0).unwrap().set_style(at, style);
+            canonical(text, FormulaLocale::Es, &wb, 0, at, None).ok()
+        };
+        for text in ["=SUMA(1;2)", "1,5", "+5+4"] {
+            assert_eq!(entry("[Red]@", text).as_deref(), Some(text));
+            assert_eq!(entry("@", text).as_deref(), Some(text));
+            assert_ne!(entry("0;-0;0;@", text).as_deref(), Some(text));
+        }
     }
 }
