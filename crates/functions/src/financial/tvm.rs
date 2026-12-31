@@ -532,7 +532,16 @@ pub(super) fn irr(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
     if !v.iter().any(|x| *x > 0.0) || !v.iter().any(|x| *x < 0.0) {
         return Err(CellError::Num);
     }
-    num_val(irr_solve(&v, guess)?)
+    // Leading zeros don't change the rate, but can send Newton toward a discount factor of 0, so
+    // a retry leaves them out. A rate that rounds to -100% is not an answer.
+    let flows = v.iter().position(|x| *x != 0.0).and_then(|i| v.get(i..)).unwrap_or(&v);
+    let retry = |guess: f64| irr_solve(flows, guess).and_then(|r| if r > -1.0 { Ok(r) } else { Err(CellError::Num) });
+    // Over many periods a guess above the root overshoots so far that 100 steps can't come back,
+    // so the last try starts from 0%, near a typical per-period rate.
+    let rate = irr_solve(&v, guess)
+        .or_else(|e| if flows.len() < v.len() { retry(guess) } else { Err(e) })
+        .or_else(|e| if guess == 0.0 { Err(e) } else { retry(0.0) })?;
+    num_val(rate)
 }
 
 pub(super) fn mirr(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {

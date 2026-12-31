@@ -125,6 +125,45 @@ fn irr_follows_excel() {
     close_tol(irr_of(&[1.0, -2.0, 1.0], None), 1.09e-7, 1e-7);
 }
 
+/// NPV of `v` at the IRR found without a guess, relative to the size of the discounted flows.
+fn irr_residual(v: &[f64]) -> f64 {
+    let Value::Number(r) = irr_of(v, None) else { return f64::NAN };
+    let (npv, size) = v.iter().rev().fold((0.0, 0.0), |(s, z), c| (s / (1.0 + r) + c, z / (1.0 + r) + c.abs()));
+    (npv / size).abs()
+}
+
+/// A long cash flow whose rate is far below the default guess has an answer.
+#[test]
+fn irr_finds_the_rate_of_long_cash_flows_without_a_guess() {
+    let flows = |zeros: usize, income: f64, last: f64| {
+        let mut v = vec![0.0; zeros];
+        v.push(-1000.0);
+        v.extend([income; 119]);
+        v.push(last);
+        v
+    };
+    assert!(irr_residual(&flows(0, 2.0, 1500.0)) < 1e-9);
+    // A loss after two years without flows: the leading zeros must not steer the search away.
+    assert!(irr_residual(&flows(24, 2.0, 0.0)) < 1e-9);
+    // Several sign changes.
+    let mut capex = flows(0, 2.0, 1500.0);
+    capex[60] = -50.0;
+    assert!(irr_residual(&capex) < 1e-9);
+    // Positive and negative flows, but no rate brings them to zero.
+    is_err(irr_of(&flows(0, 2.0, -1500.0), None), CellError::Num);
+}
+
+/// The rates are 10% and 20%: leading zeros must not make the search drop the given guess.
+#[test]
+fn irr_after_leading_zeros_still_starts_from_the_guess() {
+    let mut v = vec![0.0; 24];
+    v.extend([-100.0, 230.0, -132.0]);
+    close_tol(irr_of(&v, Some(0.3)), 0.2, 1e-9);
+    close_tol(irr_of(&v, Some(0.05)), 0.1, 1e-9);
+    // The rate is so close to -100% that it rounds to it.
+    is_err(irr_of(&[0.0, -1.0, 1e-17], None), CellError::Num);
+}
+
 /// RATE with the given arguments, as a number or an error.
 fn rate_of(args: &[f64]) -> Value {
     ev("RATE", args.iter().map(|x| n(*x)).collect())
