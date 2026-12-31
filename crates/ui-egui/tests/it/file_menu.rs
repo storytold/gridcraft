@@ -904,6 +904,8 @@ fn the_palette_export_as_pdf_asks_where_to_save() {
 #[test]
 fn export_as_csv_without_a_path_asks_where_to_save_instead_of_opening_the_legacy_prompt() {
     let dir = std::env::temp_dir().join(format!("gridcraft-export-csv-menu-{}", std::process::id()));
+    // A run that failed with the same process id can have left its files.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (asked, mut h) = pdf_picker_harness(&dir);
     h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
