@@ -1673,6 +1673,43 @@ pub fn point_move(app: &mut SheetApp, ed: &mut EditState, dr: i64, dc: i64, exte
     app.grid.ensure_visible = true;
 }
 
+/// What [`point_whole`] grows the pointed reference to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WholeLine {
+    Columns,
+    Rows,
+    Sheet,
+}
+
+/// Point mode from the keyboard: grows the pointed reference to its whole columns or rows, or to
+/// the whole sheet. With nothing pointed at on this sheet it starts where the arrow keys would.
+pub fn point_whole(app: &SheetApp, ed: &mut EditState, line: WholeLine) {
+    let Some(wb) = app.session.active().map(|d| &d.wb) else { return };
+    let Some(sheet) = wb.active() else { return };
+    let from = ed.point_cell.unwrap_or(ed.cell);
+    let pointed = ed
+        .point
+        .filter(|_| ed.point_at_caret())
+        .and_then(|point| crate::editor::formula_refs(&ed.text).into_iter().find(|(start, end, ..)| (*start, *end) == point))
+        .filter(|(_, _, _, name, _)| name.as_deref().map_or(Some(ed.sheet), |name| wb.sheet_index(name)) == Some(wb.active_sheet()))
+        .map_or(RangeRef::cell(from), |(_, _, range, ..)| range);
+    let range = match line {
+        WholeLine::Columns => RangeRef::cols(pointed.start.col, pointed.end.col),
+        WholeLine::Rows => RangeRef::rows(pointed.start.row, pointed.end.row),
+        WholeLine::Sheet => RangeRef::all(),
+    };
+    let reference = header_reference(ed, wb, sheet, range);
+    ed.insert_ref(&reference);
+    // As after a header click, Shift+arrow goes on from here: it moves the end that was moving.
+    let moving = if pointed.contains(from) { from } else { pointed.start };
+    ed.point_cell = Some(match line {
+        WholeLine::Columns => CellRef::new(0, moving.col),
+        WholeLine::Rows => CellRef::new(moving.row, 0),
+        WholeLine::Sheet => CellRef::new(0, 0),
+    });
+    ed.point_anchor = None;
+}
+
 #[cfg(test)]
 mod resize_tests {
     use super::*;

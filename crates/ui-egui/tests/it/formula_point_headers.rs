@@ -318,3 +318,127 @@ fn shift_arrow_pointing_on_another_sheet_keeps_the_qualifier() {
     app.editor = Some(ed);
     assert_eq!(text(&h), "=SUM('Other sheet'!B:E");
 }
+
+/// Space with `modifiers`: the key press and the space the system types with it.
+fn space(h: &mut egui_kittest::Harness<'_, SheetApp>, modifiers: Modifiers) {
+    h.input_mut().events.extend([
+        Event::ModifiersChanged(modifiers),
+        Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers },
+        Event::Text(" ".into()),
+        Event::Key { key: egui::Key::Space, physical_key: None, pressed: false, repeat: false, modifiers },
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    h.run_steps(3);
+}
+
+const CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+
+#[test]
+fn space_shortcuts_grow_the_pointed_reference_to_whole_lines() {
+    // Nothing pointed at yet: the column of the edited cell, where the arrow keys start too.
+    let mut h = harness();
+    space(&mut h, CTRL);
+    assert_eq!(text(&h), "=SUM(F:F");
+    // Shift+arrow then extends it by whole columns.
+    shift_arrow(&mut h, egui::Key::ArrowRight);
+    assert_eq!(text(&h), "=SUM(F:G");
+
+    // A pointed range keeps its width or height: F8, up to F7, then extended to G6.
+    let pointed = || {
+        let mut h = harness();
+        let app = h.state_mut();
+        let mut ed = app.editor.take().unwrap();
+        gridcraft_ui_egui::grid::point_move(app, &mut ed, -1, 0, false, false);
+        gridcraft_ui_egui::grid::point_move(app, &mut ed, -1, 1, true, false);
+        app.editor = Some(ed);
+        h.run_steps(2);
+        assert_eq!(text(&h), "=SUM(F6:G7");
+        h
+    };
+    let mut h = pointed();
+    space(&mut h, CTRL);
+    assert_eq!(text(&h), "=SUM(F:G");
+    shift_arrow(&mut h, egui::Key::ArrowRight);
+    assert_eq!(text(&h), "=SUM(F:H", "the end that was moving goes on moving");
+    let mut h = pointed();
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(text(&h), "=SUM(6:7");
+    let mut h = pointed();
+    space(&mut h, CTRL | Modifiers::SHIFT);
+    assert_eq!(text(&h), "=SUM(A1:XFD1048576");
+}
+
+#[test]
+fn shift_space_types_a_space_until_a_reference_is_pointed_at() {
+    // Shift is still down from the `(`.
+    let mut h = harness();
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(text(&h), "=SUM( ");
+    // Text that is no formula takes no reference.
+    h.state_mut().cancel_edit();
+    h.state_mut().begin_edit(Some("total".into()), false);
+    h.run_steps(2);
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(text(&h), "total ");
+}
+
+#[test]
+fn space_shortcuts_leave_open_quotes_alone() {
+    // The text ends like a place for a reference, but it is inside a text or a sheet name.
+    for typed in ["=LEN(\"a+", "=LEN(\"it's (", "='Q1+"] {
+        let mut h = harness();
+        h.state_mut().cancel_edit();
+        h.state_mut().begin_edit(Some(typed.into()), false);
+        h.run_steps(2);
+        space(&mut h, CTRL | Modifiers::SHIFT);
+        assert!(!text(&h).contains("XFD"), "{}", text(&h));
+        space(&mut h, CTRL);
+        assert!(!text(&h).contains(':'), "{}", text(&h));
+    }
+    // Closed quotes, with the other kind inside, don't matter.
+    let mut h = harness();
+    h.state_mut().cancel_edit();
+    h.state_mut().begin_edit(Some("=LEN(\"it's\")+".into()), false);
+    h.run_steps(2);
+    space(&mut h, CTRL);
+    assert_eq!(text(&h), "=LEN(\"it's\")+F:F");
+}
+
+#[test]
+fn a_space_typed_after_the_shortcut_is_kept() {
+    // As the system sends it: no text with Ctrl+Space, then a plain Space in the same frame.
+    let mut h = harness();
+    let key = |modifiers| Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers };
+    h.input_mut().events.extend([key(CTRL), key(Modifiers::NONE), Event::Text(" ".into())]);
+    h.run_steps(3);
+    // Where it lands is the editor's: code moves the caret only after the frame's typed text is in.
+    let typed = text(&h);
+    assert!(typed.contains("F:F") && typed.contains(' '), "{typed}");
+}
+
+#[test]
+fn space_shortcuts_work_in_the_formula_bar_and_on_another_sheet() {
+    let mut h = harness();
+    h.state_mut().editor.as_mut().unwrap().from_formula_bar = true;
+    h.state_mut().editor.as_mut().unwrap().request_focus = true;
+    h.run_steps(2);
+    space(&mut h, CTRL);
+    assert_eq!(text(&h), "=SUM(F:F");
+
+    // On another sheet the formula bar has the keys: the cell's own editor is not on screen.
+    let mut h = harness();
+    h.state_mut().editor.as_mut().unwrap().from_formula_bar = true;
+    h.state_mut().session.execute("home.insertSheet", json!({"name": "Other sheet"})).unwrap();
+    h.run_steps(2);
+    let c = header_center(&h, false, 2);
+    click(&mut h, c);
+    assert_eq!(text(&h), "=SUM('Other sheet'!C:C");
+    let app = h.state_mut();
+    let mut ed = app.editor.take().unwrap();
+    gridcraft_ui_egui::grid::point_move(app, &mut ed, 1, 0, false, false);
+    app.editor = Some(ed);
+    h.run_steps(2);
+    assert_eq!(text(&h), "=SUM('Other sheet'!C2");
+    space(&mut h, Modifiers::SHIFT);
+    assert_eq!(text(&h), "=SUM('Other sheet'!2:2");
+}
