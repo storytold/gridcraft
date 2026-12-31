@@ -91,10 +91,10 @@ fn links_outside(wb: &Workbook, sheet: usize, target: &str) -> bool {
     !(on_sheet && RangeRef::parse(body).is_some())
 }
 
-/// Sheet protection locks drawing objects, notes and comments included (there is no
-/// `edit_objects` allowance on `SheetProtection` yet).
+/// Sheet protection locks drawing objects, notes and comments included, unless it allows
+/// editing objects.
 pub(in crate::cmd) fn check_notes_unlocked(s: &Session, sheet: usize) -> Result<()> {
-    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     Ok(())

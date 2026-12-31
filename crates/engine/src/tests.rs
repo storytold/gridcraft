@@ -1469,6 +1469,79 @@ fn word_art_insert_respects_sheet_protection() {
     assert_eq!(s.doc().unwrap().wb.active().unwrap().shapes.len(), 1);
 }
 
+/// The Protect Sheet options about objects and scenarios, each alone and together.
+fn object_and_scenario_rights() -> [(bool, bool); 4] {
+    [(false, false), (true, false), (false, true), (true, true)]
+}
+
+#[test]
+fn sheet_protection_allows_editing_objects_and_scenarios_only_with_their_own_option() {
+    let picture = crate::io::base64_encode(&tiny_png());
+    for (objects, scenarios) in object_and_scenario_rights() {
+        // One of everything, then the protection; the ids are the same each time.
+        let fixture = || {
+            let mut s = s();
+            let id = |r: serde_json::Value, key: &str| r[key].as_u64().unwrap();
+            s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
+            let text_box = id(s.execute("insert.textBox", json!({"text": "Old"})).unwrap(), "shape");
+            let word_art = id(s.execute("insert.wordArt", json!({"text": "Old"})).unwrap(), "shape");
+            let equation = id(s.execute("insert.equation", json!({"latex": "x"})).unwrap(), "equation");
+            let slider = id(s.execute("insert.slider", json!({"at": "D2"})).unwrap(), "control");
+            s.execute("review.newNote", json!({"cell": "B2", "text": "Old"})).unwrap();
+            s.execute("review.newComment", json!({"cell": "B3", "text": "Old"})).unwrap();
+            s.execute("data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [30]})).unwrap();
+            s.execute("review.protectSheet", json!({"editObjects": objects, "editScenarios": scenarios})).unwrap();
+            (s, text_box, word_art, equation, slider)
+        };
+        let (_, text_box, word_art, equation, slider) = fixture();
+        let cases = [
+            (objects, "insert.picture", json!({"base64": picture})),
+            (objects, "shape.setText", json!({"id": text_box, "text": "New"})),
+            (objects, "object.move", json!({"kind": "shape", "id": text_box, "rotation": 30})),
+            (objects, "insert.equation", json!({"latex": "y"})),
+            (objects, "equation.edit", json!({"id": equation, "latex": "y"})),
+            (objects, "insert.wordArt", json!({})),
+            (objects, "wordArt.set", json!({"id": word_art, "text": "New"})),
+            (objects, "control.format", json!({"id": slider, "max": 50})),
+            (objects, "object.delete", json!({"kind": "control", "id": slider})),
+            (objects, "review.newNote", json!({"cell": "C5", "text": "New"})),
+            (objects, "review.deleteComment", json!({"cell": "B2"})),
+            (objects, "review.replyComment", json!({"cell": "B3", "text": "New"})),
+            (scenarios, "data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [20], "replace": true})),
+            (scenarios, "data.scenarioDelete", json!({"name": "High"})),
+            // Neither option opens a locked cell, whatever writes to it.
+            (false, "cell.set", json!({"cell": "A1", "input": "20"})),
+            (false, "data.scenarioShow", json!({"name": "High"})),
+            (false, "insert.picture", json!({"base64": picture, "placement": "cell", "at": "A1"})),
+        ];
+        for (allowed, command, params) in cases {
+            let case = format!("editObjects {objects}, editScenarios {scenarios}: {command}");
+            let mut s = fixture().0;
+            let before = s.doc().unwrap().wb.clone();
+            let result = s.execute(command, params);
+            let changed = !std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before);
+            assert_eq!(changed, allowed, "{case}: {result:?}");
+            match result {
+                Ok(_) => assert!(allowed, "{case}"),
+                Err(e) => assert!(!allowed && e.to_string().contains("protected sheet"), "{case}: {e}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn object_and_scenario_rights_apply_after_an_xlsx_round_trip() {
+    for (objects, scenarios) in object_and_scenario_rights() {
+        let mut s = s();
+        s.execute("data.scenarioAdd", json!({"name": "High", "changing": "A1", "values": [30]})).unwrap();
+        s.execute("review.protectSheet", json!({"editObjects": objects, "editScenarios": scenarios})).unwrap();
+        let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+        s.execute("file.open", json!({"name": "rights.xlsx", "base64": saved["base64"]})).unwrap();
+        assert_eq!(s.execute("insert.wordArt", json!({})).is_ok(), objects, "{objects} {scenarios}");
+        assert_eq!(s.execute("data.scenarioDelete", json!({"name": "High"})).is_ok(), scenarios, "{objects} {scenarios}");
+    }
+}
+
 #[test]
 fn word_art_inserts_with_defaults_and_undoes() {
     use gridcraft_model::ShapeKind;

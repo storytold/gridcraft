@@ -80,7 +80,7 @@ fn insert_equation(s: &mut Session, p: &Json) -> Result<Json> {
         None => cell_param(s, p, "at")?,
     };
     let d = s.doc()?;
-    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+    if d.wb.active().is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let at = at.unwrap_or(d.selection.active);
@@ -116,7 +116,7 @@ fn edit_equation(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = d.wb.active_sheet();
     let sh = d.wb.active().ok_or_else(|| bad(CMD, "no such equation"))?;
     let shape = sh.shapes.iter().find(|x| x.id == id && x.kind == ShapeKind::Equation).ok_or_else(|| bad(CMD, "no such equation"))?;
-    if sh.is_protected() {
+    if sh.locks_objects() {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     // The same source is a no-op, unless it has no layout yet (a file with more equations than

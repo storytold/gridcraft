@@ -623,6 +623,14 @@ impl Sheet {
     pub fn is_protected(&self) -> bool {
         self.protection.is_some()
     }
+    /// Whether protection locks this sheet's drawing objects, form controls, notes and comments.
+    pub fn locks_objects(&self) -> bool {
+        self.protection.as_ref().is_some_and(|p| !p.edit_objects)
+    }
+    /// Whether protection locks this sheet's scenarios.
+    pub fn locks_scenarios(&self) -> bool {
+        self.protection.as_ref().is_some_and(|p| !p.edit_scenarios)
+    }
 }
 
 /// Prefix sums over the custom-sized lines of an axis: O(log n) position ↔ line lookups even

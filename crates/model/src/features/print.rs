@@ -305,12 +305,12 @@ pub struct SheetProtection {
     pub delete_rows: bool,
     pub sort: bool,
     pub autofilter: bool,
-    /// Edit objects (XLSX `objects="0"`). Only kept from and written to XLSX: the engine does not
-    /// honour it yet, and its object guards refuse on any protected sheet.
+    /// Edit objects (XLSX `objects="0"`): drawing objects, form controls, notes and comments stay
+    /// editable ([`crate::Sheet::locks_objects`]).
     #[serde(default)]
     pub edit_objects: bool,
-    /// Edit scenarios (XLSX `scenarios="0"`). Only kept from and written to XLSX: the engine does
-    /// not honour it yet.
+    /// Edit scenarios (XLSX `scenarios="0"`): the sheet's scenarios can be replaced and deleted
+    /// ([`crate::Sheet::locks_scenarios`]).
     #[serde(default)]
     pub edit_scenarios: bool,
 }

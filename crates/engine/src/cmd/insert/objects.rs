@@ -70,7 +70,7 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
-    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+    if d.wb.active().is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let id = d.wb.next_object_id();
@@ -196,8 +196,8 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
     if shape.kind == ShapeKind::WordArt && text.chars().nth(crate::cmd::wordart::MAX_CHARS).is_some() {
         return Err(bad("shape.setText", format!("`text` is longer than {} characters", crate::cmd::wordart::MAX_CHARS)));
     }
-    // Sheet protection locks drawing objects (there is no "edit objects" allowance yet).
-    if sh.is_protected() {
+    // Sheet protection locks drawing objects unless it allows editing them.
+    if sh.locks_objects() {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     if shape.text == text {
@@ -244,7 +244,7 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
         if o.kind != ObjKind::Shape || ink {
             return Err(bad("object.move", "only shapes other than ink rotate"));
         }
-        if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+        if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.locks_objects()) {
             return Err(EngineError::Other(PROTECTED.into()));
         }
     }
