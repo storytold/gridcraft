@@ -307,7 +307,9 @@ impl Parser {
         self.toks.get(self.i + k).map(|t| &t.tok).unwrap_or(&Tok::Eof)
     }
     fn pos(&self) -> usize {
-        self.toks.get(self.i).map(|t| t.start).unwrap_or(0)
+        // An error can follow next() consuming EOF. Token lists without an explicit EOF
+        // also end at the last token's exclusive byte boundary.
+        self.toks.get(self.i).map_or_else(|| self.toks.last().map_or(0, |t| t.end), |t| t.start)
     }
     fn next(&mut self) -> Tok {
         let t = self.peek().clone();
