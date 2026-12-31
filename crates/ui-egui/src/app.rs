@@ -68,6 +68,7 @@ impl SheetApp {
                 last_font_color: "#C00000".into(),
                 ..Default::default()
             },
+            stats_cache: Default::default(),
             tab_strip_ratio_request: None,
             perf: Perf::default(),
             fonts_ready: false,
