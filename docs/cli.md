@@ -75,7 +75,7 @@ gridcraft-cli run [--in FILE | --sample budget|sales|grades] \
 ```
 
 Opens a file (or a sample, or a blank workbook), runs `--cmd` and `--script` steps in the order given, then saves
-`--out` and prints each `--print` range. `--out` that names the same file as `--in` requires `--overwrite`. Each non-null command result is printed as a JSON line unless `--quiet`.
+`--out` and prints each `--print` range. `--out` that names the same file as `--in` requires `--overwrite`. Each non-null command result is printed as a JSON line unless `--quiet`. A command's warnings and the message of a macro's Stop step go to stderr either way.
 The first failing step stops the run with a non-zero exit.
 
 A `--cmd` is `id`, `id={json}` or `id {json}`. A script has one command per line in the same forms, or as JSON objects
