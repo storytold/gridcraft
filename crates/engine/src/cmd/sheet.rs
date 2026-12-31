@@ -118,6 +118,32 @@ fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis,
     Anchor { cell: CellRef::new(nr, nc), dx: a.dx, dy: a.dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode }
 }
 
+/// Moves the manual page breaks to where `to` puts their rows or columns. There is none at the
+/// first one or behind the last (`end`).
+fn move_breaks(breaks: &mut Vec<u32>, end: u32, to: impl Fn(u32) -> u32) {
+    *breaks = breaks.iter().map(|line| to(*line)).filter(|line| (1..end).contains(line)).collect();
+    breaks.sort_unstable();
+    breaks.dedup();
+}
+
+/// Moves the manual page breaks along with `count` whole rows or columns that went from `from` to
+/// `to`, starting with the breaks that `before`, the sheet before the move, had. All its rows and
+/// columns are still there, so their breaks are too: not as the steps of a move, which insert and
+/// delete lines, leave them.
+fn move_breaks_with_lines(sh: &mut Sheet, before: &Sheet, axis: Axis, from: u32, count: u32, to: u32) {
+    let (breaks, old, end) = match axis {
+        Axis::Rows => (&mut sh.print.row_breaks, &before.print.row_breaks, MAX_ROWS),
+        Axis::Cols => (&mut sh.print.col_breaks, &before.print.col_breaks, MAX_COLS),
+    };
+    breaks.clone_from(old);
+    move_breaks(breaks, end, |line| match line {
+        _ if (from..from + count).contains(&line) => to + (line - from),
+        _ if (from + count..to + count).contains(&line) => line - count,
+        _ if (to..from).contains(&line) => line + count,
+        _ => line,
+    });
+}
+
 /// Shifts everything that has a position on the sheet for an insert/delete.
 fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert: bool) {
     let map_line = |v: u32| -> Option<u32> {
@@ -210,6 +236,10 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     if let Some(pa) = sh.print.print_area {
         sh.print.print_area = map_range(pa);
     }
+    // A page starts at the line of a manual break. When that line is deleted, it starts at the one
+    // that takes its place, so what is left of the two pages stays on two.
+    let (breaks, end) = if axis == Axis::Rows { (&mut sh.print.row_breaks, MAX_ROWS) } else { (&mut sh.print.col_breaks, MAX_COLS) };
+    move_breaks(breaks, end, |line| map_line(line).unwrap_or(at));
     // PivotTables follow their report cells. A deleted anchor line collapses onto the line that
     // takes its place; a report deleted entirely has no last area until the next refresh.
     for pt in sh.pivots.iter_mut() {
@@ -554,6 +584,7 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             let sh = cx.sheet_mut(sheet)?;
             sh.cells.shift_cols(delete_at + count, -(count as i64));
             shift_sheet_features(sh, Axis::Cols, delete_at, count, false);
+            move_breaks_with_lines(sh, &original, Axis::Cols, from, count, final_start);
         }
         rewrite(cx, &name, &Edit::Delete { axis: Axis::Cols, at: delete_at, count })?;
         *cx.sel = crate::Selection {
@@ -694,6 +725,17 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     match result {
         Ok((final_range, out)) => {
+            if cut
+                && clip.sheet == sheet
+                && let (Some(sh), Some(old)) = (std::sync::Arc::make_mut(&mut d.wb).sheet_mut(sheet), before.0.sheet(sheet))
+            {
+                let (axis, from, count, to) = if rows {
+                    (Axis::Rows, sel.start.row, sel.height(), final_range.start.row)
+                } else {
+                    (Axis::Cols, sel.start.col, sel.width(), final_range.start.col)
+                };
+                move_breaks_with_lines(sh, old, axis, from, count, to);
+            }
             d.selection = crate::Selection { active: final_range.start, anchor: final_range.start, ranges: vec![final_range] };
             // Like inserting cells, this ends copy mode (the copied block may have moved).
             cancel_copy_mode(s);

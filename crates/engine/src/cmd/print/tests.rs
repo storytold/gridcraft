@@ -73,6 +73,79 @@ fn print_area_uses_the_qualified_sheet_and_survives_xlsx_reopen() {
     assert_eq!(d.wb.sheet(2).unwrap().print.col_breaks, [6]);
 }
 
+/// #5878: the row or column that starts a page at a manual break still does after rows and columns
+/// are inserted or deleted, and what is left of two pages stays on two.
+#[test]
+fn manual_breaks_follow_inserted_and_deleted_lines() {
+    let breaks_after = |rows: &[u32], command: &str, lines: &str| {
+        let mut s = s();
+        s.execute("pageLayout.pageSetup", json!({"colBreaks": ["D"]})).unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.row_breaks = rows.iter().map(|r| r - 1).collect();
+        s.execute(command, json!({"range": lines})).unwrap();
+        let print = &s.doc().unwrap().wb.sheet(0).unwrap().print;
+        (print.row_breaks.iter().map(|r| r + 1).collect::<Vec<_>>(), print.col_breaks.iter().map(|c| c + 1).collect::<Vec<_>>())
+    };
+    for (command, lines, rows, cols) in [
+        ("home.insertRows", "1:2", vec![17, 32], vec![4]),
+        ("home.insertRows", "15:15", vec![16, 31], vec![4]),
+        ("home.insertRows", "20:21", vec![15, 32], vec![4]),
+        ("home.insertRows", "40:40", vec![15, 30], vec![4]),
+        ("home.deleteRows", "2:4", vec![12, 27], vec![4]),
+        // The row that starts a page, a whole page, and all of the first page.
+        ("home.deleteRows", "14:16", vec![14, 27], vec![4]),
+        ("home.deleteRows", "15:29", vec![15], vec![4]),
+        ("home.deleteRows", "1:14", vec![16], vec![4]),
+        ("home.insertColumns", "A:B", vec![15, 30], vec![6]),
+        ("home.deleteColumns", "B:B", vec![15, 30], vec![3]),
+        ("home.deleteColumns", "A:C", vec![15, 30], vec![]),
+    ] {
+        assert_eq!(breaks_after(&[15, 30], command, lines), (rows, cols), "{command} {lines}");
+    }
+    assert!(breaks_after(&[MAX_ROWS], "home.insertRows", "1:1").0.is_empty(), "pushed off the sheet");
+    assert_eq!(breaks_after(&[15, 30, 16], "home.deleteRows", "15:16").0, [15, 28], "a file can list them in any order");
+    // Whole columns that are moved take their breaks along. B, D and the last column have one.
+    for (cols, before, after) in [("B:C", 4, vec![2, 3, MAX_COLS]), ("D:D", 1, vec![2, 3, MAX_COLS]), ("D:D", 0, vec![3, MAX_COLS])] {
+        let mut s = s();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.col_breaks = vec![1, 3, MAX_COLS - 1];
+        s.execute("sheet.moveColumns", json!({"cols": cols, "before": before})).unwrap();
+        let breaks: Vec<_> = s.doc().unwrap().wb.sheet(0).unwrap().print.col_breaks.iter().map(|c| c + 1).collect();
+        assert_eq!(breaks, after, "{cols} before {before}");
+    }
+}
+
+#[test]
+fn manual_breaks_go_along_with_cut_lines() {
+    // Rows 2, 4 and the last one start a page, and so do columns B, D and the last one. Row 6 does on the other sheet.
+    let breaks_after = |cut: &str, sheet: &str, at: &str| {
+        let mut s = s();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let print = &mut wb.sheet_mut(0).unwrap().print;
+        (print.row_breaks, print.col_breaks) = (vec![1, 3, MAX_ROWS - 1], vec![1, 3, MAX_COLS - 1]);
+        wb.sheet_mut(1).unwrap().print.row_breaks = vec![5];
+        s.execute("edit.cut", json!({"range": cut, "sheet": "Sheet1"})).unwrap();
+        s.execute("home.insertCopiedCells", json!({"at": at, "sheet": sheet})).unwrap();
+        let lines = |breaks: &[u32]| breaks.iter().map(|line| line + 1).collect::<Vec<_>>();
+        let wb = &s.doc().unwrap().wb;
+        let print = &wb.sheet(0).unwrap().print;
+        (lines(&print.row_breaks), lines(&print.col_breaks), lines(&wb.sheet(1).unwrap().print.row_breaks))
+    };
+    let (rows, cols) = (vec![2, 4, MAX_ROWS], vec![2, 4, MAX_COLS]);
+    for (cut, at, rows, cols) in [
+        ("2:3", "A5", vec![2, 3, MAX_ROWS], cols.clone()),
+        ("4:4", "A2", vec![2, 3, MAX_ROWS], cols.clone()),
+        // There's no page break above the first row.
+        ("4:4", "A1", vec![3, MAX_ROWS], cols.clone()),
+        ("2:3", "A4", rows.clone(), cols.clone()),
+        ("B:C", "E1", rows.clone(), vec![2, 3, MAX_COLS]),
+        ("D:D", "B1", rows.clone(), vec![2, 3, MAX_COLS]),
+    ] {
+        assert_eq!(breaks_after(cut, "Sheet1", at), (rows, cols, vec![6]), "{cut} before {at}");
+    }
+    // Rows that go to the other sheet are deleted here and inserted there.
+    assert_eq!(breaks_after("2:3", "Two", "A5"), (vec![2, MAX_ROWS - 2], cols, vec![8]));
+}
+
 #[test]
 fn print_area_checks_explicit_targets_before_editing() {
     let mut s = three_print_sheets();
