@@ -217,7 +217,8 @@ cell's absolute reference at the caret (`=$B$2`) and a drag a range, leaving the
 applies to as it is (#2348).
 
 Reference boxes (RefEdit) take a range by selection on the grid: while a box is the one being
-picked into, clicking or dragging on the sheet writes the absolute reference into it (with the
+picked into, clicking or dragging on the sheet writes the absolute reference into it (relative in
+Create Sparklines' Data Range, so that it moves along when the sparkline is filled or copied; with the
 sheet name, quoted when it needs quotes, when the selection is on another sheet:
 `'Rates Table'!$A$2:$A$4`), and typing still edits it. A click on the cell already selected
 writes it too, and so does a second quick click (it does not edit the cell), while clicking into
@@ -257,10 +258,10 @@ another inserted in its place or given its own name, or a copy of it, even in on
 or one undo step, is not taken for it: OK is refused and Cancel leaves the selection where it
 is; an undo that brings the sheet back makes it the dialog's again. The collapse button is
 reachable from the keyboard and named for screen readers. Goal Seek, Solver
-(objective, variable cells, both sides of a new constraint and the Model Range of Load/Save) and
-Data Analysis (input, variable, X and Y, bin and output ranges) use reference boxes; the other
-dialogs that take ranges (Forecast Sheet, Allow Edit Ranges, Define Name, Sparklines, Advanced
-Filter) still take typed references.
+(objective, variable cells, both sides of a new constraint and the Model Range of Load/Save),
+Data Analysis (input, variable, X and Y, bin and output ranges) and Create Sparklines (data and location)
+use reference boxes; the other dialogs that take ranges (Forecast Sheet, Allow Edit Ranges, Define
+Name, Advanced Filter) still take typed references.
 
 ## Accessibility
 

@@ -740,8 +740,8 @@ impl Dialog {
                 "Create Sparklines",
                 "insert.sparkline",
                 vec![
-                    Text { key: "range", label: "Data Range:" },
-                    Text { key: "location", label: "Location Range:" },
+                    Ref { key: "range", label: "Data Range:" },
+                    Ref { key: "location", label: "Location Range:" },
                     Check { key: "markers", label: "Markers" },
                 ],
                 json!({"range": sel, "location": active, "type": p("type")}),
