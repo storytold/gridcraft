@@ -121,9 +121,26 @@ fn the_arrow_opens_the_plain_list_of_sizes() {
     h.get_by_role_and_label(Role::Button, "Font Size").click();
     h.run_steps(3);
     key(&mut h, Key::ArrowDown);
+    assert!(!h.get_by_role_and_label(Role::Button, "8").is_focused(), "ArrowDown from 11 must not focus row 8");
+    assert!(h.get_by_role_and_label(Role::Button, "12").is_focused(), "ArrowDown from 11 focuses and highlights row 12");
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert_eq!(size(&h, "A1"), 12.0, "Down from 11 then Enter picks 12");
+}
+
+#[test]
+fn a_resting_pointer_does_not_override_the_focused_size() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::Button, "Font Size").click();
+    h.run_steps(3);
+    let pos = h.get_by_role_and_label(Role::Button, "16").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "16").is_focused());
+    key(&mut h, Key::ArrowDown);
+    assert!(h.get_by_role_and_label(Role::Button, "18").is_focused());
+    key(&mut h, Key::Enter);
+    assert_eq!(size(&h, "A1"), 18.0);
 }
 
 /// The on-screen box of the painted text `text` that overlaps `within`. The grid's row headers

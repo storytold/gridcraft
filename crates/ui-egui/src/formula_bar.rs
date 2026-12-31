@@ -1,6 +1,7 @@
 //! The formula bar (Name Box, ✕ ✓ fx, the PY badge, formula field) and the shared cell editor
 //! widget. In Python mode the field is the code editor.
 
+use crate::controls::EditorUi as _;
 use egui::text_selection::TextCursorState;
 use egui::{FontId, Key, Rect, Sense, Stroke, StrokeKind, TextEdit, pos2, vec2};
 use gridcraft_engine::DocState;
@@ -592,10 +593,10 @@ fn name_box(app: &mut SheetApp, ui: &mut egui::Ui, t: &Tokens) -> Rect {
     let r = ui.interact(mb, id.with("drop"), Sense::click());
     egui::Popup::menu(&r).show(|ui| {
         if names.is_empty() {
-            ui.label(egui::RichText::new("No names defined").italics());
+            ui.caption(egui::RichText::new("No names defined").italics());
         }
         for n in names {
-            if ui.button(&n).clicked() {
+            if ui.action(&n).clicked() {
                 let _ = app.run("edit.goTo", json!({"reference": n}));
                 app.grid.ensure_visible = true;
             }
@@ -1434,8 +1435,8 @@ fn show_suggestion_list(ui: &mut egui::Ui, ed: &mut crate::editor::EditState, la
         }
     }
     if let Some(description) = description {
-        ui.separator();
-        ui.add(egui::Label::new(egui::RichText::new(description).small()).wrap());
+        ui.rule();
+        ui.add(crate::controls::Caption::new(egui::RichText::new(description).small()).wrap());
     }
     if let Some(i) = pick {
         ed.ac_index = i;
@@ -1465,7 +1466,7 @@ fn suggestion_row(ui: &mut egui::Ui, suggestion: &Suggestion, selected: bool) ->
     let is_function = suggestion.kind == SuggestionKind::Function;
     let name = list_name(&suggestion.name);
     let label = if is_function { format!("ƒ  {name}") } else { format!("     {name}") };
-    let row = ui.add(egui::Button::selectable(selected, egui::RichText::new(label).font(theme::ui_font(12.5))).min_size(vec2(220.0, 20.0)));
+    let row = ui.add(crate::controls::Action::choice(selected, egui::RichText::new(label).font(theme::ui_font(12.5))).min_size(vec2(220.0, 20.0)));
     if !is_function {
         let icon = egui::Rect::from_center_size(row.rect.left_center() + vec2(10.0, 0.0), egui::Vec2::splat(12.0));
         icons::paint(ui.painter(), icon, Icon::Table, ui.visuals().text_color());
@@ -1508,25 +1509,25 @@ fn show_editor_suggestions(ui: &mut egui::Ui, suggestion: EditorSuggestion<'_>) 
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let (head, rest) = sig.split_once('(').unwrap_or((&sig, ""));
-                        ui.label(egui::RichText::new(format!("{head}(")).font(theme::ui_font(12.0)));
+                        ui.caption(egui::RichText::new(format!("{head}(")).font(theme::ui_font(12.0)));
                         let inner = rest.trim_end_matches(')');
                         let parts: Vec<&str> = inner.split(&format!("{} ", ed.locale.list_separator())).collect();
                         for (i, part) in parts.iter().enumerate() {
                             let is_cur = i == arg.min(parts.len().saturating_sub(1)) || (part.contains("...") && arg >= i);
                             let txt = egui::RichText::new(*part).font(if is_cur { theme::ui_bold(12.0) } else { theme::ui_font(12.0) });
-                            ui.label(txt);
+                            ui.caption(txt);
                             if i + 1 < parts.len() {
-                                ui.label(egui::RichText::new(format!("{} ", ed.locale.list_separator())).font(theme::ui_font(12.0)));
+                                ui.caption(egui::RichText::new(format!("{} ", ed.locale.list_separator())).font(theme::ui_font(12.0)));
                             }
                         }
-                        ui.label(egui::RichText::new(")").font(theme::ui_font(12.0)));
+                        ui.caption(egui::RichText::new(")").font(theme::ui_font(12.0)));
                     });
                     // The description too, so values an argument takes (DATEDIF's units, #363) show
                     // while it's typed; wrapped to the hint's width.
                     if let Some(desc) = crate::formula_locale::description(&name, ed.locale, language) {
                         ui.set_max_width(ui.min_rect().width().max(220.0));
-                        ui.separator();
-                        ui.add(egui::Label::new(egui::RichText::new(desc).small()).wrap());
+                        ui.rule();
+                        ui.add(crate::controls::Caption::new(egui::RichText::new(desc).small()).wrap());
                     }
                 }
             });

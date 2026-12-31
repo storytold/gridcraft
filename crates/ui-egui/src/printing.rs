@@ -10,7 +10,7 @@ pub use craft_print::ui::{Destination, Discover, Duplex, Feedback, Printer, Sett
 pub fn show(state: &mut State, ui: &mut egui::Ui, discover: &Discover, translate: impl Fn(&str) -> String) {
     ui.push_id("gridcraft_print_settings", |ui| state.run(ui, discover));
     if let Some(message) = &state.message {
-        ui.label(feedback(message, crate::i18n::current(ui.ctx()), translate));
+        ui.add(egui::Label::new(feedback(message, crate::i18n::current(ui.ctx()), translate)).selectable(true));
     }
 }
 

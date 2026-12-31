@@ -621,3 +621,44 @@ fn column_drop_after_virtual_values_is_a_noop() {
     let start = h.get_by_label("Product").rect().center();
     assert_drag_changes_nothing(&mut h, start, after_values);
 }
+
+#[test]
+fn dragging_a_field_from_its_checkbox_across_another_checkbox_moves_only_it_without_toggling() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness();
+    let product_rect = h.get_by_role_and_label(Role::CheckBox, "Product").rect();
+    let units_rect = h.get_by_role_and_label(Role::CheckBox, "Units").rect();
+    let start = pos2(product_rect.left() + 6.0, product_rect.center().y);
+    let over_units = pos2(units_rect.left() + 6.0, units_rect.center().y);
+    let end = empty_area(&h, "Columns");
+
+    pointer(&mut h, start, true);
+    h.input_mut().events.push(Event::PointerMoved(pos2(start.x, (start.y + over_units.y) * 0.5)));
+    super::support::frames(&mut h, 1);
+    h.input_mut().events.push(Event::PointerMoved(over_units));
+    super::support::frames(&mut h, 1);
+    h.input_mut().events.push(Event::PointerMoved(end));
+    super::support::frames(&mut h, 1);
+    pointer(&mut h, end, false);
+    super::support::frames(&mut h, 2);
+
+    let d = h.state().session.active().unwrap();
+    let pt = &d.wb.active().unwrap().pivots[0];
+    assert_eq!(pt.columns.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Product"]);
+    assert_eq!(pt.rows.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Region"]);
+    assert_eq!(pt.values.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Sales"]);
+    assert_eq!(d.undo.len(), 1, "dragging from checkbox onto Columns must be a single undo step");
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, "Units").accesskit_node().toggled(),
+        Some(Toggled::False),
+        "crossing Units' checkbox during the drag must not toggle Units"
+    );
+
+    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    let pt = &h.state().session.active().unwrap().wb.active().unwrap().pivots[0];
+    assert!(pt.columns.is_empty());
+    assert_eq!(pt.rows.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Region"]);
+    assert_eq!(pt.values.iter().map(|f| f.source_col.as_str()).collect::<Vec<_>>(), ["Sales"]);
+}
