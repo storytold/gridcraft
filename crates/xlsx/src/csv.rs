@@ -479,12 +479,21 @@ fn write_delimited(
                 out.push(delim);
             }
             let t = cell_text(CellRef::new(row, col));
+            // Quote an unquoted leading U+FEFF in A1 so readers don't strip it as a UTF-8 BOM.
+            let quote_bom = row == 0 && col == 0 && t.starts_with('\u{feff}') && craft_csv::field_len(&t, delim) == t.len();
+            let needed = if quote_bom { t.len() + 2 } else { craft_csv::field_len(&t, delim) };
             // The exact size of the field as written (the delimiter was pushed above), so a row
             // never grows past the cap unseen.
-            if out.len().saturating_add(craft_csv::field_len(&t, delim)) > limit {
+            if out.len().saturating_add(needed) > limit {
                 return Err(too_large(format!("more than {} MiB (stopped at row {})", limit >> 20, row + 1)));
             }
-            craft_csv::push_field(&mut out, &t, delim);
+            if quote_bom {
+                out.push('"');
+                out.push_str(&t);
+                out.push('"');
+            } else {
+                craft_csv::push_field(&mut out, &t, delim);
+            }
         }
         out.push_str("\r\n");
         if out.len() > limit {
