@@ -399,7 +399,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
-                    let hyperlink = if what == What::All { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
+                    let hyperlink = if matches!(what, What::All | What::AllExceptBorders) { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
                     let src_note = src_sheet.comments.get(&sc).cloned();
                     // The protection check after the edit compares cell contents only, so removing
                     // a locked cell's note or link is refused here, as Clear does.
@@ -423,7 +423,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                     if replace_notes && hyperlink.is_none() {
                         sh.hyperlinks.remove(&dest);
                     }
-                    if matches!(what, What::All | What::Comments) {
+                    if matches!(what, What::All | What::AllExceptBorders | What::Comments) {
                         match src_note {
                             Some(comment) => {
                                 sh.comments.insert(dest, comment);
@@ -465,7 +465,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         // Merged areas inside the copied block travel with it.
-        if matches!(what, What::All | What::Formats) {
+        if matches!(what, What::All | What::AllExceptBorders | What::Formats) {
             let merges: Vec<RangeRef> = src_sheet.merges.iter().filter(|m| src.contains_range(m)).copied().collect();
             // Every tile of a tiled paste gets its own copy of the merge. The tiles do not overlap,
             // so the destination's merges are cleared once, after every new one is known, instead
