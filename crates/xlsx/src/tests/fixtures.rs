@@ -125,6 +125,58 @@ fn workbook_settings_names_and_states() {
     assert!(rep.warnings.iter().any(|w| w.contains("chartsheet")));
 }
 
+/// A two-sheet package whose `definedNames` element is `names`.
+fn with_names(names: &str) -> Vec<u8> {
+    let wbx = format!(
+        r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="A" sheetId="1" r:id="rId1"/><sheet name="B" sheetId="2" r:id="rId2"/></sheets><definedNames>{names}</definedNames></workbook>"#
+    );
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let ws = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+    super::make_zip(&[
+        ("[Content_Types].xml", super::CT.as_bytes()),
+        ("_rels/.rels", super::ROOT_RELS.as_bytes()),
+        ("xl/workbook.xml", wbx.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", ws.as_bytes()),
+        ("xl/worksheets/sheet2.xml", ws.as_bytes()),
+    ])
+}
+
+/// The `definedName` elements of a written package's workbook part.
+fn written_names(bytes: &[u8]) -> Vec<String> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    z.by_name("xl/workbook.xml").unwrap().read_to_string(&mut xml).unwrap();
+    xml.split("<definedName ").skip(1).map(|s| s.split("</definedName>").next().unwrap().to_string()).collect()
+}
+
+#[test]
+fn print_names_that_are_no_range_survive_a_save() {
+    let bytes = with_names(
+        r#"<definedName name="_xlnm.Print_Area" localSheetId="0">#REF!</definedName><definedName name="_xlnm.Print_Titles" localSheetId="1">B!#REF!</definedName><definedName name="_xlnm.Print_Area" localSheetId="1">B!$A$1:$C$3</definedName>"#,
+    );
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    assert_eq!(wb.sheet(1).unwrap().print.print_area, RangeRef::parse("A1:C3"), "a print area that is a range is still read");
+    let saved = crate::write_xlsx(&wb).unwrap();
+    let names = written_names(&saved);
+    let has = |name: &str, sheet: u32, text: &str| {
+        names.iter().any(|n| n.contains(&format!("name=\"{name}\"")) && n.contains(&format!("localSheetId=\"{sheet}\"")) && n.ends_with(text))
+    };
+    assert!(has("_xlnm.Print_Area", 0, ">#REF!"), "{names:?}");
+    // Formulas drop the sheet before a `#REF!` (#3319), so the text is not compared whole here.
+    assert!(has("_xlnm.Print_Titles", 1, "#REF!"), "{names:?}");
+    assert!(has("_xlnm.Print_Area", 1, ">B!$A$1:$C$3"), "{names:?}");
+
+    // A print area set since takes the kept name's place; the file has one per sheet.
+    let (mut wb, _) = read_xlsx(&saved).unwrap();
+    std::sync::Arc::make_mut(&mut wb.sheets[0]).print.print_area = RangeRef::parse("A1:B2");
+    let names = written_names(&crate::write_xlsx(&wb).unwrap());
+    let areas: Vec<_> = names.iter().filter(|n| n.contains("name=\"_xlnm.Print_Area\" localSheetId=\"0\"")).collect();
+    assert_eq!(areas.len(), 1, "{names:?}");
+    assert!(areas[0].ends_with("A!$A$1:$B$2"), "{names:?}");
+}
+
 #[test]
 fn styles_theme_and_sizes() {
     let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
