@@ -1,6 +1,6 @@
 use super::{
     Anchor, AnchorMode, Arc, Cell, CellRef, Comment, EngineError, Formula, Hyperlink, Json, LineInfo, Ordering, RangeRef, Result, Session, Sheet,
-    Value, bad, bool_param, col_param, data_range, edit, guess_header, json, ok, sort_compare, split_sheet, str_param, target_sheet,
+    Value, bad, bool_param, col_param, data_range, edit, guess_header, json, list_param, ok, sort_compare, split_sheet, str_param, target_sheet,
 };
 
 #[derive(Clone)]
@@ -60,7 +60,7 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
     let by_cols = str_param(p, "orientation") == Some("columns");
     let case = bool_param(p, "matchCase").unwrap_or(false);
     let mut keys: Vec<SortKey> = Vec::new();
-    for k in p.get("keys").and_then(Json::as_array).map(Vec::as_slice).unwrap_or_default() {
+    for k in list_param(p, "data.sort", "keys")?.map(Vec::as_slice).unwrap_or_default() {
         let col = if by_cols {
             let row = match k.get("row").and_then(Json::as_u64) {
                 // Worksheet rows are 1-based; 0 (or a value past u32) has no coordinate.
@@ -79,7 +79,7 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
             col,
             desc: k.get("order").and_then(Json::as_str) == Some("desc"),
             by: k.get("by").and_then(Json::as_str).unwrap_or("values").to_string(),
-            list: k.get("customList").and_then(Json::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+            list: list_param(k, "data.sort", "customList")?.map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
         });
     }
     if keys.is_empty() {

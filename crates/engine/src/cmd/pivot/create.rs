@@ -2,7 +2,7 @@ use super::fields::{AreaPlacement, add_to_area, in_axes};
 use super::params::{func_name, func_param, group_name, group_param, layout_name, show_as_name, sort_name};
 use super::{
     Arc, Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotField, PivotTable, RangeRef, Result, Session, Sheet, StyleId, Workbook,
-    bad, bool_param, cell_param, current_region, edit, find_pivot, json, other, pv, str_param, with,
+    bad, bool_param, cell_param, current_region, edit, find_pivot, json, list_param, other, pv, str_param, with,
 };
 
 // ---------------------------------------------------------------- insert
@@ -80,11 +80,10 @@ fn next_pivot_id(wb: &Workbook) -> u32 {
     wb.next_object_id().max(m.saturating_add(1))
 }
 
-fn field_list(v: Option<&Json>) -> Vec<Json> {
-    match v {
-        Some(Json::Array(a)) => a.iter().take(512).cloned().collect(),
-        Some(Json::String(s)) => vec![Json::String(s.clone())],
-        _ => vec![],
+fn field_list(p: &Json, key: &str) -> Result<Vec<Json>> {
+    match p.get(key) {
+        Some(Json::String(s)) => Ok(vec![Json::String(s.clone())]),
+        _ => Ok(list_param(p, "insert.pivotTable", key)?.into_iter().flatten().take(512).cloned().collect()),
     }
 }
 
@@ -131,10 +130,10 @@ pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(other("The workbook is protected and cannot be changed."));
     }
     let replace = bool_param(p, "replace").unwrap_or(false);
-    let rows = field_list(p.get("rows"));
-    let columns = field_list(p.get("columns"));
-    let values = field_list(p.get("values"));
-    let filters = field_list(p.get("filters"));
+    let rows = field_list(p, "rows")?;
+    let columns = field_list(p, "columns")?;
+    let values = field_list(p, "values")?;
+    let filters = field_list(p, "filters")?;
     let mut new_sheet_at: Option<usize> = None;
     let res = edit(s, |cx| {
         let id = next_pivot_id(&cx.wb);

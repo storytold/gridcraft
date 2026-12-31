@@ -14,8 +14,8 @@ use gridcraft_model::{
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, Ctx, EngineError, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, has_doc, ok, str_param,
-    u32_param,
+    CommandSpec, Ctx, EngineError, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, has_doc, list_param, ok,
+    str_param, u32_param,
 };
 use crate::pivot as pv;
 use crate::selection::current_region;

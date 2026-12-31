@@ -1,6 +1,6 @@
 use super::{
     CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
-    f64_param, json, split_sheet, str_param, u32_param,
+    f64_param, json, list_param, split_sheet, str_param, u32_param,
 };
 
 fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
@@ -146,7 +146,7 @@ pub(super) fn quick_layout(s: &mut Session, p: &Json) -> Result<Json> {
 
 pub(super) fn change_colors(s: &mut Session, p: &Json) -> Result<Json> {
     let explicit: Option<Vec<Color>> =
-        p.get("colors").and_then(Json::as_array).map(|a| a.iter().filter_map(|c| c.as_str().and_then(Color::from_hex)).collect());
+        list_param(p, "chart.changeColors", "colors")?.map(|a| a.iter().filter_map(|c| c.as_str().and_then(Color::from_hex)).collect());
     let palette = str_param(p, "palette").unwrap_or("colorful").to_string();
     with_chart(s, p, |c| {
         for (i, se) in c.series.iter_mut().enumerate() {
@@ -205,9 +205,7 @@ pub(super) fn select_data(s: &mut Session, p: &Json) -> Result<Json> {
             Some(Some(format!("{}!{}:{}", gridcraft_formula::quote_sheet(&name), abs(r.start), abs(r.end))))
         }
     };
-    let mut remove: Vec<usize> = p
-        .get("removeSeries")
-        .and_then(Json::as_array)
+    let mut remove: Vec<usize> = list_param(p, "chart.selectData", "removeSeries")?
         .map(|a| a.iter().filter_map(Json::as_u64).filter_map(|i| usize::try_from(i).ok()).collect())
         .unwrap_or_default();
     remove.sort_unstable();

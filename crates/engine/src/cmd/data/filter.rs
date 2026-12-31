@@ -1,7 +1,7 @@
 use super::sort::sort_key;
 use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
-    data_target, edit, json,
+    data_target, edit, json, list_param,
 };
 use std::collections::HashMap;
 
@@ -155,6 +155,8 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    // Read first: installing a filter is a change of its own.
+    let listed = list_param(p, "data.filterBy", "values")?;
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
     let af = match &sh.autofilter {
         Some(a) => a.clone(),
@@ -175,7 +177,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let off = col - af.range.start.col;
     let crit = if bool_param(p, "clear").unwrap_or(false) {
         None
-    } else if let Some(vals) = p.get("values").and_then(Json::as_array) {
+    } else if let Some(vals) = listed {
         let mut values: Vec<String> = vals.iter().map(crate::cmd::edit::json_to_input).collect();
         let identities: Vec<String> = p
             .get("identities")

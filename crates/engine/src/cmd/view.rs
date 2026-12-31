@@ -5,8 +5,8 @@ use gridcraft_model::{Orientation, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
-    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, split_sheet,
-    str_param, target_range, target_sheet, u32_param,
+    CommandSpec, EngineError, Result, Session, always, bad, bool_param, cell_param, cell_param_on, cmd, edit, f64_param, has_doc, list_param,
+    split_sheet, str_param, target_range, target_sheet, u32_param,
 };
 
 /// Register view, application-region and page-layout commands with their undo and query behavior.
@@ -686,9 +686,7 @@ pub fn themes() -> Vec<(&'static str, [u32; 12])> {
 
 fn theme(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").unwrap_or("Craft").to_string();
-    let colors = p
-        .get("colors")
-        .and_then(Json::as_array)
+    let colors = list_param(p, "pageLayout.theme", "colors")?
         .and_then(|a| {
             let v: Vec<u32> = a.iter().filter_map(|c| c.as_str().and_then(|h| u32::from_str_radix(h.trim_start_matches('#'), 16).ok())).collect();
             <[u32; 12]>::try_from(v).ok()

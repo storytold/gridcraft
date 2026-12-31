@@ -3,7 +3,7 @@ use super::fields::{canonical, in_axes, shift_values, stored_name, update};
 use super::params::{group_param, layout_name};
 use super::{
     Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
-    json, other, pv, str_param,
+    json, list_param, other, pv, str_param,
 };
 
 pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
@@ -119,7 +119,7 @@ pub(super) fn collapse(s: &mut Session, p: &Json) -> Result<Json> {
     let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?.to_string();
     let on = bool_param(p, "collapse").unwrap_or(true);
     let items: Option<Vec<String>> =
-        p.get("items").and_then(Json::as_array).map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
+        list_param(p, C, "items")?.map(|a| a.iter().take(100_000).filter_map(|x| x.as_str().map(str::to_string)).collect());
     update(s, p, |pt, src, wb| {
         let field = stored_name(pt, &field, "axes");
         let all = match &items {

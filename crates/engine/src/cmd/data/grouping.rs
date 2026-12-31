@@ -1,6 +1,6 @@
 use super::{
-    CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, outline, parse_lines,
-    str_param, target_sheet,
+    CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, list_param, outline,
+    parse_lines, str_param, target_sheet,
 };
 
 // ---------------------------------------------------------------- outline
@@ -225,9 +225,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         "product" => 6,
         _ => 9,
     };
-    let cols: Vec<u32> = p
-        .get("columns")
-        .and_then(Json::as_array)
+    let cols: Vec<u32> = list_param(p, "data.subtotal", "columns")?
         .map(|a| a.iter().filter_map(|c| col_param(Some(c), r.start.col)).collect())
         .unwrap_or_else(|| vec![r.end.col]);
     let label = match func {

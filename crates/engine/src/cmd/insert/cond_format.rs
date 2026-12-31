@@ -1,6 +1,7 @@
 use super::{
     Anchor, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, EngineError, Fill, Json, Result, Session, Shape,
-    ShapeKind, Style, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, ok, str_param, target_ranges, target_sheet, u32_param,
+    ShapeKind, Style, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, list_param, ok, str_param, target_ranges, target_sheet,
+    u32_param,
 };
 
 #[cfg(test)]
@@ -253,9 +254,7 @@ fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
                 }
                 out
             } else {
-                let cols: Vec<Color> = rule
-                    .get("colors")
-                    .and_then(Json::as_array)
+                let cols: Vec<Color> = list_param(rule, cmd, "colors")?
                     .map(|a| a.iter().filter_map(|c| crate::cmd::format::color_param(Some(c))).collect())
                     .unwrap_or_else(|| vec![Color::rgb(0xF8, 0x69, 0x6B), Color::rgb(0xFF, 0xEB, 0x84), Color::rgb(0x63, 0xBE, 0x7B)]);
                 match cols.len() {

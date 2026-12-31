@@ -269,6 +269,15 @@ pub(crate) fn bool_param(p: &Json, key: &str) -> Option<bool> {
 pub(crate) fn u32_param(p: &Json, key: &str) -> Option<u32> {
     p.get(key).and_then(Json::as_u64).map(|v| v.min(u32::MAX as u64) as u32)
 }
+/// The items of a parameter that takes an array, if it is given. Anything else in its place is an
+/// error: passed over, the command would do something nobody asked for and report success.
+pub(crate) fn list_param<'a>(p: &'a Json, cmd: &str, key: &str) -> Result<Option<&'a Vec<Json>>> {
+    match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Array(items)) => Ok(Some(items)),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be an array"))),
+    }
+}
 
 /// An object anchor mode from Excel's wording or the model's: `"moveAndSize"`/`"twoCell"`,
 /// `"moveOnly"`/`"oneCell"`, `"absolute"`/`"don't move or size"` (case-insensitive).
