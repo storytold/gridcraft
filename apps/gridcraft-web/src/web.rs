@@ -75,14 +75,14 @@ pub fn start() {
                             _ => {}
                         }
                     }
-                    // Follow the browser's language, except a CJK one, or an Indian one this build has no
-                    // face for. CJK coverage comes from optional craft-fonts input, not a guaranteed web
+                    // Follow the browser's language, except a CJK one, or an Indian one or Georgian when this
+                    // build has no face for it. CJK coverage comes from optional craft-fonts input, not a guaranteed web
                     // font set, so a CJK browser cannot be assumed to render localized labels without
                     // tofu. Users can still choose a language explicitly.
                     use gridcraft_ui_egui::i18n::Language;
                     let browser = Language::system();
                     if !matches!(browser, Language::Zh | Language::Ja | Language::Ko)
-                        && (!Language::INDIAN.contains(&browser) || gridcraft_ui_egui::framework::web_covers(browser))
+                        && (!Language::SHARED_ONLY.contains(&browser) || gridcraft_ui_egui::framework::web_covers(browser))
                     {
                         app.ui.language = browser;
                     }

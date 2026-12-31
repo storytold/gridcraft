@@ -70,7 +70,7 @@ mod tests {
     /// build without it, a saved choice is kept and shows English.
     #[test]
     fn a_language_without_a_catalog_is_not_offered() {
-        for language in Language::INDIAN {
+        for language in Language::SHARED_ONLY {
             let code = language.code();
             let embedded = CRAFT_I18N.iter().any(|(locale, _, app)| *locale == code && !app.is_empty());
             assert_eq!(Language::for_picker().contains(&language), embedded, "{code}");

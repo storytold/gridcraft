@@ -65,10 +65,11 @@ pub enum Language {
     Ml,
     Or,
     Pa,
+    Ka,
 }
 
 impl Language {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -98,10 +99,15 @@ impl Language {
         Self::Ml,
         Self::Or,
         Self::Pa,
+        Self::Ka,
     ];
 
-    /// The languages of India. Their translations are in craft-i18n only (see `shared`).
+    /// The languages of India, all in [`Self::SHARED_ONLY`].
     pub const INDIAN: [Self; 10] = [Self::Hi, Self::Bn, Self::Mr, Self::Te, Self::Ta, Self::Gu, Self::Kn, Self::Ml, Self::Or, Self::Pa];
+
+    /// The languages whose translations are in craft-i18n only (see `shared`).
+    pub const SHARED_ONLY: [Self; 11] =
+        [Self::Hi, Self::Bn, Self::Mr, Self::Te, Self::Ta, Self::Gu, Self::Kn, Self::Ml, Self::Or, Self::Pa, Self::Ka];
 
     /// The languages this build has translations for: all of them, except that one translated only
     /// in craft-i18n needs its catalog embedded.
@@ -110,13 +116,13 @@ impl Language {
     }
 
     fn is_offered(self) -> bool {
-        !Self::INDIAN.contains(&self) || shared::has(self)
+        !Self::SHARED_ONLY.contains(&self) || shared::has(self)
     }
 
     /// Every offered language in the order the switcher lists them: English first (the source language),
     /// then the rest by their own name with accents folded, so Čeština sits under C. Names in
     /// other scripts follow the Latin ones in code point order: Cyrillic, the Indian
-    /// scripts, then the CJK languages.
+    /// scripts, Georgian, then the CJK languages.
     pub fn for_picker() -> Vec<Self> {
         let mut rest: Vec<Self> = Self::offered().into_iter().filter(|l| *l != Self::En).collect();
         rest.sort_by_cached_key(|l| name_sort_key(l.name()));
@@ -155,6 +161,7 @@ impl Language {
             Self::Ml => "മലയാളം",
             Self::Or => "ଓଡ଼ିଆ",
             Self::Pa => "ਪੰਜਾਬੀ",
+            Self::Ka => "ქართული",
         }
     }
 
@@ -190,6 +197,7 @@ impl Language {
             Self::Ml => "ml",
             Self::Or => "or",
             Self::Pa => "pa",
+            Self::Ka => "ka",
         }
     }
 
@@ -233,6 +241,7 @@ impl Language {
             "kn" => Some(Self::Kn),
             "ml" => Some(Self::Ml),
             "or" => Some(Self::Or),
+            "ka" => Some(Self::Ka),
             _ => is_gurmukhi_punjabi(tag).then_some(Self::Pa),
         }
     }
@@ -285,7 +294,8 @@ impl Language {
             | Self::Uk
             | Self::Vi
             | Self::Nl
-            | Self::Ro => ',',
+            | Self::Ro
+            | Self::Ka => ',',
         }
     }
 
@@ -325,7 +335,7 @@ impl Language {
     /// that require a translation skip these; a row that is there gets every check.
     #[cfg(test)]
     pub(crate) fn may_lack(self, text: &str) -> bool {
-        Self::INDIAN.contains(&self) && self.translated(text).is_none()
+        Self::SHARED_ONLY.contains(&self) && self.translated(text).is_none()
     }
 
     /// The entry for `text` in GridCraft's own catalog, if this language has one.
@@ -336,7 +346,7 @@ impl Language {
         }
         match self {
             Self::En => None,
-            Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
+            Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa | Self::Ka => None,
             Self::Es => es::translate(text),
             Self::El => el::translate(text),
             Self::Ja => ja::translate(text),
@@ -597,6 +607,7 @@ mod tests {
             Language::Vi,
             Language::Nl,
             Language::Ro,
+            Language::Ka,
         ];
 
         for language in comma_languages {
@@ -814,9 +825,9 @@ mod tests {
     /// The Page Setup test covers GridCraft's own catalogs; a craft-i18n one may lack these labels,
     /// but a row that is there is not English.
     #[test]
-    fn indian_page_order_rows_are_translated() {
+    fn shared_page_order_rows_are_translated() {
         for label in ["Page order", "Down, then over", "Over, then down"] {
-            for language in Language::INDIAN.into_iter().filter(|l| !l.may_lack(label)) {
+            for language in Language::SHARED_ONLY.into_iter().filter(|l| !l.may_lack(label)) {
                 assert_ne!(language.tr(label), label, "{} leaves {label:?} in English", language.code());
             }
         }
@@ -995,6 +1006,9 @@ mod tests {
         assert_eq!(Language::from_tag("kn_IN.UTF-8"), Some(Language::Kn));
         assert_eq!(Language::from_tag("ml-IN"), Some(Language::Ml));
         assert_eq!(Language::from_tag("or-IN"), Some(Language::Or));
+        assert_eq!(Language::from_tag("ka-GE"), Some(Language::Ka));
+        assert_eq!(Language::from_tag("ka_GE.UTF-8"), Some(Language::Ka));
+        assert_eq!(Language::parse("ka"), Some(Language::Ka));
     }
 
     #[test]
@@ -1042,14 +1056,14 @@ mod tests {
 
     /// These labels quote text the user can type, and what reads it knows only the English words.
     #[test]
-    fn indian_catalogs_keep_the_words_the_user_types() {
+    fn shared_catalogs_keep_the_words_the_user_types() {
         for (label, typed) in [
             ("Scope (Workbook or sheet name):", "Workbook"),
             ("Seasonality (auto, 0 for none, or a season length):", "auto"),
             ("e.g. lookup, average, date", "lookup, average, date"),
             ("Type a command, e.g. freeze, chart, bold…", "freeze, chart, bold"),
         ] {
-            for language in Language::INDIAN {
+            for language in Language::SHARED_ONLY {
                 let Some(shown) = language.translated(label) else { continue };
                 assert!(shown.contains(typed), "{language:?}: {shown:?} does not name {typed:?}");
             }
