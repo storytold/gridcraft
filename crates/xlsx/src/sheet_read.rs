@@ -284,12 +284,59 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
+    // craft-xlsx treats a missing `s` and `s="0"` as style 0. An empty `s="0"` is an explicit
+    // default that must clear a row or column format; scan the part once columns are known.
+    if let Ok(Some(bytes)) = cx.pkg.read(part)
+        && let Ok(xml) = std::str::from_utf8(&bytes)
+    {
+        restore_default_formats(&mut sheet, explicit_default_style_cells(xml));
+    }
     if st.may_keep_google_sheets_fallbacks
         && let Some(known) = cx.known_function
     {
         cx.google_sheets_fallbacks.record_sheet(&sheet, known);
     }
     Ok((sheet, read_controls))
+}
+
+/// An empty `s="0"` overrides inherited line formats. Redundant defaults stay absent.
+fn restore_default_formats(sheet: &mut Sheet, candidates: Vec<CellRef>) {
+    for pos in candidates {
+        if sheet.cells.get(pos).is_none() && sheet.inherited_style_id(pos) != gridcraft_model::StyleId::DEFAULT {
+            sheet.cells.set_explicit(pos, Cell::default());
+        }
+    }
+}
+
+/// Cell addresses whose opening tag writes `s="0"` (not a longer index).
+fn explicit_default_style_cells(xml: &str) -> Vec<CellRef> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(rel) = xml[i..].find("<c ") {
+        let start = i + rel;
+        let end = xml[start..].find('>').map(|p| start + p).unwrap_or(xml.len());
+        let tag = &xml[start..end];
+        if (tag.contains(" s=\"0\"") || tag.contains(" s='0'"))
+            && let Some(reference) = quoted_attr(tag, "r")
+            && let Some(cell) = CellRef::parse(reference)
+        {
+            out.push(cell);
+        }
+        i = end.saturating_add(1);
+    }
+    out
+}
+
+fn quoted_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let key = format!(" {name}={quote}");
+        if let Some(at) = tag.find(&key) {
+            let rest = &tag[at + key.len()..];
+            let end = rest.find(quote)?;
+            return Some(&rest[..end]);
+        }
+    }
+    None
 }
 
 fn apply_craft_sheet_part(
