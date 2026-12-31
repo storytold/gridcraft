@@ -192,6 +192,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     let workbook = str_param(p, "within") == Some("workbook");
     let selection = (str_param(p, "within") == Some("selection")).then(|| s.doc().map(|d| d.selection.clone())).transpose()?;
     let active = s.doc()?.selection.active;
+    let before = s.doc()?.wb.clone();
     let mut skipped = 0usize;
     let n = edit(s, |cx| {
         let sheets: Vec<usize> = if workbook { (0..cx.wb.sheets.len()).collect() } else { vec![cx.wb.active_sheet()] };
@@ -264,6 +265,10 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(n)
     })?;
+    if n == 0 {
+        // The same workbook as before makes no undo step and keeps the redo history.
+        s.doc_mut()?.wb = before;
+    }
     if skipped > 0 {
         return Ok(json!({"replaced": n, "skipped": skipped}));
     }
