@@ -3,9 +3,8 @@
 //! `cargo xtask keytips`          regenerate the table + `tests/it/keytips_generated.rs`
 //! `cargo xtask keytips --check`  fail if either generated file differs from the JSON source
 //!
-//! Requires the default `engine` feature: the generator probes the live command
-//! catalog so each generated test asserts exactly what the command does today
-//! (journaled, ran clean without a journal step, or surfaced a missing-params error).
+//! Requires the default `engine` feature for live command probes; dialogs and host
+//! file pickers use explicit route coverage so generated tests assert the actual UI result.
 
 use std::fs;
 use std::path::Path;
@@ -18,9 +17,21 @@ const TABS: &[&str] = &["File", "Home", "Insert", "Draw", "Page Layout", "Formul
 /// something observable" so the checked-in file stays byte-identical everywhere.
 const ENV_SENSITIVE: &[&str] = &["review.spelling"];
 
-/// Commands that the UI turns into a dialog when invoked menu-style with no params (the engine
-/// command itself errors without them). Never probed; their tests assert the dialog opens.
-const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[("insert.recommendedCharts", "recommendedCharts")];
+/// Commands whose menu-style empty-params invocation opens an in-app dialog. Their generated
+/// tests assert the dialog route rather than a replay-journal entry.
+const UI_DIALOG_COMMANDS: &[(&str, &str)] = &[
+    ("insert.recommendedCharts", "recommendedCharts"),
+    ("insert.picture", "insertPicture"),
+    ("pageLayout.background", "insertPicture"),
+    ("home.formatCells", "formatCells"),
+    ("home.conditionalFormat", "newFormattingRule"),
+    ("data.validation", "dataValidation"),
+    ("data.sort", "sort"),
+];
+
+/// Commands whose empty-params invocation is completed by the platform's file picker.
+/// The generated tests use inert callbacks so no file is opened or written.
+const FILE_PICKER_COMMANDS: &[(&str, &str)] = &[("data.getData", "pick_open"), ("file.open", "pick_open"), ("file.saveAs", "pick_save")];
 
 /// Format generated source through `rustfmt` so the checked-in file matches
 /// the emitter byte-for-byte.
@@ -71,7 +82,10 @@ fn probe_live_commands(calls: &[(String, String)]) -> Probe {
     use gridcraft_engine::Session;
     let mut map = Probe::new();
     for (id, params) in calls {
-        if ENV_SENSITIVE.contains(&id.as_str()) || UI_DIALOG_COMMANDS.iter().any(|(c, _)| c == id) {
+        if ENV_SENSITIVE.contains(&id.as_str())
+            || UI_DIALOG_COMMANDS.iter().any(|(c, _)| c == id)
+            || FILE_PICKER_COMMANDS.iter().any(|(c, _)| c == id)
+        {
             continue;
         }
         let params = if params.is_empty() { serde_json::json!({}) } else { serde_json::from_str(params).unwrap_or_default() };
@@ -288,28 +302,45 @@ fn test_name(seq: &str) -> String {
 fn render_tests(entries: &[Entry], probe: &Probe) -> String {
     let mut out = String::from(HEADER);
     for e in entries {
-        let body = match e.kind.as_str() {
-            "tab" if e.target == "File" => format!(
+        let picker = FILE_PICKER_COMMANDS.iter().find_map(|(command, picker)| (*command == e.target).then_some(*picker));
+        let body = match (e.kind.as_str(), picker) {
+            ("tab", _) if e.target == "File" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().backstage.is_some(), \"{seq} must open the File view\");\n    assert_eq!(h.state().keytips.prefix(), Some({seq:?}));",
                 seq = e.seq,
             ),
-            "tab" => format!(
+            ("tab", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().ui.ribbon_tab, {tab:?}, \"{seq} must switch to the {tab} tab\");",
                 seq = e.seq,
                 tab = e.target,
             ),
-            "command" if e.pending && !probe.contains_key(&e.target) => format!(
+            ("command", _) if e.pending && !probe.contains_key(&e.target) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_none(), \"{seq} must not open a dialog\");\n    assert!(h.state().message.is_none(), \"{seq} must not open a message box\");\n    assert!(h.state().toast.is_none(), \"{seq} must not raise a toast\");\n    assert!(h.state().session.journal.is_empty(), \"{seq} must not journal\");",
                 seq = e.seq,
             ),
-            "command" if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
-                let dialog = UI_DIALOG_COMMANDS.iter().find(|(c, _)| *c == e.target).map_or("", |(_, d)| d);
+            ("command", Some(picker)) => {
+                let callback = if picker == "pick_save" {
+                    "move |_suggested| { capture.set(capture.get() + 1); None }"
+                } else {
+                    "move || { capture.set(capture.get() + 1); None }"
+                };
                 format!(
-                    "// The dialog previews chart types for the selected data, so the sheet needs some.\n    h.state_mut().session.execute(\"range.setValues\", serde_json::json!({{\"range\": \"A1\", \"values\": [[\"Fruit\", \"Sales\"], [\"Apples\", 5], [\"Pears\", 3]]}})).unwrap();\n    h.state_mut().session.execute(\"selection.set\", serde_json::json!({{\"range\": \"A1:B3\"}})).unwrap();\n    sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some({dialog:?}), \"{seq} must open the {dialog} dialog\");",
+                    "let calls = std::rc::Rc::new(std::cell::Cell::new(0));\n    let capture = calls.clone();\n    h.state_mut().services.{picker} = Some(Box::new({callback}));\n    sequence(&mut h, {seq:?}, false);\n    assert_eq!(calls.get(), 1, \"{seq} must request the host file picker once\");\n    assert!(h.state().dialog.is_none(), \"{seq} is handled by the host file picker\");\n    assert!(h.state().session.journal.is_empty(), \"{seq} must not journal a picker request\");",
                     seq = e.seq,
                 )
             }
-            "command" => match probe.get(&e.probe_key()).copied().unwrap_or(2) {
+            ("command", _) if UI_DIALOG_COMMANDS.iter().any(|(c, _)| *c == e.target) => {
+                let dialog = UI_DIALOG_COMMANDS.iter().find(|(c, _)| *c == e.target).map_or("", |(_, d)| d);
+                let preview = if e.target == "insert.recommendedCharts" {
+                    "// The dialog previews chart types for the selected data, so the sheet needs some.\n    h.state_mut().session.execute(\"range.setValues\", serde_json::json!({\"range\": \"A1\", \"values\": [[\"Fruit\", \"Sales\"], [\"Apples\", 5], [\"Pears\", 3]]})).unwrap();\n    h.state_mut().session.execute(\"selection.set\", serde_json::json!({\"range\": \"A1:B3\"})).unwrap();\n    "
+                } else {
+                    ""
+                };
+                format!(
+                    "{preview}sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some({dialog:?}), \"{seq} must open the {dialog} dialog\");",
+                    seq = e.seq,
+                )
+            }
+            ("command", _) => match probe.get(&e.probe_key()).copied().unwrap_or(2) {
                 0 => format!(
                     "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().session.journal.iter().any(|(id, _)| id == {id:?}), \"{seq} must journal {id}\");",
                     seq = e.seq,
@@ -327,26 +358,26 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
                 ),
             },
             // Options is a Backstage page rather than a dialog box.
-            "dialog" if e.target == "options" => format!(
+            ("dialog", _) if e.target == "options" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().backstage.is_some(), \"{seq} must open the Options page\");",
                 seq = e.seq,
             ),
             // From Clipboard first reads the clipboard, which the test harness doesn't have: it
             // says so rather than opening a dialog with nothing to import.
-            "dialog" if e.target == "fromClipboard" => format!(
+            ("dialog", _) if e.target == "fromClipboard" => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.as_ref().is_some_and(|(_, m)| m.contains(\"clipboard\")), \"{seq} must open From Clipboard, which says there is no clipboard here\");",
                 seq = e.seq,
             ),
-            "dialog" => format!(
+            ("dialog", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().dialog.is_some(), \"{seq} must open the {dialog} dialog\");",
                 seq = e.seq,
                 dialog = e.target,
             ),
-            "control" => format!(
+            ("control", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert!(h.state().message.is_none() && h.state().toast.is_none(), \"{seq} must route to its control without an error box\");\n    assert_eq!(h.state().keytips.prefix(), None);",
                 seq = e.seq,
             ),
-            "continue" => format!(
+            ("continue", _) => format!(
                 "sequence(&mut h, {seq:?}, false);\n    assert_eq!(h.state().keytips.prefix(), Some({seq:?}), \"{seq} must stay armed waiting for more input\");",
                 seq = e.seq,
             ),
@@ -366,10 +397,11 @@ fn render_tests(entries: &[Entry], probe: &Probe) -> String {
 const HEADER: &str = r#"//! GENERATED from keytips.json by `cargo xtask keytips`. Edit the JSON, not this file.
 //!
 //! One end-to-end test per keytip sequence, through the real egui input path.
-//! Assertions are generated from a probe of the live engine catalog (blank
+//! Assertions use live engine probes or explicit UI-route coverage (blank
 //! workbook, empty params), so each test proves exactly what its command does
-//! today: journaled, ran clean, surfaced a missing-params error, opened a
-//! dialog, switched tabs, waited for more input, or stayed silent (pending).
+//! today: journaled, ran clean, surfaced a missing-params error, opened an
+//! in-app dialog, requested a host file picker, switched tabs, waited for more
+//! input, or stayed silent (pending).
 
 use egui::{Event, Key, Modifiers};
 use egui::os::OperatingSystem;

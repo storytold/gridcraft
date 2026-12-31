@@ -1,10 +1,11 @@
 //! GENERATED from keytips.json by `cargo xtask keytips`. Edit the JSON, not this file.
 //!
 //! One end-to-end test per keytip sequence, through the real egui input path.
-//! Assertions are generated from a probe of the live engine catalog (blank
+//! Assertions use live engine probes or explicit UI-route coverage (blank
 //! workbook, empty params), so each test proves exactly what its command does
-//! today: journaled, ran clean, surfaced a missing-params error, opened a
-//! dialog, switched tabs, waited for more input, or stayed silent (pending).
+//! today: journaled, ran clean, surfaced a missing-params error, opened an
+//! in-app dialog, requested a host file picker, switched tabs, waited for more
+//! input, or stayed silent (pending).
 
 use egui::os::OperatingSystem;
 use egui::{Event, Key, Modifiers};
@@ -507,7 +508,7 @@ fn keytip_hfc_() {
 fn keytip_hfdc_() {
     let mut h = harness(blank());
     sequence(&mut h, "HFDC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HFDC must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HFDC must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -783,21 +784,21 @@ fn keytip_hlct_() {
 fn keytip_hld_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLD", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLD must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLD must open the newFormattingRule dialog");
 }
 
 #[test]
 fn keytip_hlh_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLH", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLH must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLH must open the newFormattingRule dialog");
 }
 
 #[test]
 fn keytip_hln_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLN", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLN must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLN must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -811,7 +812,7 @@ fn keytip_hlr_() {
 fn keytip_hlt_() {
     let mut h = harness(blank());
     sequence(&mut h, "HLT", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "HLT must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "HLT must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -875,7 +876,7 @@ fn keytip_hod_() {
 fn keytip_hoe_() {
     let mut h = harness(blank());
     sequence(&mut h, "HOE", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.formatCells"), "HOE must journal home.formatCells");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("formatCells"), "HOE must open the formatCells dialog");
 }
 
 #[test]
@@ -1008,7 +1009,7 @@ fn keytip_hss_() {
 fn keytip_hsu_() {
     let mut h = harness(blank());
     sequence(&mut h, "HSU", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.sort"), "HSU must journal data.sort");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("sort"), "HSU must open the sort dialog");
 }
 
 #[test]
@@ -1171,7 +1172,7 @@ fn keytip_nfp_() {
 fn keytip_nfpf_() {
     let mut h = harness(blank());
     sequence(&mut h, "NFPF", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NFPF must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NFPF must open the insertPicture dialog");
 }
 
 #[test]
@@ -1224,7 +1225,7 @@ fn keytip_nj_() {
 fn keytip_nm1t_() {
     let mut h = harness(blank());
     sequence(&mut h, "NM1T", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NM1T must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NM1T must open the insertPicture dialog");
 }
 
 #[test]
@@ -1260,28 +1261,28 @@ fn keytip_np_() {
 fn keytip_npb_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPB", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPB must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPB must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npf_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPF", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPF must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPF must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npi_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPI", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPI must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPI must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_npo_() {
     let mut h = harness(blank());
     sequence(&mut h, "NPO", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "NPO must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "NPO must open the insertPicture dialog");
 }
 
 #[test]
@@ -1508,7 +1509,7 @@ fn keytip_pbr_() {
 fn keytip_pgb_() {
     let mut h = harness(blank());
     sequence(&mut h, "PGB", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "pageLayout.background"), "PGB must journal pageLayout.background");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "PGB must open the insertPicture dialog");
 }
 
 #[test]
@@ -1946,14 +1947,14 @@ fn keytip_af1_() {
 fn keytip_af1c_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1C", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1C must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "AF1C must open the insertPicture dialog");
 }
 
 #[test]
 fn keytip_af1p_() {
     let mut h = harness(blank());
     sequence(&mut h, "AF1P", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "insert.picture"), "AF1P must journal insert.picture");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("insertPicture"), "AF1P must open the insertPicture dialog");
 }
 
 #[test]
@@ -2126,8 +2127,16 @@ fn keytip_apne_() {
 #[test]
 fn keytip_apng_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_open = Some(Box::new(move || {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "APNG", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.getData"), "APNG must journal data.getData");
+    assert_eq!(calls.get(), 1, "APNG must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "APNG is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "APNG must not journal a picker request");
 }
 
 #[test]
@@ -2335,7 +2344,7 @@ fn keytip_avr_() {
 fn keytip_avv_() {
     let mut h = harness(blank());
     sequence(&mut h, "AVV", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.validation"), "AVV must journal data.validation");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("dataValidation"), "AVV must open the dataValidation dialog");
 }
 
 #[test]
@@ -2729,8 +2738,16 @@ fn keytip_jtv_() {
 #[test]
 fn keytip_fa_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_save = Some(Box::new(move |_suggested| {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FA", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.saveAs"), "FA must journal file.saveAs");
+    assert_eq!(calls.get(), 1, "FA must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FA is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FA must not journal a picker request");
 }
 
 #[test]
@@ -2750,8 +2767,16 @@ fn keytip_fea_() {
 #[test]
 fn keytip_fec_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_save = Some(Box::new(move |_suggested| {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FEC", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.saveAs"), "FEC must journal file.saveAs");
+    assert_eq!(calls.get(), 1, "FEC must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FEC is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FEC must not journal a picker request");
 }
 
 #[test]
@@ -2771,8 +2796,16 @@ fn keytip_fn_() {
 #[test]
 fn keytip_fo_() {
     let mut h = harness(blank());
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let capture = calls.clone();
+    h.state_mut().services.pick_open = Some(Box::new(move || {
+        capture.set(capture.get() + 1);
+        None
+    }));
     sequence(&mut h, "FO", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.open"), "FO must journal file.open");
+    assert_eq!(calls.get(), 1, "FO must request the host file picker once");
+    assert!(h.state().dialog.is_none(), "FO is handled by the host file picker");
+    assert!(h.state().session.journal.is_empty(), "FO must not journal a picker request");
 }
 
 #[test]
@@ -2962,14 +2995,14 @@ fn keytip_ohu_() {
 fn keytip_oe_() {
     let mut h = harness(blank());
     sequence(&mut h, "OE", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.formatCells"), "OE must journal home.formatCells");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("formatCells"), "OE must open the formatCells dialog");
 }
 
 #[test]
 fn keytip_od_() {
     let mut h = harness(blank());
     sequence(&mut h, "OD", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "home.conditionalFormat"), "OD must journal home.conditionalFormat");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("newFormattingRule"), "OD must open the newFormattingRule dialog");
 }
 
 #[test]
@@ -3018,7 +3051,7 @@ fn keytip_dgh_() {
 fn keytip_dl_() {
     let mut h = harness(blank());
     sequence(&mut h, "DL", false);
-    assert!(h.state().session.journal.iter().any(|(id, _)| id == "data.validation"), "DL must journal data.validation");
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("dataValidation"), "DL must open the dataValidation dialog");
 }
 
 #[test]
