@@ -17,6 +17,7 @@ use crate::theme::{self, Tokens};
 
 /// Lines the formula bar (and the in-cell editor) grows to before it scrolls.
 pub const MAX_LINES: usize = 5;
+const EDITOR_KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
 /// The most lines a drag of the bar's bottom edge can give it (the window caps it at half its
 /// height first).
 pub const MAX_DRAG_LINES: usize = 100;
@@ -635,7 +636,7 @@ fn show_edit<'t>(
         .layouter(layouter)
         .lock_focus(true)
         .return_key(None)
-        .event_filter(egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
+        .event_filter(EDITOR_KEYS)
         .show(ui)
 }
 
@@ -723,7 +724,7 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     let resp = output.response.response.clone().accessible_name(accessible_name);
     if synced {
         if ed.request_focus {
-            resp.request_focus();
+            ui.memory_mut(|m| m.request_focus_with_filter(id, EDITOR_KEYS));
         }
         ed.request_focus = false;
         // Closing a dialog that changed nothing (Cancel) gives the selection back as it was, and
@@ -800,6 +801,9 @@ pub fn editor_widget(app: &mut SheetApp, ui: &mut egui::Ui, id: egui::Id, font: 
     if cancel {
         app.cancel_edit();
     } else if let Some((dr, dc, array, fill)) = action {
+        if !on_sheet {
+            ui.input_mut(|i| i.events.retain(|e| !crate::grid::is_edit_input(e)));
+        }
         if arrow {
             app.commit_edit_arrow(dr, dc);
         } else {
@@ -831,6 +835,19 @@ fn editor_shortcuts(
     // A message or dialog owns Enter and Escape until it closes.
     if !has_focus || !mine || app.message.is_some() || app.dialog.is_some() {
         return outcome;
+    }
+    // Keep the next cell's input out of this TextEdit. Pointer events stay in their own frame.
+    ui.input_mut(|i| {
+        let commit = i.events.iter().position(|e| {
+            matches!(e, egui::Event::Key { key: Key::Enter | Key::Tab, pressed: true, modifiers, .. }
+                if modifiers.is_none() || *modifiers == egui::Modifiers::SHIFT)
+        });
+        if let Some(at) = commit {
+            app.grid.carried.extend(i.events.extract_if(at + 1.., |e| crate::grid::is_edit_input(e)));
+        }
+    });
+    if !app.grid.carried.is_empty() {
+        ui.ctx().request_repaint();
     }
     // Ctrl+Alt+Shift+P turns the edit into Python code.
     outcome.to_python = ui.input_mut(take_python_shortcut);

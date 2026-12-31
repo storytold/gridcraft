@@ -229,6 +229,10 @@ impl SheetApp {
         let t0 = now_ms();
         // A script may have switched windows since the last frame.
         self.follow_active_window();
+        // Native viewports share one raw input hook. Replay only after selecting this window.
+        if self.native_windows && !self.grid.carried.is_empty() {
+            ctx.input_mut(|i| self.grid.replay_input(&mut i.events));
+        }
         // This window's key tip request that waited for this frame (its tab or ribbon was just
         // shown); any other window's request was dropped before it.
         self.ui.keytip_invoke = self.ui.keytip_invoke_next.take();
