@@ -200,6 +200,28 @@ pub enum Mode {
     Point,
 }
 
+/// The password a workbook is saved with. Kept only in memory, so Save can encrypt the file
+/// again: it is never serialized, and `Debug` never prints it. (Adapted from #4003 by
+/// @danilo-aguiar-br.)
+#[derive(Clone)]
+pub struct WorkbookPassword(String);
+
+impl WorkbookPassword {
+    pub fn new(password: &str) -> WorkbookPassword {
+        WorkbookPassword(password.to_string())
+    }
+    /// The password itself, for the encryptor.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for WorkbookPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkbookPassword(<redacted>)")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DocState {
     pub wb: Arc<Workbook>,
@@ -246,6 +268,12 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// The password the workbook is saved with: the one it was opened with, or one set with
+    /// File › Info › Protect Workbook › Encrypt with Password. Saving as `.xlsx` encrypts with
+    /// it. Kept in memory only (see [`WorkbookPassword`]).
+    pub password: Option<WorkbookPassword>,
+    /// The password was set or removed since the last save: a change `wb` doesn't show.
+    pub password_changed: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -418,11 +446,13 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            password: None,
+            password_changed: false,
         }
     }
     /// Report whether the current workbook differs from the last saved snapshot.
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.wb, &self.saved)
+        !Arc::ptr_eq(&self.wb, &self.saved) || self.password_changed
     }
     /// Reinterprets formula date text in the session's region, preserving the saved state.
     /// Undo/redo uses this too: a history snapshot must not restore an old application option.

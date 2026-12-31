@@ -1,7 +1,7 @@
 use craft_ui::shell::embed::CloseDecision;
-use gridcraft_engine::cmd::file::{SaveLosses, save_losses, xlsx_save_losses};
+use gridcraft_engine::cmd::file::{SaveLosses, save_losses};
 
-use super::{AfterSave, Json, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
+use super::{AfterSave, Json, Notice, NoticeKind, PendingSave, SaveAnswer, SaveLossAnswer, SaveRequest, SheetApp, json};
 
 impl SheetApp {
     /// The root window was asked to close (the close button, Alt+F4, the OS quitting the app): whether it closes
@@ -100,9 +100,9 @@ impl SheetApp {
         self.after_save = Some(after);
         match request {
             SaveRequest::Command { id, params } => self.run_or_alert(&id, params),
-            SaveRequest::Download { save_as } => {
-                if !self.hold_save(SaveRequest::Download { save_as }) {
-                    self.download_workbook("xlsx", save_as);
+            SaveRequest::Download { format, save_as, sheet } => {
+                if !self.hold_save(SaveRequest::Download { format: format.clone(), save_as, sheet: sheet.clone() }) {
+                    self.download_workbook(&format, save_as, sheet.as_deref());
                 }
             }
         }
@@ -115,7 +115,7 @@ impl SheetApp {
 
     /// Holds back a save that would lose something the user hasn't agreed to losing, and asks.
     /// Returns whether it was held: the answer runs it ([`Self::answer_save_loss`]).
-    pub(super) fn hold_save(&mut self, request: SaveRequest) -> bool {
+    pub(crate) fn hold_save(&mut self, request: SaveRequest) -> bool {
         let losses = self.save_losses_to_ask(&request);
         let Some(doc) = self.session.active().map(|d| d.uid).filter(|_| !losses.is_empty()) else { return false };
         let destination = self.save_destination(&request);
@@ -142,7 +142,7 @@ impl SheetApp {
     pub(super) fn save_losses_to_ask(&self, request: &SaveRequest) -> SaveLosses {
         let losses = match request {
             SaveRequest::Command { id, params } => save_losses(&self.session, id, params),
-            SaveRequest::Download { .. } => xlsx_save_losses(&self.session),
+            SaveRequest::Download { format, .. } => save_losses(&self.session, "file.saveBytes", &json!({"format": format})),
         };
         let agreed = self.session.active().and_then(|d| self.accepted_losses.get(&d.uid));
         if agreed == Some(&losses) { SaveLosses::default() } else { losses }
@@ -168,8 +168,16 @@ impl SheetApp {
                 self.save_then(pending.request, pending.after, ctx);
             }
             SaveLossAnswer::Anyway => {
-                self.accepted_losses.insert(pending.doc, pending.losses);
+                // A password loss is consented to only for this attempt, including a failed write.
+                let once = pending.losses.loses_password();
+                let previous = self.accepted_losses.insert(pending.doc, pending.losses);
                 self.save_then(pending.request, pending.after, ctx);
+                if once {
+                    self.accepted_losses.remove(&pending.doc);
+                    if let Some(previous) = previous {
+                        self.accepted_losses.insert(pending.doc, previous);
+                    }
+                }
             }
             SaveLossAnswer::Json => {
                 let title = self.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
@@ -181,7 +189,7 @@ impl SheetApp {
                     let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.json") } else { path };
                     self.save_then(SaveRequest::Command { id: "file.save".into(), params: json!({"path": path}) }, pending.after, ctx);
                 } else if self.services.download.is_some() {
-                    self.download_workbook("json", false);
+                    self.download_workbook("json", false, None);
                     if pending.after.close {
                         self.close_if_saved(pending.after.quit, ctx);
                     }
@@ -196,18 +204,34 @@ impl SheetApp {
     }
 
     /// Hands the workbook, encoded as `format`, to the browser.
-    pub(super) fn download_workbook(&mut self, format: &str, save_as: bool) {
-        match self.run("file.saveBytes", json!({"format": format})) {
+    pub(crate) fn download_workbook(&mut self, format: &str, save_as: bool, sheet: Option<&str>) -> bool {
+        let mut params = json!({"format": format});
+        if let Some(sheet) = sheet {
+            params["sheet"] = json!(sheet);
+        }
+        match self.run("file.saveBytes", params) {
             Ok(r) => {
                 let deliver = self.services.host_save_as.as_ref().filter(|_| save_as).or(self.services.download.as_ref());
                 if let Some(deliver) = deliver
                     && let Some(b) = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode)
                 {
                     deliver(r.get("name").and_then(Json::as_str).unwrap_or("Book.xlsx"), &b);
+                    // What the download could not keep (its password, for a format that can't hold it)
+                    // says so in the info bar, as a save does.
+                    if let Some(text) = r.get("warnings").and_then(Json::as_array).and_then(|w| {
+                        w.iter()
+                            .filter_map(Json::as_str)
+                            .find(|t| *t == gridcraft_engine::cmd::file::PASSWORD_LOST || *t == gridcraft_engine::cmd::file::PASSWORD_DROPPED)
+                    }) {
+                        self.notice = Some(Notice { text: text.to_string(), kind: NoticeKind::Warning, action: None });
+                    }
+                    return true;
                 }
+                self.alert("Could not deliver the download.".to_string());
             }
             Err(e) => self.alert(e),
         }
+        false
     }
 
     /// Quit (the macOS app menu, ⌘Q): commits every window's cell draft as Enter would, lets the

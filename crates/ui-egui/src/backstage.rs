@@ -840,6 +840,14 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         _ => return false,
     };
     let mut params = if params.is_object() { params } else { json!({}) };
+    // A CSV export writes the active sheet: name it now, so a held export (waiting on the
+    // save-loss question) still writes the sheet that was chosen, not one activated meanwhile.
+    if fmt == "csv"
+        && params.get("sheet").is_none()
+        && let Some(sheet) = app.session.active().and_then(|d| d.wb.active()).map(|s| s.name.clone())
+    {
+        params["sheet"] = json!(sheet);
+    }
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
@@ -847,6 +855,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
         // The picker may suggest a workbook extension; the export writes the chosen format.
         let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
         params["path"] = json!(path);
+        // Like a save, an export that would lose something (the password) asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return true;
+        }
         return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
@@ -861,6 +873,10 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     }
     if fmt == "pdf" {
         // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
+        // Like a save, a PDF of a password workbook asks first.
+        if app.hold_save(crate::state::SaveRequest::Command { id: id.into(), params: params.clone() }) {
+            return true;
+        }
         return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
@@ -869,24 +885,9 @@ pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
             }
         };
     }
-    app.store_view_state();
-    match app.session.run("file.saveBytes", json!({"format": fmt})) {
-        Ok(r) => {
-            let bytes = r.get("base64").and_then(Json::as_str).and_then(gridcraft_engine::io::base64_decode);
-            let name = r.get("name").and_then(Json::as_str).map_or_else(|| format!("{stem}.{fmt}"), str::to_string);
-            match (bytes, &app.services.download) {
-                (Some(b), Some(dl)) => {
-                    dl(&name, &b);
-                    true
-                }
-                _ => false,
-            }
-        }
-        Err(e) => {
-            app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
-            false
-        }
-    }
+    let sheet = params.get("sheet").and_then(Json::as_str).map(str::to_string);
+    app.hold_save(crate::state::SaveRequest::Download { format: fmt.into(), save_as: false, sheet: sheet.clone() })
+        || app.download_workbook(fmt, false, sheet.as_deref())
 }
 
 /// Excel's File › Account: product information and the About window.

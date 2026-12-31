@@ -6,18 +6,32 @@ use super::{CommandSpec, Result, Session, always, bad, bool_param, cmd, edit, ha
 use crate::{DocState, EngineError};
 
 mod losses;
-pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
+pub(crate) use losses::reported;
+pub use losses::{PASSWORD_DROPPED, PASSWORD_LOST, SaveLosses, save_losses};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook (kept: Save encrypts it with the same password again), {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html, sheet?} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
-        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
-        cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
+        // Not journaled: the journal never keeps the password, and replaying without it fails.
+        CommandSpec {
+            id: "file.encryptWithPassword",
+            label: "Encrypt with Password…",
+            menu: &["File", "Info", "Protect Workbook"],
+            shortcut: None,
+            shortcut_mac: None,
+            params: "{password} (the password to open the workbook; saving as .xlsx encrypts with it; \"\" removes it) → {encrypted}",
+            enabled: has_doc,
+            run: encrypt_with_password,
+            journal: false,
+            undoable: false,
+        },
+        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes, warnings?: what the format could not keep}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| losses::reported(s, "file.exportCsv", p, |s, p| export(s, p, "csv"))),
+        cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path} → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.exportHtml", p, |s, p| export(s, p, "html"))),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
         cmd!(
             query "file.options",
@@ -117,10 +131,10 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         std::path::Path::new(&name).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Book").to_string()
     };
-    // An import has no save target: ordinary Save must ask for a new destination. Neither does a
-    // workbook decrypted with its password, so Save never replaces the encrypted original with
-    // an unprotected copy.
-    let path = str_param(p, "path").filter(|_| !imported && !encrypted && !read_only).map(str::to_string);
+    // An import has no save target: ordinary Save must ask for a new destination. A read-only
+    // open has none either: its source is reserved (`read_only_source`). An encrypted workbook
+    // keeps its file: Save writes it back encrypted with its password, as Excel does.
+    let path = str_param(p, "path").filter(|_| !imported && !read_only).map(str::to_string);
     // Replace an untouched blank Book1 like Excel does.
     if s.documents().len() == 1
         && s.active().is_some_and(|d| d.path.is_none() && !d.is_dirty() && d.undo.is_empty() && d.wb.sheets.iter().all(|sh| sh.cells.is_empty()))
@@ -132,9 +146,14 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
-    if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
+    if crate::io::FileKind::from_path(&name).is_none()
+        && matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Xlsx | gridcraft_xlsx::Format::Encrypted)
+    {
+        // An encrypted package under another name (`budget.dat`) still saves as the xlsx it is.
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
+    // A workbook opened with its password saves with it, as in Excel: Save encrypts it again.
+    doc.password = str_param(p, "password").filter(|_| encrypted).map(crate::WorkbookPassword::new);
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
@@ -184,6 +203,7 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
         None => crate::io::save_bytes(wb, &path)?,
     };
+    let bytes = encrypt_for_save(d, kind, bytes)?;
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
@@ -203,6 +223,11 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+        d.password_changed = false;
+        // JSON can't hold a password: once it is the workbook's file, the workbook has none.
+        if kind == Some(crate::io::FileKind::Json) {
+            d.password = None;
+        }
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
@@ -214,6 +239,29 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 /// had when opened; any other path goes by its extension.
 fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
     crate::io::FileKind::from_path(path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path)))
+}
+
+/// `bytes` encrypted again with the workbook's password, when they are an .xlsx package (.xlsm
+/// and the other OOXML workbook kinds included). Other formats can't hold a password: the save
+/// reports that as a loss (see `losses`) instead of writing a plain copy silently.
+fn encrypt_for_save(d: &DocState, kind: Option<crate::io::FileKind>, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    match d.password.as_ref().filter(|_| kind == Some(crate::io::FileKind::Xlsx)) {
+        Some(password) => crate::io::encrypt(&bytes, password.expose()),
+        None => Ok(bytes),
+    }
+}
+
+/// File › Info › Protect Workbook › Encrypt with Password: sets the password the workbook is
+/// saved with, or removes it when empty. Like any edit it is an unsaved change until the next
+/// save; setting the password it already has changes nothing.
+fn encrypt_with_password(s: &mut Session, p: &Json) -> Result<Json> {
+    let password = str_param(p, "password").ok_or_else(|| bad("file.encryptWithPassword", "missing `password` (\"\" removes it)"))?;
+    let d = s.doc_mut()?;
+    if d.password.as_ref().map(|k| k.expose()).unwrap_or_default() != password {
+        d.password = (!password.is_empty()).then(|| crate::WorkbookPassword::new(password));
+        d.password_changed = true;
+    }
+    Ok(json!({"encrypted": d.password.is_some()}))
 }
 
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
@@ -247,8 +295,17 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
     let d = s.doc()?;
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
+    // A named sheet is the one a single-sheet format (CSV/TSV) writes, even if another sheet
+    // was activated after the download was chosen.
+    let wb = if p.get("sheet").is_some() {
+        let wb = (*d.wb).clone();
+        wb.set_active_sheet(target_sheet(s, p)?);
+        std::borrow::Cow::Owned(wb)
+    } else {
+        std::borrow::Cow::Borrowed(&*d.wb)
+    };
     // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = crate::io::save_bytes(&d.wb, &name)?;
+    let bytes = encrypt_for_save(d, crate::io::FileKind::from_path(&name), crate::io::save_bytes(&wb, &name)?)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }

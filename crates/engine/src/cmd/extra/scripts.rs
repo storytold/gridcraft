@@ -212,7 +212,8 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
             let opened_dialog = s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))));
             let changed = wb_before.as_ref().is_some_and(|(uid, wb)| s.docs.iter().any(|d| d.uid == *uid && !std::sync::Arc::ptr_eq(&d.wb, wb)));
             if !opened_dialog || changed {
-                ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, st["params"].clone(), &result)));
+                // The recorded step keeps no secret params (a password), as the journal doesn't.
+                ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, crate::cmd::journal_params(&st["params"]), &result)));
             }
         }
     }
@@ -229,12 +230,16 @@ pub(super) fn stop_action(s: &mut Session, _: &Json) -> Result<Json> {
     let uid = s.doc()?.uid;
     let mut out = json!({"stopped": s.abort_groups(uid)});
     // A macro being debugged here had its group among them: its run is over.
-    if let Some((name, wrote_files)) = crate::macros::debug::end_stopped(s, uid) {
+    if let Some((name, run)) = crate::macros::debug::end_stopped(s, uid) {
         out["macro"] = json!(name);
         out["message"] = json!(format!(
             "Macro '{name}', which was being debugged, was stopped and rolled back. {}",
-            crate::macros::run::rolled_back(&wrote_files)
+            crate::macros::run::rolled_back(&run.wrote_files)
         ));
+        let warnings = run.warnings(true);
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
     }
     Ok(out)
 }

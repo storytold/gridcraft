@@ -89,7 +89,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
             has_doc,
-            export_pdf
+            |s, p| super::file::reported(s, "file.exportPdf", p, export_pdf)
         ),
         cmd!(
             noundo "file.print",
@@ -98,7 +98,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Some("Cmd+P"),
             "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
             has_doc,
-            print
+            |s, p| super::file::reported(s, "file.print", p, print)
         ),
         cmd!(
             query "file.printPreview",

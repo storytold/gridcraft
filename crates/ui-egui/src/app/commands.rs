@@ -120,6 +120,16 @@ impl SheetApp {
         {
             self.deliver_pdf(r);
         }
+        // A save that dropped the workbook's password (a JSON file can't hold it) says so once, in
+        // the info bar. Other save losses were already put to the user before the save ran, so
+        // repeating them here would say the same thing twice.
+        if matches!(id, "file.save" | "file.saveAs")
+            && let Ok(r) = &r
+            && let Some(warnings) = r.get("warnings").and_then(Json::as_array)
+            && warnings.iter().any(|w| w.as_str() == Some(gridcraft_engine::cmd::file::PASSWORD_DROPPED))
+        {
+            self.notice = Some(Notice { text: gridcraft_engine::cmd::file::PASSWORD_DROPPED.to_string(), kind: NoticeKind::Warning, action: None });
+        }
         // The scan stopped at its cell allowance: say that some cells were not checked.
         if id == "data.circleInvalid"
             && let Ok(r) = &r
@@ -197,13 +207,17 @@ impl SheetApp {
         }
         // A menu-style save that would lose something asks first; programmatic callers of `run`
         // get `warnings` in the result instead.
-        if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
+        if matches!(id, "file.save" | "file.saveAs" | "file.exportCsv" | "file.exportHtml" | "file.exportPdf")
+            && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() })
+        {
             return;
         }
         match self.run(id, params) {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
+            // Stopping a macro being debugged leaves the files it wrote, with what they lost.
+            Ok(r) if id == "automate.stopAction" => crate::macro_ui::show_warnings(self, "Debug Macro", &r),
             Ok(_) => {}
         }
     }
@@ -556,8 +570,8 @@ impl SheetApp {
                     }
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);
-                    if !self.hold_save(SaveRequest::Download { save_as }) {
-                        self.download_workbook("xlsx", save_as);
+                    if !self.hold_save(SaveRequest::Download { format: "xlsx".into(), save_as, sheet: None }) {
+                        self.download_workbook("xlsx", save_as, None);
                     }
                 }
             }
