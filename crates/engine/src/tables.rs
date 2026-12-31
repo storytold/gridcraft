@@ -441,7 +441,8 @@ pub(crate) fn entry_may_grow(sh: &gridcraft_model::Sheet, at: CellRef) -> bool {
             (!t.totals_row && below(r) && free(ti, RangeRef::new(r.start, CellRef::new(at.row, r.end.col))))
                 || (right(r) && free(ti, RangeRef::new(r.start, CellRef::new(r.end.row, at.col))))
         });
-    grows_table || sh.autofilter.as_ref().is_some_and(|a| below(a.range))
+    // A table's own filter is left to the table, as in `grow_autofilter`.
+    grows_table || sh.autofilter.as_ref().is_some_and(|a| below(a.range) && !sh.tables.iter().any(|t| t.range == a.range))
 }
 
 /// Grows a table over an entry made right next to it, as Excel's "Include new rows and columns in

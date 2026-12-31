@@ -1321,6 +1321,18 @@ fn retyping_next_to_a_table_that_cannot_grow_is_a_noop() {
 }
 
 #[test]
+fn retyping_below_a_tables_own_filter_is_a_noop() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b"], [1, 2], ["c", "d"], [3, 4]]})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:B2"})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B2"})).unwrap();
+    s.execute("insert.table", json!({"range": "A3:B4"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    s.execute("cell.set", json!({"cell": "B3", "input": "d"})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &wb));
+}
+
+#[test]
 fn redo_selects_the_redone_cell() {
     // #1855: type into A1..A3, click A1, undo, redo: the selection follows the edit to A3.
     let mut s = s();
