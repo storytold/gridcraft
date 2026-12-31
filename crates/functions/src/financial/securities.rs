@@ -461,6 +461,12 @@ fn odd_first(sys: DateSystem, settle: f64, mat: f64, issue: f64, first: f64, fre
     if !(mat > first && first > settle && settle > issue) {
         return Err(CellError::Num);
     }
+    // The regular coupons after the first run to maturity, so the first must be one of the dates
+    // counted back from maturity (#4057).
+    let regular = coupons(sys, first, mat, freq)?;
+    if regular.pcd != first {
+        return Err(CellError::Num);
+    }
     let anchor = ymd(sys, first)?;
     let eom = anchor.2 == days_in_month(anchor.0, anchor.1);
     let step = (12.0 / freq) as i64;
@@ -494,8 +500,7 @@ fn odd_first(sys: DateSystem, settle: f64, mat: f64, issue: f64, first: f64, fre
         k += 1;
     }
     let nq = nq.ok_or(CellError::Num)?;
-    let n = coupons(sys, first, mat, freq)?.num;
-    Ok(OddFirst { n, nq, frac, dc, acc, freq })
+    Ok(OddFirst { n: regular.num, nq, frac, dc, acc, freq })
 }
 
 fn odd_first_price(t: &OddFirst, rate: f64, yld: f64, red: f64) -> f64 {

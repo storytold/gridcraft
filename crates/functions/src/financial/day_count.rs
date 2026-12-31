@@ -140,7 +140,7 @@ pub(super) fn shift_months(sys: DateSystem, anchor: (i32, u32, u32), months: i64
 }
 
 pub(super) struct Coupon {
-    pcd: f64,
+    pub(super) pcd: f64,
     ncd: f64,
     pub(super) num: f64,
 }
