@@ -2,6 +2,7 @@
 //! Python scripts) so large parts never need a full tree, plus escaping helpers for writing.
 
 use std::fmt::Write as _;
+use std::io::BufRead;
 
 use gridcraft_core::MAX_CELL_CHARS;
 use gridcraft_model::{PhoneticProps, PhoneticRun, PhoneticString};
@@ -10,6 +11,9 @@ use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::IoError;
+
+/// Marker in an I/O error when a streaming reader hits its decompression cap.
+pub(crate) const PART_LIMIT_MARK: &str = "GRIDCRAFT_PART_LIMIT";
 
 /// Maximum element nesting accepted in any part.
 pub const MAX_DEPTH: usize = 256;
@@ -400,10 +404,42 @@ enum Slot {
 
 /// Parses a part, streaming the elements `how` names to `cb`.
 pub fn parse_streaming(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), IoError>) -> Result<Streamed, StreamFailure> {
+    let data = to_utf8(xml);
+    parse_bufread(std::io::Cursor::new(data.as_ref()), how, cb)
+}
+
+/// Parses XML from a buffered reader (a zip inflate stream). UTF-8, with an optional BOM.
+/// UTF-16 is not detected here: callers that see a UTF-16 BOM decode it first.
+pub(crate) fn parse_bufread<R: BufRead>(
+    mut read: R,
+    how: Streaming<'_>,
+    cb: &mut dyn FnMut(El) -> Result<(), IoError>,
+) -> Result<Streamed, StreamFailure> {
+    let bom = match read.fill_buf() {
+        Ok(buf) => buf.starts_with(&[0xEF, 0xBB, 0xBF]),
+        Err(e) => return Err(StreamFailure { error: io_limit(e), dropped: 0, unlisted: 0 }),
+    };
+    if bom {
+        read.consume(3);
+    }
     let mut tally = Tally::default();
-    match stream(xml, how, cb, &mut tally) {
+    match stream(read, how, cb, &mut tally) {
         Ok(root) => Ok(Streamed { root, dropped: tally.dropped, unlisted: tally.unlisted }),
         Err(error) => Err(StreamFailure { error, dropped: tally.dropped, unlisted: tally.unlisted }),
+    }
+}
+
+fn io_limit(e: std::io::Error) -> IoError {
+    let s = e.to_string();
+    if s.contains(PART_LIMIT_MARK) { IoError::TooLarge("a part expands past the decompression limit".into()) } else { IoError::Xml(s) }
+}
+
+fn xml_event_error(e: &impl std::fmt::Display, at: u64) -> IoError {
+    let shown = e.to_string();
+    if shown.contains(PART_LIMIT_MARK) {
+        IoError::TooLarge("a part expands past the decompression limit".into())
+    } else {
+        IoError::Xml(format!("{shown} at byte {at}"))
     }
 }
 
@@ -415,9 +451,10 @@ fn is_streamed(how: Streaming<'_>, ancestors: usize, name: &str) -> bool {
     (1..=2).contains(&ancestors) && how.split.iter().any(|s| s.bytes().eq(name.bytes()))
 }
 
-fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), IoError>, tally: &mut Tally) -> Result<El, IoError> {
-    let data = to_utf8(xml);
-    let mut reader = Reader::from_reader(data.as_ref());
+fn stream<R: BufRead>(read: R, how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), IoError>, tally: &mut Tally) -> Result<El, IoError> {
+    // UTF-8 only. `parse_streaming` decodes UTF-16 first; a zip stream skips a UTF-8 BOM in
+    // `parse_bufread` and refuses a UTF-16 part before it gets here.
+    let mut reader = Reader::from_reader(read);
     {
         let cfg = reader.config_mut();
         cfg.check_end_names = false;
@@ -578,7 +615,7 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
         Some(count)
     }
     loop {
-        let ev = reader.read_event_into(&mut buf).map_err(|e| IoError::Xml(format!("{e} at byte {}", reader.buffer_position())))?;
+        let ev = reader.read_event_into(&mut buf).map_err(|e| xml_event_error(&e, reader.buffer_position()))?;
         match ev {
             Event::Start(e) => {
                 if stack.len() >= MAX_DEPTH {
