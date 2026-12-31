@@ -127,19 +127,15 @@ impl Ctx<'_> {
     ///
     /// One entry per base text: the writer rebuilds the shared string table from the values the
     /// sheets use and holds each text once (the format's `uniqueCount`), so only one reading can be
-    /// written per text. A later `<si>` with a text that is already there is dropped — with a
-    /// warning when its data differs, so nothing is lost silently.
+    /// written per text: the first one, with its own display settings. Dropping a different
+    /// reading is warned about; dropping display settings alone is not.
     pub fn keep_phonetics(&mut self, list: Vec<PhoneticString>) {
         let mut kept: Vec<PhoneticString> = Vec::new();
         let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         let mut conflicts = 0usize;
         for p in list {
-            match index.get(p.text.as_str()) {
-                Some(&i) => {
-                    if kept.get(i).is_some_and(|k| *k != p) {
-                        conflicts += 1;
-                    }
-                }
+            match index.get(p.text.as_str()).and_then(|&i| kept.get_mut(i)) {
+                Some(first) => conflicts += usize::from(merge_loses_reading(first, p)),
                 None => {
                     index.insert(p.text.clone(), kept.len());
                     kept.push(p);
@@ -180,6 +176,19 @@ impl Ctx<'_> {
             }
         }
     }
+}
+
+/// Merges `later`, a duplicate of the same text, into `kept`: the first entry with a reading stays
+/// whole. True when a reading of `later` is lost.
+fn merge_loses_reading(kept: &mut PhoneticString, later: PhoneticString) -> bool {
+    if later.runs.is_empty() || later.runs == kept.runs {
+        return false;
+    }
+    if kept.runs.is_empty() {
+        *kept = later;
+        return false;
+    }
+    true
 }
 
 pub fn find_rel<'r>(rels: &'r [Rel], kind: &str) -> Option<&'r Rel> {
