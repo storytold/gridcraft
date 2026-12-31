@@ -4170,6 +4170,38 @@ fn autosum_fills_a_selections_empty_last_column_and_row() {
 }
 
 #[test]
+fn cell_shifts_refuse_to_split_fixed_legacy_arrays() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A6", "input": "=SUM(C1:C3)"})).unwrap();
+    assert_eq!(v(&s, "A6"), Value::Number(30.0));
+    let before = s.doc().unwrap().wb.sheet(0).unwrap().cells.clone();
+    let undo_len = s.doc().unwrap().undo.len();
+
+    // The selected insertion block itself misses C1:C3, but its right-hand tail splits it.
+    let e = s.execute("home.insertCells", json!({"range": "B2", "shift": "right"})).unwrap_err();
+    assert!(e.to_string().contains("only part of a legacy array"), "{e}");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cells, before, "a refused shift is atomic");
+    assert_eq!(s.doc().unwrap().undo.len(), undo_len, "a refused shift creates no undo step");
+
+    // A vertical partial removal is refused too, while translating the whole array is allowed.
+    let e = s.execute("home.deleteCells", json!({"range": "C2", "shift": "up"})).unwrap_err();
+    assert!(e.to_string().contains("only part of a legacy array"), "{e}");
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().cells, before, "deleting part of an array is atomic too");
+    assert_eq!(s.doc().unwrap().undo.len(), undo_len);
+    s.execute("home.insertCells", json!({"range": "C1:C3", "shift": "right"})).unwrap();
+    assert_eq!(
+        s.doc().unwrap().wb.sheet(0).unwrap().cell(CellRef::new(0, 3)).and_then(|c| c.formula.as_ref()).and_then(|f| f.array),
+        Some(gridcraft_core::RangeRef::parse("D1:D3").unwrap())
+    );
+    assert_eq!(v(&s, "A6"), Value::Number(30.0));
+    s.execute("home.deleteCells", json!({"range": "D1:D3", "shift": "up"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().cells.iter().all(|(_, c)| c.formula.as_ref().and_then(|f| f.array).is_none()));
+}
+
+#[test]
 fn insert_and_delete_cells_never_shift_part_of_a_table() {
     // Found by the command-sequence fuzzer: Delete Cells moved part of a table's cells (so two
     // tables overlapped) or narrowed a table without dropping its columns, and a table without
