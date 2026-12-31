@@ -1611,9 +1611,8 @@ fn picker(ui: &mut Ui, ed: &mut Editor) {
     } else {
         (false, false, false)
     };
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut pk.search).hint_text("Search commands, e.g. bold, sort, set…").desired_width(f32::INFINITY).id(search),
-    );
+    let r = ui
+        .add(egui::TextEdit::singleline(&mut pk.search).hint_text("Search commands, e.g. bold, sort, set…").desired_width(f32::INFINITY).id(search));
     if !pk.focus_initialized {
         r.request_focus();
         pk.focus_initialized = true;

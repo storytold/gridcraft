@@ -1070,10 +1070,9 @@ mod tests {
         let copy = app.ui.language.tr("Copy");
         assert_ne!(copy, "Copy");
         let d = Dialog::custom("journal", "Action Journal", json!({}));
-        let mut h = egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(
-            |ui, (app, d): &mut (SheetApp, Dialog)| journal_dialog(app, ui, d),
-            (app, d),
-        );
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, (app, d): &mut (SheetApp, Dialog)| journal_dialog(app, ui, d), (app, d));
         h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
         h.run_steps(3);
         let pos = h.get_all_by_role_and_label(Role::Button, copy).next().expect("journal Copy button").rect().center();
