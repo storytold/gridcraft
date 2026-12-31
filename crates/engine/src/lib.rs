@@ -1084,6 +1084,12 @@ impl Session {
             self.clipboard_groups = output_groups.clone();
             self.clipboard_discarded = inherited_rolled_back;
             self.clipboard_requires = requires.clone();
+            // A replayable copy or cut refills the clipboard on replay as it did live, so a cut
+            // cancelled earlier in this command needs no clear record. An audit-only one is skipped
+            // by replay, which would keep the cancelled cut: the record stays pending.
+            if requires.is_empty() {
+                self.cut_cancelled = None;
+            }
         }
         if !requires.is_empty()
             && changed
@@ -1803,13 +1809,13 @@ impl Session {
 
     /// Journals a cancelled cut once the outermost command has settled: the record clears the
     /// clipboard only (the format painter stays), so a replay drops the cut the live session
-    /// dropped. Nothing is recorded when the clipboard is filled again (a failed compound command
-    /// puts the cut it saved back, a later copy or cut replaces it) or while a preview runs (a dry
-    /// run journals nothing): the replay's own copy of the cancelling command already dropped the
-    /// old cut, and a clear after the replacement would wipe the clipboard the live session kept.
+    /// dropped. Nothing is recorded when a failed compound command puts the cut it saved back
+    /// (that path clears the pending cancellation) or while a preview runs (a dry run journals
+    /// nothing). A later replayable copy or cut also clears it as it is captured: replay refills
+    /// the clipboard with it, while an audit-only one is skipped and the record must stand.
     fn flush_cut_cancellation(&mut self) {
         let Some(doc) = self.cut_cancelled.take() else { return };
-        if self.clipboard.is_some() || self.journal_paused > 0 {
+        if self.journal_paused > 0 {
             return;
         }
         let params = json!({"keepFormatPainter": true});

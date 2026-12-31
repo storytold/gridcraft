@@ -775,6 +775,8 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
             s.clipboard_groups = provenance.0;
             s.clipboard_discarded = provenance.1;
             s.clipboard_requires = provenance.2;
+            // The cut the rollback cancelled is back: nothing was cancelled after all.
+            s.cut_cancelled = None;
             Err(e)
         }
     }

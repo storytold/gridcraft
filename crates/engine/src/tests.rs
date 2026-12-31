@@ -1565,6 +1565,31 @@ fn an_undo_then_copy_in_a_script_keeps_the_copy_on_replay() {
     assert_eq!(v(&replay, "C1"), Value::from("keep"), "the replay keeps the copy and pastes it");
 }
 
+/// An audit-only replacement copy does not suppress the cancelled cut's clear record: replay skips
+/// that copy, so the clear must stand or the replayed text paste would move the cut cell.
+#[test]
+fn a_cancelled_cut_stays_cleared_when_the_replacement_copy_is_audit_only() {
+    let mut s = s();
+    s.execute("automate.newScript", json!({"name": "Edit", "commands": [{"command": "cell.set", "params": {"cell": "B1", "input": "x"}}]})).unwrap();
+    s.execute(
+        "automate.newScript",
+        json!({"name": "UndoCopy", "commands": [
+            {"command": "edit.undo", "params": {}},
+            {"command": "edit.copy", "params": {"range": "C1"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "old"})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "new"})).unwrap();
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Edit"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "UndoCopy"})).unwrap();
+    s.execute("edit.paste", json!({"at": "D1", "text": "old"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::from("old"), "live leaves the cut cell alone");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "A1"), Value::from("old"), "the replay must not move the cut cell either");
+}
+
 /// An insertion that keeps a cut refreshes the cut's snapshot from the live workbook: a group
 /// rollback cancels the cut rather than leaving discarded cells in it, and the refreshed snapshot
 /// depends on the open group so pastes that read it become audit-only.
