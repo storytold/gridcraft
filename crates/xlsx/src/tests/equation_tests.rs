@@ -90,7 +90,7 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
     // The quadratic formula: a choice with Office Math and a fallback with the source as text.
     assert!(d.contains("<mc:Choice xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" Requires=\"a14\">"));
     assert!(d.contains("<a14:m><m:oMathPara xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">"));
-    assert!(d.contains("<m:f><m:num>") && d.contains("<m:rad>"));
+    assert!(d.contains("<m:f>") && d.contains("<m:num>") && d.contains("<m:rad>"));
     assert!(described(&d, "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"), "{d}");
     assert!(d.contains("<a:t>x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}</a:t>"), "the fallback shows the source");
     assert!(d.contains("<a:srgbClr val=\"1F4E79\"/>"), "the ink colour is kept");
@@ -117,6 +117,11 @@ fn equations_write_office_math_with_a_text_fallback_and_read_back() {
     assert!((s[0].anchor.width - 200.0).abs() < 1.0);
 }
 
+// Adjacent symbols of the same style can share one DrawingML run.
+fn preserved_runs(xml: &str) -> impl Iterator<Item = &str> {
+    xml.split(r#"<m:t xml:space="preserve">"#).skip(1).map(|s| s.split_once("</m:t>").unwrap().0)
+}
+
 #[test]
 fn native_office_math_export_keeps_nonbreaking_space_runs() {
     let cases = [
@@ -131,10 +136,11 @@ fn native_office_math_export_keeps_nonbreaking_space_runs() {
         // Inspect the native math, independently of the stored source marker and text fallback.
         let (_, math) = d.split_once("<m:oMath>").expect("the shape remains structured Office Math");
         let (math, _) = math.split_once("</m:oMath>").unwrap();
-        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
-        assert!(math.contains(&run), "{source}: {math}");
+        let text: String = preserved_runs(math).collect();
+        assert_eq!(text.matches(gap).count(), 1, "{source}: {math}");
         let other_gap = if gap == ' ' { '\u{a0}' } else { ' ' };
-        assert!(!math.contains(&format!(r#"<m:t xml:space="preserve">{other_gap}</m:t>"#)), "{source}: {math}");
+        assert!(!text.contains(other_gap), "{source}: {math}");
+        let run = format!(r#"<m:t xml:space="preserve">{gap}</m:t>"#);
         if trailing {
             assert!(math.ends_with(&format!("{run}</m:r>")), "{source}: {math}");
         }
@@ -195,11 +201,14 @@ fn office_math_with_nonbreaking_spaces_stays_editable() {
         let baseline = unzip(&write_xlsx(&wb).unwrap());
         let name = baseline.keys().find(|key| key.starts_with("xl/drawings/drawing")).unwrap().clone();
         let document = drawing(&baseline).replace("descr=\"gridcraft:latex:", "descr=\"external:");
-        let run = format!("<m:t>{operator}</m:t>");
-        assert_eq!(document.matches(&run).count(), 1, "{src}");
+        let mut runs = preserved_runs(&document).filter(|s| s.contains(operator));
+        let content = runs.next().unwrap();
+        assert!(runs.next().is_none(), "{src}");
+        let run = format!(r#"<m:t xml:space="preserve">{content}</m:t>"#);
         for gap in [' ', '\u{a0}'] {
             let mut parts = baseline.clone();
-            let spaced = format!("<m:t xml:space=\"preserve\">{gap}{operator}{gap}</m:t>");
+            let spaced = content.replacen(operator, &format!("{gap}{operator}{gap}"), 1);
+            let spaced = format!(r#"<m:t xml:space="preserve">{spaced}</m:t>"#);
             parts.insert(name.clone(), document.replacen(&run, &spaced, 1).into_bytes());
             let (imported, _) = read_xlsx(&rezip(&parts)).unwrap();
             let objects = shapes(&imported);
@@ -213,7 +222,7 @@ fn office_math_with_nonbreaking_spaces_stays_editable() {
             for structure in structures {
                 assert!(drawing.contains(structure), "{src} lost {structure}");
             }
-            assert!(drawing.contains(&format!("<m:t>{operator}</m:t>")), "{src} lost {operator}");
+            assert!(preserved_runs(&drawing).any(|s| s.contains(operator)), "{src} lost {operator}");
             let (reopened, _) = read_xlsx(&bytes).unwrap();
             let reopened = shapes(&reopened);
             assert_eq!(reopened[0].kind, ShapeKind::Equation);
@@ -262,7 +271,7 @@ fn office_math_edited_elsewhere_reads_back_as_edited() {
     assert!(described(&d, "x^2"));
     // Excel's edit: the base `x` becomes `y`, in the Office Math only.
     let (m0, m1) = (d.find("<m:oMath>").unwrap(), d.find("</m:oMath>").unwrap());
-    let edited = d[m0..m1].replacen("<m:t>x</m:t>", "<m:t>y</m:t>", 1);
+    let edited = d[m0..m1].replacen(">x</m:t>", ">y</m:t>", 1);
     assert_ne!(edited, d[m0..m1]);
     d.replace_range(m0..m1, &edited);
     parts.insert(name, d.into_bytes());
@@ -457,7 +466,10 @@ fn a_brace_with_scripts_on_both_sides_round_trips() {
     let bytes = write_xlsx(&wb).unwrap();
     let mut parts = unzip(&bytes);
     let mut d = drawing(&parts);
-    assert!(d.contains("<m:sSup><m:e><m:limLow><m:e><m:groupChr>") && d.contains("</m:limLow></m:e><m:sup><m:r>"), "{d}");
+    // The brace sits in the limit, and the limit is the base of the superscript.
+    let (sup, lim, brace) = (d.find("<m:sSup>"), d.find("<m:limLow>"), d.find("<m:groupChr>"));
+    assert!(sup.is_some() && sup < lim && lim < brace, "{d}");
+    assert!(d.contains("</m:limLow></m:e><m:sup><m:r>"), "{d}");
     assert!(described(&d, src), "{d}");
     let (back, _) = read_xlsx(&bytes).unwrap();
     assert_eq!(shapes(&back)[0].text, src, "the marker matches its own Office Math, so the source is taken");
@@ -605,8 +617,8 @@ fn an_equation_whose_office_math_was_rewritten_reads_its_first_run_as_the_frames
     let mut parts = unzip(&write_xlsx(&wb).unwrap());
     let name = parts.keys().find(|k| k.starts_with("xl/drawings/drawing")).unwrap().clone();
     let mut d = drawing(&parts);
-    assert!(d.contains("<m:t>b</m:t>"), "the second operand is its own run: {d}");
-    d = d.replacen("<m:t>b</m:t>", "<m:t>c</m:t>", 1);
+    assert!(d.contains(">a+b</m:t>"), "{d}");
+    d = d.replacen(">a+b</m:t>", ">a+c</m:t>", 1);
     let at = d.find("<a:rPr lang=\"en-US\"").unwrap();
     let close = d[at..].find('>').unwrap() + at + 1;
     let green = "<a:solidFill><a:srgbClr val=\"008000\"/></a:solidFill>";
@@ -656,9 +668,10 @@ fn nested_colours_keep_the_frame_ink_through_save_and_reopen() {
 
 #[test]
 fn a_workbook_saved_before_the_paragraph_carried_the_ink_keeps_its_explicit_frame_ink() {
-    // The earlier writer put the frame's ink on every Office Math run and wrote no fill on the
-    // paragraph end: strip that fill from a saved equation to get the same bytes. The styled
-    // runs (`\\mathbf`, `\\text`) also carry an `m:rPr` of Office Math style beside the `a:rPr`.
+    // The earlier writer dropped the source's colours, put the frame's ink on every Office Math
+    // run and wrote no fill on the paragraph end: give every run the ink and strip that fill from
+    // a saved equation to get the same bytes. The styled runs (`\\mathbf`, `\\text`) also carry
+    // an `m:rPr` of Office Math style beside the `a:rPr`.
     let src = "{\\color{green}a+{\\color{black}\\mathbf{b}}+\\text{c}}+d";
     let wb = book(vec![equation(1, "B2", src, Color::Rgb(0x1F4E79))]);
     let mut parts = unzip(&write_xlsx(&wb).unwrap());
@@ -669,7 +682,16 @@ fn a_workbook_saved_before_the_paragraph_carried_the_ink_keeps_its_explicit_fram
     let open_end = d[at..].find('>').unwrap() + at + 1;
     let close = d[open_end..].find("</a:endParaRPr>").unwrap() + open_end;
     assert!(d[open_end..close].contains("1F4E79"), "the paragraph end carries the ink: {d}");
-    let legacy = format!("{}{}", &d[..open_end], &d[close..]);
+    let mut legacy = format!("{}{}", &d[..open_end], &d[close..]);
+    let (m0, m1) = (legacy.find("<m:oMath>").unwrap(), legacy.find("</m:oMath>").unwrap());
+    let mut math = legacy[m0..m1].to_string();
+    let mut from = 0;
+    while let Some(i) = math[from..].find("<a:srgbClr val=\"") {
+        let v = from + i + "<a:srgbClr val=\"".len();
+        math.replace_range(v..v + 6, "1F4E79");
+        from = v + 6;
+    }
+    legacy.replace_range(m0..m1, &math);
     assert!(legacy.matches("1F4E79").count() > 1, "every run still carries the ink");
     parts.insert(name, legacy.into_bytes());
     let s = shapes(&read_xlsx(&rezip(&parts)).unwrap().0);
