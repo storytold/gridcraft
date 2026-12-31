@@ -39,6 +39,17 @@ fn every_tab_fits_the_card_height() {
 }
 
 #[test]
+fn change_case_is_reachable_and_offers_each_mode() {
+    // Use the shared wide-window app harness so horizontal overflow cannot hide the control.
+    let mut h = app_at(1440.0, "Home");
+    h.get_by_label("Change Case").click();
+    h.run_steps(2);
+    for choice in ["lowercase", "UPPERCASE", "Title Case", "Sentence case"] {
+        h.get_by_label(choice);
+    }
+}
+
+#[test]
 fn an_overflowing_tab_shows_scroll_arrows_that_scroll() {
     let mut h = app_at(700.0, "Home");
     let o = RibbonOverflow::get(&h.ctx);

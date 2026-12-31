@@ -173,32 +173,100 @@ fn proper_upper_char(ch: char) -> char {
     if ch == '\u{130}' { 'I' } else { upper_char(ch) }
 }
 
+/// A character transformation shared by worksheet functions and the Change Case editing command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextCase {
+    Lower,
+    Upper,
+    Title,
+    Sentence,
+}
+
+fn sentence_closer(ch: char) -> bool {
+    matches!(ch, '\'' | '"' | ')' | ']' | '}' | '’' | '”' | '»' | '›')
+}
+
+/// Changes text casing with the same single-character rules used by LOWER, UPPER, and PROPER.
+/// Sentence case preserves existing casing and capitalizes the first letter of each sentence
+/// unless the sentence starts with a number. ASCII punctuation starts a new sentence only at
+/// whitespace or end of text, allowing trailing closing quotes and brackets. CJK terminators
+/// also start one immediately. The rule preserves intra-token periods and acronyms.
+pub fn change_case(s: &str, case: TextCase) -> String {
+    match case {
+        TextCase::Lower => s.chars().map(lower_char).collect(),
+        TextCase::Upper => s.chars().map(upper_char).collect(),
+        TextCase::Title => {
+            let mut out = String::with_capacity(s.len());
+            let mut previous_letter = false;
+            for ch in s.chars() {
+                if ch.is_alphabetic() {
+                    out.push(if previous_letter { lower_char(ch) } else { proper_upper_char(ch) });
+                    previous_letter = true;
+                } else {
+                    out.push(ch);
+                    previous_letter = false;
+                }
+            }
+            out
+        }
+        TextCase::Sentence => {
+            let mut out = String::with_capacity(s.len());
+            let mut capitalize = true;
+            let chars: Vec<char> = s.chars().collect();
+            for (i, &ch) in chars.iter().enumerate() {
+                if ch.is_alphabetic() {
+                    out.push(if capitalize { upper_char(ch) } else { ch });
+                    capitalize = false;
+                } else {
+                    out.push(ch);
+                    let cjk_terminator = matches!(ch, '。' | '？' | '！');
+                    let ascii_terminator = matches!(ch, '.' | '?' | '!')
+                        && chars[i + 1..].iter().copied().find(|next| !sentence_closer(*next)).is_none_or(char::is_whitespace);
+                    if cjk_terminator || ascii_terminator {
+                        capitalize = true;
+                    } else if ch.is_numeric() {
+                        capitalize = false;
+                    }
+                }
+            }
+            out
+        }
+    }
+}
+
 fn lower(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_val(text(a, 0)?.chars().map(lower_char).collect::<String>())
+    text_val(change_case(&text(a, 0)?, TextCase::Lower))
 }
 
 fn upper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    text_val(text(a, 0)?.chars().map(upper_char).collect::<String>())
+    text_val(change_case(&text(a, 0)?, TextCase::Upper))
 }
 
 fn proper(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
-    let s = text(a, 0)?;
-    let mut out = String::with_capacity(s.len());
-    let mut prev_letter = false;
-    for ch in s.chars() {
-        if ch.is_alphabetic() {
-            if prev_letter {
-                out.push(lower_char(ch));
-            } else {
-                out.push(proper_upper_char(ch));
-            }
-            prev_letter = true;
-        } else {
-            out.push(ch);
-            prev_letter = false;
-        }
+    text_val(change_case(&text(a, 0)?, TextCase::Title))
+}
+
+#[cfg(test)]
+mod change_case_tests {
+    use super::{TextCase, change_case};
+
+    #[test]
+    fn modes_share_formula_casing_and_sentence_case_preserves_noninitial_letters() {
+        assert_eq!(change_case("Straße", TextCase::Upper), "STRAßE");
+        assert_eq!(change_case("2-way street's", TextCase::Title), "2-Way Street'S");
+        assert_eq!(change_case("hELLO NASA. mIXED Case! next? yes.", TextCase::Sentence), "HELLO NASA. MIXED Case! Next? Yes.");
+        assert_eq!(change_case("See example.com or v2.0beta. next NASA.", TextCase::Sentence), "See example.com or v2.0beta. Next NASA.");
+        assert_eq!(change_case("He said, \"hello.\u{201D} next", TextCase::Sentence), "He said, \"hello.\u{201D} Next");
+        assert_eq!(change_case("İSTANBUL", TextCase::Lower), "istanbul");
+        assert_eq!(change_case("İSTANBUL", TextCase::Sentence), "İSTANBUL");
+        assert_eq!(change_case("istanbul", TextCase::Sentence), "Istanbul");
+        assert_eq!(change_case("İSTANBUL", TextCase::Title), "Istanbul");
+        assert_eq!(change_case("", TextCase::Sentence), "");
+        assert_eq!(change_case("2nd place", TextCase::Sentence), "2nd place");
+        assert_eq!(change_case("2025 was a year", TextCase::Sentence), "2025 was a year");
+        assert_eq!(change_case("first. 3.14 is pi. next NASA", TextCase::Sentence), "First. 3.14 is pi. Next NASA");
+        assert_eq!(change_case("  “٢nd place.” then", TextCase::Sentence), "  “٢nd place.” Then");
     }
-    text_val(out)
 }
 
 fn trim(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {

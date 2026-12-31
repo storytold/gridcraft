@@ -1,6 +1,7 @@
 //! Cell entry, selection, undo/redo, clipboard, clear, fill, find & replace.
 
 use gridcraft_core::{CellRef, MAX_ROWS, RangeRef, Value};
+use gridcraft_functions::{TextCase, change_case as change_text_case};
 use gridcraft_model::{Cell, Formula, StyleId};
 use serde_json::{Value as Json, json};
 
@@ -122,6 +123,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s, p, "comments"
         )),
         cmd!("edit.clearHyperlinks", "Clear Hyperlinks", ["Home", "Editing", "Clear"], None, "{range?}", has_doc, |s, p| clear(s, p, "hyperlinks")),
+        cmd!("edit.changeCase", "Change Case", ["Home", "Editing"], None, "{mode: lower|upper|title|sentence, range?}", has_doc, change_case),
         cmd!("edit.fillDown", "Fill Down", ["Home", "Editing", "Fill"], Some("Cmd+D"), "{range?}", has_doc, |s, p| fill_dir(s, p, 1, 0)),
         cmd!("edit.fillRight", "Fill Right", ["Home", "Editing", "Fill"], Some("Cmd+R"), "{range?}", has_doc, |s, p| fill_dir(s, p, 0, 1)),
         cmd!("edit.fillUp", "Fill Up", ["Home", "Editing", "Fill"], None, "{range?}", has_doc, |s, p| fill_dir(s, p, -1, 0)),
@@ -395,6 +397,55 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             }
         }
         Ok(Json::Null)
+    })
+}
+
+/// Changes only stored text constants in the selected cells, retaining cell styling and side
+/// metadata such as pictures, comments, and hyperlinks.
+fn change_case(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let ranges = target_ranges(s, p)?;
+    let mode = match str_param(p, "mode") {
+        Some("lower") => TextCase::Lower,
+        Some("upper") => TextCase::Upper,
+        Some("title") => TextCase::Title,
+        Some("sentence") => TextCase::Sentence,
+        Some(other) => return Err(bad("edit.changeCase", format!("unknown mode `{other}`"))),
+        None => return Err(bad("edit.changeCase", "mode is required")),
+    };
+    let targets: Vec<(CellRef, Cell)> = {
+        let d = s.doc()?;
+        let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::Other("no such sheet".into())) };
+        let mut seen = (ranges.len() > 1).then(std::collections::BTreeSet::new);
+        let mut targets = Vec::new();
+        for whole in &ranges {
+            for (at, cell) in sh.cells.iter_range(*whole) {
+                if seen.as_mut().is_some_and(|visited| !visited.insert(at)) || cell.formula.is_some() || cell.py.is_some() {
+                    continue;
+                }
+                if let Value::Text(text) = &cell.value
+                    && !text.is_empty()
+                {
+                    let changed = change_text_case(text, mode);
+                    if changed != text.as_ref() {
+                        let mut updated = cell.clone();
+                        updated.value = Value::Text(changed.into());
+                        targets.push((at, updated));
+                    }
+                }
+            }
+        }
+        targets
+    };
+    if targets.is_empty() {
+        return Ok(json!({"changed": 0}));
+    }
+    edit(s, |cx| {
+        for (at, cell) in &targets {
+            cx.sheet_mut(sheet)?.cells.set(*at, cell.clone());
+            cx.touch(sheet, *at);
+        }
+        Ok(json!({"changed": targets.len()}))
     })
 }
 
