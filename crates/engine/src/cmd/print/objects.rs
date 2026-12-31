@@ -131,7 +131,7 @@ impl PicCache {
         if let Some((old_images, old_bytes)) = cached {
             // A cached plan this page refused is retried as the bounded single-layer plan; keep
             // the old plan intact if the page refuses or cannot build its replacement too.
-            let Some((ops, images, bytes)) = valid(make(room_images, room_bytes, true)) else { return None };
+            let (ops, images, bytes) = valid(make(room_images, room_bytes, true))?;
             if !admits(&ops) {
                 log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
                 return None;
