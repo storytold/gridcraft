@@ -14,10 +14,11 @@ pub(super) fn cell_format_code(code: &str) -> String {
     if c.contains('e') && c.contains('0') {
         return format!("S{}", decimals(&c));
     }
-    if c.contains('$') {
+    // The `$` of a locale tag (`[$-411]`) is not a currency.
+    if c.replace("[$-", "[").contains('$') {
         return format!("C{}", decimals(&c));
     }
-    if c.contains('y') || c.contains('d') {
+    if c.contains('y') || c.contains('d') || gridcraft_numfmt::NumberFormat::parse_cached(code).shows_weekday() {
         return "D1".into();
     }
     if c.contains('h') {

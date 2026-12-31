@@ -791,6 +791,18 @@ fn parse_cached_parses_each_code_once() {
     assert_eq!(parse_cache::parses() - before, 2);
 }
 
+/// The two readings of `aaaa` are each parsed once and never mixed up.
+#[test]
+fn a_code_is_cached_apart_where_a_is_the_year() {
+    let (fr, ja) = (gridcraft_core::region::lookup("fr-FR"), gridcraft_core::region::lookup("ja-JP"));
+    let before = parse_cache::parses();
+    for _ in 0..1_000 {
+        assert_eq!(text_function_in(&Value::Number(46266.0), "d/m/aaaa", S, fr), Ok("1/9/aaaa".into()));
+        assert_eq!(text_function_in(&Value::Number(46266.0), "d/m/aaaa", S, ja), Ok("1/9/Tuesday".into()));
+    }
+    assert_eq!(parse_cache::parses() - before, 2);
+}
+
 #[test]
 fn parse_cached_keeps_many_alternating_codes() {
     // More codes than the old 64-code cache held, used in turn (TEXT over a column of per-row
@@ -954,8 +966,8 @@ fn unclosed_bracket_is_a_literal_in_both_passes() {
     assert_eq!(f("[0;0", 5.0), "[5");
     assert_eq!(f("0;[0", -5.0), "[5");
     assert_eq!(f("0;-0;[", 0.0), "[");
-    assert_eq!(parse::parse_sections("0;[Red-0").len(), 2);
-    assert_eq!(parse::parse_sections("[0;0").len(), 2);
+    assert_eq!(parse::parse_sections("0;[Red-0", parse::WeekdayLetter::A).len(), 2);
+    assert_eq!(parse::parse_sections("[0;0", parse::WeekdayLetter::A).len(), 2);
 }
 
 #[test]
@@ -964,8 +976,8 @@ fn closed_brackets_still_hold_their_semicolons() {
     assert_eq!(f("[>=100]0.0;0", 150.0), "150.0");
     assert_eq!(f("[$-409]0.00", 2.5), "2.50");
     assert_eq!(f("[$€-2] #,##0", 1234.0), "€ 1,234");
-    assert_eq!(parse::parse_sections("[Red]0;[Blue]0").len(), 2);
-    assert_eq!(parse::parse_sections("[unknown;x]0;0").len(), 2);
+    assert_eq!(parse::parse_sections("[Red]0;[Blue]0", parse::WeekdayLetter::A).len(), 2);
+    assert_eq!(parse::parse_sections("[unknown;x]0;0", parse::WeekdayLetter::A).len(), 2);
     assert_eq!(f("0\\[0", 5.0), "0[5");
     assert_eq!(f("\"[\"0;0", 5.0), "[5");
 }
@@ -1162,6 +1174,64 @@ fn b2_prefix_renders_hijri_date() {
     assert_eq!(f("B2e", 46314.0), "1448");
     assert_eq!(f("B2ee", 46314.0), "1448");
     assert_eq!(f("B2d/m/yyyy;@", 46314.0), "8/5/1448");
+}
+
+/// #4164: `aaa` and `aaaa` are the weekday codes of East Asian formats.
+#[test]
+fn aaa_and_aaaa_show_the_weekday_as_ddd_and_dddd_do() {
+    // Friday 25 September 2026.
+    let day = 46290.0;
+    assert_eq!(fin("ja-JP", "yyyy/m/d(aaa)", day), "2026/9/25(金)");
+    assert_eq!(fin("ja-JP", "m\"月\"d\"日\" aaaa", day), "9月25日 金曜日");
+    assert_eq!(fin("ko-KR", "yyyy-mm-dd aaa", day), "2026-09-25 금");
+    assert_eq!(f("[$-411]aaa;@", day), f("[$-411]ddd;@", day));
+    assert_eq!(f("AAA AAAA", day), "Fri Friday");
+    assert_eq!(f(&"a".repeat(300), day), f(&"d".repeat(300), day));
+    // `mm` beside a weekday is still a month, and beside an hour still minutes.
+    assert_eq!(f("aaa mm hh:mm", day + 0.5), "Fri 09 12:00");
+    assert_eq!(f("aaa h:mm AM/PM", day + 0.75), "Fri 6:00 PM");
+    assert_eq!(f("aaa h a/p", day + 0.75), "Fri 6 p");
+    for ampm in ["AM/PM", "a/p"] {
+        assert_eq!(f(&format!("h aaa{ampm}"), day), f(&format!("h ddd{ampm}"), day));
+        assert_eq!(f(&format!("h aa{ampm}"), day), f(&format!("h \"aa\"{ampm}"), day));
+    }
+    assert_eq!(f("B2aaa", 46314.0), f("B2ddd", 46314.0));
+    assert_eq!(text_function(&Value::Number(day), "aaaa", S), Ok("Friday".into()));
+
+    assert!(NumberFormat::parse("aaa").is_date());
+    assert_eq!(NumberFormat::parse("aaa").kind(), NumberFormat::parse("ddd").kind());
+
+    // Quoted and escaped letters, and shorter runs, are text.
+    for (code, shown) in [("\"aaa\"0", "aaa5"), ("\\a\\a\\a0", "aaa5"), ("0 a", "5 a"), ("0aa", "5aa")] {
+        assert_eq!(f(code, 5.0), shown, "{code}");
+    }
+}
+
+/// `a` is the year letter of these regions' `TEXT` codes, so `aaaa` must not turn into a weekday there.
+#[test]
+fn text_keeps_aaa_as_text_where_a_is_the_year() {
+    // Tuesday 1 September 2026.
+    let day = Value::Number(46266.0);
+    let text = |code: &str, tag: &str| text_function_in(&day, code, S, gridcraft_core::region::lookup(tag)).unwrap();
+    for tag in ["fr-FR", "fr-CH", "it-IT", "it-CH", "pt-BR", "pt-PT", "es-ES"] {
+        for (code, shown) in [
+            ("dd/mm/aaaa", "01/09/aaaa"),
+            ("DD/MM/AAAA", "01/09/AAAA"),
+            ("aaa", "aaa"),
+            ("[$-411]aaaa", "aaaa"),
+            ("0;dd/mm/aaaa", "46266"),
+            ("dddd", "Tuesday"),
+            ("yyyy h AM/PM", "2026 12 AM"),
+            ("h aaaAM/PM", "12 aaaAM"),
+        ] {
+            assert_eq!(text(code, tag), shown, "{code} in {tag}");
+        }
+        assert_eq!(fin(tag, "aaaa", 46266.0), fin(tag, "dddd", 46266.0), "a cell's format in {tag}");
+    }
+    assert_eq!(text("jj/mm/aaaa", "fr-FR"), "jj/09/aaaa");
+    for region in gridcraft_core::region::all().iter().filter(|r| !writes_year_as_a(r)) {
+        assert_eq!(text("d aaa aaaa", region.tag), "1 Tue Tuesday", "{}", region.tag);
+    }
 }
 
 /// Under `B2`, Excel shows Arabic weekday names, the full name for `ddd` as well as `dddd`.

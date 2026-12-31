@@ -555,6 +555,18 @@ mod tests {
     }
 
     #[test]
+    fn cell_format_reports_a_weekday_code_as_a_date() {
+        for code in ["ddd", "aaa", "AAAA", "aaa h:mm", "0;aaa", "aaa [h]", "[$-411]aaa;@"] {
+            assert_eq!(super::cell_format_code(code), "D1", "{code}");
+        }
+        for (code, kind) in
+            [("0.00", "F2"), ("\"AAA\" 0.00", "F2"), ("#,##0 \"aaa\"", ",0"), ("h:mm \"aaa\"", "D9"), ("[$-411]h:mm", "D9"), ("[$€-407]0.00", "C2")]
+        {
+            assert_eq!(super::cell_format_code(code), kind, "{code}");
+        }
+    }
+
+    #[test]
     fn index_positions_that_pick_several_cells_are_calc_without_reading_them() {
         // Each zero row position picks the whole of A1:A50000: #CALC!, decided from the shape. It
         // used to read the 50,000 cells once per position before discarding them.

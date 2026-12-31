@@ -1618,6 +1618,16 @@ fn text_function() {
 }
 
 #[test]
+fn text_reads_aaaa_as_the_workbooks_region_does() {
+    for (region, shown) in [("ja-JP", "01/09/Tuesday"), ("en-US", "01/09/Tuesday"), ("fr-FR", "01/09/aaaa"), ("pt-BR", "01/09/aaaa")] {
+        let mut t = T::new();
+        t.wb.region = gridcraft_core::region::lookup(region);
+        t.set("A1", "=TEXT(46266,\"dd/mm/aaaa\")");
+        assert_eq!(t.get("A1"), Value::from(shown), "{region}");
+    }
+}
+
+#[test]
 fn long_operator_chains() {
     let mut t = T::new();
     t.set("A1", "1");

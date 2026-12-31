@@ -21,7 +21,7 @@ use gridcraft_core::{CellError, DateSystem, Region, Value};
 
 pub use decimal::format_general_fit;
 
-use parse::{DatePart, SecKind, Section, System, Tok};
+use parse::{DatePart, SecKind, Section, System, Tok, WeekdayLetter};
 use render::Out;
 
 /// Width (in characters) of General output in a cell.
@@ -172,16 +172,16 @@ impl NumberFormat {
     /// a code longer than [`MAX_FORMAT_CODE_CHARS`] characters, or one Excel rejects for a
     /// misplaced `B1`/`B2` calendar prefix, degrades to General.
     pub fn parse(code: &str) -> NumberFormat {
-        Self::parse_inner(code, false)
+        Self::parse_inner(code, false, WeekdayLetter::A)
     }
 
     /// `parse` without the length cap, so tests can reach renderer paths a capped code cannot.
     #[cfg(test)]
     fn parse_uncapped(code: &str) -> NumberFormat {
-        Self::parse_inner(code, true)
+        Self::parse_inner(code, true, WeekdayLetter::A)
     }
 
-    fn parse_inner(code: &str, uncapped: bool) -> NumberFormat {
+    fn parse_inner(code: &str, uncapped: bool, weekday_letter: WeekdayLetter) -> NumberFormat {
         #[cfg(test)]
         parse_cache::count_parse();
         let trimmed = code.trim();
@@ -193,7 +193,7 @@ impl NumberFormat {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("general") || trimmed == "checkbox" || (!uncapped && too_long(code)) {
             return general(false);
         }
-        let sections = parse::parse_sections(code);
+        let sections = parse::parse_sections(code, weekday_letter);
         if sections.iter().any(|s| s.invalid) {
             return general(true);
         }
@@ -251,6 +251,11 @@ impl NumberFormat {
             return None;
         }
         Some((parts().any(DatePart::is_calendar), parts().any(|d| !d.is_calendar())))
+    }
+
+    /// Whether a section shows the weekday's name (`ddd`, `aaa` and longer runs).
+    pub fn shows_weekday(&self) -> bool {
+        self.inner.sections.iter().flat_map(|s| &s.toks).any(|t| matches!(t, Tok::Date(DatePart::Day(3..))))
     }
 
     pub fn is_percent(&self) -> bool {
@@ -524,7 +529,7 @@ mod parse_cache {
     use std::collections::HashMap;
     use std::mem::size_of;
 
-    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok};
+    use super::{MAX_FORMAT_CODE_CHARS, NumberFormat, Section, Tok, WeekdayLetter};
 
     /// Budget for one generation's live entries. The map can retain spare buckets and callers may
     /// keep format clones after eviction, so this is not a bound on total allocator use.
@@ -547,11 +552,12 @@ mod parse_cache {
     }
 
     impl Cache {
-        fn get(&mut self, code: &str) -> NumberFormat {
+        fn get(&mut self, code: &str, weekday_letter: WeekdayLetter) -> NumberFormat {
             if let Some(f) = self.recent.get(code) {
                 return f.clone();
             }
-            let (code, f) = self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse(code)));
+            let (code, f) =
+                self.older.remove_entry(code).unwrap_or_else(|| (code.to_string(), NumberFormat::parse_inner(code, false, weekday_letter)));
             self.insert(code, f.clone());
             f
         }
@@ -585,15 +591,19 @@ mod parse_cache {
 
     thread_local! {
         static CACHE: RefCell<Cache> = RefCell::default();
+        /// The codes read without weekday codes (see [`super::parse_text_code`]).
+        static WITHOUT_WEEKDAYS: RefCell<Cache> = RefCell::default();
     }
 
-    pub(super) fn get(code: &str) -> NumberFormat {
+    pub(super) fn get(code: &str, weekday_letter: WeekdayLetter) -> NumberFormat {
+        let parse = || NumberFormat::parse_inner(code, false, weekday_letter);
         if code.len() > MAX_CODE_LEN {
-            return NumberFormat::parse(code);
+            return parse();
         }
+        let cache = if weekday_letter == WeekdayLetter::A { &CACHE } else { &WITHOUT_WEEKDAYS };
         // Not usable (thread shutting down, re-entered): parse without the cache.
-        let cached = CACHE.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code))).ok().flatten();
-        cached.unwrap_or_else(|| NumberFormat::parse(code))
+        let cached = cache.try_with(|c| Some(c.try_borrow_mut().ok()?.get(code, weekday_letter))).ok().flatten();
+        cached.unwrap_or_else(parse)
     }
 
     #[cfg(test)]
@@ -623,7 +633,7 @@ impl NumberFormat {
     /// Like [`NumberFormat::parse`], but remembers recently parsed codes (per thread, bounded) so
     /// formatting many values with one code parses it once. Same result as `parse`.
     pub fn parse_cached(code: &str) -> NumberFormat {
-        parse_cache::get(code)
+        parse_cache::get(code, WeekdayLetter::A)
     }
 }
 
@@ -635,13 +645,18 @@ impl NumberFormat {
 const MAX_CELL_TEXT_CHARS: usize = 32_767;
 
 pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, CellError> {
+    text_function_in(v, code, sys, &EN_US)
+}
+
+/// `TEXT()` in a workbook's region. Only the meaning of `aaa` and `aaaa` depends on it.
+pub fn text_function_in(v: &Value, code: &str, sys: DateSystem, region: &Region) -> Result<String, CellError> {
     if code.is_empty() {
         return Ok(String::new());
     }
     if too_long(code) {
         return Err(CellError::Value);
     }
-    let fmt = NumberFormat::parse_cached(code);
+    let fmt = parse_text_code(code, region);
     if fmt.inner.invalid {
         return Err(CellError::Value);
     }
@@ -663,6 +678,21 @@ pub fn text_function(v: &Value, code: &str, sys: DateSystem) -> Result<String, C
     }
     let (f, overflow) = fmt.format_number(n, sys, &EN_US, false);
     if overflow { Err(CellError::Value) } else { Ok(f.text) }
+}
+
+/// A `TEXT` code is written with the region's letters, where `aaaa` can be the year. It stays text
+/// there, because a weekday would look like a right answer.
+fn parse_text_code(code: &str, region: &Region) -> NumberFormat {
+    if writes_year_as_a(region) && code.to_ascii_lowercase().contains("aaa") {
+        parse_cache::get(code, WeekdayLetter::None)
+    } else {
+        NumberFormat::parse_cached(code)
+    }
+}
+
+/// French, Italian, Portuguese and Spanish write the year as `a` (`jj/mm/aaaa`).
+fn writes_year_as_a(region: &Region) -> bool {
+    matches!(region.tag.get(..2), Some("fr" | "it" | "pt" | "es"))
 }
 
 #[cfg(test)]

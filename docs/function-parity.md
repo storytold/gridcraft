@@ -122,6 +122,9 @@ number- and text-format test workbooks (352 TEXT cells), all match:
 fraction sections with literal text (`#\:#=/=#`, `#_#/#`), zero fractions, zero-padded
 denominators, `?` placeholders padding the thousands separator, and booleans through the text
 section (`TEXT(TRUE,";;;\@@\@")` = `@TRUE@`).
+`aaa` and `aaaa` show the weekday, as `ddd` and `dddd` do. In a French, Italian, Portuguese or
+Spanish region `a` is the year letter of `TEXT` codes, so `TEXT` keeps `aaaa` as text there
+(#4164); it is not read as the year yet.
 
 `MEDIAN` and `AGGREGATE` function number 12 use an overflow-safe midpoint for even-sized
 inputs, so large finite middle values do not become `#NUM!` merely because their sum overflows (#1579).
