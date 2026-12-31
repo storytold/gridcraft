@@ -207,6 +207,9 @@ pub struct Prepared {
     pub trust: Trust,
     pub inputs: Vec<Bound>,
     pub output: Option<Place>,
+    /// The sheet and selection the run starts from, which steps without an address write to.
+    pub sheet: usize,
+    pub selection: crate::Selection,
 }
 
 impl Prepared {
@@ -260,7 +263,7 @@ pub fn prepare(s: &Session, m: &Macro, given: Option<&Json>) -> Result<Prepared>
         }
         _ => None,
     };
-    Ok(Prepared { mac: m.clone(), doc: d.uid, trust: d.trust, inputs, output })
+    Ok(Prepared { mac: m.clone(), doc: d.uid, trust: d.trust, inputs, output, sheet: wb.active_sheet(), selection: d.selection.clone() })
 }
 
 fn lower_first(s: &str) -> String {
@@ -466,6 +469,10 @@ pub struct Machine {
     pub last_params: Option<Json>,
     /// Files the run wrote ("step 1 (file.exportCsv)"): rolling the run back doesn't take them back.
     pub wrote_files: Vec<String>,
+    /// Warnings returned by steps (a workbook refresh that wrote blanks, say):
+    /// carried in the run result, since the unattended caller never sees the
+    /// queued messages.
+    pub warnings: Vec<String>,
     /// Repeat and If bodies by the path of their frame: a body is copied the first time its step
     /// runs, not on every pass.
     bodies: HashMap<String, Arc<Vec<Step>>>,
@@ -487,15 +494,17 @@ struct Guard {
     partial: Option<String>,
     /// The conflict rule is ask.
     ask: bool,
+    // Bind late conflicts to the original coordinates, before any step moved cells.
+    invocation: Prepared,
 }
 
 impl Guard {
-    fn new(start: Arc<Workbook>, partial: Option<&Json>, ask: bool) -> Guard {
+    fn new(start: Arc<Workbook>, partial: Option<&Json>, ask: bool, invocation: &Prepared) -> Guard {
         let partial = partial.map(|p| {
             let text = |k: &str| p.get(k).and_then(Json::as_str).unwrap_or_default().to_string();
             format!("step {} ({})", text("step"), text("reason"))
         });
-        Guard { origin: (0..start.sheets.len()).map(Some).collect(), start, partial, ask }
+        Guard { origin: (0..start.sheets.len()).map(Some).collect(), start, partial, ask, invocation: invocation.clone() }
     }
 
     /// What one step wrote over that held data when the run started: cells outside the inputs,
@@ -575,6 +584,7 @@ impl Machine {
             partial: None,
             last_params: None,
             wrote_files: Vec::new(),
+            warnings: Vec::new(),
             bodies: HashMap::new(),
             param_bytes: 0,
             guard: None,
@@ -856,6 +866,11 @@ impl Machine {
                 m @ UiRequest::Message(_) => s.ui_requests.push(m),
             }
         }
+        if let Ok(v) = &r
+            && let Some(warnings) = v.get("warnings").and_then(Json::as_array)
+        {
+            self.warnings.extend(warnings.iter().filter_map(Json::as_str).map(str::to_owned));
+        }
         r.map_err(|e| fail(e.to_string()))?;
         if writes {
             self.wrote_files.push(format!("step {path} ({id})"));
@@ -875,6 +890,12 @@ impl Machine {
                     // A value such as RAND or NOW differed from the check's, and the run went another way.
                     None => format!("It would write over data ({what}); the check before the run didn't see this write."),
                 };
+                if g.ask {
+                    // Fingerprint the run-start state this consent covers,
+                    // so an Overwrite retry after a change re-asks.
+                    let question = s.next_overwrite_question(&g.start, &g.invocation);
+                    s.macro_confirmations.insert((self.doc, self.name.to_ascii_lowercase()), question);
+                }
                 return Err(StepError { confirm: g.ask, ..fail(msg) });
             }
         }
@@ -1135,6 +1156,15 @@ impl Saved {
     }
 }
 
+/// Shows the sheet the run started from again. A rollback leaves the active sheet alone, and an
+/// answer to the run's question must find the start the question was about.
+fn show_start_sheet(s: &Session, p: &Prepared) {
+    // Setting the sheet also deselects an imported chart, so leave it when nothing moved.
+    if let Some(d) = s.docs.iter().find(|d| d.uid == p.doc && d.wb.active_sheet() != p.sheet) {
+        d.wb.set_active_sheet(p.sheet);
+    }
+}
+
 /// Runs the macro in dry-run mode on its workbook, puts everything back, and says what it would
 /// change. The dry run spends from `run`'s budget: its clock and time limit, its steps and the
 /// bytes of parameters it passed.
@@ -1158,6 +1188,7 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     };
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    show_start_sheet(s, p);
     let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     let (after, touched) = if matches!(m.stopped, Some((_, true))) { (before.clone(), Vec::new()) } else { (after, touched) };
@@ -1400,6 +1431,10 @@ pub struct Begun {
     pub rule: OnConflict,
     pub time_limit_ms: f64,
     pub inputs: Json,
+    /// The caller answers a question this engine stored, rather than
+    /// requesting an overwrite afresh: only then may a pending entry be
+    /// consumed.
+    pub confirm_reply: bool,
 }
 
 /// The checks before a run, on the active workbook: the macro exists, the policy allows it, the
@@ -1413,13 +1448,29 @@ pub fn begin(s: &mut Session, name: &str, p: &Json) -> Result<Begun> {
         .ok_or_else(|| EngineError::Other(format!("There is no macro called '{name}'.")))?;
     check_params(p, &m)?;
     let asks = gate(&m, trust)?;
-    approve(s, &m, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
-    let m = with_output(m, p);
+    let stored = m;
+    let m = with_output(stored.clone(), p);
     let prepared = prepare(s, &m, p.get("inputs"))?;
     let rule = conflict_rule(p, &m)?;
+    let confirm_reply = p.get("confirmReply").and_then(Json::as_bool).unwrap_or(false);
+    // A reply answers only the question it names, and only while that question still describes
+    // this run. Any other reply runs nothing and asks nothing: a new question needs a footprint,
+    // so the macro must be run again. It approves nothing either: the approval it repeats may
+    // have been for a macro since replaced. A pending question stays for its own answer.
+    if confirm_reply && rule == OnConflict::Overwrite {
+        let confirm_id = p.get("confirmId").and_then(Json::as_u64);
+        let pending = s.macro_confirmations.get(&(doc, m.name.to_ascii_lowercase()));
+        if !pending.is_some_and(|q| Some(q.id) == confirm_id && s.doc().is_ok_and(|d| q.matches(&d.wb, &prepared))) {
+            return Err(EngineError::Other(format!(
+                "The question you answered about macro '{}' is no longer current, so nothing ran. Run the macro again to check what it would write over.",
+                m.name
+            )));
+        }
+    }
+    approve(s, &stored, doc, &asks, p.get("approve").and_then(Json::as_bool).unwrap_or(false))?;
     let time_limit_ms = time_limit(p);
     let inputs = prepared.inputs_json(&s.doc()?.wb);
-    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs })
+    Ok(Begun { mac: m, prepared, rule, time_limit_ms, inputs, confirm_reply })
 }
 
 /// The footprint check and the output rule, inside the run's undo group: an error when the macro
@@ -1434,7 +1485,13 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let (m, rule) = (&b.mac, b.rule);
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
+    let key = (b.prepared.doc, m.name.to_ascii_lowercase());
     if rule == OnConflict::Overwrite {
+        // [`begin`] checked that the reply answers the pending question, which it now uses up. A
+        // fresh overwrite request (no `confirmReply`) runs unasked.
+        if b.confirm_reply {
+            s.macro_confirmations.remove(&key);
+        }
         return Ok((machine, false));
     }
     // The dry runs and the run share one budget (steps, parameters) as they share one clock.
@@ -1457,6 +1514,13 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
                         text("reason")
                     )
                 });
+                // Fingerprint the workbook this consent covers, so an
+                // Overwrite retry after a change re-asks instead of running.
+                let wb = s.docs.iter().find(|d| d.uid == b.prepared.doc).map(|d| d.wb.clone());
+                if let Some(wb) = wb {
+                    let question = s.next_overwrite_question(&wb, &b.prepared);
+                    s.macro_confirmations.insert(key, question);
+                }
                 return Err(EngineError::Confirm(format!(
                     "Macro '{}' would write over cells that hold data ({what}).{unseen} Overwrite them, or run again with onConflict shiftDown, shiftRight or fail",
                     m.name
@@ -1484,7 +1548,7 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
         }
     }
     let start = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
-    machine.guard = Some(Guard::new(start, fp.partial.as_ref(), rule == OnConflict::Ask));
+    machine.guard = Some(Guard::new(start, fp.partial.as_ref(), rule == OnConflict::Ask, &b.prepared));
     Ok((machine, shifted))
 }
 
@@ -1516,6 +1580,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                     if shifted {
                         out["shifted"] = json!(b.rule.name());
                     }
+                    if !machine.warnings.is_empty() {
+                        out["warnings"] = json!(machine.warnings);
+                    }
                     Ok(out)
                 }
             }
@@ -1525,6 +1592,9 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
         Ok(result) => {
             if result.is_err() {
                 (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            }
+            if matches!(result, Err(EngineError::Confirm(_))) {
+                show_start_sheet(s, &b.prepared);
             }
             result
         }
@@ -1577,10 +1647,13 @@ pub fn check_params(p: &Json, m: &Macro) -> Result<()> {
     if given("onConflict").is_some_and(|v| !v.is_string()) {
         return refuse("`onConflict` must be ask, fail, overwrite, shiftDown or shiftRight.".into());
     }
-    for k in ["overwrite", "approve"] {
+    for k in ["overwrite", "approve", "confirmReply"] {
         if given(k).is_some_and(|v| !v.is_boolean()) {
             return refuse(format!("`{k}` must be true or false."));
         }
+    }
+    if given("confirmId").is_some_and(|v| v.as_u64().is_none()) {
+        return refuse("`confirmId` must be a whole number or null.".into());
     }
     if let Some(o) = given("output") {
         let ok = o.as_str().map(str::trim).is_some_and(|t| !t.is_empty() && t.chars().count() <= MAX_MACRO_REF && !t.chars().any(char::is_control));

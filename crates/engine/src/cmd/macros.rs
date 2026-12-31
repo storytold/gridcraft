@@ -142,17 +142,23 @@ fn taken_by_kept(name: &str) -> String {
 }
 
 fn delete(s: &mut Session, p: &Json) -> Result<Json> {
-    let i = index_of(s, name_param("macro.delete", p)?)?;
+    let name = name_param("macro.delete", p)?;
+    let i = index_of(s, name)?;
+    let key = (s.doc()?.uid, name.trim().to_ascii_lowercase());
     edit(s, |cx| {
         if i < cx.wb.macros.len() {
             cx.wb.macros.remove(i);
         }
         Ok(Json::Null)
-    })
+    })?;
+    s.macro_confirmations.remove(&key);
+    Ok(Json::Null)
 }
 
 fn rename(s: &mut Session, p: &Json) -> Result<Json> {
-    let i = index_of(s, name_param("macro.rename", p)?)?;
+    let name = name_param("macro.rename", p)?;
+    let i = index_of(s, name)?;
+    let doc = s.doc()?.uid;
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("macro.rename", "missing `to`"))?.to_string();
     if to.chars().any(char::is_control) {
         return Err(bad("macro.rename", "a macro name can't hold line breaks or other control characters"));
@@ -187,6 +193,9 @@ fn rename(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     })?;
+    if let Some(question) = s.macro_confirmations.remove(&(doc, name.trim().to_ascii_lowercase())) {
+        s.macro_confirmations.insert((doc, to.to_ascii_lowercase()), question);
+    }
     Ok(json!({"name": to}))
 }
 
