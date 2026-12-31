@@ -578,8 +578,12 @@ fn draw_area_run_pattern(
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
+        // The border follows the original contour, clipped to the plot: the clipped outline's
+        // straight plot edges are not part of the area's shape.
         if let Some(stroke) = border {
-            ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+            let from = ctx.out.len();
+            ctx.out.extend(super::lines::area_border_runs(&top, &base, plot, stroke));
+            ctx.pattern_ranges.push((from, ctx.out.len()));
         }
         return;
     }
@@ -604,8 +608,12 @@ fn draw_area_run_pattern(
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
     }
+    // The border follows the original contour, clipped to the plot: the clipped outline's
+    // straight plot edges are not part of the area's shape.
     if let Some(stroke) = border {
-        ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+        let from = ctx.out.len();
+        ctx.out.extend(super::lines::area_border_runs(&top, &base, plot, stroke));
+        ctx.pattern_ranges.push((from, ctx.out.len()));
     }
 }
 

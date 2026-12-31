@@ -662,6 +662,8 @@ pub struct Page {
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
 /// exhausting memory).
 const MAX_PAGE_CONTENT: usize = 64 * 1024 * 1024;
+/// Most content bytes one drawn image adds (its `q … cm /Im… Do Q` operator).
+const IMAGE_CONTENT_BYTES: usize = 128;
 /// Largest image (pixels) embedded.
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 /// Most bytes of image data (RGB plus alpha planes) one document keeps across all its pages.
@@ -1111,6 +1113,9 @@ impl Page {
         }
         let mut room = self.image_room;
         let mut added: Vec<ImageData> = Vec::new();
+        // Every drawn image adds an operator to the page's content, so the content's own limit
+        // has to hold for the whole plan as well.
+        let mut content = self.content.len();
         for (rgba, [pw, ph]) in images {
             let px = u64::from(pw) * u64::from(ph);
             if pw == 0 || ph == 0 || px > MAX_IMAGE_PIXELS || (rgba.len() as u64) < px * 4 {
@@ -1124,6 +1129,7 @@ impl Page {
                 return false;
             }
             if self.images.iter().chain(&added).any(|o| o.same(&img)) {
+                // A repeated picture reuses its XObject and adds no content.
                 continue;
             }
             if over_budget {
@@ -1132,6 +1138,10 @@ impl Page {
             let kept = (img.rgb.len() as u64).saturating_add(img.alpha.as_ref().map_or(0, |a| a.len() as u64));
             room = room.saturating_sub(kept);
             added.push(img);
+            content = content.saturating_add(IMAGE_CONTENT_BYTES);
+            if content > MAX_PAGE_CONTENT {
+                return false;
+            }
         }
         true
     }

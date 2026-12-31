@@ -58,7 +58,9 @@ fn parse_points(text: &str, current: f64) -> Option<f64> {
     let text = text.trim();
     let text = text.strip_suffix('"').unwrap_or(text).trim();
     let inches = text.parse::<f64>().ok()?;
-    if format!("{inches:.2}") == format!("{:.2}", current / POINTS_PER_INCH) {
+    // Only the displayed text keeps the stored points: a typed value with more decimals (4.384)
+    // is a new size, even when it rounds to the displayed hundredths.
+    if text == format!("{:.2}", current / POINTS_PER_INCH) {
         return Some(current);
     }
     Some(inches * POINTS_PER_INCH)

@@ -462,7 +462,10 @@ fn reflection_layer(
         let cov = coverage.alpha[i].clamp(0.0, 1.0);
         let shade_cov = shadowed.as_ref().map_or(0.0, |m| m.alpha[i].clamp(0.0, 1.0)).min(cov);
         let channel = |text: u8, shade: u8| {
-            let premultiplied = text_alpha * (text as f32 * (cov - shade_cov) + shade as f32 * shade_cov);
+            // The channels are 0–255; mix them as fractions and premultiply by the text's own
+            // alpha, so a translucent text colour stays translucent in the reflection.
+            let mixed = (text as f32 / 255.0) * (cov - shade_cov) + (shade as f32 / 255.0) * shade_cov;
+            let premultiplied = text_alpha * mixed;
             (premultiplied * 255.0).round().clamp(0.0, 255.0) as u8
         };
         let a = (text_alpha * cov * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -1273,6 +1276,15 @@ mod tests {
         assert!(
             visible.iter().all(|p| p.to_srgba_unmultiplied()[..3] == [0, 0, 0]),
             "the reflection mirrors the inner-shadow colour: {:?}",
+            visible.iter().map(|p| p.to_srgba_unmultiplied()).collect::<Vec<_>>()
+        );
+        // Gray text without a shadow keeps its own channel value in the reflection.
+        let gray = Color32::from_rgba_unmultiplied(64, 64, 64, 255);
+        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, gray, None, 1.0, 1.0, 0).expect("reflection layer");
+        let visible: Vec<_> = layer.image.pixels.iter().filter(|p| p.a() > 0).collect();
+        assert!(
+            visible.iter().all(|p| p.to_srgba_unmultiplied()[..3] == [64, 64, 64]),
+            "the reflection keeps the text colour: {:?}",
             visible.iter().map(|p| p.to_srgba_unmultiplied()).collect::<Vec<_>>()
         );
     }

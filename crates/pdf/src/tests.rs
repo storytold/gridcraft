@@ -1452,6 +1452,19 @@ fn image_admission_reports_refusal_and_acceptance() {
 }
 
 #[test]
+fn admits_images_counts_the_page_content_the_plan_would_add() {
+    let mut d = PdfDoc::new();
+    let p = d.add_page(100.0, 100.0);
+    let px = vec![0u8; 4 * 4 * 4];
+    assert!(p.admits_images([(px.as_slice(), [4, 4])]), "a small plan fits an empty page");
+    // A page whose content is already full admits no further image.
+    let mut full = PdfDoc::new();
+    let p = full.add_page(100.0, 100.0);
+    p.content = "x".repeat(MAX_PAGE_CONTENT);
+    assert!(!p.admits_images([(px.as_slice(), [4, 4])]), "a full page admits no image");
+}
+
+#[test]
 fn admits_images_matches_the_backend_admission_rules() {
     let opaque = vec![255u8; 100 * 100 * 4];
     let transparent = vec![0u8; 100 * 100 * 4];

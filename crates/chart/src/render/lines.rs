@@ -497,6 +497,43 @@ pub(super) struct AreaFill<'a> {
     pub clip: Option<Bx>,
 }
 
+/// The area's configured border, drawn as runs of the original contour clipped to the plot: every
+/// segment is clipped on its own, so the border keeps the contour's shape and gains no straight
+/// edge along the plot boundary.
+pub(super) fn area_border_runs(top: &[[f32; 2]], base: &[[f32; 2]], plot: Bx, stroke: (Rgba, f32)) -> Vec<Prim> {
+    let (color, width) = stroke;
+    let mut contour: Vec<[f32; 2]> = top.to_vec();
+    contour.extend(base.iter().rev().copied());
+    contour.push(contour[0]);
+    let mut out = Vec::new();
+    let mut run: Vec<[f32; 2]> = Vec::new();
+    for pair in contour.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        match clip_segment(a, b, plot) {
+            Some((sa, sb)) => {
+                if run.last().is_some_and(|last| *last == sa) {
+                    run.push(sb);
+                } else {
+                    if run.len() >= 2 {
+                        out.push(Prim::Line { pts: std::mem::take(&mut run), color, width, dash: false });
+                    }
+                    run = vec![sa, sb];
+                }
+            }
+            None => {
+                if run.len() >= 2 {
+                    out.push(Prim::Line { pts: std::mem::take(&mut run), color, width, dash: false });
+                }
+                run.clear();
+            }
+        }
+    }
+    if run.len() >= 2 {
+        out.push(Prim::Line { pts: run, color, width, dash: false });
+    }
+    out
+}
+
 /// Pushes one fill-geometry primitive: a polygon is clipped to `clip`, while effects bypass it.
 fn push_fill(ctx: &mut Ctx, prim: Prim, clip: Option<Bx>) {
     match prim {
@@ -550,6 +587,12 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
     let mut soft_edge_applied = false;
     let filtered = fx.and_then(|fx| effects::filtered_fill(&shape, effect_color, fx, &mut ctx.raster, &mut soft_edge_applied));
     let replacement = filtered.is_none().then(|| fx.and_then(|fx| effects::fallback_fill(&shape, color, fx))).flatten();
+    // The configured border follows the original contour, clipped to the plot: the clipped fill
+    // polygon's straight plot edges are not part of the area's shape.
+    let border_runs = match (border, clip) {
+        (Some(stroke), Some(plot)) => area_border_runs(&top, &base, plot, stroke),
+        _ => Vec::new(),
+    };
     if replacement.is_some() {
         soft_edge_applied = true;
     }
@@ -563,33 +606,31 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
     if let Some(prims) = replacement {
         // The fallback fill is the area's fill geometry: the series style pass must not add the
         // configured border to the inset core (it would move the border inward by the soft-edge
-        // radius); the original-outline border is emitted separately below.
+        // radius); the border is emitted as its own runs below.
         let from = ctx.out.len();
         for prim in prims {
             push_fill(ctx, prim, clip);
         }
+        ctx.out.extend(border_runs);
         ctx.pattern_ranges.push((from, ctx.out.len()));
-        if let Some(stroke) = border {
-            let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
-            if poly.len() >= 3 {
-                push_fill(ctx, Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) }, clip);
-            }
-        }
     } else if let Some(prim) = filtered {
         // A raster filter replaces the fill polygon with an image, which the series style pass
-        // cannot stroke: emit the configured border as its own outline over the replacement.
+        // cannot stroke: emit the configured border as its own runs over the replacement.
+        let from = ctx.out.len();
         ctx.out.push(prim);
-        if let Some(stroke) = border {
-            let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
-            if poly.len() >= 3 {
-                push_fill(ctx, Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) }, clip);
-            }
-        }
+        ctx.out.extend(border_runs);
+        ctx.pattern_ranges.push((from, ctx.out.len()));
     } else {
+        // The solid fill is protected from the series style pass: its colour is already the
+        // resolved override and the border comes from the clipped contour runs, so the style
+        // pass must not stroke the clipped polygon (which would add a false edge along the plot).
+        let from = ctx.out.len();
         let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
         if poly.len() >= 3 {
             push_fill(ctx, Prim::Polygon { pts: poly, fill: color, stroke: None }, clip);
         }
+        ctx.out.extend(border_runs);
+        ctx.pattern_ranges.push((from, ctx.out.len()));
     }
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, effect_color, fx, &mut ctx.raster, fill_filter));

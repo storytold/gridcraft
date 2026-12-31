@@ -1279,9 +1279,94 @@ fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     if let Some(n) = paired_strip_len(v) {
         fill_strip(&mut mesh, v, n, col);
     } else {
-        push_mesh(&mut mesh, v, col);
+        // A clipped outline can cross itself (an area whose values exceed the axis range): each
+        // simple part is triangulated on its own, so the fill covers the lobes and nothing else.
+        for piece in split_self_intersections(v) {
+            if piece.len() >= 3 {
+                push_mesh(&mut mesh, &piece, col);
+            }
+        }
     }
     mesh
+}
+
+/// Splits a self-intersecting outline into simple loops, so each part can be triangulated on its
+/// own. An outline that does not cross itself is returned unchanged.
+fn split_self_intersections(poly: &[Pos2]) -> Vec<Vec<Pos2>> {
+    let mut loops = vec![poly.to_vec()];
+    for _ in 0..8 {
+        let mut split = false;
+        let mut next = Vec::new();
+        for pts in loops {
+            match find_crossing(&pts) {
+                Some((a, b, x)) => {
+                    let (first, second) = cut_at(&pts, a, b, x);
+                    next.push(first);
+                    next.push(second);
+                    split = true;
+                }
+                None => next.push(pts),
+            }
+        }
+        loops = next;
+        if !split {
+            break;
+        }
+    }
+    loops
+}
+
+/// The first pair of non-adjacent edges that cross, with the crossing point.
+fn find_crossing(pts: &[Pos2]) -> Option<(usize, usize, Pos2)> {
+    let n = pts.len();
+    if n < 4 {
+        return None;
+    }
+    let orient = |a: Pos2, b: Pos2, c: Pos2| {
+        let ab = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+        let ac = (c.x as f64 - a.x as f64, c.y as f64 - a.y as f64);
+        ab.0 * ac.1 - ab.1 * ac.0
+    };
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        for j in (i + 1)..n {
+            // Adjacent edges share a vertex and never cross inside it.
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            let c = pts[j];
+            let d = pts[(j + 1) % n];
+            let (d1, d2) = (orient(a, b, c), orient(a, b, d));
+            let (d3, d4) = (orient(c, d, a), orient(c, d, b));
+            if (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) && d1 != 0.0 && d2 != 0.0 && d3 != 0.0 && d4 != 0.0 {
+                let (r, s) = (b.x as f64 - a.x as f64, b.y as f64 - a.y as f64);
+                let (u, v) = (d.x as f64 - c.x as f64, d.y as f64 - c.y as f64);
+                let den = r * v - s * u;
+                let t = if den.abs() > f64::EPSILON { ((c.x as f64 - a.x as f64) * v - (c.y as f64 - a.y as f64) * u) / den } else { 0.0 };
+                let t = t.clamp(0.0, 1.0);
+                return Some((i, j, pos2(a.x as f64 as f32 + r as f32 * t as f32, a.y as f64 as f32 + s as f32 * t as f32)));
+            }
+        }
+    }
+    None
+}
+
+/// The two loops an outline splits into at the crossing of edges `i` and `j`.
+fn cut_at(pts: &[Pos2], i: usize, j: usize, x: Pos2) -> (Vec<Pos2>, Vec<Pos2>) {
+    let n = pts.len();
+    let at = |k: usize| pts[k % n];
+    let mut first = Vec::new();
+    for k in (i + 1)..=j {
+        first.push(at(k));
+    }
+    first.push(x);
+    let mut second = Vec::new();
+    for k in (j + 1)..=(i + n) {
+        second.push(at(k));
+    }
+    second.push(x);
+    (first, second)
 }
 
 /// The column count `n` when `v` has `decimate_area`'s paired vertical-strip topology: an even
@@ -2964,6 +3049,15 @@ mod baseline_area_tests {
         assert!(!mesh.indices.is_empty(), "the area has triangles");
         let area = mesh_area(&mesh);
         assert!((area - 100.0).abs() < 1.0, "both lobes are filled once: {area}");
+    }
+
+    #[test]
+    fn a_clipped_area_that_crosses_its_baseline_fills_only_its_lobes() {
+        // The clipped outline of an area whose values exceed the axis range crosses itself.
+        let v = vec![Pos2::new(0.0, 10.0), Pos2::new(0.0, 0.0), Pos2::new(7.5, 15.0), Pos2::new(10.0, 15.0), Pos2::new(10.0, 10.0)];
+        let mesh = area_mesh(&v, Color32::BLACK);
+        let area = mesh_area(&mesh);
+        assert!((area - 43.75).abs() < 0.5, "the two lobes are filled once: {area}");
     }
 
     #[test]

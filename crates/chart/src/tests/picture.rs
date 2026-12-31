@@ -378,8 +378,7 @@ fn a_picture_filled_area_keeps_its_configured_border() {
     let data = sample(ChartKind::Area);
     let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
     assert!(
-        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
-            if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3)),
-        "the picture area emits one border outline over its clipped fill"
+        prims.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the picture area emits one border contour over its clipped fill"
     );
 }

@@ -337,9 +337,8 @@ fn a_blurred_area_keeps_its_configured_border() {
     let prims = rendered(&c, kind);
     assert!(prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the blur rasterises the area fill");
     assert!(
-        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
-            if fill[3] == 0 && *color == border && *width == 2.0)),
-        "the area border is emitted as an outline over the replacement fill"
+        prims.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the area border is emitted as a contour run over the replacement fill"
     );
 }
 
@@ -382,9 +381,8 @@ fn a_pattern_filled_area_keeps_its_configured_border() {
     );
     let prims = rendered(&c, kind);
     assert!(
-        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
-            if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3)),
-        "the pattern area emits one border outline over its clipped fill"
+        prims.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the pattern area emits one border contour over its clipped fill"
     );
 }
 
@@ -428,6 +426,26 @@ fn a_sharp_area_shadow_can_extend_below_the_plot() {
 }
 
 #[test]
+fn a_clipped_area_border_is_not_closed_along_the_plot_edge() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    c.legend = LegendPos::None;
+    c.title = None;
+    let border = [12, 34, 56, 255];
+    // The area's value is above the axis maximum, so its outline is clipped to the plot.
+    c.format.y_axis.maximum = Some(1.0);
+    c.format.series.insert(0, ChartSeriesFormat { border_width: Some(2.0), line_color: Some(border), ..Default::default() });
+    let data =
+        ChartData { categories: vec!["A".into()], series: vec![series("S", &[10.0], [20, 96, 130, 255], ChartKind::Area)], ..Default::default() };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Polygon { stroke: Some(_), .. })),
+        "the area border is not a closed polygon on the clipped outline"
+    );
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == border)), "the border follows the area's contour");
+}
+
+#[test]
 fn an_oversized_soft_edge_area_fallback_keeps_the_border_on_the_original_outline() {
     let kind = ChartKind::Area;
     let mut c = chart(kind);
@@ -464,15 +482,15 @@ fn an_oversized_soft_edge_area_fallback_keeps_the_border_on_the_original_outline
             (lo, hi)
         })
     };
-    let border_poly = prims
+    let border_pts: Vec<[f32; 2]> = prims
         .iter()
-        .find_map(|p| match p {
-            Prim::Polygon { pts, fill, stroke: Some((color, width)) } if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3 => {
-                Some(pts.clone())
-            }
+        .filter_map(|p| match p {
+            Prim::Line { pts, color, width, .. } if *color == border && (*width - 2.0).abs() < 1e-3 => Some(pts.clone()),
             _ => None,
         })
-        .expect("border outline on the original area outline");
+        .flatten()
+        .collect();
+    assert!(!border_pts.is_empty(), "the border follows the original area outline");
     let core = prims
         .iter()
         .find_map(|p| match p {
@@ -480,7 +498,7 @@ fn an_oversized_soft_edge_area_fallback_keeps_the_border_on_the_original_outline
             _ => None,
         })
         .expect("inset core fill");
-    let (blo, bhi) = bbox(&border_poly);
+    let (blo, bhi) = bbox(&border_pts);
     let (clo, chi) = bbox(&core);
     assert!(
         clo[0] > blo[0] + 2.0 && chi[0] < bhi[0] - 2.0,

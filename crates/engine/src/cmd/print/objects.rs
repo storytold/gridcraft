@@ -104,57 +104,51 @@ impl PicCache {
         mut make: impl FnMut(usize, u64, bool) -> Option<Vec<FallbackOp>>,
         admits: impl Fn(&[FallbackOp]) -> bool,
     ) -> Option<&[FallbackOp]> {
-        // A cached multi-layer plan can fail a later page's smaller remaining image allowance
-        // while its bounded single-layer fallback still fits: release the cached plan and retry
-        // with the single-layer plan instead of omitting the chart.
-        let cached_failed = self.fallbacks.get(&key).is_some_and(|ops| !admits(ops));
-        if cached_failed && let Some(old) = self.fallbacks.remove(&key) {
+        if self.rejected_fallbacks.contains(&key) {
+            return None;
+        }
+        // A cached plan this page admits is used as it is.
+        if self.fallbacks.get(&key).is_some_and(|ops| admits(ops)) {
+            return self.fallbacks.get(&key).map(Vec::as_slice);
+        }
+        let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
+        let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
+        if room_images == 0 {
+            self.rejected_fallbacks.insert(key);
+            return None;
+        }
+        // A cached plan this page refused is retried as the bounded single-layer plan; a chart
+        // without a cached plan is built as it is.
+        let single_layer = self.fallbacks.contains_key(&key);
+        let Some(ops) = make(room_images, room_bytes, single_layer) else {
+            // The chart cannot be rasterised at all: remember it and try no further page.
+            self.rejected_fallbacks.insert(key);
+            return None;
+        };
+        let (images, bytes) = fallback_charge(&ops);
+        if images == 0 || images > room_images || bytes > room_bytes {
+            self.rejected_fallbacks.insert(key);
+            return None;
+        }
+        if !admits(&ops) {
+            // A page-local refusal (this page has no room left) is not permanent: the plan stays
+            // cached, so a later page with room can admit it.
+            if !self.fallbacks.contains_key(&key) {
+                self.fallback_images += images;
+                self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
+                self.fallbacks.insert(key, ops);
+            }
+            log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
+            return None;
+        }
+        if let Some(old) = self.fallbacks.remove(&key) {
             let (images, bytes) = fallback_charge(&old);
             self.fallback_images = self.fallback_images.saturating_sub(images);
             self.fallback_bytes = self.fallback_bytes.saturating_sub(bytes);
         }
-        if !self.fallbacks.contains_key(&key) && !self.rejected_fallbacks.contains(&key) {
-            let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
-            let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
-            if room_images == 0 {
-                self.rejected_fallbacks.insert(key);
-            } else {
-                let mut page_refused = false;
-                let mut accept = |ops: Option<Vec<FallbackOp>>| -> Option<Vec<FallbackOp>> {
-                    let ops = ops?;
-                    let (images, bytes) = fallback_charge(&ops);
-                    if images == 0 || images > room_images || bytes > room_bytes {
-                        return None;
-                    }
-                    if !admits(&ops) {
-                        page_refused = true;
-                        return None;
-                    }
-                    Some(ops)
-                };
-                let chosen = if cached_failed {
-                    accept(make(room_images, room_bytes, true))
-                } else {
-                    accept(make(room_images, room_bytes, false)).or_else(|| accept(make(room_images, room_bytes, true)))
-                };
-                match chosen {
-                    Some(ops) => {
-                        let (images, bytes) = fallback_charge(&ops);
-                        self.fallback_images += images;
-                        self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
-                        self.fallbacks.insert(key, ops);
-                    }
-                    None => {
-                        if page_refused {
-                            log::warn!(
-                                "chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image"
-                            );
-                        }
-                        self.rejected_fallbacks.insert(key);
-                    }
-                }
-            }
-        }
+        self.fallback_images += images;
+        self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
+        self.fallbacks.insert(key, ops);
         self.fallbacks.get(&key).map(Vec::as_slice)
     }
 
@@ -943,6 +937,19 @@ mod tests {
         let plain = fallback_plan(&[text_at(20.0, 20.0, "M"), plain_rect]);
         let kinds: Vec<&str> = plain.iter().map(|s| if matches!(s, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect();
         assert_eq!(kinds, ["shape", "text"], "an uncovered label stays over the single shape layer");
+    }
+
+    #[test]
+    fn a_page_local_refusal_lets_a_later_page_retry_the_fallback() {
+        let plan = || vec![FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100))];
+        let mut cache = PicCache::default();
+        let key = (0usize, 0usize);
+        // The first page has no room left: the chart is left out, but not rejected for good.
+        assert!(cache.chart_fallback(key, |_, _, _| Some(plan()), |_| false).is_none());
+        assert!(!cache.rejected_fallbacks.contains(&key), "a page-local refusal is not permanent");
+        // A later page with room admits the cached plan without building a new one.
+        let ops = cache.chart_fallback(key, |_, _, _| panic!("the cached plan is reused"), |_| true).expect("the cached plan");
+        assert_eq!(ops.len(), 1);
     }
 
     #[test]

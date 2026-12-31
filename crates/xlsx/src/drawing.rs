@@ -170,6 +170,29 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// The distinct picture relationship ids a chart part named but the package did not deliver.
+///
+/// The ids are the only thing kept: a chart part with many `a:blip` references cannot grow the
+/// collection without bound, and the report's own warning cap bounds what is written out.
+#[derive(Default)]
+pub(crate) struct MissingPictures {
+    ids: Vec<String>,
+}
+
+impl MissingPictures {
+    /// Records `rid` when it is new and the list is below `cap`.
+    pub(crate) fn record(&mut self, rid: &str, cap: usize) {
+        if self.ids.len() < cap && !self.ids.iter().any(|seen| seen == rid) {
+            self.ids.push(rid.to_string());
+        }
+    }
+
+    /// The recorded ids, in first-seen order.
+    pub(crate) fn ids(&self) -> &[String] {
+        &self.ids
+    }
+}
+
 /// The embedded pictures a chart part's relationships point at, by relationship id.
 fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<String, gridcraft_model::ChartPictureFill> {
     let mut pictures = std::collections::HashMap::new();
@@ -204,6 +227,22 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         pictures.insert(rel.id, gridcraft_model::ChartPictureFill { data, mime: mime.to_string(), ..Default::default() });
     }
     pictures
+}
+
+#[cfg(test)]
+mod missing_picture_tests {
+    use super::MissingPictures;
+
+    #[test]
+    fn missing_picture_ids_are_deduplicated_and_capped() {
+        let mut missing = MissingPictures::default();
+        for i in 0..1500 {
+            missing.record(&format!("rId{i}"), 1000);
+        }
+        missing.record("rId0", 1000);
+        assert_eq!(missing.ids().len(), 1000, "the distinct missing ids stop at the report's warning cap");
+        assert_eq!(missing.ids().first().map(String::as_str), Some("rId0"), "the ids keep their first-seen order");
+    }
 }
 
 pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(), IoError> {
@@ -286,12 +325,14 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target) };
                             // A chart part can name a relationship that delivered no picture (a
                             // missing or unreadable media part): report it rather than silently
-                            // dropping the picture fill.
-                            let unresolved = std::cell::RefCell::new(Vec::<String>::new());
+                            // dropping the picture fill. The distinct missing ids are capped at the
+                            // report's own warning cap, so a chart part with many `a:blip`
+                            // references cannot grow the buffer without bound.
+                            let unresolved = std::cell::RefCell::new(MissingPictures::default());
                             let lookup = |rid: &str| {
                                 let found = pictures.get(rid).cloned();
                                 if found.is_none() {
-                                    unresolved.borrow_mut().push(format!("chart {target}: picture {rid} could not be read and was skipped"));
+                                    unresolved.borrow_mut().record(rid, 1000);
                                 }
                                 found
                             };
@@ -302,8 +343,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                     crate::chart::read_chart_media(&cx_xml, &mut cx.chart_budget, Some(&lookup))
                                 })
                             };
-                            for warning in unresolved.borrow_mut().drain(..) {
-                                cx.warn(warning);
+                            for rid in unresolved.borrow_mut().ids().to_vec() {
+                                cx.warn(format!("chart {target}: picture {rid} could not be read and was skipped"));
                             }
                             match read {
                                 Some((mut ch, caches)) => {
