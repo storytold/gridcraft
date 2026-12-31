@@ -372,6 +372,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "最大化",
         "Restore Down" => "還原",
         "Close" => "關閉",
+        "Exit" => "結束",
         "Options" => "選項",
         "Account" => "帳戶",
         "Product Information" => "產品資訊",
@@ -401,7 +402,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Sheets" => "工作表",
         "Protect Workbook" => "保護活頁簿",
         "Sheet structure is locked: sheets can't be added, moved, renamed or deleted." => "工作表結構已鎖定：無法新增、移動、重新命名或刪除工作表。",
-        "Lock the sheet structure so sheets can't be added, moved, renamed or deleted." => "鎖定工作表結構，使工作表無法被新增、移動、重新命名或刪除。",
+        "Lock the sheet structure so sheets can't be added, moved, renamed or deleted." => {
+            "鎖定工作表結構，使工作表無法被新增、移動、重新命名或刪除。"
+        }
         "Properties" => "內容",
         "Title" => "標題",
         "Subject" => "主旨",
@@ -631,12 +634,15 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "100% Stacked Area" => "100% 堆疊區域圖",
         "100% Stacked Bar" => "100% 堆疊橫條圖",
         "100% Stacked Column" => "100% 堆疊直條圖",
-        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => "以 Rust 原生開發、開放原始碼的試算表（clean-room 實作），ArtCraft 的一部分。",
+        "A clean-room, open-source, Rust-native spreadsheet. Part of ArtCraft." => {
+            "以 Rust 原生開發、開放原始碼的試算表（clean-room 實作），ArtCraft 的一部分。"
+        }
         "About" => "關於",
         "Accessibility" => "協助工具",
         "Action" => "動作",
         "Action Journal" => "動作記錄",
         "Add" => "新增",
+        "Paste Special|Add" => "加",
         "Add Chart Element" => "新增圖表項目",
         "Add subtotal to (columns, e.g. C,D):" => "小計依據（欄，例如 C,D）:",
         "Add to Dictionary" => "新增至字典",
@@ -698,6 +704,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Columns (blank = all, e.g. A,C):" => "欄（空白 = 全部，例如 A,C）:",
         "Combo" => "組合圖",
         "Comma" => "逗號",
+        "Text to Columns|Comma" => "逗號",
         "Comment:" => "註解:",
         "Comments and notes (C)" => "註解及附註 (C)",
         "Comments pane" => "註解窗格",
@@ -786,7 +793,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Footer:" => "頁尾:",
         "Forecast end (date or number; blank: a third of the history):" => "預測結束（日期或數字；空白：歷史資料的三分之一）:",
         "Forecast Sheet" => "預測工作表",
-        "Forecast start (a date or number in the history; blank: after the last point):" => "預測開始（歷史資料中的日期或數字；空白：最後一個點之後）:",
+        "Forecast start (a date or number in the history; blank: after the last point):" => {
+            "預測開始（歷史資料中的日期或數字；空白：最後一個點之後）:"
+        }
         "Format as Table" => "格式化為表格",
         "Format Cells" => "設定儲存格格式",
         "Format Cells|Fill" => "填滿",
@@ -813,13 +822,17 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "greater than" => "大於",
         "greater than or equal to" => "大於或等於",
         "Green Fill with Dark Green Text" => "綠色填滿與深綠色文字",
-        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => "代理程式可完整操控 GridCraft。每個選單項目、按鈕與手勢都是一項命令：",
+        "GridCraft is fully drivable by agents. Every menu item, button and gesture is a command:" => {
+            "代理程式可完整操控 GridCraft。每個選單項目、按鈕與手勢都是一項命令："
+        }
         "Group by Months" => "依月分組",
         "Group by Quarters" => "依季分組",
         "Group by Years" => "依年分組",
         "Grouped By:" => "分組依據:",
         "Growth" => "成長",
-        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => "頁首（&L 靠左，&C 置中，&R 靠右；&P 頁碼，&N 總頁數，&D 日期，&A 工作表）:",
+        "Header (&L left, &C center, &R right; &P page, &N pages, &D date, &A sheet):" => {
+            "頁首（&L 靠左，&C 置中，&R 靠右；&P 頁碼，&N 總頁數，&D 日期，&A 工作表）:"
+        }
         "Header (in):" => "頁首（英吋）:",
         "Hidden" => "隱藏",
         "Hide Sheet" => "隱藏工作表",
@@ -883,7 +896,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "List" => "清單",
         "Location Range:" => "位置範圍:",
         "Locked" => "已鎖定",
-        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => "在保護工作表之前，鎖定儲存格或隱藏公式不會生效（校閱 › 保護工作表）。",
+        "Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)." => {
+            "在保護工作表之前，鎖定儲存格或隱藏公式不會生效（校閱 › 保護工作表）。"
+        }
         "Macros and scripts in this workbook (Alt+F8)" => "此活頁簿中的巨集及指令碼 (Alt+F8)",
         "Make Unconstrained Variables Non-Negative" => "將未受限變數設為非負數",
         "Markers" => "標記",
@@ -975,7 +990,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Protect Sheet" => "保護工作表",
         "Protect Structure and Windows" => "保護結構及視窗",
         "Protect Workbook structure" => "保護活頁簿結構",
-        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => "為活頁簿設定保護：結構（無法新增、移動、重新命名、隱藏或刪除工作表）。",
+        "Protect workbook for: Structure (sheets can't be added, moved, renamed, hidden or deleted)." => {
+            "為活頁簿設定保護：結構（無法新增、移動、重新命名、隱藏或刪除工作表）。"
+        }
         "Protect\nSheet" => "保護\n工作表",
         "Protection" => "保護",
         "Radar" => "雷達圖",
@@ -1001,7 +1018,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Report Layout" => "報表配置",
         "Residuals" => "殘差",
         "Restore Original Values" => "還原原始值",
-        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => "請返回原始工作表插入此圖片，或取消並選擇其他儲存格。",
+        "Return to the original worksheet to insert this picture, or cancel and choose another cell." => {
+            "請返回原始工作表插入此圖片，或取消並選擇其他儲存格。"
+        }
         "Right margin (in):" => "右邊界（英吋）:",
         "Row Height" => "列高",
         "Rows" => "列",
@@ -1029,6 +1048,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Select Data Source" => "選取資料來源",
         "Semicolon" => "分號",
         "Series" => "數列",
+        "Linear Trend" => "線性趨勢",
+        "Growth Trend" => "等比趨勢",
         "Series in" => "數列位於",
         "Set cell:" => "目標儲存格:",
         "Set Objective:" => "設定目標式:",
@@ -1043,7 +1064,9 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show as Running Total" => "顯示為累計總計",
         "Show password" => "顯示密碼",
         "Shrink to fit" => "縮小字型以符合欄寬",
-        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => "單純法 LP：適用於線性模型；整數與二元條件以分支界限法求解。",
+        "Simplex LP: for linear models; integer and binary constraints by branch and bound." => {
+            "單純法 LP：適用於線性模型；整數與二元條件以分支界限法求解。"
+        }
         "Single" => "單底線",
         "Single Accounting" => "會計單底線",
         "Skip blanks" => "略過空白",

@@ -5,6 +5,8 @@
 /// Returns the Spanish translation for `text`, or `None` so callers fall back to English.
 pub(super) fn translate(text: &str) -> Option<&'static str> {
     Some(match text {
+        "Linear Trend" => "Tendencia lineal",
+        "Growth Trend" => "Tendencia geométrica",
         "Diagram" => "Diagrama",
         "Decorative Text" => "Texto decorativo",
         "Paste" => "Pegar",
@@ -287,6 +289,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximizar",
         "Restore Down" => "Restaurar",
         "Close" => "Cerrar",
+        "Exit" => "Salir",
         "Options" => "Opciones",
         "Account" => "Cuenta",
         "Product Information" => "Información del producto",
@@ -341,6 +344,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Save the workbook under another name or in another folder." => "Guarda el libro con otro nombre o en otra carpeta.",
         "Print Active Sheets" => "Imprimir hojas activas",
         "Print Entire Workbook" => "Imprimir todo el libro",
+        "Print Selection" => "Imprimir selección",
         "Fit Sheet on One Page" => "Ajustar hoja en una página",
         "Page Setup…" => "Configurar página…",
         "Page {page} of {pages}" => "Página {page} de {pages}",
@@ -431,12 +435,16 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Automate" => "Automatizar",
         "Table Design" => "Diseño de tabla",
         "Chart Design" => "Diseño de gráfico",
+        "Pareto" => "Pareto",
+        "Cumulative %" => "% acumulado",
         "Ready" => "Listo",
         "Enter" => "Introducir",
         "Edit" => "Modificar",
         "Point" => "Señalar",
         "Calculate" => "Calcular",
         "Select destination and press Enter or choose Paste" => "Seleccione el destino y presione Entrar o elija Pegar",
+        "Extend Selection" => "Extender selección",
+        "Add or Remove Selection" => "Agregar o quitar selección",
         "General" => "General",
         "Number" => "Número",
         "Currency" => "Moneda",
@@ -565,6 +573,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Picture: {alt}" => "Imagen: {alt}",
         "Format Control: {name}" => "Formato de control: {name}",
         "Error at character {position}: {message}" => "Error en el carácter {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Hay un problema con esta fórmula: “{formula}”. En el carácter {position}, usa “{separator}” entre los argumentos de función."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Hay un problema con esta fórmula: “{formula}”. Revisa la fórmula cerca del carácter {position}."
+        }
         "Macro definitions are not supported in equations." => "Las definiciones de macros no se admiten en las ecuaciones.",
         "A % can't be combined with a link in an equation." => "Un % no se puede combinar con un vínculo en una ecuación.",
         "Equations can nest at most 32 levels deep." => "Las ecuaciones pueden anidarse como máximo 32 niveles.",
@@ -675,6 +689,37 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Series…" => "Serie…",
         "Down" => "Hacia abajo",
         "Up" => "Hacia arriba",
+        // Conditional formatting: colour scales.
+        "New Formatting Rule" => "Nueva regla de formato",
+        "Edit Formatting Rule" => "Editar regla de formato",
+        "Select a Rule Type" => "Seleccionar un tipo de regla",
+        "Edit the Rule Description" => "Editar la descripción de la regla",
+        "Format all cells based on their values" => "Dar formato a todas las celdas según sus valores",
+        "Format only cells that contain" => "Dar formato solo a las celdas que contengan",
+        "Format only top or bottom ranked values" => "Dar formato solo a los valores con clasificación superior o inferior",
+        "Format only values that are above or below average" => "Dar formato solo a los valores que estén por encima o por debajo del promedio",
+        "Format only unique or duplicate values" => "Dar formato solo a los valores únicos o duplicados",
+        "Use a formula to determine which cells to format" => "Usar una fórmula para determinar qué celdas se van a aplicar formato",
+        "This rule type isn't available yet." => "Este tipo de regla aún no está disponible.",
+        "Format Style:" => "Estilo de formato:",
+        "2-Color Scale" => "Escala de 2 colores",
+        "3-Color Scale" => "Escala de 3 colores",
+        "Midpoint" => "Punto medio",
+        "Lowest value" => "Valor mínimo",
+        "Highest value" => "Valor máximo",
+        "Percent" => "Porcentaje",
+        "Percentile" => "Percentil",
+        "Formula" => "Fórmula",
+        "Format values where this formula is true:" => "Dar formato a los valores donde esta fórmula sea verdadera:",
+        "with" => "con",
+        "More Rules…" => "Más reglas…",
+        // Conditional formatting: the formatting presets the rule editor offers.
+        "Light Red Fill with Dark Red Text" => "Relleno rojo claro con texto rojo oscuro",
+        "Yellow Fill with Dark Yellow Text" => "Relleno amarillo con texto amarillo oscuro",
+        "Green Fill with Dark Green Text" => "Relleno verde con texto verde oscuro",
+        "Light Red Fill" => "Relleno rojo claro",
+        "Red Text" => "Texto rojo",
+        "Red Border" => "Borde rojo",
         _ => return None,
     })
 }

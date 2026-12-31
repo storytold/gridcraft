@@ -47,6 +47,34 @@ fn press(h: &mut Harness, key: Key) {
 }
 
 #[test]
+fn create_from_selection_ribbon_offers_four_edges_without_committing_on_cancel() {
+    let mut h = harness(false);
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1:B2", "values": [["Revenue", 42], ["Expense", 17]]})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B2"})).unwrap();
+    h.state_mut().ui.ribbon_tab = "Formulas".into();
+    h.run_steps(3);
+
+    h.get_by_label("Create from Selection").click();
+    h.run_steps(3);
+    assert_eq!(dialog(&h), Some("createFromSelection"));
+    for label in ["Top row", "Left column", "Bottom row", "Right column"] {
+        h.get_by_label(label);
+    }
+    assert!(h.state().session.active().unwrap().wb.names.is_empty());
+    press(&mut h, Key::Escape);
+    assert_eq!(dialog(&h), None);
+    assert!(h.state().session.active().unwrap().wb.names.is_empty());
+
+    h.get_by_label("Create from Selection").click();
+    h.run_steps(3);
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    let names = &h.state().session.active().unwrap().wb.names;
+    assert!(names.iter().any(|name| name.name == "Revenue" && name.formula == "Sheet1!$B$1:$B$1"));
+    assert!(names.iter().any(|name| name.name == "Expense" && name.formula == "Sheet1!$B$2:$B$2"));
+}
+
+#[test]
 fn f3_opens_paste_name_only_when_the_workbook_has_names() {
     let mut h = harness(false);
     press(&mut h, Key::F3);

@@ -11,6 +11,41 @@ pub(super) fn in_axes(pt: &PivotTable, field: &str) -> bool {
     pt.rows.iter().chain(pt.columns.iter()).any(|f| f.source_col.eq_ignore_ascii_case(field))
 }
 
+/// The name `field` has in the PivotTable (a field keeps the spaces of its source header, `Region `):
+/// the stored name equal to it ignoring case, else the one equal to it without its outer spaces
+/// when exactly one is; `field` itself when none is. Only the names in `area` count (`rows`,
+/// `columns`, `axes` for both, `values` for value fields and their captions, `filters`, or `any`),
+/// so a value caption can't stand in for an axis field of the same trimmed name.
+pub(super) fn stored_name(pt: &PivotTable, field: &str, area: &str) -> String {
+    let mut names: Vec<&str> = vec![];
+    if matches!(area, "rows" | "axes" | "any") {
+        names.extend(pt.rows.iter().map(|f| f.source_col.as_str()));
+    }
+    if matches!(area, "columns" | "axes" | "any") {
+        names.extend(pt.columns.iter().map(|f| f.source_col.as_str()));
+    }
+    if matches!(area, "filters" | "any") {
+        names.extend(pt.filters.iter().map(|f| f.source_col.as_str()));
+    }
+    if matches!(area, "values" | "any") {
+        for v in &pt.values {
+            names.push(&v.source_col);
+            names.push(&v.name);
+        }
+    }
+    if let Some(n) = names.iter().find(|n| n.eq_ignore_ascii_case(field)) {
+        return n.to_string();
+    }
+    let key = field.trim().to_lowercase();
+    let mut found: Vec<&str> = names.iter().copied().filter(|n| n.trim().to_lowercase() == key).collect();
+    found.sort_by_key(|n| n.to_lowercase());
+    found.dedup_by_key(|n| n.to_lowercase());
+    match found.as_slice() {
+        [one] => one.to_string(),
+        _ => field.to_string(),
+    }
+}
+
 /// Name of the Σ Values pseudo-field (where the value fields sit when there are two or more).
 const VALUES_FIELD: &str = "Σ Values";
 
@@ -300,6 +335,17 @@ pub(super) fn list(s: &mut Session, _: &Json) -> Result<Json> {
     Ok(Json::Array(v))
 }
 
+/// A drop beside Σ Values changes both positions in one refresh and Undo step.
+fn set_drop_values_position(cmd: &str, pt: &mut PivotTable, p: &Json, to: &str) -> Result<()> {
+    let Some(value) = p.get("valuesPosition") else { return Ok(()) };
+    let position = value.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "invalid `valuesPosition`"))?;
+    if to != "rows" || !pt.values_on_rows || position > pt.rows.len() {
+        return Err(bad(cmd, "`valuesPosition` must name a slot in the Rows area containing Σ Values"));
+    }
+    pt.values_position = (position < pt.rows.len()).then_some(position);
+    Ok(())
+}
+
 pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     const C: &str = "pivot.addField";
     let field = str_param(p, "field").ok_or_else(|| bad(C, "missing `field`"))?.to_string();
@@ -312,6 +358,7 @@ pub(super) fn add_field(s: &mut Session, p: &Json) -> Result<Json> {
     let pos = position_param(p);
     update(s, p, |pt, src, _| {
         add_to_area(pt, src, AreaPlacement { cmd: C, field: &field, area, func, name: name.as_deref(), position: pos })?;
+        set_drop_values_position(C, pt, p, area)?;
         Ok(json!({"field": canonical_any(C, pt, src, &field)?, "area": area}))
     })
 }
@@ -393,6 +440,7 @@ pub(super) fn remove_field(s: &mut Session, p: &Json) -> Result<Json> {
         None => None,
     };
     update(s, p, |pt, _, _| {
+        let field = stored_name(pt, &field, area.unwrap_or("any"));
         match area {
             Some(a) => {
                 remove_from_area(C, pt, &field, a)?;
@@ -418,7 +466,11 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
     let to = area_param(C, str_param(p, "to"))?;
     let pos = position_param(p);
     update(s, p, |pt, src, _| {
+        let field = stored_name(pt, &field, from);
         if is_values_field(src, &field) {
+            if p.get("valuesPosition").is_some() {
+                return Err(bad(C, "use `position` when moving Σ Values itself"));
+            }
             return move_values_field(C, pt, from, to, pos);
         }
         if from == to {
@@ -457,6 +509,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
                     pt.filters.insert(at, f);
                 }
             }
+            set_drop_values_position(C, pt, p, to)?;
             return Ok(json!({}));
         }
         // Keep axis settings (sort, grouping) when moving between rows and columns.
@@ -475,6 +528,7 @@ pub(super) fn move_field(s: &mut Session, p: &Json) -> Result<Json> {
                 pt.filters.push(h);
             }
         }
+        set_drop_values_position(C, pt, p, to)?;
         Ok(json!({"field": src_field, "to": to}))
     })
 }
@@ -494,6 +548,7 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").map(str::to_string);
     let fmt = p.get("numberFormat").cloned();
     update(s, p, |pt, src, _| {
+        let field = field.as_deref().map(|f| stored_name(pt, f, "values"));
         let i = match (index, &field) {
             (Some(i), _) => i,
             (None, Some(f)) => pt
@@ -551,6 +606,12 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
             None => {}
         }
         let name = v.name.clone();
+        // Fields sorted by this value field follow its new caption.
+        for f in pt.rows.iter_mut().chain(pt.columns.iter_mut()) {
+            if f.sort_by.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(&cur.name)) {
+                f.sort_by = Some(name.clone());
+            }
+        }
         if let Some(slot) = pt.values.get_mut(i) {
             *slot = v;
         }

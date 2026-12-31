@@ -118,3 +118,14 @@ sync_github_name = true
 
 [people.RockerHX]
 sync_github_name = true
+
+[people.switch87]
+real_name = "Gert Pellin"
+display_name = "Gert Pellin"
+sync_github_name = false
+
+[people.gmrmad1]
+real_name = "Madhav Agarwal"
+
+[people.alosslessdev]
+real_name = "Francisco Herrera"

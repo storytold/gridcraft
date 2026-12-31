@@ -105,8 +105,9 @@ pub(super) fn col_width(s: &mut Session, p: &Json) -> Result<Json> {
         for (a, b) in lines {
             for c in a..=b {
                 let e = sh.cols.entry(c).or_default();
-                e.size = Some(w as f32);
+                e.set_size(Some(w as f32));
                 e.hidden = w == 0.0;
+                e.custom = true;
             }
         }
         Ok(Json::Null)
@@ -187,14 +188,15 @@ fn arabic_em(c: char) -> Option<f32> {
 
 /// Distinct texts AutoFit measures exactly; past this many, `Session::text_width` is asked for a
 /// quick measure so a huge column doesn't lay out every value.
-const EXACT_TEXT_WIDTHS: usize = 2_000;
+pub(super) const EXACT_TEXT_WIDTHS: usize = 2_000;
 
 pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, lines) = line_targets(s, p, false)?;
     let measure = s.text_width.clone();
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(si) else { return Ok(Json::Null) };
-        let mut measured: std::collections::HashMap<StyleId, std::collections::HashMap<String, f32>> = Default::default();
+        // Keyed by style and boldness: a table's style can make a cell bold (its header row).
+        let mut measured: std::collections::HashMap<(StyleId, bool), std::collections::HashMap<String, f32>> = Default::default();
         let mut distinct = 0usize;
         // Selected columns, then one pass over the populated cells (the store is row-oriented, so a
         // scan per column would revisit every row for each selected column, empty or not).
@@ -228,22 +230,26 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                     }
                     let id = sh.style_id(cell);
                     let st = cx.wb.styles.get(id);
+                    // The font as the grid draws the cell: in a table, the table style's (a bold
+                    // header row), not only the cell's own.
+                    let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(&cx.wb, si, t, cell).font);
+                    let font = table_font.as_ref().unwrap_or(&st.font);
                     let text = crate::display::cell_text(&cx.wb, sh, cell);
                     for line in text.lines() {
                         let w = match &measure {
                             Some(m) => {
-                                let known = measured.entry(id).or_default();
+                                let known = measured.entry((id, font.bold)).or_default();
                                 match known.get(line) {
                                     Some(w) => *w,
                                     None => {
-                                        let w = m(line, &st.font, distinct < EXACT_TEXT_WIDTHS);
+                                        let w = m(line, font, distinct < EXACT_TEXT_WIDTHS);
                                         known.insert(line.to_owned(), w);
                                         distinct += 1;
                                         w
                                     }
                                 }
                             }
-                            None => approx_text_width(line, st.font.size, st.font.bold),
+                            None => approx_text_width(line, font.size, font.bold),
                         };
                         let w = w + 6.0 + st.align.indent as f32 * 9.0 + sh.filter_button_space(cell);
                         let max = maxes.entry(cell.col).or_insert(0.0);
@@ -256,8 +262,9 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
         let sh = cx.sheet_mut(si)?;
         for (c, w) in widths {
             let e = sh.cols.entry(c).or_default();
-            e.size = Some(w.ceil());
+            e.set_size(Some(w.ceil()));
             e.hidden = false;
+            e.custom = false; // AutoFit makes a width set by hand automatic again (Excel).
         }
         Ok(Json::Null)
     })
@@ -287,7 +294,9 @@ pub(super) fn default_width(s: &mut Session, p: &Json) -> Result<Json> {
     let w = f64_param(p, "width").ok_or_else(|| bad("home.defaultWidth", "missing `width`"))?;
     let si = target_sheet(s, p)?;
     edit(s, |cx| {
-        cx.sheet_mut(si)?.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        let sheet = cx.sheet_mut(si)?;
+        sheet.default_col_width = w.clamp(0.0, 1800.0) as f32;
+        sheet.xlsx_default_col_width = None;
         Ok(Json::Null)
     })
 }
@@ -307,7 +316,7 @@ pub(super) fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Js
                 } else if let Some(e) = map.get_mut(&i) {
                     e.hidden = false;
                     if e.size == Some(0.0) {
-                        e.size = None;
+                        e.set_size(None);
                     }
                 }
             }

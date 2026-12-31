@@ -1053,6 +1053,8 @@ struct Saved {
     go_to_recent: Vec<String>,
     clipboard: Option<crate::Clipboard>,
     prefs: crate::Prefs,
+    /// `Session::default_zoom_writes`, which goes with the preferences.
+    default_zoom_writes: u64,
     mode: crate::Mode,
     /// The journal's length: the dry run journals nothing (`Session::journal_paused`), so nothing
     /// of the person's is evicted, and the length puts back exactly what was there.
@@ -1083,6 +1085,7 @@ impl Saved {
             go_to_recent: d.map(|d| d.go_to_recent.clone()).unwrap_or_default(),
             clipboard: s.clipboard.clone(),
             prefs: s.prefs.clone(),
+            default_zoom_writes: s.default_zoom_writes,
             mode: s.mode,
             journal: s.journal.len(),
             recording: s.recording,
@@ -1116,6 +1119,7 @@ impl Saved {
         s.active = self.active.min(s.docs.len().saturating_sub(1));
         s.clipboard = self.clipboard;
         s.prefs = self.prefs;
+        s.default_zoom_writes = self.default_zoom_writes;
         s.mode = self.mode;
         s.truncate_journal(self.journal);
         s.recording = self.recording;
@@ -1146,13 +1150,15 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     }
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
-    let outcome = m.run_to_end(s);
+    // A panic in the runner itself is raised again after the state is put back.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run_to_end(s)));
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),
     };
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     let (after, touched) = if matches!(m.stopped, Some((_, true))) { (before.clone(), Vec::new()) } else { (after, touched) };
     let mut fp = diff(&before, &after, &p.inputs, &touched);
@@ -1484,29 +1490,49 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
 
 /// Runs macro `name` on the active workbook: `{inputs?, onConflict?, overwrite?, approve?,
 /// timeLimit?}` (see `macro.run`).
+///
+/// Failed runs restore the default zoom for future workbooks: workbook undo groups
+/// do not cover application preferences.
 pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
     let b = begin(s, name, p)?;
     let label = format!("Run Macro: {}", b.mac.name);
-    s.grouped(&label, |s| {
-        let (mut machine, shifted) = make_way(s, &b)?;
-        let name = &b.mac.name;
-        // `ran` counts the run's own steps; the budget also holds the dry runs'.
-        let before_run = machine.executed;
-        machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
-        match machine.stopped {
-            Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
-            stopped => {
-                let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
-                if let Some((msg, _)) = stopped {
-                    out["stopped"] = json!(msg);
+    // Undo groups restore the workbook, but not application preferences.
+    let (default_zoom, zoom_writes) = (s.prefs.default_zoom, s.default_zoom_writes);
+    // `grouped` rolls its group back on a panic and raises it again: the preference goes back too.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.grouped(&label, |s| {
+            let (mut machine, shifted) = make_way(s, &b)?;
+            let name = &b.mac.name;
+            // `ran` counts the run's own steps; the budget also holds the dry runs'.
+            let before_run = machine.executed;
+            machine.run_to_end(s).map_err(|e| e.into_engine(name))?;
+            match machine.stopped {
+                Some((msg, true)) => Err(EngineError::Other(format!("Macro '{name}' stopped: {msg} {}", rolled_back(&machine.wrote_files)))),
+                stopped => {
+                    let mut out = json!({"macro": name, "ran": machine.executed.saturating_sub(before_run), "inputs": b.inputs});
+                    if let Some((msg, _)) = stopped {
+                        out["stopped"] = json!(msg);
+                    }
+                    if shifted {
+                        out["shifted"] = json!(b.rule.name());
+                    }
+                    Ok(out)
                 }
-                if shifted {
-                    out["shifted"] = json!(b.rule.name());
-                }
-                Ok(out)
             }
+        })
+    }));
+    match result {
+        Ok(result) => {
+            if result.is_err() {
+                (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            }
+            result
         }
-    })
+        Err(panic) => {
+            (s.prefs.default_zoom, s.default_zoom_writes) = (default_zoom, zoom_writes);
+            std::panic::resume_unwind(panic)
+        }
+    }
 }
 
 /// `m` with the run's `output` (a form button that sends the output elsewhere) in place of its own
@@ -1594,9 +1620,10 @@ fn shifted_conflicts(s: &mut Session, fp: &Footprint, p: &Prepared, budget: &Mac
     let saved = Saved::take(s, p.doc);
     let mut spent = budget.clone();
     (spent.executed, spent.param_bytes) = (fp.executed, fp.param_bytes);
-    let again = make_room(s, fp, p, down).and_then(|()| footprint(s, p, &spent));
+    let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make_room(s, fp, p, down).and_then(|()| footprint(s, p, &spent))));
     let rolled = s.group_rollback(token);
     saved.restore(s, p.doc);
+    let again = again.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     rolled?;
     Ok(match again {
         Err(e) => Some(e.to_string()),
