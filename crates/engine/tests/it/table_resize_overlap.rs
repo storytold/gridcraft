@@ -247,3 +247,159 @@ fn resized_picture_header_is_replaced_and_its_picture_removed() {
     assert!(!sheet(&s).cell_pictures.contains_key(&gridcraft_core::CellRef::new(0, 2)));
     assert_eq!(headers(&s, 0), names(&s, 0));
 }
+
+/// A three-column table whose Status column is filtered to keep, hiding rows 3 and 5 (0-based 2
+/// and 4). The criteria live in the sheet AutoFilter, as a filter set in this session does.
+fn filtered_table() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Item", "Qty", "Status"],
+            ["a", 1, "keep"],
+            ["b", 2, "drop"],
+            ["c", 3, "keep"],
+            ["d", 4, "drop"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:C5", "header": true, "name": "T"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "C", "values": ["keep"]})).unwrap();
+    s
+}
+
+fn hidden(s: &Session, rows: &[u32]) -> Vec<bool> {
+    rows.iter().map(|&r| sheet(s).is_row_hidden(r)).collect()
+}
+
+#[test]
+fn shrinking_a_filtered_table_drops_removed_column_criteria_and_shows_their_rows() {
+    let mut s = filtered_table();
+    assert_eq!(hidden(&s, &[2, 4]), [true, true], "the Status filter hides its rows");
+    assert_eq!(sheet(&s).autofilter.as_ref().expect("the filter is installed").range.a1(), "A1:C5");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B5"})).unwrap();
+
+    let sh = sheet(&s);
+    assert_eq!(sh.tables[0].range.a1(), "A1:B5");
+    let af = sh.autofilter.as_ref().expect("the filter stays installed");
+    assert_eq!(af.range.a1(), "A1:B5", "the filter follows the table's new width");
+    assert!(af.criteria.is_empty(), "the criterion on the removed Status column is dropped");
+    assert_eq!(hidden(&s, &[2, 4]), [false, false], "rows only that criterion hid are shown again");
+}
+
+#[test]
+fn shrinking_a_table_with_saved_criteria_drops_removed_columns_and_shows_their_rows() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute(
+        "range.setValues",
+        json!({"range": "A1", "values": [
+            ["Item", "Qty", "Status"],
+            ["a", 1, "keep"],
+            ["b", 2, "drop"],
+            ["c", 3, "keep"],
+            ["d", 4, "drop"],
+        ]}),
+    )
+    .unwrap();
+    s.execute("insert.table", json!({"range": "A1:C5", "header": true, "name": "T"})).unwrap();
+    // As a file stores a table filter: the criteria on the table, no sheet AutoFilter, and the
+    // rows they hid saved as hidden.
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let sh = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        sh.tables[0].filter =
+            vec![(2, gridcraft_engine::model::FilterCriterion::Values { values: vec!["keep".into()], blanks: false, identities: vec![] })];
+        for row in [2, 4] {
+            sh.rows.entry(row).or_default().hidden = true;
+        }
+    }
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B5"})).unwrap();
+
+    let sh = sheet(&s);
+    assert!(sh.tables[0].filter.is_empty(), "the criterion on the removed column is gone");
+    let af = sh.autofilter.as_ref().expect("the filter is re-applied with what is left");
+    assert!(af.criteria.is_empty());
+    assert_eq!(hidden(&s, &[2, 4]), [false, false], "rows only that criterion hid are shown again");
+}
+
+#[test]
+fn stretching_a_filtered_table_keeps_its_criterion_and_hidden_rows() {
+    let mut s = filtered_table();
+    s.execute("table.resize", json!({"table": "T", "range": "A1:D5"})).unwrap();
+
+    let sh = sheet(&s);
+    let af = sh.autofilter.as_ref().expect("the filter is installed");
+    assert_eq!(af.range.a1(), "A1:D5", "the filter grows with the table");
+    assert!(af.criteria.iter().any(|(off, _)| *off == 2), "the Status criterion stays on column C");
+    assert_eq!(hidden(&s, &[2, 4]), [true, true], "the filter keeps hiding its rows");
+}
+
+#[test]
+fn resizing_an_xml_table_keeps_bindings_and_leaves_new_columns_unmapped() {
+    let mut s = with_headers("A1:B3", &["Name", "Amount"]);
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let t = &mut std::sync::Arc::make_mut(&mut wb.sheets[0]).tables[0];
+        t.table_type = Some("xml".into());
+        t.columns[0].unique_name = Some("Name".into());
+        t.columns[0].xml = Some(gridcraft_engine::model::XmlColumnPr {
+            map_id: 7,
+            xpath: "/ns:root/ns:name".into(),
+            data_type: "string".into(),
+            denormalized: false,
+        });
+        t.columns[1].query_field_id = Some(3);
+        t.columns[1].xml = Some(gridcraft_engine::model::XmlColumnPr {
+            map_id: 7,
+            xpath: "/ns:root/ns:amount".into(),
+            data_type: "double".into(),
+            denormalized: true,
+        });
+    }
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:C3"})).unwrap();
+    let t = &sheet(&s).tables[0];
+    assert_eq!(t.table_type.as_deref(), Some("xml"));
+    assert!(t.columns[0].xml.is_some() && t.columns[1].xml.is_some(), "surviving columns keep their XML bindings");
+    assert_eq!(t.columns[0].unique_name.as_deref(), Some("Name"));
+    assert_eq!(t.columns[1].query_field_id, Some(3));
+    assert!(t.columns[2].xml.is_none() && t.columns[2].unique_name.is_none(), "a column added by the resize is unmapped");
+
+    let bytes = gridcraft_engine::io::save_bytes(&s.doc().unwrap().wb, "t.xlsx").unwrap();
+    let (back, _) = gridcraft_engine::io::open_bytes("t.xlsx", &bytes).unwrap();
+    let t = back.active().unwrap().tables.iter().find(|t| t.name == "T").expect("the table round-trips");
+    assert_eq!(t.table_type.as_deref(), Some("xml"));
+    assert!(t.columns[0].xml.is_some() && t.columns[1].xml.is_some(), "the bindings survive the file");
+    assert_eq!(t.columns[0].unique_name.as_deref(), Some("Name"));
+    assert!(t.columns[2].xml.is_none(), "the unmapped column stays unmapped in the file");
+}
+
+#[test]
+fn resizing_a_table_with_a_totals_row_moves_the_totals_row() {
+    let mut s = with_headers("A1:B3", &["Item", "Qty"]);
+    s.execute("table.totalRow", json!({"on": true})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B4");
+
+    let formula = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap()["formula"].as_str().map(str::to_string);
+    let label = |s: &Session, a: &str| sheet(s).value(gridcraft_core::CellRef::parse(a).unwrap()).display();
+    assert!(formula(&mut s, "B4").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula starts at the table's end");
+    assert_eq!(label(&s, "A4"), "Total");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B6"})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B6");
+    assert_eq!(formula(&mut s, "B4"), None, "the old totals cell is cleared, not left as data");
+    assert!(formula(&mut s, "B6").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula moves to the new bottom row");
+    assert_eq!(label(&s, "A6"), "Total");
+    assert_eq!(label(&s, "A4"), "");
+
+    s.execute("table.resize", json!({"table": "T", "range": "A1:B3"})).unwrap();
+    assert_eq!(sheet(&s).tables[0].range.a1(), "A1:B3");
+    assert_eq!(formula(&mut s, "B6"), None, "the totals row moved up and the old row is gone");
+    assert!(formula(&mut s, "B3").is_some_and(|f| f.contains("SUBTOTAL")), "the totals formula is at the new bottom row");
+    assert_eq!(label(&s, "A3"), "Total");
+}

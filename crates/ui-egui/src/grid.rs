@@ -176,6 +176,11 @@ pub enum Drag {
         target: Option<RangeRef>,
         menu: bool,
     },
+    /// Dragging a table's bottom-right resize handle; `to` is the previewed table range.
+    TableResize {
+        table: String,
+        to: Option<RangeRef>,
+    },
     /// Dragging a freeze handle: `cols` for the column bar, `to` the line count it would freeze.
     Freeze {
         cols: bool,
