@@ -151,12 +151,18 @@ pub struct Clipboard {
     /// Shifts `(chart_id, pack_dr, pack_dc)` applied when `slide_together` packed charts from
     /// filtered or multi-area copies into the packed block at `range`.
     pub chart_pack_shifts: Vec<(u32, i64, i64)>,
+    /// Actually-pasted source cell rectangles paired with their `(pack_dr, pack_dc)` shift inside
+    /// `wb` when `slide_together` compacted filtered or multi-area copies. Empty when `wb` was not
+    /// compacted.
+    pub packed_area_shifts: Vec<(RangeRef, i64, i64)>,
     /// Pre-pack snapshot of the source workbook when `slide_together` mutated `wb`, so
     /// cross-workbook chart snapshotting reads original unshifted cells (including hidden rows).
     pub raw_wb: Option<Arc<Workbook>>,
     /// True when `wb`'s source sheet already holds the exact pre-filtered, pre-shifted charts for
     /// this copy (multi-area or filtered copies, including fully-filtered copies with 0 charts).
     pub charts_packed: bool,
+    /// True when an AutoFilter hid every copied cell row, so pasting writes zero cells.
+    pub empty_filtered: bool,
     /// Trust of the source document: pasting content from a file someone else made carries it.
     pub trust: Trust,
 }

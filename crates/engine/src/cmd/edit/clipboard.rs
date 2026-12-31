@@ -29,9 +29,18 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     let mut selected = ranges.first().copied().unwrap_or_default();
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
-    let (wb, range, areas, chart_pack_shifts, raw_wb, charts_packed) = if ranges.len() > 1 {
+    let (wb, range, areas, chart_pack_shifts, packed_area_shifts, raw_wb, charts_packed, empty_filtered) = if ranges.len() > 1 {
         let packed = pack_multi_area(&d.wb, sheet, &ranges).ok_or_else(multiple)?;
-        (std::sync::Arc::new(packed.wb), packed.block, packed.areas, packed.chart_pack_shifts, Some(d.wb.clone()), true)
+        (
+            std::sync::Arc::new(packed.wb),
+            packed.block,
+            packed.areas,
+            packed.chart_pack_shifts,
+            packed.packed_area_shifts,
+            Some(d.wb.clone()),
+            true,
+            packed.empty_filtered,
+        )
     } else {
         let raw_selected = ranges.first().copied().unwrap_or_default();
         let range = trim_clipboard_range(sh, raw_selected);
@@ -42,15 +51,16 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         let visible = if hidden.is_empty() { Vec::new() } else { visible_row_runs(range, &hidden) };
         let any_visible = !visible.is_empty();
         let packed = if hidden.is_empty() {
-            (d.wb.clone(), range, Vec::new(), Vec::new(), None, false)
+            (d.wb.clone(), range, Vec::new(), Vec::new(), Vec::new(), None, false, false)
         } else {
-            let (mut out, block, areas) = match visible.as_slice() {
-                [] => ((*d.wb).clone(), range, Vec::new()),
-                [only] => ((*d.wb).clone(), *only, Vec::new()),
+            let empty_filtered = visible.is_empty();
+            let (mut out, block, areas, packed_area_shifts) = match visible.as_slice() {
+                [] => ((*d.wb).clone(), range, Vec::new(), Vec::new()),
+                [only] => ((*d.wb).clone(), *only, Vec::new(), Vec::new()),
                 _ => {
                     let pairs: Vec<(RangeRef, RangeRef)> = visible.iter().map(|&v| (v, v)).collect();
-                    let packed = slide_together(&d.wb, sheet, &pairs, &hidden).ok_or_else(multiple)?;
-                    (packed.wb, packed.block, visible)
+                    let packed = slide_together(&d.wb, sheet, &pairs, &pairs, &hidden, false).ok_or_else(multiple)?;
+                    (packed.wb, packed.block, visible, packed.packed_area_shifts)
                 }
             };
             let shifts = if let (Some(src), Some(dst)) = (d.wb.sheet(sheet), out.sheet_mut(sheet)) {
@@ -58,7 +68,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
             } else {
                 Vec::new()
             };
-            (std::sync::Arc::new(out), block, areas, shifts, Some(d.wb.clone()), true)
+            (std::sync::Arc::new(out), block, areas, shifts, packed_area_shifts, Some(d.wb.clone()), true, empty_filtered)
         };
         // Whole rows copied with some hidden by a filter come as the block of rows showing, so
         // Insert Copied Cells makes room for those rows, not for the hidden ones too.
@@ -67,7 +77,7 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         }
         packed
     };
-    let text = crate::display::range_text(&wb, sheet, range);
+    let text = if empty_filtered { String::new() } else { crate::display::range_text(&wb, sheet, range) };
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
@@ -80,8 +90,10 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         text: text.clone(),
         areas,
         chart_pack_shifts,
+        packed_area_shifts,
         raw_wb,
         charts_packed,
+        empty_filtered,
         selected,
         trust: d.trust,
     };
@@ -113,25 +125,20 @@ fn visible_row_runs(range: RangeRef, hidden: &std::collections::BTreeSet<u32>) -
     runs
 }
 
-/// The validation rules of `src` cut into the areas of a packed block: one rule per area a rule
-/// touches, over that area's part moved by the area's shift. `sorted` areas run in order.
-fn pack_validations(src: &gridcraft_model::Sheet, sorted: &[RangeRef], shifts: &[(i64, i64)], across: bool) -> Vec<gridcraft_model::Validation> {
-    let key = |c: CellRef| if across { c.col } else { c.row };
+/// The validation rules of `src` cut into the packed source rectangles `packed_rects`: one rule
+/// per rectangle a rule touches, moved by that rectangle's `(dr, dc)` shift.
+fn pack_validations(src: &gridcraft_model::Sheet, packed_rects: &[(RangeRef, i64, i64)]) -> Vec<gridcraft_model::Validation> {
     let mut packed_rules = Vec::new();
     for dv in &src.validations {
         let Some(from) = dv.ranges.first().map(|r| r.start) else { continue };
-        // The areas each of the rule's ranges touches lie side by side in the sorted list.
-        let end_key = |a: &RangeRef| if across { a.end.col } else { a.end.row };
-        let mut by_area: std::collections::BTreeMap<usize, Vec<RangeRef>> = Default::default();
+        let mut by_rect: std::collections::BTreeMap<usize, Vec<RangeRef>> = Default::default();
         for r in &dv.ranges {
-            let first = sorted.partition_point(|a| end_key(a) < key(r.start));
-            for (i, a) in sorted.iter().enumerate().skip(first).take_while(|(_, a)| key(a.start) <= end_key(r)) {
-                let (dr, dc) = shifts[i];
-                let moved = r.intersection(a).and_then(|x| Some(RangeRef::new(x.start.offset(dr, dc)?, x.end.offset(dr, dc)?)));
-                by_area.entry(i).or_default().extend(moved);
+            for (i, &(rect, dr, dc)) in packed_rects.iter().enumerate() {
+                let moved = r.intersection(&rect).and_then(|x| Some(RangeRef::new(x.start.offset(dr, dc)?, x.end.offset(dr, dc)?)));
+                by_rect.entry(i).or_default().extend(moved);
             }
         }
-        for ranges in by_area.into_values() {
+        for ranges in by_rect.into_values() {
             let Some(to) = ranges.first().map(|r| r.start) else { continue };
             let mut rule = dv.clone();
             rule.f1 = super::super::data::move_rule_formula(&dv.f1, from, to);
@@ -148,29 +155,54 @@ struct PackedClipboard {
     block: RangeRef,
     areas: Vec<RangeRef>,
     chart_pack_shifts: Vec<(u32, i64, i64)>,
+    packed_area_shifts: Vec<(RangeRef, i64, i64)>,
+    empty_filtered: bool,
 }
 
-fn pack_charts(
+fn pack_multi_area_charts(
     src: &gridcraft_model::Sheet,
     dst: &mut gridcraft_model::Sheet,
-    sorted: &[(RangeRef, RangeRef)],
-    shifts: &[(i64, i64)],
+    raw_pairs: &[(RangeRef, RangeRef)],
+    block_start: CellRef,
     across: bool,
     hidden: &std::collections::BTreeSet<u32>,
 ) -> Vec<(u32, i64, i64)> {
     dst.charts.clear();
     let mut chart_pack_shifts = Vec::new();
+    let mut bands: Vec<(RangeRef, u32)> = Vec::with_capacity(raw_pairs.len());
+    if across {
+        let mut next_col = block_start.col;
+        for &(_, raw) in raw_pairs {
+            bands.push((raw, next_col));
+            next_col = next_col.saturating_add(raw.width());
+        }
+    } else {
+        let mut next_row = block_start.row;
+        for &(_, raw) in raw_pairs {
+            let hidden_in = hidden.range(raw.start.row..=raw.end.row).count() as u32;
+            let vis_h = raw.height().saturating_sub(hidden_in);
+            bands.push((raw, next_row));
+            next_row = next_row.saturating_add(vis_h);
+        }
+    }
     for ch in &src.charts {
         if ch.anchor.mode == gridcraft_model::AnchorMode::Absolute || hidden.contains(&ch.anchor.cell.row) {
             continue;
         }
-        let Some(i) = sorted.iter().position(|(_, chart_area)| chart_area.contains(ch.anchor.cell)) else {
+        let Some(&(raw, band_start)) = bands.iter().find(|(raw, _)| raw.contains(ch.anchor.cell)) else {
             continue;
         };
-        let (mut dr, dc) = shifts[i];
-        if !across && ch.anchor.cell.row > sorted[i].0.end.row {
-            dr -= hidden.range((sorted[i].0.end.row + 1)..ch.anchor.cell.row).count() as i64;
-        }
+        let (dr, dc) = if across {
+            let packed_col = band_start.saturating_add(ch.anchor.cell.col.saturating_sub(raw.start.col));
+            let pack_dc = i64::from(packed_col) - i64::from(ch.anchor.cell.col);
+            let pack_dr = if ch.anchor.cell.row > block_start.row { -(hidden.range(block_start.row..ch.anchor.cell.row).count() as i64) } else { 0 };
+            (pack_dr, pack_dc)
+        } else {
+            let hidden_before = hidden.range(raw.start.row..ch.anchor.cell.row).count() as u32;
+            let vis_off = ch.anchor.cell.row.saturating_sub(raw.start.row).saturating_sub(hidden_before);
+            let packed_row = band_start.saturating_add(vis_off);
+            (i64::from(packed_row) - i64::from(ch.anchor.cell.row), 0)
+        };
         if let Some(to) = ch.anchor.cell.offset(dr, dc) {
             let mut packed_chart = ch.clone();
             packed_chart.anchor.cell = to;
@@ -228,30 +260,75 @@ fn pack_multi_area(wb: &gridcraft_model::Workbook, sheet: usize, ranges: &[Range
     if !hidden.is_empty() && down && !across {
         let mut visible_pairs = Vec::new();
         for &(trimmed, raw) in &pairs {
-            let runs = visible_row_runs(trimmed, &hidden);
-            let last = runs.len().saturating_sub(1);
-            for (idx, v) in runs.into_iter().enumerate() {
-                let chart_area = if raw.is_full_rows() {
-                    let end_row = if idx == last { raw.end.row } else { v.end.row };
-                    RangeRef::rows(v.start.row, end_row)
-                } else {
-                    v
-                };
-                visible_pairs.push((v, chart_area));
+            for v in visible_row_runs(trimmed, &hidden) {
+                visible_pairs.push((v, raw));
             }
         }
-        if visible_pairs.len() == 1 {
-            let block = visible_pairs[0].0;
+        if visible_pairs.is_empty() {
             let mut out = wb.clone();
             let dst = out.sheet_mut(sheet)?;
-            let chart_pack_shifts = pack_charts(sh, dst, &visible_pairs, &[(0, 0)], false, &hidden);
-            return Some(PackedClipboard { wb: out, block, areas: vec![block], chart_pack_shifts });
+            let block = pairs[0].0;
+            let chart_pack_shifts = pack_multi_area_charts(sh, dst, &pairs, block.start, false, &hidden);
+            return Some(PackedClipboard {
+                wb: out,
+                block,
+                areas: Vec::new(),
+                chart_pack_shifts,
+                packed_area_shifts: Vec::new(),
+                empty_filtered: true,
+            });
         }
-        if !visible_pairs.is_empty() {
-            return slide_together(wb, sheet, &visible_pairs, &hidden);
+        return slide_together(wb, sheet, &visible_pairs, &pairs, &hidden, false);
+    }
+    slide_together(wb, sheet, &pairs, &pairs, &hidden, across)
+}
+
+fn copy_cell_value(src: &gridcraft_model::Sheet, dst: &mut gridcraft_model::Sheet, from: CellRef, to: CellRef) {
+    let style = src.cell(from).map(|x| x.style).unwrap_or_default();
+    dst.set_cell(to, Cell { value: src.value(from), formula: None, style, py: None });
+    if let Some(picture) = src.cell_pictures.get(&from) {
+        dst.cell_pictures.insert(to, picture.clone());
+    }
+}
+
+fn pack_line_metrics(
+    src: &gridcraft_model::Sheet,
+    dst: &mut gridcraft_model::Sheet,
+    sorted: &[RangeRef],
+    block: RangeRef,
+    across: bool,
+    hidden: &std::collections::BTreeSet<u32>,
+) {
+    if across {
+        let mut next = block.start.col;
+        for a in sorted {
+            for (c, info) in src.cols.range(a.start.col..=a.end.col) {
+                dst.cols.insert(next.saturating_add(c.saturating_sub(a.start.col)), *info);
+            }
+            next = next.saturating_add(a.width());
+        }
+        if !hidden.is_empty()
+            && let Some(first) = sorted.first()
+        {
+            for (r, info) in src.rows.range(first.start.row..=first.end.row) {
+                if hidden.contains(r) {
+                    continue;
+                }
+                let dr = if *r > block.start.row { -(hidden.range(block.start.row..*r).count() as i64) } else { 0 };
+                if let Ok(to) = u32::try_from(i64::from(*r) + dr) {
+                    dst.rows.insert(to, *info);
+                }
+            }
+        }
+    } else {
+        let mut next = block.start.row;
+        for a in sorted {
+            for (r, info) in src.rows.range(a.start.row..=a.end.row) {
+                dst.rows.insert(next.saturating_add(r.saturating_sub(a.start.row)), *info);
+            }
+            next = next.saturating_add(a.height());
         }
     }
-    slide_together(wb, sheet, &pairs, &hidden)
 }
 
 /// Excel copies a multi-area selection only when the areas line up: all cover the same rows (they
@@ -263,31 +340,43 @@ fn slide_together(
     wb: &gridcraft_model::Workbook,
     sheet: usize,
     pairs: &[(RangeRef, RangeRef)],
+    raw_pairs: &[(RangeRef, RangeRef)],
     hidden: &std::collections::BTreeSet<u32>,
+    across: bool,
 ) -> Option<PackedClipboard> {
     let first = pairs.first()?.0;
-    let across = pairs.iter().all(|(a, _)| a.start.row == first.start.row && a.end.row == first.end.row);
-    let down = pairs.iter().all(|(a, _)| a.start.col == first.start.col && a.end.col == first.end.col);
-    let mut sorted_pairs = pairs.to_vec();
+    let mut sorted: Vec<RangeRef> = pairs.iter().map(|(a, _)| *a).collect();
     if across {
-        sorted_pairs.sort_by_key(|(a, _)| a.start.col);
-    } else if down {
-        sorted_pairs.sort_by_key(|(a, _)| a.start.row);
+        sorted.sort_by_key(|a| a.start.col);
     } else {
+        sorted.sort_by_key(|a| a.start.row);
+    }
+    if sorted.windows(2).any(|w| matches!(w, [a, b] if a.intersects(b))) {
         return None;
     }
-    if sorted_pairs.windows(2).any(|w| w[0].0.intersects(&w[1].0)) {
-        return None;
+    let src = wb.sheet(sheet)?;
+    let vis_rows = if across && !hidden.is_empty() { visible_row_runs(first, hidden) } else { Vec::new() };
+    if across && !hidden.is_empty() && vis_rows.is_empty() {
+        let mut out = wb.clone();
+        let dst = out.sheet_mut(sheet)?;
+        let chart_pack_shifts = pack_multi_area_charts(src, dst, raw_pairs, first.start, true, hidden);
+        return Some(PackedClipboard {
+            wb: out,
+            block: first,
+            areas: Vec::new(),
+            chart_pack_shifts,
+            packed_area_shifts: Vec::new(),
+            empty_filtered: true,
+        });
     }
-    let sorted: Vec<RangeRef> = sorted_pairs.iter().map(|(a, _)| *a).collect();
-    let anchor = sorted.first()?.start;
+    let anchor = if across && !vis_rows.is_empty() { CellRef::new(vis_rows[0].start.row, sorted[0].start.col) } else { sorted[0].start };
     let (h, w) = if across {
-        (first.height(), sorted.iter().map(RangeRef::width).fold(0u32, u32::saturating_add))
+        let h = if vis_rows.is_empty() { first.height() } else { vis_rows.iter().map(RangeRef::height).fold(0u32, u32::saturating_add) };
+        (h, sorted.iter().map(RangeRef::width).fold(0u32, u32::saturating_add))
     } else {
         (sorted.iter().map(RangeRef::height).fold(0u32, u32::saturating_add), first.width())
     };
     let block = RangeRef::new(anchor, anchor.offset(i64::from(h) - 1, i64::from(w) - 1)?);
-    let src = wb.sheet(sheet)?;
     let mut out = wb.clone();
     let dst = out.sheet_mut(sheet)?;
     dst.take_cells(block);
@@ -299,83 +388,70 @@ fn slide_together(
     dst.merges.retain(|m| !m.intersects(&block));
     if across {
         dst.cols.retain(|c, _| !(block.start.col..=block.end.col).contains(c));
+        if !hidden.is_empty() {
+            dst.rows.retain(|r, _| !(block.start.row..=block.end.row).contains(r));
+        }
     } else {
         dst.rows.retain(|r, _| !(block.start.row..=block.end.row).contains(r));
     }
-    // Where each area lands: the shift of its cells, and its first row or column in the block.
-    let key = |c: CellRef| if across { c.col } else { c.row };
+    // Build exact `(source_rect, dr, dc)` mapping for every actually-pasted visible rectangle.
     let mut next = if across { anchor.col } else { anchor.row };
-    let mut shifts: Vec<(i64, i64)> = Vec::with_capacity(sorted.len());
+    let mut packed_area_shifts: Vec<(RangeRef, i64, i64)> = Vec::new();
     for a in &sorted {
         let to = i64::from(next);
-        shifts.push(if across { (0, to - i64::from(a.start.col)) } else { (to - i64::from(a.start.row), 0) });
+        if across {
+            let dc = to - i64::from(a.start.col);
+            if vis_rows.is_empty() {
+                packed_area_shifts.push((*a, 0, dc));
+            } else {
+                for vr in &vis_rows {
+                    let dr = if vr.start.row > anchor.row { -(hidden.range(anchor.row..vr.start.row).count() as i64) } else { 0 };
+                    let rect = RangeRef::new(CellRef::new(vr.start.row, a.start.col), CellRef::new(vr.end.row, a.end.col));
+                    packed_area_shifts.push((rect, dr, dc));
+                }
+            }
+        } else {
+            packed_area_shifts.push((*a, to - i64::from(a.start.row), 0));
+        }
         next = next.saturating_add(if across { a.width() } else { a.height() });
     }
-    // The areas never overlap and run in order, so the area holding a cell is found by search:
-    // each map below is read once, whatever the number of areas.
-    let area_of = |c: CellRef| -> Option<usize> {
-        let i = sorted.partition_point(|a| key(a.start) <= key(c)).checked_sub(1)?;
-        sorted.get(i)?.contains(c).then_some(i)
-    };
     let moved = |c: CellRef| -> Option<CellRef> {
-        let (dr, dc) = shifts[area_of(c)?];
+        let &(_, dr, dc) = packed_area_shifts.iter().find(|(rect, _, _)| rect.contains(c))?;
         c.offset(dr, dc)
     };
-    for (a, &(dr, dc)) in sorted.iter().zip(&shifts) {
-        for (c, _) in src.cells.iter_range(*a) {
-            let Some(to) = c.offset(dr, dc) else { continue };
-            let style = src.cell(c).map(|x| x.style).unwrap_or_default();
-            dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None });
-            if let Some(picture) = src.cell_pictures.get(&c) {
-                dst.cell_pictures.insert(to, picture.clone());
+    for &(rect, dr, dc) in &packed_area_shifts {
+        for (c, _) in src.cells.iter_range(rect) {
+            if let Some(to) = c.offset(dr, dc) {
+                copy_cell_value(src, dst, c, to);
             }
         }
     }
     for c in src.spill.keys().copied() {
-        let Some(to) = moved(c) else { continue };
-        let style = src.cell(c).map(|x| x.style).unwrap_or_default();
-        dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None });
-        if let Some(picture) = src.cell_pictures.get(&c) {
-            dst.cell_pictures.insert(to, picture.clone());
+        if let Some(to) = moved(c) {
+            copy_cell_value(src, dst, c, to);
         }
     }
-    // Links and validation rules follow their cells too, so a row the filter hides leaves its own
-    // behind.
     for (c, link) in &src.hyperlinks {
         if let Some(to) = moved(*c) {
             dst.hyperlinks.insert(to, link.clone());
         }
     }
-    let packed_rules = pack_validations(src, &sorted, &shifts, across);
+    let packed_rules = pack_validations(src, &packed_area_shifts);
     for (c, comment) in &src.comments {
         if let Some(to) = moved(*c) {
             dst.comments.insert(to, comment.clone());
         }
     }
     for m in &src.merges {
-        let Some(i) = area_of(m.start).filter(|&i| sorted[i].contains_range(m)) else { continue };
-        let (dr, dc) = shifts[i];
+        let Some(&(_, dr, dc)) = packed_area_shifts.iter().find(|(rect, _, _)| rect.contains_range(m)) else { continue };
         if let (Some(s), Some(e)) = (m.start.offset(dr, dc), m.end.offset(dr, dc)) {
             dst.merges.push(RangeRef::new(s, e));
         }
     }
-    // Column widths (side by side) or row heights and hidden rows (stacked) follow their cells.
-    let mut next = if across { anchor.col } else { anchor.row };
-    for a in &sorted {
-        if across {
-            for (c, info) in src.cols.range(a.start.col..=a.end.col) {
-                dst.cols.insert(next.saturating_add(c.saturating_sub(a.start.col)), *info);
-            }
-        } else {
-            for (r, info) in src.rows.range(a.start.row..=a.end.row) {
-                dst.rows.insert(next.saturating_add(r.saturating_sub(a.start.row)), *info);
-            }
-        }
-        next = next.saturating_add(if across { a.width() } else { a.height() });
-    }
+    pack_line_metrics(src, dst, &sorted, block, across, hidden);
     dst.validations.extend(packed_rules);
-    let chart_pack_shifts = pack_charts(src, dst, &sorted_pairs, &shifts, across, hidden);
-    Some(PackedClipboard { wb: out, block, areas: sorted, chart_pack_shifts })
+    let chart_pack_shifts = pack_multi_area_charts(src, dst, raw_pairs, block.start, across, hidden);
+    Some(PackedClipboard { wb: out, block, areas: sorted, chart_pack_shifts, packed_area_shifts, empty_filtered: false })
 }
 
 pub(super) fn copy(s: &mut Session, p: &Json) -> Result<Json> {
