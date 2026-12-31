@@ -158,3 +158,28 @@ fn create_from_selection_rejects_a_non_boolean_edge_until_corrected() {
     assert_eq!(names[0].name, "Revenue");
     assert_eq!(names[0].formula, "Sheet1!$B$1:$B$1");
 }
+
+#[test]
+fn subtotal_dialog_replaces_the_earlier_totals_unless_unchecked() {
+    let labels_after = |uncheck: bool| {
+        let mut h = harness();
+        h.state_mut().run("range.setValues", json!({"range": "A1", "values": [["Item", "Cost"], ["Food", 10], ["Food", 5]]})).unwrap();
+        h.state_mut().run("data.subtotal", json!({"range": "A1:B3", "groupBy": "A", "columns": ["B"]})).unwrap();
+        h.state_mut().run("selection.set", json!({"range": "A1:B5"})).unwrap();
+        h.state_mut().open_dialog("subtotal", json!({}));
+        let values = &mut h.state_mut().dialog.as_mut().unwrap().values;
+        values.insert("function".into(), json!("count"));
+        values.insert("columnsText".into(), json!("B"));
+        h.run_steps(6);
+        if uncheck {
+            h.get_by_role_and_label(Role::CheckBox, "Replace current subtotals").click();
+            h.run_steps(2);
+        }
+        h.get_by_label("   OK   ").click();
+        h.run_steps(6);
+        let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+        (3..8).map(|row| sheet.value(CellRef::new(row, 0)).display()).filter(|label| !label.is_empty()).collect::<Vec<_>>()
+    };
+    assert_eq!(labels_after(false), ["Food Count", "Grand Count"]);
+    assert_eq!(labels_after(true), ["Food Count", "Food Total", "Grand Count", "Grand Total"]);
+}

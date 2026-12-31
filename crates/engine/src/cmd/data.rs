@@ -17,6 +17,7 @@ use super::{
 use crate::outline;
 use crate::selection::current_region;
 
+mod earlier_totals;
 mod filter;
 mod grouping;
 mod sort;
@@ -174,7 +175,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Subtotal",
             ["Data", "Outline"],
             None,
-            "{range?, groupBy: \"A\", function?: sum|count|average|max|min|product, columns: [\"C\"], header?: true}",
+            "{range?, groupBy: \"A\", function?: sum|count|average|max|min|product, columns: [\"C\"], header?: true, replace?: true} (replace: false keeps the subtotals the list already has: subtotal the outer groups first)",
             has_doc,
             |s, p| s.grouped("Subtotal", |s| subtotal(s, p))
         ),

@@ -176,6 +176,839 @@ fn subtotal_that_fails_part_way_changes_nothing() {
     assert_eq!(s.journal.len(), journal);
 }
 
+/// A list of three groups over two amount columns, unsorted by its second label.
+fn subtotal_list() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    // Something far below the list, in a column of its own.
+    s.execute("cell.set", json!({"cell": "K30", "input": "far"})).unwrap();
+    let rows = json!([["Group", "Kind", "Amount", "Tax"], ["a", "x", 10, 1], ["a", "y", 20, 2], ["b", "y", 30, 3], ["c", "y", 40, 4]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s
+}
+
+fn run_subtotal(s: &mut Session, range: &str, group: &str, function: &str, columns: &[&str]) -> Json {
+    s.execute("data.subtotal", json!({"range": range, "groupBy": group, "function": function, "columns": columns})).unwrap()
+}
+
+/// Each used row's outline level, whether it is hidden, and the text of its cells.
+fn outlined_rows(s: &Session) -> Vec<(u8, bool, Vec<String>)> {
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    let end = sh.used_range().unwrap().end;
+    let texts = |row| (0..=end.col).map(|col| sh.input_text(CellRef::new(row, col))).collect();
+    (0..=end.row).map(|row| (sh.rows.get(&row).map_or(0, |l| l.outline), sh.is_row_hidden(row), texts(row))).collect()
+}
+
+fn reopened(s: &mut Session) -> Session {
+    let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "list.xlsx", "base64": saved["base64"]})).unwrap();
+    s
+}
+
+fn cell_value(s: &mut Session, cell: &str) -> Json {
+    s.execute("cell.get", json!({"cell": cell})).unwrap()["value"].clone()
+}
+
+#[test]
+fn subtotal_again_replaces_the_earlier_totals() {
+    // #3790: the earlier totals were taken for records ("a Total Total", "Grand Total Total").
+    // Whatever ran before, the list ends as if only the last Subtotal had run on the records.
+    let runs = [("A", "sum", vec!["C"]), ("A", "count", vec!["C"]), ("A", "sum", vec!["C", "D"]), ("A", "max", vec!["D"]), ("B", "sum", vec!["C"])];
+    for (last_group, last_function, last_columns) in &runs {
+        let mut once = subtotal_list();
+        let expected = run_subtotal(&mut once, "A1:D5", last_group, last_function, last_columns);
+        for (group, function, columns) in &runs {
+            // The whole list, the rows it had before its totals, the list without its grand total, and spare rows.
+            for range in ["whole", "A1:D5", "A1:D8", "A1:D20", "A:D"] {
+                for reopen in [false, true] {
+                    let case =
+                        format!("{group} {function} {columns:?}, then {last_group} {last_function} {last_columns:?} on {range}, reopened: {reopen}");
+                    let mut s = subtotal_list();
+                    let groups = run_subtotal(&mut s, "A1:D5", group, function, columns)["groups"].as_u64().unwrap();
+                    let whole = format!("A1:D{}", 6 + groups);
+                    run_subtotal(&mut s, &whole, group, function, columns);
+                    if reopen {
+                        s = reopened(&mut s);
+                    }
+                    let range = if range == "whole" { &whole } else { range };
+                    let result = run_subtotal(&mut s, range, last_group, last_function, last_columns);
+                    assert_eq!(result, expected, "{case}");
+                    assert_eq!(outlined_rows(&s), outlined_rows(&once), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn subtotal_again_is_one_undo_step() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+    let (once, depth) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len());
+    run_subtotal(&mut s, "A1:D9", "A", "count", &["D"]);
+    let twice = s.doc().unwrap().wb.clone();
+    assert_eq!(s.doc().unwrap().undo.len(), depth + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb, once);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb, twice);
+}
+
+#[test]
+fn subtotal_again_reads_the_selection_and_a_sheet_prefix() {
+    let mut once = subtotal_list();
+    run_subtotal(&mut once, "A1:D5", "A", "sum", &["C"]);
+    let mut s = subtotal_list();
+    for _ in 0..3 {
+        s.execute("selection.set", json!({"cell": "B2"})).unwrap();
+        s.execute("data.subtotal", json!({"groupBy": "A", "columns": ["C"]})).unwrap();
+        assert_eq!(outlined_rows(&s), outlined_rows(&once));
+    }
+    s.execute("home.insertSheet", json!({"name": "Other"})).unwrap();
+    run_subtotal(&mut s, "Sheet1!A1:D9", "A", "sum", &["C"]);
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    assert_eq!(outlined_rows(&s), outlined_rows(&once));
+}
+
+#[test]
+fn subtotal_again_without_a_header_and_with_blank_rows() {
+    let list = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["a", 1], [null, null], ["Net Total", 2], ["2024", 3]]})).unwrap();
+        s.execute("data.subtotal", json!({"range": "A1:B4", "groupBy": "A", "columns": ["B"], "header": false})).unwrap();
+        s
+    };
+    let once = list();
+    for range in ["A1:B9", "A1:B4"] {
+        let mut s = list();
+        s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["B"], "header": false})).unwrap();
+        assert_eq!(outlined_rows(&s), outlined_rows(&once), "{range}");
+    }
+}
+
+#[test]
+fn subtotal_again_of_the_grouping_field_keeps_one_caption_column() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "count", &["A", "C"]);
+    let once = outlined_rows(&s);
+    for _ in 0..2 {
+        run_subtotal(&mut s, "A1:E9", "B", "count", &["B", "D"]);
+        assert_eq!(outlined_rows(&s), once);
+    }
+    // A caption column left out of the range is beside the list.
+    let without = json!({"range": "B1:E9", "groupBy": "B", "columns": ["B"]});
+    assert!(s.execute("data.subtotal", without).unwrap_err().to_string().contains("the entry in A4"));
+}
+
+#[test]
+fn subtotal_again_shows_collapsed_groups_but_not_filtered_rows() {
+    let mut once = subtotal_list();
+    run_subtotal(&mut once, "A1:D5", "A", "sum", &["C"]);
+    for (level, summary_below) in [(1, true), (2, true), (1, false), (2, false)] {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s.execute("data.showLevels", json!({"rows": level})).unwrap();
+        s.execute("data.outlineSettings", json!({"summaryBelow": summary_below})).unwrap();
+        run_subtotal(&mut s, "A1:D9", "A", "sum", &["C"]);
+        assert_eq!(outlined_rows(&s), outlined_rows(&once), "level {level}, summary below: {summary_below}");
+        assert!(s.doc().unwrap().wb.active().unwrap().rows.values().all(|line| !line.collapsed));
+    }
+
+    let filtered = || {
+        let mut s = subtotal_list();
+        s.execute("data.filter", json!({"range": "A1:D5"})).unwrap();
+        s.execute("data.filterBy", json!({"column": "B", "values": ["x"]})).unwrap();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s
+    };
+    let once = filtered();
+    for collapse in [false, true] {
+        let mut s = filtered();
+        if collapse {
+            s.execute("data.showLevels", json!({"rows": 1})).unwrap();
+        }
+        run_subtotal(&mut s, "A1:D9", "A", "sum", &["C"]);
+        assert_eq!(outlined_rows(&s), outlined_rows(&once), "collapsed: {collapse}");
+        assert_eq!(cell_value(&mut s, "C9"), json!(10.0), "the grand total counts the shown record");
+    }
+}
+
+#[test]
+fn subtotal_again_keeps_the_outline_the_user_made() {
+    let grouped = |times: usize| {
+        let mut s = subtotal_list();
+        s.execute("data.group", json!({"rows": "2:3"})).unwrap();
+        for range in ["A1:D5", "A1:D9"].iter().take(times) {
+            run_subtotal(&mut s, range, "A", "sum", &["C"]);
+        }
+        outlined_rows(&s)
+    };
+    assert_eq!(grouped(2), grouped(1));
+}
+
+#[test]
+fn subtotal_again_after_records_were_added_and_deleted() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+    // A record between the last "a" and its total, and "b" (row 6 after that) gone.
+    s.execute("home.insertRows", json!({"rows": "4:4"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A4", "values": [["a", "z", 5, 0]]})).unwrap();
+    s.execute("home.deleteRows", json!({"rows": "6:6"})).unwrap();
+    let r = run_subtotal(&mut s, "A1:D9", "A", "sum", &["C"]);
+    assert_eq!(r["groups"], json!(2));
+    let labels: Vec<Json> = (1..=9).map(|row| cell_value(&mut s, &format!("A{row}"))).collect();
+    assert_eq!(json!(labels), json!(["Group", "a", "a", "a", "a Total", "c", "c Total", "Grand Total", null]));
+    assert_eq!(cell_value(&mut s, "C5"), json!(35.0));
+    assert_eq!(cell_value(&mut s, "C8"), json!(75.0));
+}
+
+#[test]
+fn subtotal_again_without_an_outline() {
+    // As other programs may write it: no outline, a cleared caption, a grand total that ends at the last record.
+    let records = json!([["Group", "Amount"], ["a", 10], ["b", 20]]);
+    let plain = json!([
+        ["Group", "Amount"],
+        ["a", 10],
+        ["a Total", "=SUBTOTAL(9,B2:B2)"],
+        ["b", 20],
+        [null, "=SUBTOTAL(9,B4)"],
+        ["Grand Total", "=SUBTOTAL(9,B2:B4)"]
+    ]);
+    let subtotalled = |rows: &Json| {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        run_subtotal(&mut s, &format!("A1:B{}", rows.as_array().unwrap().len()), "A", "sum", &["B"]);
+        outlined_rows(&s)
+    };
+    assert_eq!(subtotalled(&plain), subtotalled(&records));
+}
+
+#[test]
+fn subtotal_keeps_the_users_own_rows() {
+    // Each last row is a record: it isn't made like a total of the rows above it.
+    for (row, why) in [
+        (json!(["Grand Total", 5, 7]), "only its label looks like a total"),
+        (json!(["b", "=SUBTOTAL(9,C2:C4)", null]), "it adds up another column"),
+        (json!(["b", "=SUBTOTAL(9,B2:B3)", null]), "the rows it adds up aren't right above it"),
+        (json!(["b", "=SUBTOTAL(9,Sheet2!B2:B4)", null]), "it adds up another sheet"),
+        (json!(["b", "=SUBTOTAL(9,B2:B4)*2", null]), "it is more than a SUBTOTAL"),
+        (json!(["b", "=SUM(B2:B4)", null]), "it is a plain sum"),
+    ] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.insertSheet", json!({"name": "Sheet2"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Group", "Amount", "Rest"], ["a", 1, 1], ["a", 2, 2], ["a", 3, 3], row]}))
+            .unwrap();
+        let label = cell_value(&mut s, "A5");
+        assert_eq!(run_subtotal(&mut s, "A1:C5", "A", "sum", &["B"])["groups"], json!(2), "{why}");
+        assert_eq!(cell_value(&mut s, "A6"), label, "{why}");
+        // The second run keeps the row too, or refuses when the row adds up others.
+        match s.execute("data.subtotal", json!({"range": "A1:C8", "groupBy": "A", "columns": ["B"]})) {
+            Ok(_) => assert_eq!(cell_value(&mut s, "A6"), label, "{why}"),
+            Err(e) => assert!(e.to_string().contains("row 6 holds a total"), "{why}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn subtotal_leaves_a_users_total_below_the_range() {
+    let mut s = subtotal_list();
+    s.execute("range.setValues", json!({"range": "A6", "values": [["Year Total", null, "=SUBTOTAL(9,C2:C5)"]]})).unwrap();
+    s.execute("data.group", json!({"rows": "2:5"})).unwrap();
+    // The first run, the whole list again, and the rows the list had at first.
+    for range in ["A1:D5", "A1:D9", "A1:D5"] {
+        run_subtotal(&mut s, range, "A", "sum", &["C"]);
+        assert_eq!(cell_value(&mut s, "A9"), json!("Grand Total"), "{range}");
+        assert_eq!(cell_value(&mut s, "A10"), json!("Year Total"), "{range}");
+        assert_eq!(cell_value(&mut s, "C10"), json!(100.0), "{range}");
+    }
+}
+
+#[test]
+fn subtotal_again_keeps_what_refers_to_the_grand_total() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+    s.execute("range.setValues", json!({"range": "K1", "values": [["=C9", "=total", "=VLOOKUP(\"Grand Total\",A1:C9,3,FALSE)"]]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "total", "refersTo": "=Sheet1!$C$9"})).unwrap();
+    s.execute("pageLayout.printArea", json!({"range": "A1:D9"})).unwrap();
+    s.execute("review.newNote", json!({"cell": "C9", "text": "checked"})).unwrap();
+    s.execute("cell.set", json!({"cell": "H9", "input": "beside"})).unwrap();
+    // Grouped by the second column there are two groups, so the grand total is in row 8.
+    for (range, group, grand) in [("A1:D9", "A", 9), ("A1:D5", "B", 8), ("A1:D20", "A", 9)] {
+        run_subtotal(&mut s, range, group, "sum", &["C"]);
+        // By the second column the caption isn't in the column that M1 searches.
+        for cell in ["K1", "L1", "M1"].iter().take(if group == "A" { 3 } else { 2 }) {
+            assert_eq!(cell_value(&mut s, cell), json!(100.0), "{cell} after {range} by {group}");
+        }
+        assert_eq!(cell_value(&mut s, &format!("H{grand}")), json!("beside"));
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        assert_eq!(sh.print.print_area.unwrap().end.row + 1, grand);
+        assert!(sh.comments.contains_key(&CellRef::new(grand - 1, 2)));
+    }
+}
+
+#[test]
+fn subtotal_again_keeps_formulas_that_read_the_records() {
+    let mut s = subtotal_list();
+    s.execute("cell.set", json!({"cell": "H1", "input": "=SUM(C2:C5)&\" \"&C5"})).unwrap();
+    for range in ["A1:D5", "A1:D9"] {
+        run_subtotal(&mut s, range, "A", "sum", &["D"]);
+        assert_eq!(cell_value(&mut s, "H1"), json!("100 40"), "{range}");
+    }
+}
+
+#[test]
+fn subtotal_again_that_is_refused_changes_nothing() {
+    type Setup = fn(&mut Session);
+    let cases: [(&str, Setup, &str); 5] = [
+        ("a note beside a total", |s| drop(s.execute("cell.set", json!({"cell": "H4", "input": "note"})).unwrap()), "H4"),
+        ("a formula beside a total", |s| drop(s.execute("cell.set", json!({"cell": "H4", "input": "=C4"})).unwrap()), "H4"),
+        ("rows can't be deleted", |s| drop(s.execute("review.protectSheet", json!({"insertRows": true, "formatRows": true})).unwrap()), "protected"),
+        (
+            "rows can't be grouped",
+            |s| {
+                s.execute("home.lockCell", json!({"range": "1:20", "on": false})).unwrap();
+                s.execute("review.protectSheet", json!({"insertRows": true, "deleteRows": true, "formatCells": true})).unwrap();
+            },
+            "Formatting rows",
+        ),
+        (
+            "no records are left",
+            |s| {
+                s.execute("home.deleteRows", json!({"rows": "2:3,5:5,7:7"})).unwrap();
+            },
+            "no rows of data",
+        ),
+    ];
+    for (case, setup, message) in cases {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s.execute("data.showLevels", json!({"rows": 2})).unwrap();
+        setup(&mut s);
+        let range = format!("A1:D{}", outlined_rows(&s).len().min(9));
+        assert_refused(&mut s, &range, message, case);
+    }
+}
+
+#[test]
+fn subtotal_again_never_deletes_what_the_user_added() {
+    let set = |cell: &str, input: &str| ("cell.set", json!({"cell": cell, "input": input}));
+    let shape = json!({"kind": "rect", "at": "H4", "width": 60, "height": 10});
+    // Rows 4, 6 and 8 hold the totals of the groups.
+    let cases = [
+        ("a caption cleared, a text beside the list", vec![set("A4", ""), set("H4", "check with Bob")], "the entry in H4"),
+        ("a caption cleared, a text in the list", vec![set("A4", ""), set("B4", "check with Bob")], "the entry in B4"),
+        ("a caption typed over", vec![set("A4", "a, all of it")], "the entry in A4"),
+        ("a caption that is a formula", vec![set("A4", "=A3&\" Total\"")], "the entry in A4"),
+        ("a formula on a total row", vec![set("D4", "=C4*1.2")], "the entry in D4"),
+        ("another function on a total row", vec![set("D4", "=SUBTOTAL(1,D2:D3)")], "the entry in D4"),
+        ("a number on a total row", vec![set("D6", "7")], "the entry in D6"),
+        ("a formula on the grand total's row", vec![set("D9", "=C9*1.2")], "the entry in D9"),
+        ("a note on a total", vec![("review.newNote", json!({"cell": "C4", "text": "n"}))], "the comment in C4"),
+        ("a comment beside the list", vec![("review.newComment", json!({"cell": "H8", "text": "n"}))], "the comment in H8"),
+        ("a sparkline", vec![("insert.sparkline", json!({"range": "C2:C3", "location": "B4"}))], "the sparkline in B4"),
+        ("a link", vec![("insert.link", json!({"cell": "H4", "target": "https://e.example"})), set("H4", "")], "the link in H4"),
+        ("a validation", vec![("data.validation", json!({"range": "H4", "type": "list", "formula1": "a,b"}))], "the data validation in H4"),
+        (
+            "a rule on every total",
+            vec![("data.validation", json!({"range": "D4,D6,D8,D9", "type": "list", "formula1": "a,b"}))],
+            "the data validation in D4",
+        ),
+        ("merged cells", vec![("home.mergeCells", json!({"range": "G4:H4"}))], "the merged cells in G4"),
+        ("a shape", vec![("insert.shape", shape)], "part of the object in H4"),
+        (
+            "a table's only row",
+            vec![
+                ("range.setValues", json!({"range": "H3", "values": [["h", "i"]]})),
+                ("insert.table", json!({"range": "H3:I4"})),
+                ("selection.set", json!({"cell": "H4"})),
+                ("table.totalRow", json!({})),
+            ],
+            "the table row in H4",
+        ),
+        ("a second list below", vec![set("A12", "Group"), set("C13", "5")], "row 10 is blank"),
+    ];
+    for (case, steps, message) in cases {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        for (command, params) in steps {
+            s.execute(command, params).unwrap();
+        }
+        let range = if message.starts_with("row") { "A:D" } else { "A1:D9" };
+        assert_refused(&mut s, range, message, case);
+    }
+}
+
+#[test]
+fn subtotal_again_refuses_to_shrink_an_object_whether_groups_are_collapsed_or_not() {
+    // The shape ends in row 4, a total. With the records hidden it reaches further down.
+    let shape = json!({"kind": "rect", "at": "H2", "width": 60, "height": 45});
+    for level in [3, 2, 1] {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s.execute("insert.shape", shape.clone()).unwrap();
+        s.execute("data.showLevels", json!({"rows": level})).unwrap();
+        assert_refused(&mut s, "A1:D9", "part of the object in H2", &format!("level {level}"));
+    }
+}
+
+#[test]
+fn subtotal_keeps_total_rows_the_user_typed() {
+    // Without a grand total nothing was subtotalled yet, grouped or not: these rows are records.
+    let blocks = json!([["Item", "Amount"], ["Rent", 10], ["Food", 20], ["Home Total", "=SUBTOTAL(9,B2:B3)"], ["Car", 5]]);
+    for grouped in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": blocks})).unwrap();
+        if grouped {
+            s.execute("data.group", json!({"rows": "2:3"})).unwrap();
+        }
+        run_subtotal(&mut s, "A1:B5", "A", "sum", &["B"]);
+        assert_eq!(cell_value(&mut s, "A6"), json!("Home Total"), "grouped: {grouped}");
+    }
+}
+
+#[test]
+fn subtotal_refuses_totals_labelled_in_another_language() {
+    let labels = [["a Ergebnis", "b Ergebnis", "c Ergebnis", "Gesamtergebnis"], ["Total a", "Total b", "Total c", "Total général"]];
+    for [a, b, c, grand] in labels {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        for (cell, label) in [("A4", a), ("A6", b), ("A8", c), ("A9", grand)] {
+            s.execute("cell.set", json!({"cell": cell, "input": label})).unwrap();
+        }
+        let mut s = reopened(&mut s);
+        for range in ["A1:D9", "A1:D5", "A:D"] {
+            assert_refused(&mut s, range, "row 4 holds an earlier subtotal under a label", grand);
+        }
+        // Without the total rows it is a plain list again.
+        s.execute("home.deleteRows", json!({"rows": "4:4,6:6,8:9"})).unwrap();
+        assert_eq!(run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"])["groups"], json!(3), "{grand}");
+    }
+}
+
+#[test]
+fn subtotal_ignores_a_grand_total_typed_below_the_range() {
+    for row in [6, 8] {
+        let mut s = subtotal_list();
+        s.execute("range.setValues", json!({"range": format!("A{row}"), "values": [["Grand Total", null, "=SUBTOTAL(9,C2:C5)"]]})).unwrap();
+        assert_eq!(run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"])["groups"], json!(3));
+        assert_eq!(cell_value(&mut s, &format!("A{}", row + 4)), json!("Grand Total"));
+    }
+}
+
+#[test]
+fn subtotal_refuses_sections_the_user_totalled_by_hand() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([
+        ["Item", "Kind", "Amount"],
+        ["Rent", "x", 10],
+        ["Food", "x", 20],
+        ["Home Total", null, "=SUBTOTAL(9,C2:C3)"],
+        ["Car", "y", 5],
+        ["Travel Total", null, "=SUBTOTAL(9,C5:C5)"],
+        ["Grand Total", null, "=SUBTOTAL(9,C2:C6)"]
+    ]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    assert_refused(&mut s, "A1:C7", "row 4 holds a total", "a budget");
+}
+
+#[test]
+fn subtotal_again_shows_rows_collapsed_after_a_record_was_added() {
+    for level in [1, 2] {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        s.execute("home.insertRows", json!({"rows": "4:4"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A4", "values": [["a", "z", 5, 0]]})).unwrap();
+        s.execute("data.showLevels", json!({"rows": level})).unwrap();
+        run_subtotal(&mut s, "A1:D10", "A", "sum", &["C"]);
+        assert!(outlined_rows(&s).iter().all(|(_, hidden, _)| !hidden), "level {level}");
+        assert!(s.doc().unwrap().wb.active().unwrap().rows.values().all(|line| !line.collapsed), "level {level}");
+    }
+}
+
+#[test]
+fn subtotal_again_refuses_a_list_it_did_not_leave_so() {
+    let typed_at = |row: u32, label: &str, formula: &str| {
+        let (label, formula) = (label.to_string(), formula.to_string());
+        move |s: &mut Session| {
+            s.execute("home.insertRows", json!({"rows": format!("{row}:{row}")})).unwrap();
+            s.execute("range.setValues", json!({"range": format!("A{row}"), "values": [[label, null, formula]]})).unwrap();
+        }
+    };
+    let sorted = |column: &'static str, order: &'static str| {
+        move |s: &mut Session| {
+            let keys = json!([{"column": column, "order": order}]);
+            s.execute("data.sort", json!({"range": "A1:D9", "keys": keys, "header": true})).unwrap();
+        }
+    };
+    type Change = Box<dyn Fn(&mut Session)>;
+    let cases: Vec<(&str, Change, &str, &str)> = vec![
+        ("a total typed above a group's", Box::new(typed_at(4, "Budget Total", "=SUBTOTAL(9,C2:C3)")), "A1:D10", "row 5 holds a total"),
+        ("a total typed below a group's", Box::new(typed_at(5, "Budget Total", "=SUBTOTAL(9,C2:C3)")), "A1:D10", "row 5 holds a total"),
+        ("a total typed above the grand total", Box::new(typed_at(9, "Budget Total", "=SUBTOTAL(9,C2:C8)")), "A1:D10", "row 9 holds a total"),
+        ("a total typed below the grand total", Box::new(typed_at(10, "Budget Total", "=SUBTOTAL(9,C2:C8)")), "A1:D10", "row 10 is below"),
+        ("a record below the grand total", Box::new(typed_at(10, "d", "5")), "A1:D10", "row 10 is below"),
+        (
+            "the grand total deleted",
+            Box::new(|s| drop(s.execute("home.deleteRows", json!({"rows": "9:9"})).unwrap())),
+            "A1:D8",
+            "row 4 holds an earlier",
+        ),
+        ("the list and its totals sorted", Box::new(sorted("C", "desc")), "A1:D9", "row"),
+        ("the totals sorted below the records", Box::new(sorted("B", "asc")), "A1:D9", "row"),
+    ];
+    for (case, change, range, message) in cases {
+        let mut s = subtotal_list();
+        run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+        change(&mut s);
+        assert_refused(&mut s, range, message, case);
+    }
+}
+
+#[test]
+fn subtotal_again_refuses_totals_beside_the_range() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "sum", &["D"]);
+    assert_refused(&mut s, "A1:C9", "the entry in D4", "the total column left out");
+}
+
+#[test]
+fn subtotal_again_after_a_group_was_renamed() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D5", "A", "sum", &["C"]);
+    s.execute("home.insertRows", json!({"rows": "4:4"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["Alpha"], ["Alpha"], ["Alpha"]]})).unwrap();
+    run_subtotal(&mut s, "A1:D10", "A", "sum", &["C"]);
+    let labels: Vec<Json> = (2..=10).map(|row| cell_value(&mut s, &format!("A{row}"))).collect();
+    assert_eq!(json!(labels), json!(["Alpha", "Alpha", "Alpha", "Alpha Total", "b", "b Total", "c", "c Total", "Grand Total"]));
+}
+
+#[test]
+fn subtotal_again_of_one_group_needs_its_totals_in_the_range() {
+    let mut s = subtotal_list();
+    run_subtotal(&mut s, "A1:D3", "A", "sum", &["C"]);
+    let once = outlined_rows(&s);
+    assert_refused(&mut s, "A1:D3", "the rows below the range", "only the records");
+    for range in ["A1:D4", "A1:D5"] {
+        run_subtotal(&mut s, range, "A", "sum", &["C"]);
+        assert_eq!(outlined_rows(&s), once, "{range}");
+    }
+}
+
+#[test]
+fn subtotal_refuses_a_range_that_reaches_a_subtotalled_list_below() {
+    let mut s = subtotal_list();
+    s.execute("range.setValues", json!({"range": "A8", "values": [["Team", "Kind", "Cost"], ["p", "x", 1], ["q", "x", 2]]})).unwrap();
+    run_subtotal(&mut s, "A8:D10", "A", "sum", &["C"]);
+    for range in ["A:D", "A1:D13"] {
+        assert_refused(&mut s, range, "row 6 is blank", range);
+    }
+}
+
+fn add_subtotal(s: &mut Session, range: &str, group: &str, function: &str, columns: &[&str]) {
+    let params = json!({"range": range, "groupBy": group, "function": function, "columns": columns, "replace": false});
+    s.execute("data.subtotal", params).unwrap();
+}
+
+/// Regions, then items: the last region has one item, which the next list row repeats.
+fn two_level_list() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Item", "Cost"], ["East", "Food", 10], ["East", "Food", 20], ["East", "Fuel", 6], ["West", "Fuel", 8]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s
+}
+
+/// Each row's outline level, and its label and cost as shown.
+fn levels_and_costs(s: &mut Session) -> Vec<String> {
+    let rows = outlined_rows(s);
+    let texts = |s: &mut Session, row: usize| ["A", "B", "C"].map(|col| cell_value(s, &format!("{col}{}", row + 1)));
+    let shown = |v: &Json| v.as_str().map_or_else(|| if v.is_null() { "-".into() } else { v.to_string() }, str::to_string);
+    rows.iter()
+        .enumerate()
+        .skip(1)
+        .map(|(row, (level, ..))| format!("{level} {}", texts(s, row).iter().map(shown).collect::<Vec<_>>().join(" ")))
+        .collect()
+}
+
+#[test]
+fn subtotal_can_keep_the_earlier_totals_of_the_same_groups() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Cost"], ["Food", 10], ["Food", 5], ["Travel", 7]]})).unwrap();
+    run_subtotal(&mut s, "A1:B4", "A", "sum", &["B"]);
+    let depth = s.doc().unwrap().undo.len();
+    add_subtotal(&mut s, "A1:B7", "A", "count", &["B"]);
+    assert_eq!(s.doc().unwrap().undo.len(), depth + 1);
+    let expected = [
+        "2 Food 10.0 -",
+        "2 Food 5.0 -",
+        "1 Food Count 2.0 -",
+        "1 Food Total 15.0 -",
+        "2 Travel 7.0 -",
+        "1 Travel Count 1.0 -",
+        "1 Travel Total 7.0 -",
+        "0 Grand Count 3.0 -",
+        "0 Grand Total 22.0 -",
+    ];
+    assert_eq!(levels_and_costs(&mut s), expected);
+}
+
+#[test]
+fn subtotal_can_add_a_level_inside_the_earlier_groups() {
+    let mut s = two_level_list();
+    run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+    add_subtotal(&mut s, "A1:C8", "B", "average", &["C"]);
+    // The outer groups keep room for another total of their own.
+    add_subtotal(&mut s, "A1:C12", "A", "count", &["C"]);
+    let expected = [
+        "3 East Food 10.0",
+        "3 East Food 20.0",
+        "2 - Food Average 15.0",
+        "3 East Fuel 6.0",
+        "2 - Fuel Average 6.0",
+        "1 East Count - 3.0",
+        "1 East Total - 36.0",
+        "3 West Fuel 8.0",
+        "2 - Fuel Average 8.0",
+        "1 West Count - 1.0",
+        "1 West Total - 8.0",
+        "0 Grand Count - 4.0",
+        "0 - Grand Average 11.0",
+        "0 Grand Total - 44.0",
+    ];
+    assert_eq!(levels_and_costs(&mut s), expected);
+}
+
+#[test]
+fn subtotal_can_start_with_replace_off() {
+    let (mut kept, mut plain) = (two_level_list(), two_level_list());
+    add_subtotal(&mut kept, "A1:C5", "A", "sum", &["C"]);
+    run_subtotal(&mut plain, "A1:C5", "A", "sum", &["C"]);
+    assert_eq!(outlined_rows(&kept), outlined_rows(&plain));
+}
+
+fn used_range(s: &Session) -> String {
+    s.doc().unwrap().wb.active().unwrap().used_range().unwrap().a1()
+}
+
+#[test]
+fn subtotal_kept_totals_are_all_replaced_by_the_next_plain_run() {
+    let runs = [("A", "sum"), ("A", "count"), ("B", "average"), ("B", "sum")];
+    let mut once = two_level_list();
+    run_subtotal(&mut once, "A1:C5", "A", "min", &["C"]);
+    let plan = |code: usize| [code % 4, code / 4 % 4, code / 16 % 4].map(|run| runs[run]);
+    for (code, reopen) in (0..64).flat_map(|code| [(code, false), (code, true)]) {
+        let mut s = two_level_list();
+        for (nth, (group, function)) in plan(code).into_iter().enumerate() {
+            let range = used_range(&s);
+            add_subtotal(&mut s, &range, group, function, &["C"]);
+            // No total counts another, whatever is kept.
+            let grand = levels_and_costs(&mut s).iter().filter(|row| row.contains("Grand Total")).all(|row| row.ends_with(" 44.0"));
+            assert!(grand, "{:?}, run {nth}", plan(code));
+        }
+        if reopen {
+            s = reopened(&mut s);
+        }
+        let range = used_range(&s);
+        run_subtotal(&mut s, &range, "A", "min", &["C"]);
+        assert_eq!(outlined_rows(&s), outlined_rows(&once), "{:?}, reopened: {reopen}", plan(code));
+    }
+}
+
+fn insert_record(s: &mut Session, row: u32, region: &str, cost: f64) {
+    s.execute("home.insertRows", json!({"rows": format!("{row}:{row}")})).unwrap();
+    s.execute("range.setValues", json!({"range": format!("A{row}"), "values": [[region, "Tea", cost]]})).unwrap();
+}
+
+#[test]
+fn subtotal_keeps_totals_around_records_added_inside_a_group() {
+    for (group, function, deepest) in [("A", "count", 2), ("B", "sum", 3)] {
+        let mut s = two_level_list();
+        run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+        insert_record(&mut s, 3, "East", 1.0);
+        add_subtotal(&mut s, "A1:C20", group, function, &["C"]);
+        let mut added_first = two_level_list();
+        insert_record(&mut added_first, 3, "East", 1.0);
+        run_subtotal(&mut added_first, "A1:C6", "A", "sum", &["C"]);
+        add_subtotal(&mut added_first, "A1:C20", group, function, &["C"]);
+        assert_eq!(outlined_rows(&s), outlined_rows(&added_first), "{function} by {group}");
+        assert!(outlined_rows(&s).iter().skip(1).all(|(level, _, cells)| (*level == deepest) != cells[2].starts_with('=')));
+    }
+}
+
+#[test]
+fn subtotal_refuses_to_keep_totals_that_leave_out_a_record() {
+    // On top of a group, at its end, and a group of its own.
+    for (row, label, message) in [
+        (2, "East", "the total in row 6 leaves out row 2"),
+        (5, "East", "the total in row 6 leaves out row 5"),
+        (6, "West", "the total in row 8 leaves out row 6"),
+        (7, "West", "the total in row 8 leaves out row 7"),
+        (6, "North", "the total in row 8 leaves out row 6"),
+        (8, "North", "the total in row 9 leaves out row 8"),
+    ] {
+        for (group, function) in [("A", "count"), ("B", "sum")] {
+            let case = format!("{label} in row {row}, then {function} by {group}");
+            let mut s = two_level_list();
+            run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+            insert_record(&mut s, row, label, 1.0);
+            let (before, undo) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len());
+            let params = json!({"range": "A1:C20", "groupBy": group, "function": function, "columns": ["C"], "replace": false});
+            let err = s.execute("data.subtotal", params.clone()).unwrap_err().to_string();
+            assert!(err.contains(message), "{case}: {err}");
+            assert_eq!((&s.doc().unwrap().wb, s.doc().unwrap().undo.len()), (&before, undo), "{case}");
+            // As the message says, a plain run puts it right.
+            run_subtotal(&mut s, "A1:C20", "A", "sum", &["C"]);
+            s.execute("data.subtotal", params).unwrap();
+            let grand = levels_and_costs(&mut s).into_iter().rfind(|row| row.contains("Grand Total")).unwrap();
+            assert!(grand.ends_with(" 45.0"), "{case}: {grand}");
+        }
+    }
+}
+
+#[test]
+fn subtotal_checks_every_column_of_a_kept_total() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Quantity", "Cost"], ["East", 1, 10], ["East", 2, 20], ["West", 3, 5]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    run_subtotal(&mut s, "A1:C4", "A", "sum", &["B", "C"]);
+    // A formula of the user's own beside the list is no total of it.
+    s.execute("cell.set", json!({"cell": "H4", "input": "=SUBTOTAL(9,H3:H3)"})).unwrap();
+    let params = json!({"range": "A1:C7", "groupBy": "A", "function": "count", "columns": ["C"], "replace": false});
+    s.execute("data.subtotal", params.clone()).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "C4", "input": "=SUBTOTAL(1,C3:C3)"})).unwrap();
+    let err = s.execute("data.subtotal", params).unwrap_err().to_string();
+    assert!(err.contains("the total in row 4 leaves out row 2"), "{err}");
+}
+
+#[test]
+fn subtotal_joins_the_total_of_a_group_named_grand() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Cost"], ["Grand", 10], ["Grand", 5]]})).unwrap();
+    run_subtotal(&mut s, "A1:B3", "A", "sum", &["B"]);
+    add_subtotal(&mut s, "A1:B5", "A", "count", &["B"]);
+    let expected = ["2 Grand 10.0 -", "2 Grand 5.0 -", "1 Grand Count 2.0 -", "1 Grand Total 15.0 -", "0 Grand Count 2.0 -", "0 Grand Total 15.0 -"];
+    assert_eq!(levels_and_costs(&mut s), expected);
+}
+
+#[test]
+fn subtotal_tells_a_group_from_an_outer_one_of_the_same_name() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Region", "Item", "Cost"], ["Other", "Food", 3], ["Other", "Other", 4], ["Grand", "Food", 5]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    for (range, group, function) in [("A1:C4", "A", "sum"), ("A1:C7", "B", "sum"), ("A1:C20", "A", "count")] {
+        add_subtotal(&mut s, range, group, function, &["C"]);
+    }
+    let expected = [
+        "3 Other Food 3.0",
+        "2 - Food Total 3.0",
+        "3 Other Other 4.0",
+        "2 - Other Total 4.0",
+        "1 Other Count - 2.0",
+        "1 Other Total - 7.0",
+        "3 Grand Food 5.0",
+        "2 - Food Total 5.0",
+        "1 Grand Count - 1.0",
+        "1 Grand Total - 5.0",
+        "0 Grand Count - 3.0",
+        "0 - Grand Total 12.0",
+        "0 Grand Total - 12.0",
+    ];
+    assert_eq!(levels_and_costs(&mut s)[..expected.len()], expected);
+}
+
+#[test]
+fn subtotal_refuses_a_count_that_would_include_labels() {
+    let refused = |s: &mut Session, group: &str, function: &str, column: &str| {
+        let before = s.doc().unwrap().wb.clone();
+        let params = json!({"range": "A1:C20", "groupBy": group, "function": function, "columns": [column], "replace": false});
+        let err = s.execute("data.subtotal", params).unwrap_err().to_string();
+        assert!(err.contains("would include the labels"), "{err}");
+        assert_eq!(s.doc().unwrap().wb, before);
+    };
+    let mut s = two_level_list();
+    run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+    refused(&mut s, "A", "count", "A"); // the region captions
+    add_subtotal(&mut s, "A1:C20", "A", "count", &["B"]);
+    refused(&mut s, "B", "sum", "C"); // new captions in the counted column
+    for row in 1..=s.doc().unwrap().wb.active().unwrap().used_range().unwrap().end.row {
+        let formula = s.doc().unwrap().wb.active().unwrap().input_text(CellRef::new(row, 1));
+        if formula.contains("(3,") {
+            s.execute("cell.set", json!({"cell": CellRef::new(row, 1).a1(), "input": formula.replace("(3,", "(103,")})).unwrap();
+        }
+    }
+    refused(&mut s, "B", "sum", "C"); // a count of the visible rows takes in captions too
+}
+
+#[test]
+fn subtotal_stops_before_the_outline_runs_out_of_levels() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b", "c", "d", "e", "f", "g", 1]]})).unwrap();
+    let mut add = |col: &str| {
+        let range = used_range(&s);
+        let params = json!({"range": range, "groupBy": col, "columns": ["H"], "header": false, "replace": false});
+        s.execute("data.subtotal", params).map_err(|e| e.to_string())
+    };
+    for col in ["A", "B", "C", "D", "E", "F"] {
+        add(col).unwrap();
+    }
+    assert!(add("G").unwrap_err().contains("no level left"));
+    s.execute("data.subtotal", json!({"range": "A1:H20", "groupBy": "A", "columns": ["H"], "header": false})).unwrap();
+    assert_eq!(outlined_rows(&s).iter().map(|(level, ..)| *level).collect::<Vec<_>>(), [2, 1, 0]);
+}
+
+#[test]
+fn subtotal_kept_totals_use_one_caption_column() {
+    let mut s = two_level_list();
+    run_subtotal(&mut s, "A1:C5", "A", "count", &["A"]);
+    add_subtotal(&mut s, "A1:D8", "B", "count", &["B", "D"]);
+    let captions: Vec<Json> = (1..=9).map(|row| cell_value(&mut s, &format!("A{row}"))).collect();
+    assert_eq!(json!(captions), json!([null, null, null, null, "East Count", "East Count", null, "West Count", "West Count"]));
+    assert_eq!(cell_value(&mut s, "D5"), json!(3.0));
+}
+
+#[test]
+fn subtotal_kept_totals_show_again_when_collapsed() {
+    let mut s = two_level_list();
+    add_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+    s.execute("data.showLevels", json!({"rows": 1})).unwrap();
+    add_subtotal(&mut s, "A1:C8", "A", "count", &["C"]);
+    assert!(outlined_rows(&s).iter().all(|(_, hidden, _)| !hidden));
+    assert!(s.doc().unwrap().wb.active().unwrap().rows.values().all(|line| !line.collapsed));
+}
+
+#[test]
+fn subtotal_keeping_totals_refuses_a_list_it_did_not_leave_so() {
+    let mut s = two_level_list();
+    run_subtotal(&mut s, "A1:C5", "A", "sum", &["C"]);
+    s.execute("home.deleteRows", json!({"rows": "8:8"})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    let params = json!({"range": "A1:C7", "groupBy": "A", "columns": ["C"], "replace": false});
+    let err = s.execute("data.subtotal", params).unwrap_err().to_string();
+    assert!(err.contains("row 5 holds an earlier subtotal"), "{err}");
+    assert_eq!(s.doc().unwrap().wb, before);
+}
+
+fn assert_refused(s: &mut Session, range: &str, message: &str, case: &str) {
+    let (wb, undo, journal) = (s.doc().unwrap().wb.clone(), s.doc().unwrap().undo.len(), s.journal.len());
+    let err = s.execute("data.subtotal", json!({"range": range, "groupBy": "A", "columns": ["C"]})).unwrap_err().to_string();
+    assert!(err.contains(message), "{case}: {err}");
+    assert_eq!(s.doc().unwrap().wb, wb, "{case}");
+    assert_eq!((s.doc().unwrap().undo.len(), s.journal.len()), (undo, journal), "{case}");
+}
+
 #[test]
 fn filter_list_orders_arabic_like_sort() {
     let mut s = Session::new();
