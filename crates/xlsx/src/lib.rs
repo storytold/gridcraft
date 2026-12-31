@@ -29,6 +29,7 @@ mod passthrough;
 mod pivot;
 mod pivot_model;
 mod python_part;
+mod quoted_list;
 mod read;
 mod richdata;
 mod sheet_read;

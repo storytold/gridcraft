@@ -346,12 +346,9 @@ fn apply_craft_sheet_part(
     for cf in &sp.features.conditional_formats {
         read_cf(cx, &from_craft_el(&cf.to_el()), sheet, &mut cf_kept_cells);
     }
-    if let Some(vals) = &sp.features.validations {
-        for v in &vals.items {
-            if let Some(val) = read_validation(&from_craft_el(&v.to_el())) {
-                sheet.validations.push(val);
-            }
-        }
+    // Read from the tree: `features` has no place for a list kept in `mc:AlternateContent`.
+    if let Some(validations) = sp.root.child("dataValidations") {
+        sheet.validations.extend(validations.children("dataValidation").filter_map(|v| read_validation(&from_craft_el(v))));
     }
     for node in &sp.root.children {
         let craft_xml::Node::El(child) = node else { continue };
