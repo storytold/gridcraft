@@ -152,9 +152,11 @@ fn insert_slicer(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
-/// The target slicer: by `slicer` id, else the last one on the active sheet.
+/// The target slicer: by `slicer` id, else the last one on the active sheet. What it is asked for
+/// changes the filter, so a protected sheet has to allow that.
 fn find_slicer(s: &Session, p: &Json) -> Result<(usize, u32)> {
     let d = s.doc()?;
+    super::refuse_unless_allowed(s, d.wb.active_sheet(), "Filtering", |p| p.autofilter)?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let idx = match u32_param(p, "slicer") {
         Some(id) => sh.slicers.iter().position(|x| x.id == id),

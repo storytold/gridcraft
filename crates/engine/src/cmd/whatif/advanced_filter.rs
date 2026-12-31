@@ -263,6 +263,7 @@ pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"matched": matched, "range": out_range.a1()}));
     }
     let hidden = keep.iter().filter(|(_, k)| !*k).count();
+    crate::cmd::refuse_unless_allowed(s, si, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
         let shm = cx.sheet_mut(si)?;
         for (row, k) in &keep {
