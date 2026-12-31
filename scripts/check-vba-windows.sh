@@ -20,6 +20,8 @@ export GRIDCRAFT_VBA_REQUIRED=1
 unset GRIDCRAFT_VBA_TEST_FILTER
 export RUST_MIN_STACK=33554432
 cargo test --locked --manifest-path "$GRIDCRAFT_CI_CRAFT_LIBS_MANIFEST" -p craft-vba -p craft-vba-bridge
-cargo test --locked -p gridcraft-com-broker
+# Native acceptance must use the real binary selected by CARGO_BIN_EXE.
+# Keep the synthetic broker environment for the engine's protocol regressions.
+env -u GRIDCRAFT_TEST_COM_BROKER cargo test --locked -p gridcraft-com-broker
 cargo test --locked -p gridcraft-engine --lib cmd::vba::tests:: -- --test-threads=3
 cargo test --locked -p gridcraft-engine --lib vba::files:: -- --test-threads=3
