@@ -118,6 +118,11 @@ pub fn sheet_order(wb: &gridcraft_engine::model::Workbook) -> u64 {
     wb.sheets.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, sh| (h ^ sh.uid.get()).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
+/// Whether `at` holds nothing an entry could replace: no value, formula or Python code.
+pub(crate) fn cell_has_no_content(sh: &gridcraft_engine::model::Sheet, at: CellRef) -> bool {
+    sh.cell(at).is_none_or(|c| c.formula.is_none() && c.py.is_none() && c.value == gridcraft_engine::core::Value::Empty)
+}
+
 impl EditState {
     pub fn new(doc: u64, sheet: usize, cell: CellRef, text: String, enter_mode: bool, from_formula_bar: bool) -> EditState {
         let caret = text.chars().count();
@@ -220,6 +225,32 @@ impl EditState {
     pub fn list_choice(&self) -> Option<&str> {
         let l = self.list.as_ref().filter(|_| self.list_open())?;
         l.matches.get(l.index).and_then(|&i| l.items.get(i)).map(String::as_str)
+    }
+
+    /// The text committing this edit enters: the accepted list entry, the completed entry, or
+    /// the text as typed (always so for Python code).
+    pub(crate) fn entered_text(&self) -> &str {
+        match (self.list_choice().filter(|_| self.list_accept), &self.completion) {
+            (Some(choice), _) => choice,
+            (None, Some(full)) if !self.python && full.to_lowercase().starts_with(&self.text.to_lowercase()) => full,
+            _ => &self.text,
+        }
+    }
+
+    /// Whether committing this edit would change its cell in `wb`. An edit whose sheet is gone
+    /// can't be entered, so it changes nothing.
+    pub(crate) fn would_change_cell(&self, wb: &gridcraft_engine::model::Workbook) -> bool {
+        let Some(sh) = self.sheet_in(wb).and_then(|sheet| wb.sheet(sheet)) else { return false };
+        if self.python {
+            return match sh.cell(self.cell).and_then(|c| c.py.as_deref()) {
+                Some(py) => py.code != gridcraft_engine::model::python::normalize_code(&self.text),
+                None => !self.text.is_empty(),
+            };
+        }
+        let text = self.entered_text();
+        let untouched = self.original.as_deref() == Some(text);
+        let blank_in_blank = text.is_empty() && cell_has_no_content(sh, self.cell);
+        !untouched && !blank_in_blank
     }
 
     /// Moves the highlight down (or up), wrapping around.

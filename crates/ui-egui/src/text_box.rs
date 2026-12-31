@@ -17,6 +17,13 @@ pub struct EditState {
     rect: Option<Rect>,
 }
 
+impl EditState {
+    /// Whether the text differs from the text box's own.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.text != self.original
+    }
+}
+
 /// Returns the stable id for the text-box editor.
 pub(crate) fn editor_id() -> egui::Id {
     egui::Id::unique("gridcraft.text_box_editor")
@@ -61,7 +68,7 @@ impl SheetApp {
         let Some(ed) = self.text_box_editor.take() else { return Ok(()) };
         let result = if self.view_key() != Some((ed.uid, ed.sheet)) {
             Err("The text box's worksheet is no longer active.".into())
-        } else if ed.text == ed.original {
+        } else if !ed.is_changed() {
             Ok(())
         } else {
             // Call the engine directly: app.run flushes this draft before saving/switching.
