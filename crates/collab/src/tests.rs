@@ -817,6 +817,42 @@ fn a_move_of_an_implicit_column_is_not_an_identity_line_change() {
 }
 
 #[test]
+fn an_insert_after_a_tombstoned_row_lands_on_the_same_row_on_both_peers() {
+    let mut peers = room(2, 84);
+    // Peer 0 deletes rows 60..70: rows 64..70 are implicit, so their block ids are
+    // materialised, deleted and recorded as tombstones.
+    let del = peers[0]
+        .edit(|wb| {
+            delete_lines(Arc::make_mut(&mut wb.sheets[0]), Axis::Rows, 60, 10);
+            vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Rows, at: 60, count: 10, insert: false, move_to: None }]
+        })
+        .expect("an update");
+    // Peer 1 writes past the materialised prefix at the same time: it appends the same
+    // block ids peer 0 deleted, so their copies stay in the shared array.
+    let set = peers[1]
+        .edit(|wb| {
+            Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(100, 0), Value::Text("deep".into()));
+            vec![]
+        })
+        .expect("an update");
+    peers[1].receive(&del);
+    peers[0].receive(&set);
+    // Peer 1 inserts a row past the deleted ones: the tombstoned ids must not count in the
+    // index of the insertion, or the row lands at a different row on the two peers.
+    let ins = peers[1]
+        .edit(|wb| {
+            insert_lines(Arc::make_mut(&mut wb.sheets[0]), Axis::Rows, 90, 1);
+            vec![StructOp { sheet: "Sheet1".into(), sheet_uid: 0, axis: Axis::Rows, at: 90, count: 1, insert: true, move_to: None }]
+        })
+        .expect("an update");
+    peers[0].receive(&ins);
+    for p in &peers {
+        assert_eq!(p.wb.sheets[0].value(CellRef::new(91, 0)), Value::Text("deep".into()), "the value shifted with the deleted rows on both peers");
+    }
+    assert_eq!(fingerprint(&peers[0].wb), fingerprint(&peers[1].wb), "the peers agree on the row the insert landed on");
+}
+
+#[test]
 fn a_row_delete_past_the_materialised_prefix_shifts_a_concurrent_deep_row() {
     let mut peers = room(2, 82);
     // Old row 64 is implicit past the 64 materialised rows: its block id is `~1.0`.
