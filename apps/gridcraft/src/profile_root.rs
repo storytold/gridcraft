@@ -288,7 +288,14 @@ mod tests {
         assert!(!forbidden.exists());
 
         assert!(matches!(validate_and_prepare_root(Path::new("relative/profile"), &spec), Err(ProfileError::RelativeProfileRoot(_))));
-        assert!(matches!(validate_and_prepare_root(&tmp.path().join("a/../b"), &spec), Err(ProfileError::ParentTraversalInProfileRoot(_))));
+
+        // On Windows, joining onto a canonical (verbatim) path resolves `..` before validation.
+        // Append the native path text directly so the validator sees the parent component.
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut traversal = tmp.path().to_path_buf();
+        traversal.as_mut_os_string().push(format!("{sep}a{sep}..{sep}b"));
+        assert!(traversal.components().any(|part| part == std::path::Component::ParentDir), "the test path must contain a literal '..'");
+        assert!(matches!(validate_and_prepare_root(&traversal, &spec), Err(ProfileError::ParentTraversalInProfileRoot(_))));
     }
 
     #[test]
