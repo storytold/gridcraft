@@ -429,21 +429,21 @@ pub(crate) fn picture_prims(
     let (ax, ay) = tile_align(tile.align.as_deref());
     let ox = rect.x + ax * (rect.w - tw) + tile.offset_x.unwrap_or(0.0);
     let oy = rect.y + ay * (rect.h - th) + tile.offset_y.unwrap_or(0.0);
-    // Tile indices whose box intersects the shape. Float-to-int casts saturate, and the budget
-    // stops a grid the shape cannot reasonably need.
-    let k0 = (((rect.x - ox) / tw).floor() as i64).max(-MAX_IMAGE_TILES);
-    let k1 = (((rect.right() - ox) / tw).ceil() as i64).min(MAX_IMAGE_TILES);
-    let l0 = (((rect.y - oy) / th).floor() as i64).max(-MAX_IMAGE_TILES);
-    let l1 = (((rect.bottom() - oy) / th).ceil() as i64).min(MAX_IMAGE_TILES);
-    // Count the grid before emitting: a fill that exceeds either allowance falls back whole
-    // instead of leaving a partially tiled shape.
-    let cols = (k1 - k0).max(0) as u64;
-    let rows = (l1 - l0).max(0) as u64;
-    let tiles = rows.saturating_mul(cols);
+    // Tile indices whose box intersects the shape, before any allowance check. Float-to-int
+    // casts saturate; count with wide arithmetic so an offset grid cannot overflow into a
+    // bounded one. A grid past either allowance falls back whole instead of painting a partial
+    // grid that leaves part of the shape unpainted.
+    let k0 = ((rect.x - ox) / tw).floor() as i64;
+    let k1 = ((rect.right() - ox) / tw).ceil() as i64;
+    let l0 = ((rect.y - oy) / th).floor() as i64;
+    let l1 = ((rect.bottom() - oy) / th).ceil() as i64;
+    let cols = (i128::from(k1) - i128::from(k0)).max(0) as u128;
+    let rows = (i128::from(l1) - i128::from(l0)).max(0) as u128;
+    let Some(tiles) = cols.checked_mul(rows) else { return None };
     if tiles == 0 {
         return Some(Vec::new());
     }
-    if tiles > MAX_IMAGE_TILES as u64 || tiles > *tiles_left as u64 {
+    if tiles > MAX_IMAGE_TILES as u128 || tiles > *tiles_left as u128 {
         return None;
     }
     *tiles_left -= tiles as usize;
@@ -625,6 +625,42 @@ mod tests {
             })
             .expect("the wrapped corner tile");
         assert!(wrapped[0] > 0.79 && wrapped[1] > 0.79, "the wrapped tile shows the far edge of the picture: {wrapped:?}");
+    }
+
+    #[test]
+    fn an_offset_tiled_grid_is_admitted_as_a_whole_or_not_at_all() {
+        // The complete grid needs 200 one-point tiles at x = -299..-99; clamping the absolute
+        // indices to the allowance would accept only 157 tiles and leave x = 0..43 unpainted.
+        let picture = |scale_x: f32| gridcraft_model::ChartPictureFill {
+            data: std::sync::Arc::new(vec![1, 2, 3]),
+            mime: "image/png".into(),
+            tile: Some(gridcraft_model::ChartTile {
+                scale_x: Some(scale_x),
+                scale_y: Some(100.0),
+                align: Some("tr".into()),
+                offset_x: Some(100.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut tiles_left = MAX_DRAWING_IMAGE_TILES;
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 200.0, h: 10.0 }, &picture(0.5), None, &mut tiles_left).expect("complete grid");
+        assert_eq!(prims.len(), 200, "all 200 tiles of the complete grid are emitted");
+        let left = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Image { x, .. } => Some(*x),
+                _ => None,
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!(left.abs() < 0.01, "the grid covers the destination from its left edge: {left}");
+        assert_eq!(tiles_left, MAX_DRAWING_IMAGE_TILES - 200);
+
+        // Past the allowance (400 one-point tiles), the whole fill falls back instead of a crop.
+        let mut tiles_left = MAX_DRAWING_IMAGE_TILES;
+        let prims = picture_prims(Bx { x: 0.0, y: 0.0, w: 400.0, h: 10.0 }, &picture(0.2), None, &mut tiles_left);
+        assert!(prims.is_none(), "a grid past the tile allowance falls back whole");
+        assert_eq!(tiles_left, MAX_DRAWING_IMAGE_TILES, "no partial grid was charged");
     }
 
     #[test]
