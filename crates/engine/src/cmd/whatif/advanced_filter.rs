@@ -123,7 +123,7 @@ const MAX_FILTER_TESTS: u64 = 50_000_000;
 pub(super) fn advanced_filter(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.advancedFilter";
     let d = s.doc()?;
-    let (si, list) = match str_param(p, "range") {
+    let (si, list) = match crate::cmd::ref_param(p, "range")? {
         Some(t) => parse_range(&d.wb, t, CMD)?,
         None => {
             let sh = d.wb.active().ok_or(EngineError::NoDocument)?;

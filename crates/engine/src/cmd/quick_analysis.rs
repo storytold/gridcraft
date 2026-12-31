@@ -95,7 +95,7 @@ impl Block {
 
 fn block(s: &Session, p: &Json, by_rows: bool, cmd: &str) -> Result<Block> {
     let sheet = target_sheet(s, p)?;
-    let sel = match str_param(p, "range") {
+    let sel = match crate::cmd::ref_param(p, "range")? {
         Some(_) => target_range(s, p)?,
         None => {
             // Never guess from the current area of a multi-area selection.

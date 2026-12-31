@@ -1,6 +1,4 @@
-use super::{
-    CellRef, EngineError, Json, RangeRef, Result, Session, StyleId, bad, edit, f64_param, parse_lines, split_sheet, str_param, target_sheet,
-};
+use super::{CellRef, EngineError, Json, RangeRef, Result, Session, StyleId, bad, edit, f64_param, parse_lines, split_sheet, target_sheet};
 
 // ---------------------------------------------------------------- sizes
 
@@ -22,7 +20,7 @@ fn line_targets(s: &Session, p: &Json, rows: bool) -> Result<(usize, Vec<(u32, u
 fn resolve_lines(s: &Session, p: &Json, rows: bool) -> Result<(usize, Vec<(u32, u32)>)> {
     let key = if rows { "rows" } else { "cols" };
     let mut sheet = target_sheet(s, p)?;
-    if let Some(t) = str_param(p, key) {
+    if let Some(t) = crate::cmd::ref_param(p, key)? {
         let (prefix, body) = split_sheet(t);
         if let Some(name) = prefix {
             let named = s.doc()?.wb.sheet_index(&name).ok_or_else(|| bad(key, format!("no sheet named `{name}`")))?;
