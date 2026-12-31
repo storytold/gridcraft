@@ -4163,3 +4163,158 @@ fn opt_in_keeps_only_the_unavailable_error_that_reaches_the_result() {
     t.set("A1", "FALSE");
     assert_eq!(t.num("C1"), 22.0);
 }
+
+#[test]
+fn sheet_lookups_find_the_same_sheet_by_scan_and_by_index() {
+    let mut wb = Workbook::new();
+    let exact_buf = "B".repeat(128);
+    let exact_buf_lower = "b".repeat(128);
+    let over_buf = "L".repeat(129);
+    let over_buf_lower = "l".repeat(129);
+    for name in ["Data", "data", "Größe", "GRÖSSE", "größe", exact_buf.as_str(), over_buf.as_str()] {
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new(name)));
+    }
+    let scanned = crate::eval::SHEET_LOOKUPS_SCANNED;
+    let queries = [
+        "",
+        "Sheet1",
+        "sheet1",
+        "DATA",
+        "data",
+        "Data",
+        "Größe",
+        "GRÖSSE",
+        "größe",
+        "GRÖßE",
+        exact_buf.as_str(),
+        exact_buf_lower.as_str(),
+        over_buf.as_str(),
+        over_buf_lower.as_str(),
+        "Missing",
+    ];
+    for query in queries {
+        for asked_as in scanned - 1..=scanned + 2 {
+            let mut lookup = crate::eval::SheetLookup::default();
+            crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+            for _ in 1..asked_as {
+                lookup.find(&wb, "absent");
+            }
+            let found = lookup.find(&wb, query);
+            assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), usize::from(asked_as > scanned), "lookup {asked_as}");
+            assert_eq!(found, wb.sheet_index(query), "{query} as lookup {asked_as}");
+        }
+    }
+    assert_eq!(wb.sheet_index("DATA"), Some(1), "first duplicate spelling wins");
+    assert_eq!(wb.sheet_index(&exact_buf_lower), Some(6), "128-byte sheet name matches");
+    assert_eq!(wb.sheet_index(&over_buf_lower), Some(7), "129-byte sheet name matches");
+    assert_eq!(wb.sheet_index("GRÖßE"), None, "ASCII-only folding matches Workbook::sheet_index");
+    assert_eq!(wb.sheet_index(""), None);
+}
+
+#[test]
+fn a_build_or_pass_indexes_sheets_only_past_a_few_lookups() {
+    let scanned = crate::eval::SHEET_LOOKUPS_SCANNED;
+    let total = scanned * 3;
+    let mut t = T::new();
+    for k in 1..=total {
+        let mut sh = gridcraft_model::Sheet::new(format!("S{k}"));
+        sh.set_value(c("A1"), Value::number(k as f64));
+        t.wb.sheets.push(std::sync::Arc::new(sh));
+        t.wb.names_mut().push(gridcraft_model::DefinedName {
+            name: "Rate".into(),
+            formula: "$A$1".into(),
+            scope: Some(k),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+    t.calc.recalc_all(&mut t.wb);
+
+    let sum_to = |count: usize| (count * (count + 1) / 2) as f64;
+    let reading = |count: usize| format!("={}", (1..=count).map(|k| format!("S{k}!A1")).collect::<Vec<_>>().join("+"));
+    for (at, count, built) in [("A1", scanned, 0), ("A2", scanned + 1, 2)] {
+        crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+        t.set(at, &reading(count));
+        assert_eq!(t.num(at), sum_to(count), "{count} sheets");
+        assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), built, "{count} lookups");
+    }
+
+    // references_in_order also indexes past `scanned` lookups.
+    for (count, built) in [(scanned, 0), (scanned + 1, 1)] {
+        let expr = gridcraft_formula::parse(&reading(count)).unwrap();
+        crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+        let areas = crate::eval::references_in_order(&t.wb, 0, &expr);
+        assert_eq!(areas.len(), count);
+        assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), built, "references_in_order {count}");
+    }
+
+    // One-shot evaluation (`evaluate_expr` and `evaluate_bounded`) scans without indexing.
+    let big_formula = reading(scanned + 5);
+    let big_expr = gridcraft_formula::parse(&big_formula).unwrap();
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    assert_eq!(crate::evaluate_expr(&t.wb, 0, c("D1"), &big_expr), Value::number(sum_to(scanned + 5)));
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 0, "evaluate_expr skips index");
+
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    assert!(
+        matches!(crate::evaluate_bounded(&t.wb, 0, c("D1"), &big_formula, 10_000), crate::Bounded::Value(Value::Number(v)) if v == sum_to(scanned + 5))
+    );
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 0, "evaluate_bounded skips index");
+
+    // Each sheet-lookup path on its own triggers the index once past `scanned` lookups:
+    // 1) 3-D spans (each span does 2 sheet lookups, so `scanned / 2 + 1` spans exceed `scanned`).
+    let span_count = scanned / 2 + 1;
+    let spans = format!("={}", (1..=span_count).map(|k| format!("SUM(S{k}:S{k}!A1)")).collect::<Vec<_>>().join("+"));
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t.set("B1", &spans);
+    assert_eq!(t.num("B1"), sum_to(span_count));
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 2, "3-D spans: 1 build + 1 eval");
+
+    // 2) SHEET("name") during evaluation (no sheet lookups in precedent collection).
+    let sheet_calls = format!("={}", (1..=scanned + 1).map(|k| format!("SHEET(\"S{k}\")")).collect::<Vec<_>>().join("+"));
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t.set("B2", &sheet_calls);
+    assert_eq!(t.num("B2"), sum_to(scanned + 1) + (scanned + 1) as f64);
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 1, "SHEET() eval pass");
+
+    // 3) Sheet-qualified defined names (`S{k}!Rate`). Clear B3 afterwards so the dynamic formula
+    // does not re-evaluate during path 4's pass.
+    let name_refs = format!("={}", (1..=scanned + 1).map(|k| format!("S{k}!Rate")).collect::<Vec<_>>().join("+"));
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t.set("B3", &name_refs);
+    assert_eq!(t.num("B3"), sum_to(scanned + 1));
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 2, "sheet-qualified names: 1 build + 1 eval");
+    t.set("B3", "0");
+
+    // 4) INDIRECT("S{k}!A1") during evaluation.
+    let indirects = format!("={}", (1..=scanned + 1).map(|k| format!("INDIRECT(\"S{k}!A1\")")).collect::<Vec<_>>().join("+"));
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t.set("B4", &indirects);
+    assert_eq!(t.num("B4"), sum_to(scanned + 1));
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 1, "INDIRECT eval pass");
+
+    // A full rebuild and edit across many single-reference formulas share one index per rebuild
+    // and one per recalculation pass.
+    let mut t2 = T::new();
+    for k in 1..=total {
+        let mut sh = gridcraft_model::Sheet::new(format!("S{k}"));
+        sh.set_value(c("A1"), Value::number(k as f64));
+        t2.wb.sheets.push(std::sync::Arc::new(sh));
+    }
+    {
+        let sh = t2.wb.sheet_mut(0).unwrap();
+        sh.set_value(c("B1"), Value::number(10.0));
+        for k in 1..=total {
+            sh.cells.set(c(&format!("A{k}")), Cell::formula(Formula::new(&format!("=S{k}!$A$1+$B$1"))));
+        }
+    }
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t2.calc.rebuild(&t2.wb);
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 1, "one index for full rebuild");
+
+    crate::eval::SHEET_INDEXES_BUILT.with(|n| n.set(0));
+    t2.set("B1", "100");
+    assert_eq!(crate::eval::SHEET_INDEXES_BUILT.with(std::cell::Cell::get), 1, "one index for recalc pass");
+    assert_eq!(t2.num("A1"), 101.0);
+    assert_eq!(t2.num(&format!("A{total}")), total as f64 + 100.0);
+}

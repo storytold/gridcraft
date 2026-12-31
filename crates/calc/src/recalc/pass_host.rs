@@ -1,6 +1,6 @@
 use super::graph::{HashMap, HashSet, Key};
 use super::{Evaluator, Host, SavedFormula, SavedFormulaReason, Workbook, stack_position};
-use crate::eval::NameLookup;
+use crate::eval::{NameLookup, SheetLookup};
 use crate::spill_index::{Cover, SpillIndex};
 use gridcraft_core::{Array, CellError, CellRef, RangeRef, Value};
 use gridcraft_formula::Expr;
@@ -94,12 +94,14 @@ pub(super) struct PassHost<'a> {
     python: HashMap<Key, Value>,
     /// Finds the workbook's names for the round (see [`NameLookup`]); built again in each round.
     name_lookup: NameLookup,
+    /// Finds the workbook's sheets for the round (see [`SheetLookup`]); built again in each round.
+    sheet_lookup: SheetLookup,
     /// Set for a one-shot evaluation by `evaluate_expr_at` (behind `evaluate_expr` and
     /// `evaluate_inner_expr`: a conditional format per painted cell, a validation, a filter
     /// criterion per row) and by `evaluate_bounded` (a validation list's search source), which get a
-    /// fresh host at every call: `name_expr` then scans the workbook's names at every lookup instead
-    /// of going through `name_lookup`, whose index would cost a String and a hash insert per defined
-    /// name at each call.
+    /// fresh host at every call: `name_position`, `workbook_name_position`, and `sheet_index` then
+    /// scan the workbook at every lookup instead of going through `name_lookup` or `sheet_lookup`,
+    /// whose index would cost a String and a hash insert per defined name or sheet at each call.
     pub(super) one_shot: bool,
 }
 
@@ -145,6 +147,7 @@ impl<'a> PassHost<'a> {
             sums: HashMap::default(),
             python: HashMap::default(),
             name_lookup: NameLookup::default(),
+            sheet_lookup: SheetLookup::default(),
             one_shot: false,
         }
     }
@@ -639,6 +642,13 @@ impl Host for PassHost<'_> {
     fn workbook_name_position(&mut self, name: &str) -> Option<usize> {
         let wb = self.wb;
         if self.one_shot { wb.workbook_name_position(name) } else { self.name_lookup.find_workbook(wb, name) }
+    }
+    /// Found through `sheet_lookup`, which scans the workbook's sheets for the round's first
+    /// lookups and then indexes them once, as they don't change while it runs (the index is built
+    /// again in each round); in a one-shot evaluation always by a scan (see `one_shot`).
+    fn sheet_index(&mut self, name: &str) -> Option<usize> {
+        let wb = self.wb;
+        if self.one_shot { wb.sheet_index(name) } else { self.sheet_lookup.find(wb, name) }
     }
     fn spill_range(&mut self, sheet: usize, anchor: CellRef) -> Option<RangeRef> {
         let k = (sheet, anchor);

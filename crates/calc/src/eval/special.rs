@@ -154,6 +154,7 @@ pub fn references_in_order(wb: &Workbook, sheet: usize, e: &Expr) -> Vec<Area> {
         Close,
     }
     let mut out = Vec::new();
+    let mut sheets = SheetLookup::default();
     // The boxes of each range operation being visited, innermost last. Each area grows the
     // innermost; a range closing adds its boxes to `out` and grows the enclosing range's with them,
     // which gives the boxes of all its areas, inner boxes included, without passing over them again.
@@ -182,7 +183,8 @@ pub fn references_in_order(wb: &Workbook, sheet: usize, e: &Expr) -> Vec<Area> {
         // Children are pushed in reverse so they pop left to right.
         match x {
             Expr::Ref(r) => {
-                push_area(wb, sheet, &mut out, None, r, r.range(), usize::MAX);
+                let mut ctx = SheetCtx { wb, sheets: &mut sheets, sheet };
+                push_area(&mut ctx, Collected { list: &mut out, distinct: None }, r, r.range(), usize::MAX);
             }
             Expr::Binary(BinOp::Range, a, b) => {
                 ranges.push(Boxes::default());
@@ -200,7 +202,8 @@ pub fn references_in_order(wb: &Workbook, sheet: usize, e: &Expr) -> Vec<Area> {
                 // What the call reads in place of what is written, ahead of its arguments, as the
                 // graph walk has it (`visit_call`): SUMIF's and AVERAGEIF's sum range resized to the
                 // criteria range, GETPIVOTDATA's report.
-                call_reads(wb, sheet, n, args, false, Collected { list: &mut out, distinct: None }, &mut false);
+                let mut ctx = SheetCtx { wb, sheets: &mut sheets, sheet };
+                call_reads(&mut ctx, n, args, false, Collected { list: &mut out, distinct: None }, &mut false);
                 pending.extend(args.iter().rev().map(Step::Visit));
             }
             Expr::Invoke(callee, args) => {
@@ -412,6 +415,79 @@ impl NameLookup {
     }
 }
 
+/// The sheets of a workbook by ASCII-lowercased name, built once for a graph build or a
+/// recalculation pass: [`Workbook::sheet_index`] scans every sheet at every lookup, so many
+/// formulas reading late sheets cost formulas × sheets name comparisons.
+pub struct SheetIndex {
+    by_name: HashMap<String, usize>,
+}
+
+impl SheetIndex {
+    pub fn new(wb: &Workbook) -> Self {
+        #[cfg(test)]
+        SHEET_INDEXES_BUILT.with(|n| n.set(n.get().saturating_add(1)));
+        let mut by_name = HashMap::with_capacity(wb.sheets.len());
+        for (i, s) in wb.sheets.iter().enumerate() {
+            by_name.entry(s.name.to_ascii_lowercase()).or_insert(i);
+        }
+        SheetIndex { by_name }
+    }
+
+    /// The index of the sheet named `name`, as [`Workbook::sheet_index`] finds it: ASCII
+    /// case-insensitive, with the first sheet in `wb.sheets` winning.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+            return self.by_name.get(name).copied();
+        }
+        let mut buf = [0u8; 128];
+        if let Some(slot) = buf.get_mut(..name.len()) {
+            slot.copy_from_slice(name.as_bytes());
+            slot.make_ascii_lowercase();
+            if let Ok(lower) = std::str::from_utf8(slot) {
+                return self.by_name.get(lower).copied();
+            }
+        }
+        self.by_name.get(&name.to_ascii_lowercase()).copied()
+    }
+}
+
+/// Sheet lookups of one graph build or one recalculation pass answered by a scan of the workbook's
+/// sheets ([`Workbook::sheet_index`]) before [`SheetLookup`] builds a [`SheetIndex`] at the next
+/// one. A speed switch, not a limit: the scan and the index find the same sheet, so no result
+/// depends on it.
+pub(crate) const SHEET_LOOKUPS_SCANNED: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// [`SheetIndex`]es built on this thread, which a test reads.
+    pub(crate) static SHEET_INDEXES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Finds sheets for one graph build or one recalculation pass: by a scan of the workbook's sheets
+/// for the first [`SHEET_LOOKUPS_SCANNED`] lookups, then through a [`SheetIndex`] built at the
+/// next one. An edit that resolves a few sheet names in a workbook of many doesn't pay for an
+/// index of all of them, and a build or pass that resolves many doesn't scan the sheet list at
+/// each.
+#[derive(Default)]
+pub struct SheetLookup {
+    index: Option<SheetIndex>,
+    scans: usize,
+}
+
+impl SheetLookup {
+    /// The index of the sheet named `name` (see [`SheetIndex::find`]).
+    pub fn find(&mut self, wb: &Workbook, name: &str) -> Option<usize> {
+        if let Some(index) = &self.index {
+            return index.find(name);
+        }
+        if self.scans < SHEET_LOOKUPS_SCANNED {
+            self.scans += 1;
+            return wb.sheet_index(name);
+        }
+        self.index.insert(SheetIndex::new(wb)).find(name)
+    }
+}
+
 /// What each defined name contributes to the formulas using it, resolved once per graph build.
 ///
 /// The workbook's names don't change while a graph is built, so a name read from thousands of
@@ -431,6 +507,8 @@ pub struct NameCache {
     entries: HashMap<NameKey, NameEntry>,
     /// Finds the workbook's names (see [`NameLookup`]).
     lookup: NameLookup,
+    /// Finds the workbook's sheets (see [`SheetLookup`]).
+    sheets: SheetLookup,
     /// Areas handed to the formulas of the build from the names they mention, counted against
     /// [`MAX_BUILD_NAME_AREAS`].
     stored: usize,
@@ -513,34 +591,42 @@ struct Summary {
     budgeted: bool,
 }
 
-/// Adds `range` to `out` on the sheet(s) `r` names, or on `sheet` for an unqualified reference; a
-/// sheet that doesn't exist contributes nothing (evaluation reports #REF!). A span of sheets adds
-/// one area per sheet, at each mention: where they don't [`fit`] in `out` within `most` it adds
-/// none and returns false, so repeating a span in a definition never takes `out` past `most` areas.
-/// The boxes a range operand closes into are counted the same way against the list they join
-/// (`Walk::collect`). `distinct` is what `out`'s [`Taken`] knows of its repeats. The range is put
-/// in order first: a file's ranges are put in order when it is read, but one built in memory (a
-/// report's `last_range` set directly) can hold its corners either way round, and every reader
-/// of the graph's areas takes the start to be at or before the end.
-fn push_area(
-    wb: &Workbook,
+/// The workbook, its per-build or per-walk sheet lookup, and the formula's home sheet, bundled for
+/// [`push_area`] and [`call_reads`].
+struct SheetCtx<'a> {
+    wb: &'a Workbook,
+    sheets: &'a mut SheetLookup,
     sheet: usize,
-    out: &mut Vec<Area>,
-    mut distinct: Option<&mut Distinct>,
-    r: &Reference,
-    range: RangeRef,
-    most: usize,
-) -> bool {
+}
+
+impl SheetCtx<'_> {
+    fn index(&mut self, name: &str) -> Option<usize> {
+        self.sheets.find(self.wb, name)
+    }
+}
+
+/// Adds `range` to `into.list` on the sheet(s) `r` names, or on `ctx.sheet` for an unqualified
+/// reference; a sheet that doesn't exist contributes nothing (evaluation reports #REF!). A span of
+/// sheets adds one area per sheet, at each mention: where they don't [`fit`] in `into.list` within
+/// `most` it adds none and returns false, so repeating a span in a definition never takes the list
+/// past `most` areas. The boxes a range operand closes into are counted the same way against the
+/// list they join (`Walk::collect`). `into.distinct` is what the list's [`Taken`] knows of its
+/// repeats. The range is put in order first, so every reader of the graph's areas takes the start
+/// to be at or before the end.
+fn push_area(ctx: &mut SheetCtx<'_>, into: Collected<'_>, r: &Reference, range: RangeRef, most: usize) -> bool {
+    let Collected { list: out, mut distinct } = into;
     let range = RangeRef::new(range.start, range.end);
     match &r.sheet {
-        SheetSel::Current => out.push(Area { sheet, range }),
+        SheetSel::Current => out.push(Area { sheet: ctx.sheet, range }),
         SheetSel::Named(n) => {
-            if let Some(i) = wb.sheet_index(n) {
+            if let Some(i) = ctx.index(n) {
                 out.push(Area { sheet: i, range });
             }
         }
         SheetSel::Span(a, b) => {
-            if let (Some(i), Some(j)) = (wb.sheet_index(a), wb.sheet_index(b)) {
+            if let Some(i) = ctx.index(a)
+                && let Some(j) = ctx.index(b)
+            {
                 let sheets = i.abs_diff(j).saturating_add(1);
                 if !fit(out, distinct.as_deref_mut(), sheets, most) {
                     return false;
@@ -680,7 +766,7 @@ fn most_areas(depth: usize) -> usize {
 /// the evaluator resizes the sum range by it (`Evaluator::builtin`), so `_xlws._xlfn.SUMIF`, which
 /// parses to `_XLFN.SUMIF` and runs SUMIF, reads the sum range as written. GETPIVOTDATA and the
 /// volatile functions go by the registry's name for the built-in, which errs towards dynamic.
-fn call_reads(wb: &Workbook, sheet: usize, written: &str, args: &[Expr], in_definition: bool, into: Collected<'_>, dynamic: &mut bool) {
+fn call_reads(ctx: &mut SheetCtx<'_>, written: &str, args: &[Expr], in_definition: bool, into: Collected<'_>, dynamic: &mut bool) {
     let n = gridcraft_functions::lookup(written).map_or(written, |f| f.name);
     let Collected { list: out, distinct } = into;
     // GETPIVOTDATA reads the report cells, so it depends on the whole report its reference points
@@ -694,18 +780,27 @@ fn call_reads(wb: &Workbook, sheet: usize, written: &str, args: &[Expr], in_defi
         let report = match args.get(1) {
             Some(Expr::Ref(r)) if !in_definition => {
                 let si = match &r.sheet {
-                    SheetSel::Current => Some(sheet),
-                    SheetSel::Named(name) => wb.sheet_index(name),
+                    SheetSel::Current => Some(ctx.sheet),
+                    SheetSel::Named(name) => ctx.index(name),
                     SheetSel::Span(..) => None,
                 };
-                si.and_then(|i| wb.sheet(i))
-                    .and_then(|sh| sh.pivots.iter().find(|p| p.last_range.is_some_and(|lr| lr.intersects(&r.range()))))
-                    .and_then(|p| p.last_range.map(|lr| (r, lr, p.data_index.cells().is_some())))
+                si.and_then(|i| {
+                    ctx.wb
+                        .sheet(i)?
+                        .pivots
+                        .iter()
+                        .find(|p| p.last_range.is_some_and(|lr| lr.intersects(&r.range())))
+                        .and_then(|p| p.last_range.map(|lr| (i, lr, p.data_index.cells().is_some())))
+                })
             }
             _ => None,
         };
         match report {
-            Some((r, lr, indexed)) => *dynamic |= !push_area(wb, sheet, out, None, r, lr, usize::MAX) || !indexed,
+            Some((si, lr, indexed)) => {
+                // Normalize corners in case an in-memory `last_range` was set reversed.
+                out.push(Area { sheet: si, range: RangeRef::new(lr.start, lr.end) });
+                *dynamic |= !indexed;
+            }
             None => *dynamic = true,
         }
     }
@@ -714,7 +809,7 @@ fn call_reads(wb: &Workbook, sheet: usize, written: &str, args: &[Expr], in_defi
             (Some(Expr::Ref(c)), Some(Expr::Ref(s))) => {
                 let (crit, sum) = (c.range(), s.range());
                 let most = if in_definition { MAX_NAME_AREAS } else { usize::MAX };
-                *dynamic |= !push_area(wb, sheet, out, distinct, s, resized_sum_range(sum, crit.height(), crit.width()), most);
+                *dynamic |= !push_area(ctx, Collected { list: out, distinct }, s, resized_sum_range(sum, crit.height(), crit.width()), most);
             }
             (_, Some(Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Array(_) | Expr::Missing)) => {}
             _ => *dynamic = true,
@@ -936,7 +1031,7 @@ impl Walk<'_, '_> {
         let position = match name.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
             Some(bare) => self.names.lookup.find_workbook(wb, bare),
             None => match name.rsplit_once('!') {
-                Some((sheet_name, bare)) => match wb.sheet_index(sheet_name) {
+                Some((sheet_name, bare)) => match self.names.sheets.find(wb, sheet_name) {
                     Some(i) => self.names.lookup.find(wb, bare, i),
                     None => {
                         *dynamic = true;
@@ -1206,7 +1301,9 @@ impl Walk<'_, '_> {
                 Expr::Ref(_) if self.overflowed => {}
                 Expr::Ref(r) => {
                     let distinct = self.taken.last_mut().map(|t| &mut t.areas);
-                    if !push_area(wb, sheet, ranges.last_mut().unwrap_or(&mut out), distinct, r, r.range(), most_areas(depth)) {
+                    let mut ctx = SheetCtx { wb, sheets: &mut self.names.sheets, sheet };
+                    let into = Collected { list: ranges.last_mut().unwrap_or(&mut out), distinct };
+                    if !push_area(&mut ctx, into, r, r.range(), most_areas(depth)) {
                         state.dynamic = true;
                         self.overflowed = true;
                     }
@@ -1267,7 +1364,8 @@ impl Walk<'_, '_> {
         // as its dispatch reads them.
         let spec = gridcraft_functions::lookup(n);
         let into = Collected { list, distinct: self.taken.last_mut().map(|t| &mut t.areas) };
-        call_reads(self.wb, sheet, n, args, site.depth > 0, into, &mut state.dynamic);
+        let mut ctx = SheetCtx { wb: self.wb, sheets: &mut self.names.sheets, sheet };
+        call_reads(&mut ctx, n, args, site.depth > 0, into, &mut state.dynamic);
         // A database function makes the formula dynamic (see `precedents_with`), and inside a
         // name's definition the name too, for every formula reading it.
         if spec.is_some_and(|f| f.category == gridcraft_functions::Category::Database) {

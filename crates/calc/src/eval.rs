@@ -25,9 +25,9 @@ pub use format::r1c1_to_a1;
 #[cfg(test)]
 pub(crate) use special::{
     AREAS_SIFTED, BOUND_NAMES_COMPARED, BOXES_LOOKED_AT, MAX_BUILD_NAME_AREAS, MAX_BUILD_NAME_TEXT, MAX_NAME_AREAS, NAME_DEPTH, NAME_INDEXES_BUILT,
-    NAME_LOOKUPS_SCANNED, SCANNED_UP_TO,
+    NAME_LOOKUPS_SCANNED, SCANNED_UP_TO, SHEET_INDEXES_BUILT, SHEET_LOOKUPS_SCANNED,
 };
-pub(crate) use special::{NameCache, NameLookup, precedents_with};
+pub(crate) use special::{NameCache, NameLookup, SheetLookup, precedents_with};
 pub use special::{SPECIAL_FUNCTIONS, is_known_function, precedents, references_in_order, resized_sum_range};
 
 /// Largest array a reference may expand to.
@@ -265,6 +265,11 @@ pub trait Host {
     fn workbook_name_position(&mut self, name: &str) -> Option<usize> {
         self.workbook().workbook_name_position(name)
     }
+    /// The index of the sheet named `name`, as [`Workbook::sheet_index`] finds it, or `None` for
+    /// no such sheet.
+    fn sheet_index(&mut self, name: &str) -> Option<usize> {
+        self.workbook().sheet_index(name)
+    }
     /// The parsed definition of the name at `position` in the workbook's names, `None` when it
     /// doesn't parse (the name evaluates to `#NAME?`): the tree parsed when the definition was
     /// written (`DefinedNames::parsed`), never parsed here, at the depth of a use.
@@ -498,19 +503,18 @@ impl<'h> Evaluator<'h> {
         }
     }
 
-    fn resolve_sheet(&self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
-        let wb = self.host.workbook();
+    fn resolve_sheet(&mut self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
         match s {
             SheetSel::Current => Ok(vec![self.sheet]),
-            SheetSel::Named(n) => wb.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
+            SheetSel::Named(n) => self.host.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
             SheetSel::Span(a, b) => {
-                let (i, j) = (wb.sheet_index(a).ok_or(CellError::Ref)?, wb.sheet_index(b).ok_or(CellError::Ref)?);
+                let (i, j) = (self.host.sheet_index(a).ok_or(CellError::Ref)?, self.host.sheet_index(b).ok_or(CellError::Ref)?);
                 Ok((i.min(j)..=i.max(j)).collect())
             }
         }
     }
 
-    pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
+    pub fn reference_areas(&mut self, r: &Reference) -> Result<Vec<Area>, CellError> {
         let range = r.range();
         let sheets = self.resolve_sheet(&r.sheet).map_err(|error| {
             let external = gridcraft_formula::is_external_workbook_qualifier;
@@ -712,7 +716,7 @@ impl<'h> Evaluator<'h> {
         let (position, bare) = match n.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
             Some(bare) => (self.host.workbook_name_position(bare), bare),
             None => match n.rsplit_once('!') {
-                Some((s, b)) => match self.host.workbook().sheet_index(s) {
+                Some((s, b)) => match self.host.sheet_index(s) {
                     Some(i) => (self.host.name_position(b, i), b),
                     None => return err(self.missing_name_error(n, missing)),
                 },
