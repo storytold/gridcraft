@@ -200,6 +200,34 @@ fn column_statistics_reports_every_column() {
 }
 
 #[test]
+fn column_statistics_min_and_max_are_row_order_independent_for_mixed_types() {
+    let orders = [
+        [Scalar::Boolean(true), Scalar::Integer(1), Scalar::String("a".into())],
+        [Scalar::String("a".into()), Scalar::Integer(1), Scalar::Boolean(true)],
+    ];
+    let mut extremes = Vec::new();
+    for rows in orders {
+        let mut model = DataModel {
+            tables: vec![ModelTable {
+                name: "Mixed".into(),
+                columns: vec![ModelColumn { name: "Value".into(), data_type: None }],
+                rows: rows.into_iter().map(|value| vec![value]).collect(),
+            }],
+            relationships: vec![],
+            measures: vec![],
+        };
+        model.parse_formulas().expect("fixture model parses");
+        let evaluator = Evaluator::new(&model).expect("evaluator");
+        let bound = Binder::new(&model).bind_expression(&parse_expression("COLUMNSTATISTICS()").expect("parse")).expect("bind");
+        let table = evaluator.evaluate_table(&bound).expect("column statistics");
+        let row = table.rows.iter().find(|row| row[0] == Scalar::String("Mixed".into())).expect("Mixed row");
+        extremes.push((row[2].clone(), row[3].clone()));
+    }
+    assert_eq!(extremes[0], extremes[1], "mixed-column Min/Max must not depend on row order");
+    assert_eq!(extremes[0], (Scalar::Integer(1), Scalar::Boolean(true)));
+}
+
+#[test]
 fn contains_and_containsrow() {
     assert!(boolean("CONTAINS(Product, Product[Color], \"Red\")"));
     assert!(boolean("CONTAINS(Product, Product[Color], \"Red\", Product[Category], \"Audio\")"));

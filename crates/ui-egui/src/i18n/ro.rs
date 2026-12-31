@@ -372,6 +372,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximizare",
         "Restore Down" => "Restaurare",
         "Close" => "Închidere",
+        "Exit" => "Ieșire",
         "Options" => "Opțiuni",
         "Blank workbook" => "Registru gol",
         "Recent" => "Recente",

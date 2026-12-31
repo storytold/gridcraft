@@ -570,3 +570,13 @@ fn inserting_a_link_without_text_preserves_an_empty_python_cell() {
     assert_eq!(sh.value(at), Value::Empty);
     assert_eq!(sh.hyperlinks.get(&at).map(|link| link.target.as_str()), Some("https://example.org"));
 }
+
+#[test]
+fn a_python_cells_code_is_not_given_regional_marks() {
+    let mut s = s();
+    s.set_region("de-DE").unwrap();
+    plant(&mut s, 0, "A1", "xl(\"B1\").sum()*1.5");
+    let d = s.doc().unwrap();
+    let sh = d.wb.sheet(0).unwrap();
+    assert_eq!(crate::display::edit_text(&d.wb, sh, CellRef::parse("A1").unwrap()), "xl(\"B1\").sum()*1.5");
+}

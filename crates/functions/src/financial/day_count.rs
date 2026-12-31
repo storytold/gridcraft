@@ -1,6 +1,4 @@
-use super::{
-    Arg, CellError, Ctx, DateSystem, R, Value, datetime_from_serial, days_in_month, is_leap, max_serial, num, num_val, opt_num, serial_from_ymd,
-};
+use super::{Arg, CellError, Ctx, DateSystem, R, Value, datetime_from_serial, days_in_month, is_leap, num, num_val, opt_num, serial_from_ymd};
 
 // ---------------------------------------------------------------------------------------------
 // Dates and day counts
@@ -8,6 +6,15 @@ use super::{
 
 pub(super) fn date(a: &[Arg], i: usize) -> R<f64> {
     let d = num(a, i)?.trunc();
+    if !(0.0..=2_958_465.0).contains(&d) {
+        return Err(CellError::Num);
+    }
+    Ok(d)
+}
+
+/// [`date`] with date text read in the workbook's date system, as DATEVALUE reads it.
+pub(super) fn date_in(a: &[Arg], i: usize, sys: DateSystem) -> R<f64> {
+    let d = crate::util::scalar(crate::util::arg(a, i)?).to_number_in(sys)?.trunc();
     if !(0.0..=2_958_465.0).contains(&d) {
         return Err(CellError::Num);
     }
@@ -44,13 +51,22 @@ pub(super) fn freq_arg(a: &[Arg], i: usize) -> R<f64> {
     Ok(f)
 }
 
+/// Year, month and day for a 30/360 count. Unlike [`ymd`], serial 0 keeps Excel's day 0
+/// (1900-01-00), so it counts one day before serial 1, as in Excel.
+fn ymd_360(sys: DateSystem, s: f64) -> R<(i32, u32, u32)> {
+    let dt = datetime_from_serial(sys, s.trunc()).ok_or(CellError::Num)?;
+    Ok((dt.year, dt.month, dt.day))
+}
+
 /// 30/360 day count (US/NASD when `us`, European otherwise).
 fn days360(sys: DateSystem, s1: f64, s2: f64, us: bool) -> R<f64> {
-    let (y1, m1, mut d1) = ymd(sys, s1)?;
-    let (y2, m2, mut d2) = ymd(sys, s2)?;
+    let (y1, m1, mut d1) = ymd_360(sys, s1)?;
+    let (y2, m2, mut d2) = ymd_360(sys, s2)?;
     if us {
-        let feb_end1 = m1 == 2 && d1 >= days_in_month(y1, 2);
-        let feb_end2 = m2 == 2 && d2 >= days_in_month(y2, 2);
+        // February ends on its real last day: Excel does not treat the fictitious 1900-02-29
+        // (serial 60) as the end of February here, but it does treat 1900-02-28 (serial 59) that way.
+        let feb_end1 = m1 == 2 && d1 == days_in_month(y1, 2);
+        let feb_end2 = m2 == 2 && d2 == days_in_month(y2, 2);
         if feb_end1 && feb_end2 {
             d2 = 30;
         }
@@ -82,46 +98,31 @@ pub(super) fn day_count(sys: DateSystem, s1: f64, s2: f64, basis: u32) -> R<f64>
 /// Year fraction between two dates under a basis (YEARFRAC semantics).
 pub(super) fn year_frac(sys: DateSystem, s1: f64, s2: f64, basis: u32) -> R<f64> {
     let (s1, s2) = if s1 <= s2 { (s1, s2) } else { (s2, s1) };
+    Ok(day_count(sys, s1, s2, basis)? / year_length(sys, s1, s2, basis)?)
+}
+
+/// The year length `year_frac` divides by, for `s1 <= s2`.
+pub(super) fn year_length(sys: DateSystem, s1: f64, s2: f64, basis: u32) -> R<f64> {
     match basis {
-        0 => Ok(days360(sys, s1, s2, true)? / 360.0),
-        2 => Ok((s2 - s1) / 360.0),
-        3 => Ok((s2 - s1) / 365.0),
-        4 => Ok(days360(sys, s1, s2, false)? / 360.0),
+        0 | 2 | 4 => Ok(360.0),
+        3 => Ok(365.0),
         _ => {
             let (y1, m1, d1) = ymd(sys, s1)?;
             let (y2, m2, d2) = ymd(sys, s2)?;
-            let days = s2 - s1;
             if y1 == y2 {
-                return Ok(days / if is_leap(y1) { 366.0 } else { 365.0 });
+                return Ok(if is_leap(y1) { 366.0 } else { 365.0 });
             }
             let within_year = y2 == y1 + 1 && (m2 < m1 || (m2 == m1 && d2 <= d1));
             if within_year {
                 let feb29_1 = is_leap(y1) && (m1 < 2 || (m1 == 2 && d1 <= 29));
                 let feb29_2 = is_leap(y2) && (m2 > 2 || (m2 == 2 && d2 == 29));
-                let denom = if feb29_1 || feb29_2 { 366.0 } else { 365.0 };
-                return Ok(days / denom);
+                return Ok(if feb29_1 || feb29_2 { 366.0 } else { 365.0 });
             }
-            let start = serial(sys, y1, 1, 1)?;
-            let end = serial(sys, y2 + 1, 1, 1).unwrap_or(max_serial(sys) as f64 + 1.0);
-            let avg = (end - start) / (y2 - y1 + 1) as f64;
-            Ok(days / avg)
+            // Real calendar-year lengths: 1900-system serials would count the fictitious 29 February 1900 (#4098).
+            let year_days: f64 = (y1..=y2).map(|y| if is_leap(y) { 366.0 } else { 365.0 }).sum();
+            Ok(year_days / (y2 - y1 + 1) as f64)
         }
     }
-}
-
-/// Days in a year for discount securities.
-pub(super) fn year_basis(sys: DateSystem, basis: u32, s: f64) -> R<f64> {
-    Ok(match basis {
-        0 | 2 | 4 => 360.0,
-        3 => 365.0,
-        _ => {
-            if is_leap(ymd(sys, s)?.0) {
-                366.0
-            } else {
-                365.0
-            }
-        }
-    })
 }
 
 /// Date `months` months before/after an anchor date, keeping end-of-month alignment.

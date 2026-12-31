@@ -286,6 +286,11 @@ pub(super) fn parse_model(s: &Session, p: &Json) -> Result<Model> {
     if vars.iter().any(|c| sh.cell(*c).is_some_and(|c| c.formula.is_some() || c.py.is_some())) {
         return Err(EngineError::Other("Variable cells must hold constants, not formulas.".into()));
     }
+    // A solution written under a merge (anchor or covered cell) would be hidden or lost, so the
+    // model is refused, as Excel does.
+    if vars.iter().any(|c| sh.merges.iter().any(|m| !m.is_single() && m.contains(*c))) {
+        return Err(EngineError::Other("Variable cells cannot be part of a merged cell.".into()));
+    }
     let mut cons = Vec::new();
     let mut scalar = 0usize;
     if let Some(list) = p.get("constraints") {
@@ -405,9 +410,11 @@ pub(super) fn is_model_name(name: &str) -> bool {
 /// The model as hidden names scoped to its sheet (replacing any saved before).
 pub(super) fn save_model(wb: &mut Workbook, m: &Model) {
     let Some(sheet_name) = wb.sheet(m.sheet).map(|s| s.name.clone()) else { return };
-    wb.names.retain(|n| !(n.scope == Some(m.sheet) && is_model_name(&n.name)));
+    // One guard for the model's names: its drop parses them once.
+    let mut names = wb.names_mut();
+    names.retain(|n| !(n.scope == Some(m.sheet) && is_model_name(&n.name)));
     let mut put = |name: String, formula: String| {
-        wb.names.push(DefinedName { name, scope: Some(m.sheet), formula, comment: String::new(), hidden: true });
+        names.push(DefinedName { name, scope: Some(m.sheet), formula, comment: String::new(), hidden: true });
     };
     put("solver_opt".into(), ref_text(&sheet_name, &m.objective.a1()));
     let (typ, val) = match m.goal {

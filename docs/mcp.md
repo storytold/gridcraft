@@ -9,7 +9,7 @@ Where tool calls go:
 | Mode | Command | What it drives |
 |---|---|---|
 | Live (default) | `gridcraft-cli mcp` | The open GridCraft window while AI agents may use it (below), otherwise a session without a window. |
-| Headless | `gridcraft-cli mcp --headless [--in book.xlsx \| --sample budget]` | An in-process engine session, no window. `--in` and `--sample` always run headless. |
+| Headless | `gridcraft-cli mcp --headless --automation-read-root /path/to/project --automation-write-root /path/to/project/out` | An in-process engine session without a window. `--in`, `--sample`, and `--region` also select this mode. |
 | Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979`, reached with the same challenge handshake (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
 
 ## Agents in the open window
@@ -68,8 +68,24 @@ add `gridcraft-cli mcp` as a stdio server in the client's MCP settings:
 }
 ```
 
-Use `["mcp", "--headless", "--in", "/path/book.xlsx"]` to start a session without a window with a
-file open.
+To start a headless session with a workbook open, use the following configuration. Both folders
+must already exist, and the workbook must be inside the read folder.
+
+```json
+{
+  "mcpServers": {
+    "gridcraft": {
+      "command": "gridcraft-cli",
+      "args": [
+        "mcp", "--headless",
+        "--automation-read-root", "/path/to/project",
+        "--automation-write-root", "/path/to/project/out",
+        "--in", "/path/to/project/book.xlsx"
+      ]
+    }
+  }
+}
+```
 
 ## Tools
 
@@ -145,10 +161,11 @@ write access should have the same boundary; sibling folders also work. The CLI
 uses the separate root flags from DeckCraft and VectorCraft, without a `--root`
 alias. Relative paths keep their working-directory-based meaning.
 
-Each access root grants its direction of file access and an omitted one denies it, as in
-every Craft app: with no root options, a session without a window opens and saves nothing (the
-`--in FILE` the command names is still opened, before that applies). The startup message and MCP
-initialization say which policy is active.
+If you have a headless MCP registration that omitted either root, add both flags before
+restarting it. Explicit headless invocations exit with status 2 when a required root is missing.
+Plain `mcp` can still use the launcher settings and accepts either root as an optional override.
+When no settings directory is available, plain `mcp` requires both roots to start its headless
+fallback. The startup message and MCP initialization say which policy is active.
 Relative paths are relative to the server's working directory, and still have to
 resolve inside the corresponding root. Roots must exist and be directories.
 Duplicate root flags and empty roots are errors. Both `--automation-read-root DIR`

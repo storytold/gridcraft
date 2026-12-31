@@ -152,7 +152,7 @@ pub(super) fn view(app: &mut SheetApp, ui: &mut Ui) {
             .width(120.0)
             .selected_text(egui::RichText::new(lang.name()).font(theme::ui_font(12.5)))
             .show_ui(ui, |ui| {
-                for l in crate::i18n::Language::ALL {
+                for l in crate::i18n::Language::offered() {
                     if ui.selectable_label(l == lang, l.name()).clicked() {
                         act(app, "app.language.set", json!({"language": l.code()}));
                     }

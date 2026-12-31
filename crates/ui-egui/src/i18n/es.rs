@@ -289,6 +289,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Maximize" => "Maximizar",
         "Restore Down" => "Restaurar",
         "Close" => "Cerrar",
+        "Exit" => "Salir",
         "Options" => "Opciones",
         "Account" => "Cuenta",
         "Product Information" => "Información del producto",
@@ -572,6 +573,12 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Picture: {alt}" => "Imagen: {alt}",
         "Format Control: {name}" => "Formato de control: {name}",
         "Error at character {position}: {message}" => "Error en el carácter {position}: {message}",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => {
+            "Hay un problema con esta fórmula: “{formula}”. En el carácter {position}, usa “{separator}” entre los argumentos de función."
+        }
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => {
+            "Hay un problema con esta fórmula: “{formula}”. Revisa la fórmula cerca del carácter {position}."
+        }
         "Macro definitions are not supported in equations." => "Las definiciones de macros no se admiten en las ecuaciones.",
         "A % can't be combined with a link in an equation." => "Un % no se puede combinar con un vínculo en una ecuación.",
         "Equations can nest at most 32 levels deep." => "Las ecuaciones pueden anidarse como máximo 32 niveles.",

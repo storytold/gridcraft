@@ -226,6 +226,10 @@ pub trait Dialect {
     }
     /// A defined name, possibly sheet-qualified (`Sheet2!Total`).
     fn name(&self, s: &mut String, n: &str) {
+        if n.starts_with(crate::WORKBOOK_NAME_PREFIX) {
+            s.push_str(n);
+            return;
+        }
         match sheet_split(n) {
             // A sheet-qualified name is stored with the bare sheet name (`My Sheet!Total`): quote
             // it so it parses back.

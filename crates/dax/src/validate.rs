@@ -111,13 +111,15 @@ fn validate_call_at(call: &Call, call_span: Span) -> Vec<ValidationError> {
 }
 
 fn arity_error(spec: &FunctionSpec, arity: usize, span: Span) -> ValidationError {
-    let expected = if spec.min_args == spec.max_args { format!("{}", spec.min_args) } else { format!("{} to {}", spec.min_args, spec.max_args) };
-    ValidationError {
-        function: spec.name,
-        kind: ValidationErrorKind::Arity,
-        message: format!("{} expects {expected} argument(s), found {arity}", spec.name),
-        span,
-    }
+    // A pair-variadic record (`INFO.*`) has an open `max_args`, so a numeric range says nothing
+    // useful; the failing arities are the ones that leave a restriction name without its value.
+    let message = if spec.overloads.iter().any(|overload| overload.pairs) {
+        format!("{} expects whole restriction name/value pairs, found {arity} argument(s)", spec.name)
+    } else {
+        let expected = if spec.min_args == spec.max_args { format!("{}", spec.min_args) } else { format!("{} to {}", spec.min_args, spec.max_args) };
+        format!("{} expects {expected} argument(s), found {arity}", spec.name)
+    };
+    ValidationError { function: spec.name, kind: ValidationErrorKind::Arity, message, span }
 }
 
 fn overload_accepts(overload: &Overload, index: usize, argument: &Expr) -> bool {

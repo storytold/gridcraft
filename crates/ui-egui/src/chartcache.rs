@@ -185,6 +185,28 @@ mod tests {
     }
 
     #[test]
+    fn the_name_scan_runs_once_per_workbook_allocation() {
+        use crate::namevolatile::NameVolatility;
+        let name = |formula: &str| gridcraft_engine::model::DefinedName {
+            name: "Clock".into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        };
+        let mut memo = NameVolatility::default();
+        let mut w = wb();
+        assert!(!memo.get(&w));
+        assert!(!memo.get(&w));
+        assert_eq!(memo.scans, 1, "the same workbook is not scanned again");
+        // Sole owner of the Arc: without the Weak this write would happen in place.
+        Arc::make_mut(&mut w).names.push(name("NOW()"));
+        assert!(memo.get(&w), "a written workbook is scanned again");
+        assert!(memo.get(&w));
+        assert_eq!(memo.scans, 2);
+    }
+
+    #[test]
     fn a_workbook_written_after_caching_is_never_taken_for_the_cached_one() {
         let mut cache = ChartCache::default();
         let mut w = wb();
@@ -475,6 +497,55 @@ mod tests {
         let n = rendered_after(&mut h, |h| h.run_steps(6));
         assert!(n >= 6, "the volatile chart is resolved again on each frame, got {n}");
         assert!(n < 12, "the other chart still comes from the cache, got {n}");
+    }
+
+    fn define(h: &mut Harness, name: &str, formula: &str) {
+        let d = h.state_mut().session.active_mut().unwrap();
+        Arc::make_mut(&mut d.wb).names.push(gridcraft_engine::model::DefinedName {
+            name: name.into(),
+            scope: None,
+            formula: formula.into(),
+            comment: String::new(),
+            hidden: false,
+        });
+    }
+
+    #[test]
+    fn a_name_over_a_computed_indirect_keeps_its_chart_cached() {
+        let mut h = harness(two_charts());
+        exec(&mut h, "cell.set", json!({"cell": "Z1", "input": "Sheet1!$B$2:$B$12"}));
+        define(&mut h, "Picked", "INDIRECT(Sheet1!$Z$1)");
+        {
+            let d = h.state_mut().session.active_mut().unwrap();
+            let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+            sh.charts[0].series[0].values = "=Picked".into();
+            sh.charts[1].series[0].values = "=Picked".into();
+        }
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(20));
+        assert_eq!(n, 0, "no name is volatile: both charts stay cached");
+        let scans = h.state().name_volatility.lock().unwrap().scans;
+        assert_eq!(scans, 1, "the names are scanned once for the workbook, not on every frame or chart");
+        // A volatile name anywhere in the workbook could be the one the target picks.
+        define(&mut h, "Clock", "NOW()");
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(6));
+        assert!(n >= 12, "both charts are rendered on each frame, got {n}");
+    }
+
+    #[test]
+    fn a_series_name_with_an_apostrophe_keeps_its_chart_cached() {
+        let mut h = harness(two_charts());
+        {
+            let d = h.state_mut().session.active_mut().unwrap();
+            let sh = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+            for ch in &mut sh.charts {
+                ch.series[0].name = Some("Bob's sales".into());
+            }
+        }
+        h.run_steps(4);
+        let n = rendered_after(&mut h, |h| h.run_steps(20));
+        assert_eq!(n, 0, "a literal name with an apostrophe is not volatile");
     }
 
     #[test]
