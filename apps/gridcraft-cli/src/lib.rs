@@ -4,6 +4,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod allow_commands;
 mod args;
 mod check;
 mod commands;
@@ -102,6 +103,10 @@ where
         Ok(code) => code,
         // A reader that stopped early (a closed pipe) ends the program quietly, as ripgrep does.
         Err(CliError::Stdout(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(e @ CliError::Usage(_)) => {
+            errln!(io, "error: {e}");
+            2
+        }
         Err(e) => {
             errln!(io, "error: {e}");
             1

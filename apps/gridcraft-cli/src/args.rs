@@ -58,7 +58,8 @@ pub(crate) enum Command {
     Functions(FunctionsArgs),
     /// Serve MCP on stdio: the open GridCraft window while agents may use it, otherwise a headless session
     ///
-    /// Explicit headless sessions (--headless, --in, --sample, or --region) require both automation roots.
+    /// Explicit headless sessions (--headless, --in, --sample, --region, --allow-commands) require both
+    /// --automation-read-root and --automation-write-root.
     #[command(after_help = EXIT_STATUS)]
     Mcp(McpArgs),
     /// Send one control-channel request to the running app
@@ -285,7 +286,7 @@ pub(crate) struct McpArgs {
     #[arg(long)]
     pub(crate) headless: bool,
     /// What a tool call does while GridCraft is closed: launch (open it and wait), headless or error
-    #[arg(long = "when-closed", value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["headless", "input", "sample"])]
+    #[arg(long = "when-closed", value_name = "CHOICE", value_parser = when_closed, conflicts_with_all = ["headless", "input", "sample", "allow_commands"])]
     pub(crate) when_closed: Option<WhenAppClosed>,
     /// Serve this workbook (a headless session)
     #[arg(long = "in", value_name = "FILE", conflicts_with = "sample")]
@@ -293,18 +294,21 @@ pub(crate) struct McpArgs {
     /// Serve a sample workbook (a headless session)
     #[arg(long, value_name = "NAME")]
     pub(crate) sample: Option<String>,
-    /// The folder agents may read files from (required with explicit headless mode)
+    /// The folder agents may read files from (required for a headless session; `--automation-write-root` too)
     #[arg(long = "automation-read-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) read_root: Option<PathBuf>,
-    /// The folder agents may save files to (required with explicit headless mode)
+    /// The folder agents may save files to (required for a headless session; `--automation-read-root` too)
     #[arg(long = "automation-write-root", value_name = "DIR", value_parser = root_path)]
     pub(crate) write_root: Option<PathBuf>,
+    /// The commands agents may run: ids (`home.bold`), groups (`home.*`), or `@FILE` with one per line
+    #[arg(long = "allow-commands", value_name = "LIST|@FILE", conflicts_with = "connect")]
+    pub(crate) allow_commands: Option<String>,
 }
 
 impl McpArgs {
-    /// Whether the command explicitly selects a session without a window.
+    /// Whether the command explicitly selects a headless session (no window), which requires both automation roots.
     pub(crate) fn is_headless(&self) -> bool {
-        self.headless || self.input.is_some() || self.sample.is_some() || self.region.is_some()
+        self.headless || self.input.is_some() || self.sample.is_some() || self.region.is_some() || self.allow_commands.is_some()
     }
 }
 
@@ -371,6 +375,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
     if let (Command::Run(run), Some(("run", sub))) = (&mut cli.command, matches.subcommand()) {
         run.check(sub);
     }
+    // An explicit headless session (no window) never starts without both folders, however the mode was chosen.
     if let Command::Mcp(mcp) = &cli.command
         && mcp.is_headless()
         && let Some(missing) = match (mcp.read_root.is_none(), mcp.write_root.is_none()) {
@@ -445,29 +450,6 @@ mod tests {
         );
     }
 
-    /// Headless startup requires both roots, even when the mode is implied by another option.
-    #[test]
-    fn headless_mcp_requires_both_root_arguments() -> Result<(), String> {
-        let read = "--automation-read-root=/selected";
-        let write = "--automation-write-root=/selected/out";
-        for flags in [&["--headless"][..], &["--in", "book.xlsx"], &["--sample", "sales"], &["--region", "en-US"]] {
-            for (roots, missing) in [
-                (&[][..], "--automation-read-root and --automation-write-root are missing"),
-                (&[read][..], "--automation-write-root is missing"),
-                (&[write][..], "--automation-read-root is missing"),
-            ] {
-                let args: Vec<_> = std::iter::once("mcp").chain(flags.iter().chain(roots).copied()).map(OsString::from).collect();
-                let error = parse(&args).err().ok_or_else(|| format!("accepted {args:?} without both roots"))?;
-                assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-                assert!(error.to_string().contains(missing), "{error}");
-            }
-            let mut complete = flags.to_vec();
-            complete.extend([read, write]);
-            assert!(mcp(&complete).is_some(), "{complete:?}");
-        }
-        Ok(())
-    }
-
     /// Invalid policy options are usage errors, so nothing is installed or opened.
     #[test]
     fn mcp_root_arguments_reject_alias_and_invalid_combinations() {
@@ -488,8 +470,49 @@ mod tests {
             vec!["--connect", "7979", "--headless"],
             vec!["--connect", "7979", "--when-closed", "error"],
             vec!["--headless=yes"],
+            // The command list is an option with a value, never the next option.
+            vec!["--allow-commands"],
+            vec!["--allow-commands", "--connect", "7979"],
+            vec!["--connect", "7979", "--allow-commands", "cell.set"],
+            vec!["--allow-commands", "cell.set", "--allow-commands", "home.*"],
         ] {
             assert!(mcp(&flags).is_none(), "{flags:?}");
         }
+    }
+
+    /// Explicit headless modes require both roots, however they were chosen, and say which is missing.
+    #[test]
+    fn headless_mcp_requires_both_root_arguments() {
+        let read = "--automation-read-root=/selected";
+        let write = "--automation-write-root=/selected/out";
+        for flags in [&["--headless"][..], &["--in", "book.xlsx"], &["--sample", "sales"], &["--region", "en-US"], &["--allow-commands", "cell.set"]]
+        {
+            for (roots, missing) in [
+                (&[][..], "--automation-read-root and --automation-write-root are missing"),
+                (&[read][..], "--automation-write-root is missing"),
+                (&[write][..], "--automation-read-root is missing"),
+            ] {
+                let args: Vec<OsString> = std::iter::once("mcp").chain(flags.iter().chain(roots).copied()).map(OsString::from).collect();
+                let error = parse(&args).err().unwrap_or_else(|| panic!("accepted {args:?} without both roots"));
+                assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+                assert!(error.to_string().contains(missing), "{error}");
+            }
+            let mut complete = flags.to_vec();
+            complete.extend([read, write]);
+            assert!(mcp(&complete).is_some(), "{complete:?}");
+        }
+    }
+
+    /// `--allow-commands` takes a list or `@FILE` and needs no window, so it selects a headless session.
+    #[test]
+    fn allow_commands_takes_a_list_or_a_file() {
+        let read = "--automation-read-root=/selected";
+        let write = "--automation-write-root=/selected/out";
+        let m = mcp(&[read, write, "--allow-commands", "home.*,cell.set"]).expect("a list");
+        assert_eq!(m.allow_commands.as_deref(), Some("home.*,cell.set"));
+        assert!(m.is_headless());
+        let f = mcp(&[read, write, "--allow-commands=@/tmp/list.txt"]).expect("a file");
+        assert_eq!(f.allow_commands.as_deref(), Some("@/tmp/list.txt"));
+        assert!(!mcp(&[read]).expect("plain mcp").is_headless());
     }
 }

@@ -9,6 +9,7 @@ fn base(label: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("gridcraft-cli-confinement-{label}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(p.join("allowed")).unwrap();
     std::fs::create_dir_all(p.join("outside")).unwrap();
+    std::fs::create_dir_all(p.join("out")).unwrap();
     std::fs::write(p.join("allowed/in.csv"), "inside,7\n").unwrap();
     std::fs::write(p.join("outside/in.csv"), "outside,91\n").unwrap();
     p
@@ -23,15 +24,20 @@ fn folder_confinement_cli_checks_initial_in_before_reading() {
     let root = p.join("allowed");
     let outside = p.join("outside/in.csv");
     let inside = root.join("in.csv");
-    let root = root.to_str().unwrap();
-    let denied = run(&["mcp", "--automation-read-root", root, "--automation-write-root", root, "--in", outside.to_str().unwrap()]);
+    let out = p.join("out");
+    let (r, w) = (root.to_str().unwrap(), out.to_str().unwrap());
+    let denied = run(&["mcp", "--automation-read-root", r, "--automation-write-root", w, "--in", outside.to_str().unwrap()]);
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("outside the read root"));
-    let allowed = run(&["mcp", "--automation-read-root", root, "--automation-write-root", root, "--in", inside.to_str().unwrap()]);
+    let allowed = run(&["mcp", "--automation-read-root", r, "--automation-write-root", w, "--in", inside.to_str().unwrap()]);
     assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
-    let inline_read = format!("--automation-read-root={root}");
-    let inline_write = format!("--automation-write-root={root}");
-    assert!(run(&["mcp", &inline_read, &inline_write, "--in", inside.to_str().unwrap()]).status.success());
+    let inline = format!("--automation-read-root={}", root.display());
+    let inline_w = format!("--automation-write-root={}", out.display());
+    assert!(run(&["mcp", &inline, &inline_w, "--in", inside.to_str().unwrap()]).status.success());
+    // A headless session needs both folders: a read root alone is refused before `--in` is opened.
+    let read_only = run(&["mcp", "--automation-read-root", r, "--in", inside.to_str().unwrap()]);
+    assert!(!read_only.status.success());
+    assert!(String::from_utf8_lossy(&read_only.stderr).contains("--automation-write-root is missing"));
 }
 /// Verify usage errors and successful startup through the standalone binary.
 #[test]

@@ -1,6 +1,7 @@
 //! The subcommands: each takes its typed arguments and the streams, and returns what to exit with.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gridcraft_engine::{Session, core::Region};
 use serde_json::{Value, json};
@@ -423,16 +424,31 @@ fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     }
 }
 
+/// The message for a headless session that lacks a root: both are required, and the missing one is named.
+fn headless_roots_missing(a: &McpArgs) -> String {
+    let missing = match (a.read_root.is_none(), a.write_root.is_none()) {
+        (true, true) => "--automation-read-root and --automation-write-root are missing",
+        (true, false) => "--automation-read-root is missing",
+        _ => "--automation-write-root is missing",
+    };
+    format!(
+        "no settings folder is available, so plain `mcp` cannot use the open GridCraft window. \
+         Provide both --automation-read-root and --automation-write-root for headless MCP ({missing})"
+    )
+}
+
 /// `mcp`: the open GridCraft window while the person lets agents use it, found through its connection file on every
-/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless`, `--in`, `--sample`, and `--region`
-/// explicitly select headless mode and require both automation roots. `--connect PORT|HOST:PORT` drives an app
-/// started with `gridcraft --control PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
+/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless`, `--in`, `--sample`, `--region` and
+/// `--allow-commands` select a headless session, which requires both automation roots; so does the fallback with no
+/// settings folder. `--allow-commands` holds the headless session to a list of commands. `--connect PORT|HOST:PORT`
+/// drives an app started with `gridcraft --control PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_engine::file_access::{AutomationRoots, confine_process};
     use gridcraft_mcp::agents::{APP_EXE, LiveBackend, LiveConfig, control_window, settings_dir};
     use gridcraft_mcp::{Backend, Headless, Server};
-    // The roots are checked before anything is opened or connected to.
+    // The roots and the command list are checked before anything is opened or connected to.
     let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
+    let commands = a.allow_commands.as_deref().map(crate::allow_commands::command_list).transpose().map_err(CliError::Usage)?.map(Arc::new);
     let headless_only = a.is_headless();
     let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
         (Some(c), _) => {
@@ -449,20 +465,21 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
         }
         (None, None) if !headless_only && a.when_closed.is_some() => {
             return Err(CliError::engine(
-                "no settings folder, so the open GridCraft window can't be found. Use --headless with both --automation-read-root and --automation-write-root for a session without a window",
+                "no settings folder (APPDATA or HOME is not set), so the open GridCraft window can't be found; use --headless with both --automation-read-root and --automation-write-root for a session without a window",
             ));
         }
         (None, _) => {
-            // Explicit headless mode is checked by the parser. Plain MCP without a settings folder
-            // also needs both roots, because there is no launcher policy to fall back to.
-            let roots = roots.filter(|roots| roots.read_root().is_some() && roots.write_root().is_some()).ok_or_else(|| {
-                CliError::engine("no settings folder is available. Provide both --automation-read-root and --automation-write-root for headless MCP")
-            })?;
+            // A headless session (explicit, or the fallback with no settings folder) always needs both roots: an
+            // omitted root grants no access of its kind, so each is required for the session to read and save at all.
+            // The parser checks explicit headless modes; this is the fallback's check, with no launcher policy to use.
+            let roots =
+                roots.filter(|r| r.read_root().is_some() && r.write_root().is_some()).ok_or_else(|| CliError::engine(headless_roots_missing(a)))?;
+            // Confined in the whole process before `--in` is opened, so it is checked against the read root too.
             if !confine_process(roots.clone()) {
                 return Err(CliError::engine("automation roots were already configured for this process"));
             }
             let session = mcp_session(io, a)?;
-            Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
+            Box::new(Headless::with_session(session).with_automation_roots(Some(roots)).with_command_allowlist(commands))
         }
     };
     errln!(io, "gridcraft-cli: MCP server on stdio ({})", backend.describe());

@@ -795,6 +795,9 @@ impl Machine {
 
     fn command(&mut self, s: &mut Session, path: &str, id: &str, params: &Json) -> std::result::Result<(), StepError> {
         let fail = |msg: String| StepError::new(path, Some(id), msg);
+        // A step is a command the macro runs for whoever runs it (`macro.run`, `macro.check`,
+        // `macro.debug`, a sheet button): held to --allow-commands like a command asked for directly.
+        crate::automation::check_command(id).map_err(|e| fail(e.to_string()))?;
         // The policy sees the parameters the command will get, after tokens became A1 text.
         let resolved = {
             let wb = &s.doc().map_err(|e| fail(e.to_string()))?.wb;

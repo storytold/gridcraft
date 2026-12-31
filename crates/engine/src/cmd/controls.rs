@@ -536,6 +536,9 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             crate::macros::run::run(s, &mac, &params)
         }
         Some(ControlAction::Command { id, params }) => {
+            // The button's command is a command the workbook runs for whoever presses it: held to
+            // --allow-commands like one asked for directly.
+            crate::automation::check_command(&id)?;
             let d = s.doc()?;
             let (doc, trust) = (d.uid, d.trust);
             let policy = button_policy(&id, &params, trust);

@@ -9,7 +9,7 @@ Where tool calls go:
 | Mode | Command | What it drives |
 |---|---|---|
 | Live (default) | `gridcraft-cli mcp` | The open GridCraft window while AI agents may use it (below), otherwise a session without a window. |
-| Headless | `gridcraft-cli mcp --headless --automation-read-root /path/to/project --automation-write-root /path/to/project/out` | An in-process engine session without a window. `--in`, `--sample`, and `--region` also select this mode. |
+| Headless | `gridcraft-cli mcp --headless --automation-read-root DIR --automation-write-root DIR [--in book.xlsx \| --sample budget] [--allow-commands LIST\|@FILE]` | An in-process engine session, no window, confined to the two folders (both required). `--headless`, `--in`, `--sample`, `--region` and `--allow-commands` always run headless. Optionally held to a [list of commands](#confining-an-agent). |
 | Remote (deprecated) | `gridcraft-cli mcp --connect 7979` | A running app started with `gridcraft --control 7979`, reached with the same challenge handshake (see [`control-protocol.md`](control-protocol.md)). Prints a deprecation line on stderr; it will be removed in a later release. |
 
 ## Agents in the open window
@@ -68,24 +68,9 @@ add `gridcraft-cli mcp` as a stdio server in the client's MCP settings:
 }
 ```
 
-To start a headless session with a workbook open, use the following configuration. Both folders
-must already exist, and the workbook must be inside the read folder.
-
-```json
-{
-  "mcpServers": {
-    "gridcraft": {
-      "command": "gridcraft-cli",
-      "args": [
-        "mcp", "--headless",
-        "--automation-read-root", "/path/to/project",
-        "--automation-write-root", "/path/to/project/out",
-        "--in", "/path/to/project/book.xlsx"
-      ]
-    }
-  }
-}
-```
+Use `["mcp", "--headless", "--automation-read-root", "/path/to/in", "--automation-write-root", "/path/to/out", "--in", "/path/to/in/book.xlsx"]`
+to start a session without a window with a file open. A headless session always needs both folders (see
+[Confining an agent](#confining-an-agent)).
 
 ## Tools
 
@@ -144,6 +129,49 @@ methods `-32601`.
 `Server::handle_line(line) -> Option<String>`. Implement the `Backend` trait (`call(method, params)`) to drive another
 host.
 
+## Confining an agent
+
+A headless server is held to the folders and commands a task needs:
+
+```sh
+gridcraft-cli mcp --automation-read-root ~/work/in --automation-write-root ~/work/out \
+    --allow-commands 'range.setValues, cell.get, sheet.read, document.inspect, home.*, file.save, file.saveAs'
+```
+
+- `--automation-read-root DIR` and `--automation-write-root DIR` are both required for a headless
+  session (see [Restrict file access to a folder](#restrict-file-access-to-a-folder)). Workbooks, CSV imports
+  and every other file a command reads must be inside the read root (`--in` too). Saves and exports must land
+  inside the write root, in a folder that already exists; the write root itself and a folder are not files to
+  write. Paths are resolved before they are checked: `..`, symbolic links and junctions that lead out are
+  refused, and so are Windows device names (`NUL`, `COM1`…). Case is ignored on Windows. `--allow-commands`
+  alone never substitutes for the roots.
+- `--allow-commands LIST`: only the commands listed may run, by id (`home.bold`) or group (`home.*`), separated by
+  commas, spaces or new lines; `#` starts a comment. `@FILE` reads the list from a file, which must be a regular
+  file of at most 256 KiB. A pipe, socket or device found at the first check is refused without being opened;
+  the check and the open are not atomic, so another program that swaps a FIFO in between can still make the open
+  wait for a writer. The read stops at 256 KiB whatever the file claims, and a longer list is refused, never cut
+  short. An unknown id or group, an empty list, a repeated flag or the flag without a value is an error at
+  startup, so a typo never widens or silently narrows the list.
+- The list is checked on every route an agent can reach a command by:
+  - a command named directly (`execute_command`, or a command id used as the method);
+  - the dedicated tools, which are held to the commands they run (`write_range` is `range.setValues`,
+    `format_range` the `home.*` commands it composes, `inspect_workbook` is `document.inspect`, `read_range` is
+    `sheet.read`…). A tool built from several commands stops at the first one off the list, after the ones
+    before it ran;
+  - a stored script (`automate.runScript`): every step is checked before any step runs;
+  - a macro (`macro.run`, `macro.check`, `macro.debug`) and a sheet button's command: every step is checked as it
+    runs, and a refused step stops the run with the error (`macro.run` also rolls back the workbook changes of the steps it ran; files an earlier approved step exported remain).
+  A command that runs its own helper commands (for example `chart.changeType` setting the chart) is one command
+  to the list; its helpers are not checked again.
+- `list_commands` shows only the commands listed.
+- `--allow-commands` selects a headless session, and is an error with `--connect`: a running app is not confined
+  by it.
+
+A refused path or command is a tool error (`isError: true`) naming what was refused, and the refused
+command itself reads and writes nothing. Two routes report a refused step in their result instead:
+`macro.debug` returns `state: "failed"` and `macro.check` lists it in `errors`, both with
+`isError: false`, so clients must inspect those results.
+
 ## Restrict file access to a folder
 
 Use the in-process server with read and write folders chosen by the operator. For
@@ -156,16 +184,27 @@ gridcraft-cli mcp --headless --automation-read-root /path/to/project --automatio
 These folders apply to sessions without a window. Without `--headless`, while agents may use an
 open GridCraft window, calls go to that window, which uses the folders of its Agents page instead.
 
+Both folders are required for an explicit headless session. The server refuses to start without
+both `--automation-read-root` and `--automation-write-root` when the session is chosen by
+`--headless`, `--in`, `--sample`, `--region` or `--allow-commands`, and likewise for the fallback
+because no settings folder exists. A missing root is named in the error. Plain `gridcraft-cli mcp`
+with a settings folder is different: it serves the open window when agents may use it, and a
+settings-backed session without a window (for example `--when-closed headless`) uses the agent
+folders from those settings rather than requiring the root flags, as described above.
+
 Both folders must already exist. Give the same folder to both options if read and
 write access should have the same boundary; sibling folders also work. The CLI
 uses the separate root flags from DeckCraft and VectorCraft, without a `--root`
 alias. Relative paths keep their working-directory-based meaning.
 
-If you have a headless MCP registration that omitted either root, add both flags before
-restarting it. Explicit headless invocations exit with status 2 when a required root is missing.
-Plain `mcp` can still use the launcher settings and accepts either root as an optional override.
-When no settings directory is available, plain `mcp` requires both roots to start its headless
-fallback. The startup message and MCP initialization say which policy is active.
+Each root grants its direction of file access, and a root that is not given grants none, as in
+every Craft app; a headless session is given both, so it reads from the read root and saves to the
+write root and nowhere else. The folders are in force before `--in FILE` is opened, so the file is
+checked against the read root too. The startup message and MCP initialization say which folders and
+commands are in force. Explicit headless invocations exit with status 2 when a required root is
+missing. Plain `mcp` can still use the launcher settings and accepts either root as an optional
+override; when no settings directory is available, plain `mcp` requires both roots to start its
+headless fallback.
 Relative paths are relative to the server's working directory, and still have to
 resolve inside the corresponding root. Roots must exist and be directories.
 Duplicate root flags and empty roots are errors. Both `--automation-read-root DIR`
