@@ -199,6 +199,8 @@ pub enum Expr {
     Ref(Reference),
     /// Defined name, table name or LET/LAMBDA parameter.
     Name(String),
+    /// An optional LAMBDA parameter where it is declared, `[y]`; its uses are plain names.
+    Optional(String),
     Struct(StructRef),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
@@ -274,6 +276,13 @@ impl Expr {
         }
         acc
     }
+    /// The name a LAMBDA argument declares as a parameter, required or optional.
+    pub fn parameter_name(&self) -> Option<&str> {
+        match self {
+            Expr::Name(n) | Expr::Optional(n) => Some(n),
+            _ => None,
+        }
+    }
     /// All references in the formula.
     pub fn references(&self) -> Vec<&Reference> {
         let mut v = Vec::new();
@@ -319,6 +328,7 @@ impl Clone for Expr {
             Expr::Array(rows) => Expr::Array(rows.clone()),
             Expr::Ref(r) => Expr::Ref(r.clone()),
             Expr::Name(n) => Expr::Name(n.clone()),
+            Expr::Optional(n) => Expr::Optional(n.clone()),
             Expr::Struct(s) => Expr::Struct(s.clone()),
             Expr::Unary(op, e) => Expr::Unary(*op, e.clone()),
             Expr::Binary(op, a, b) => Expr::Binary(*op, a.clone(), b.clone()),
@@ -357,7 +367,7 @@ impl PartialEq for Expr {
                 (Expr::Error(a), Expr::Error(b)) => break a == b,
                 (Expr::Array(a), Expr::Array(b)) => break a == b,
                 (Expr::Ref(a), Expr::Ref(b)) => break a == b,
-                (Expr::Name(a), Expr::Name(b)) => break a == b,
+                (Expr::Name(a), Expr::Name(b)) | (Expr::Optional(a), Expr::Optional(b)) => break a == b,
                 (Expr::Struct(a), Expr::Struct(b)) => break a == b,
                 (Expr::Unary(o1, a), Expr::Unary(o2, b)) => break o1 == o2 && a == b,
                 (Expr::Call(n1, a), Expr::Call(n2, b)) => break n1 == n2 && a == b,

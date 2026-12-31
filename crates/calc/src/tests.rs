@@ -6,6 +6,7 @@ use crate::Calc;
 mod iterative_names;
 mod name_forms;
 mod names;
+mod optional_parameters;
 mod reference_order;
 
 fn c(s: &str) -> CellRef {

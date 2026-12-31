@@ -616,9 +616,7 @@ fn rename_free_name(
                 if i == last {
                     out.push(walk(arg, bound));
                 } else {
-                    if let Expr::Name(n) = &arg {
-                        bound.push(n.clone());
-                    }
+                    bound.extend(arg.parameter_name().map(str::to_string));
                     out.push(arg);
                 }
             }

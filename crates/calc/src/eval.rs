@@ -90,6 +90,8 @@ pub struct Area {
 #[derive(Clone, Debug)]
 pub struct Lambda {
     pub params: Vec<String>,
+    /// The fewest arguments a call gives: up to the last parameter that isn't optional.
+    pub required: usize,
     pub body: Expr,
     pub env: Vec<(String, Ev)>,
 }
@@ -406,8 +408,10 @@ impl Ctx for FnCtx<'_, '_> {
     /// A LAMBDA must give one value per group; an array result is #CALC!.
     fn call_lambda(&mut self, arg: Value) -> Option<Value> {
         let l = self.lambda.clone()?;
-        let [p] = l.params.as_slice() else { return Some(Value::Error(CellError::Value)) };
-        let r = self.ev.call_lambda_values(&l, vec![(p.clone(), Ev::V(arg))]);
+        if !l.accepts(1) {
+            return Some(Value::Error(CellError::Value));
+        }
+        let r = self.ev.call_lambda_values(&l, l.bind([arg]));
         Some(match self.ev.deref(r) {
             Value::Array(a) if a.data.len() != 1 => Value::Error(CellError::Calc),
             v => v.scalar(),
@@ -653,6 +657,8 @@ impl<'h> Evaluator<'h> {
                 Err(x) => err(x),
             },
             Expr::Name(n) => self.name(n),
+            // A LAMBDA reads its own declarations; anywhere else one has no value.
+            Expr::Optional(_) => err(CellError::Value),
             Expr::Struct(s) => self.structured(s),
             Expr::Unary(op, x) => self.unary(*op, x),
             Expr::Binary(op, a, b) => self.binary(*op, a, b),

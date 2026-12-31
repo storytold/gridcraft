@@ -366,6 +366,11 @@ fn write_expr(s: &mut String, e: &Expr, d: &dyn Dialect) {
         }
         Expr::Ref(r) => d.reference(s, r, ":"),
         Expr::Name(n) => d.name(s, n),
+        Expr::Optional(n) => {
+            s.push('[');
+            s.push_str(n);
+            s.push(']');
+        }
         Expr::Struct(st) => d.struct_ref(s, st),
         Expr::Unary(op, x) => {
             if let Some(f) = d.unary_call(*op) {

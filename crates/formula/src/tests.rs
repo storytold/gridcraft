@@ -864,3 +864,39 @@ fn wrappers_stacked_across_levels_are_bounded_as_a_whole() {
     assert!(parse(&format!("{}1{}", "(".repeat(200), ")".repeat(200))).is_ok());
     assert!(parse(&format!("={}", vec!["A1%"; 100].join("+"))).is_ok(), "siblings are not stacked");
 }
+
+#[test]
+fn brackets_declare_optional_parameters_only_in_a_lambda_parameter_list() {
+    let optionals = |src: &str| {
+        let mut found = Vec::new();
+        parse(src).unwrap_or(Expr::Missing).walk(&mut |e| {
+            if let Expr::Optional(n) = e {
+                found.push(n.clone());
+            }
+        });
+        found
+    };
+    for (src, want) in [
+        ("LAMBDA(x,[y],x)(2)", vec!["y"]),
+        ("LAMBDA([First],[Größe],0)", vec!["First", "Größe"]),
+        ("LET(f,LAMBDA(x,[y],LAMBDA([z],z)),F(2))", vec!["y", "z"]),
+        // The last argument is the body: a table column, as everywhere else.
+        ("LAMBDA(x,[y])", vec![]),
+        ("LAMBDA([y],[y])", vec!["y"]),
+        ("SUM([y],1)", vec![]),
+        ("LAMBDA(x,SUM([y],Table1[y]))", vec![]),
+        // Brackets around what is not a plain name.
+        ("LAMBDA([@y],[A1],[1],[a b],[#All],[@],Table1[y],0)", vec![]),
+    ] {
+        assert_eq!(optionals(src), want, "{src}");
+        assert_eq!(rt(src), src);
+    }
+    for src in ["lambda( x , [ y ] , x )", "LAMBDA(x,[[y]],x)"] {
+        assert_eq!((rt(src).as_str(), optionals(src)), ("LAMBDA(x,[y],x)", vec!["y".to_string()]), "{src}");
+    }
+    // A bracket text that holds a LAMBDA, itself nested deep, and so on: no overflow.
+    let escaped = |text: &str| text.chars().map(|c| if "[]'#@".contains(c) { format!("'{c}") } else { c.to_string() }).collect::<String>();
+    let nested = (0..12).fold("y".to_string(), |text, _| format!("{}LAMBDA([{}],1)", "(".repeat(250), escaped(&text)));
+    assert!(parse(&nested).is_err());
+    assert_eq!(parse_input("LAMBDA(x;[y];x)(2)", FormulaLocale::Pl, |_| false).map(|e| print(&e)), Ok("LAMBDA(x,[y],x)(2)".into()));
+}
