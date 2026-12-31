@@ -1,5 +1,6 @@
 //! Sheet tabs and the status bar.
 
+use crate::controls::EditorUi as _;
 use std::sync::Arc;
 
 use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -371,20 +372,20 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                     }
                                     resp.context_menu(|ui| {
                                         ui.set_min_width(180.0);
-                                        if ui.button(app.ui.language.tr("Insert Sheet")).clicked() {
+                                        if ui.action(app.ui.language.tr("Insert Sheet")).clicked() {
                                             app.run_or_alert("home.insertSheet", json!({"before": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Delete")).clicked() {
+                                        if ui.action(app.ui.language.tr("Delete")).clicked() {
                                             app.run_or_alert("home.deleteSheet", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Rename")).clicked() {
+                                        if ui.action(app.ui.language.tr("Rename")).clicked() {
                                             app.grid.renaming_tab = Some(i);
                                             app.grid.rename_text = name.clone();
                                         }
-                                        if ui.button(app.ui.language.tr("Move or Copy…")).clicked() {
+                                        if ui.action(app.ui.language.tr("Move or Copy…")).clicked() {
                                             app.open_dialog("moveSheet", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Duplicate")).clicked() {
+                                        if ui.action(app.ui.language.tr("Duplicate")).clicked() {
                                             app.run_or_alert("sheet.move", json!({"sheet": i, "to": i + 1, "copy": true}));
                                         }
                                         ui.menu_button(app.ui.language.tr("Tab Color"), |ui| {
@@ -394,17 +395,17 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                                 ui.close();
                                             }
                                         });
-                                        ui.separator();
-                                        if ui.button(app.ui.language.tr("Hide")).clicked() {
+                                        ui.rule();
+                                        if ui.action(app.ui.language.tr("Hide")).clicked() {
                                             app.run_or_alert("sheet.hide", json!({"sheet": i}));
                                         }
-                                        if ui.button(app.ui.language.tr("Unhide…")).clicked() {
+                                        if ui.action(app.ui.language.tr("Unhide…")).clicked() {
                                             app.run_or_alert("sheet.unhide", json!({}));
                                         }
-                                        ui.separator();
+                                        ui.rule();
                                         let protected = app.active_sheet_protected();
                                         if ui
-                                            .button(if protected {
+                                            .action(if protected {
                                                 app.ui.language.tr("Unprotect Sheet…")
                                             } else {
                                                 app.ui.language.tr("Protect Sheet…")
@@ -413,7 +414,7 @@ pub fn sheet_tabs(app: &mut SheetApp, ui: &mut Ui) {
                                         {
                                             app.open_dialog("protectSheet", json!({}));
                                         }
-                                        if ui.button(app.ui.language.tr("Select All Sheets")).clicked() {
+                                        if ui.action(app.ui.language.tr("Select All Sheets")).clicked() {
                                             ui.close();
                                         }
                                     });
@@ -467,18 +468,45 @@ fn fitting_statistics(widths: &[f32], room: f32, gap: f32) -> usize {
     kept
 }
 
+fn status_bar_context_key_pressed(ctx: &egui::Context) -> bool {
+    let in_egui = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Menu) || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if in_egui {
+        return true;
+    }
+    craft_ui::runtime::keys::pass_events(ctx).iter().any(|(_, ev)| {
+        matches!(ev, egui::Event::Key { key: egui::Key::Menu, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+            || matches!(ev, egui::Event::Key { key: egui::Key::F10, pressed: true, repeat: false, modifiers, .. } if modifiers.shift_only())
+    })
+}
+
 /// Draws status mode/messages, zoom controls/view-mode buttons and selection statistics.
 pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    let menu_id = egui::Id::unique("gridcraft.status_bar.menu");
+    let menu_anchor_key = menu_id.with("anchor");
+    let zoom_id = menu_id.with("zoom");
+    let mut open_menu_at: Option<Rect> = None;
+    let mut focused_rect: Option<Rect> = None;
+    let mut bar_layer = ui.layer_id();
+    let mut bar_rect = Rect::NOTHING;
     egui::Panel::bottom("status_bar").exact_size(26.0).frame(egui::Frame::NONE.fill(t.status_bar).inner_margin(egui::Margin::symmetric(12, 0))).show(
         ui,
         |ui| {
-            // A right-click anywhere on the status bar opens the statistics menu, the text included, so its labels are not
-            // selectable. The zoom and view controls sense clicks and handle their own.
+            bar_layer = ui.layer_id();
+            bar_rect = ui.max_rect();
+            // A right-click anywhere on the status bar (or context-menu key / Shift+F10 on a
+            // focused status-bar control) opens the statistics menu, the text included, so its
+            // labels are not selectable.
             let background = ui.interact(ui.max_rect(), egui::Id::unique("gridcraft.status_bar"), Sense::click());
-            background.context_menu(|ui| status_bar_menu(app, ui));
+            if background.secondary_clicked() {
+                let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| background.rect.center());
+                open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+            }
+            if background.has_focus() {
+                focused_rect = Some(background.rect);
+            }
             let text = |ui: &mut Ui, rich: egui::RichText| {
-                ui.add(egui::Label::new(rich).selectable(false));
+                ui.add(crate::controls::Caption::new(rich));
             };
             ui.horizontal_centered(|ui| {
                 let mode = match app.session.mode {
@@ -525,26 +553,44 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Zoom percentage and slider.
                     let zoom = app.session.active().and_then(|d| d.wb.active().map(|s| s.zoom)).unwrap_or(100);
-                    let zl = ui.add(
-                        egui::Label::new(egui::RichText::new(format!("{zoom}%")).font(theme::ui_font(12.5)).color(t.text_dim)).sense(Sense::click()),
-                    );
-                    if zl.clicked() {
+                    let visible = format!("{zoom}%");
+                    let zoom_name = format!("{visible}, {}", app.ui.language.tr("Zoom"));
+                    let zoom_btn = crate::controls::status_bar_button(ui, zoom_id, &zoom_name, &visible);
+                    if zoom_btn.has_focus() {
+                        focused_rect = Some(zoom_btn.rect);
+                    }
+                    if zoom_btn.clicked() {
                         app.open_dialog("zoom", json!({}));
                     }
+                    if zoom_btn.interact(Sense::click()).secondary_clicked() {
+                        let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| zoom_btn.rect.center());
+                        open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                    }
                     ui.add_space(4.0);
-                    if crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0)).clicked() {
+                    let zoom_in = crate::widgets::icon_button(ui, Icon::Plus, t.text_dim, "Zoom In", vec2(18.0, 18.0));
+                    if zoom_in.has_focus() {
+                        focused_rect = Some(zoom_in.rect);
+                    }
+                    if zoom_in.clicked() {
                         let z = ((zoom as f32 / 10.0).floor() * 10.0 + 10.0).min(400.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
                     let mut z = zoom as f32;
                     let slider = ui.add(egui::Slider::new(&mut z, 10.0..=400.0).show_value(false).logarithmic(true));
                     ui.ctx().accesskit_node_builder(slider.id, |node| node.set_label(app.ui.language.tr("Zoom")));
+                    if slider.has_focus() {
+                        focused_rect = Some(slider.rect);
+                    }
                     if slider.changed() {
                         let from = crate::grid::Trace::key(app);
                         let _ = app.session.run("view.zoom", json!({"percent": z.round()}));
                         crate::grid::Trace::keep_through_zoom(app, from);
                     }
-                    if crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0)).clicked() {
+                    let zoom_out = crate::widgets::icon_button(ui, Icon::Minus, t.text_dim, "Zoom Out", vec2(18.0, 18.0));
+                    if zoom_out.has_focus() {
+                        focused_rect = Some(zoom_out.rect);
+                    }
+                    if zoom_out.clicked() {
                         let z = ((zoom as f32 / 10.0).ceil() * 10.0 - 10.0).max(10.0);
                         app.run_or_alert("view.zoom", json!({"percent": z}));
                     }
@@ -556,13 +602,30 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     ] {
                         let (r, resp) = ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
                         let cur = app.session.active().and_then(|d| d.wb.active().map(|s| s.view.as_str())).unwrap_or("normal");
-                        if cur == mode {
+                        let selected = cur == mode;
+                        if selected {
                             ui.painter().rect_filled(r, 3.0, t.pressed);
+                            ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
                         } else if resp.hovered() {
                             ui.painter().rect_filled(r, 3.0, t.hover);
                         }
+                        if resp.has_focus() {
+                            ui.painter().rect_stroke(r.shrink(1.0), 3.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+                            focused_rect = Some(r);
+                        }
                         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), icon, t.text_dim);
-                        if resp.on_hover_text(tip).clicked() {
+                        let label = app.ui.language.tr(tip);
+                        let enabled = ui.is_enabled();
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label));
+                        ui.ctx().accesskit_node_builder(resp.id, |node| {
+                            node.set_label(label);
+                            node.set_toggled(if selected { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
+                        });
+                        if resp.secondary_clicked() {
+                            let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| r.center());
+                            open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                        }
+                        if resp.on_hover_text(label).clicked() {
                             app.run_or_alert(cmd, json!({}));
                         }
                     }
@@ -572,38 +635,88 @@ pub fn status_bar(app: &mut SheetApp, ui: &mut Ui) {
                     // Only the rightmost statistics that fit are drawn: on a narrow window the rest
                     // would paint over the mode text such as "Ready" at the left end (#4187).
                     let stats = selection_statistics(app);
-                    let font = theme::ui_font(12.5);
-                    let widths: Vec<f32> = stats.iter().map(|p| ui.painter().layout_no_wrap(p.clone(), font.clone(), t.text_dim).size().x).collect();
-                    // Each label is followed by egui's automatic item spacing as well as the
+                    let copy_word = app.ui.language.tr("Copy");
+                    let widths: Vec<f32> = stats.iter().map(|(_, p)| crate::controls::status_bar_button_width(ui, p)).collect();
+                    // Each button is followed by egui's automatic item spacing as well as the
                     // explicit 10 points of `add_space` below.
                     let gap = 10.0 + ui.spacing().item_spacing.x;
                     let keep = fitting_statistics(&widths, ui.available_width(), gap);
                     let span = stats.len();
-                    for p in stats.into_iter().skip(span - keep).rev() {
+                    for (key, p) in stats.into_iter().skip(span - keep).rev() {
                         let value = p.split_once(": ").map_or(p.as_str(), |(_, v)| v).to_owned();
-                        let resp = ui.add(
-                            egui::Label::new(egui::RichText::new(p).font(theme::ui_font(12.5)).color(t.text_dim))
-                                .selectable(false)
-                                .sense(Sense::click()),
-                        );
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(app.ui.language.tr("Click to copy"));
+                        let name = format!("{p}, {copy_word}");
+                        let resp = crate::controls::status_bar_button(ui, menu_id.with(key), &name, &p)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(app.ui.language.tr("Click to copy"));
+                        if resp.has_focus() {
+                            focused_rect = Some(resp.rect);
+                        }
                         if resp.clicked() {
                             ui.ctx().copy_text(value);
                         }
-                        // The label senses clicks, so it also has to open the statistics menu on right-click.
-                        resp.context_menu(|ui| status_bar_menu(app, ui));
+                        // The button senses clicks, so it also has to open the statistics menu on right-click.
+                        if resp.interact(Sense::click()).secondary_clicked() {
+                            let pos = ui.ctx().pointer_interact_pos().unwrap_or_else(|| resp.rect.center());
+                            open_menu_at = Some(Rect::from_min_size(pos, vec2(0.0, 0.0)));
+                        }
                         ui.add_space(10.0);
                     }
                 });
             });
         },
     );
+    let keyboard_key = menu_id.with("keyboard_opener");
+    let mut keyboard = ui.data_mut(|d| d.remove_temp::<Option<(egui::Id, bool)>>(keyboard_key)).flatten();
+    if open_menu_at.is_some() {
+        keyboard = None;
+    } else if let Some(rect) = focused_rect
+        && status_bar_context_key_pressed(ui.ctx())
+    {
+        open_menu_at = Some(rect);
+        keyboard = ui.memory(|m| m.focused()).map(|id| (id, true));
+    }
+    let open_cmd = open_menu_at.map(|rect| {
+        ui.ctx().data_mut(|d| d.insert_temp(menu_anchor_key, rect));
+        egui::SetOpenCommand::Bool(true)
+    });
+    if open_cmd.is_some() || egui::Popup::is_id_open(ui.ctx(), menu_id) {
+        let anchor = ui.ctx().data(|d| d.get_temp::<Rect>(menu_anchor_key)).unwrap_or(bar_rect);
+        let escape = open_cmd.is_none() && keyboard.is_some() && crate::framework::consume_escape(ui.ctx());
+        egui::Popup::new(menu_id, ui.ctx().clone(), anchor, bar_layer)
+            .kind(egui::PopupKind::Menu)
+            .align(egui::RectAlign::TOP_START)
+            .align_alternatives(&[egui::RectAlign::TOP_END, egui::RectAlign::BOTTOM_START, egui::RectAlign::BOTTOM_END])
+            .style(egui::containers::menu::menu_style)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .open_memory(if escape { Some(egui::SetOpenCommand::Bool(false)) } else { open_cmd })
+            .show(|ui| {
+                let first = keyboard.as_mut().is_some_and(|(_, pending)| {
+                    if *pending && ui.is_sizing_pass() {
+                        ui.ctx().request_repaint();
+                        false
+                    } else {
+                        std::mem::take(pending)
+                    }
+                });
+                status_bar_menu(app, ui, first);
+            });
+        if let Some((opener, pending)) = keyboard {
+            if escape {
+                let target = if ui.ctx().viewport(|v| v.this_pass.widgets.get(opener).is_some()) { opener } else { zoom_id };
+                ui.memory_mut(|m| m.request_focus(target));
+                craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(target));
+                ui.ctx().request_repaint();
+            } else if egui::Popup::is_id_open(ui.ctx(), menu_id) {
+                ui.data_mut(|d| d.insert_temp(keyboard_key, Some((opener, pending))));
+            }
+        }
+    }
 }
 
 /// The statistics the status bar shows for a selection of more than one cell, left to right: Average, Count,
 /// Numerical Count, Minimum, Maximum, Sum. Each one shows when it is turned on (`view.statusBar`)
 /// and the selection has a value for it.
-pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
+fn selection_statistics(app: &SheetApp) -> Vec<(&'static str, String)> {
     let Some(d) = app.session.active() else { return vec![] };
     let Some(sh) = d.wb.active() else { return vec![] };
     if d.selection.is_single_cell() {
@@ -619,33 +732,33 @@ pub(crate) fn selection_statistics(app: &SheetApp) -> Vec<String> {
     // The label the right-click menu shows, then the value: clicking a statistic copies the part
     // after `": "`.
     let lang = app.ui.language;
-    let part = |label: &str, value: String| format!("{}: {value}", lang.tr(label));
+    let part = |key: &'static str, label: &str, value: String| (key, format!("{}: {value}", lang.tr(label)));
     let mut parts = Vec::new();
     if on.average
         && let Some(a) = st.average
     {
-        parts.push(part("Average", fmt(a)));
+        parts.push(part("average", "Average", fmt(a)));
     }
     if on.count && st.count > 0 {
-        parts.push(part("Count", st.count.to_string()));
+        parts.push(part("count", "Count", st.count.to_string()));
     }
     if on.numerical_count && st.count > 0 {
-        parts.push(part("Numerical Count", st.numeric.to_string()));
+        parts.push(part("numericalCount", "Numerical Count", st.numeric.to_string()));
     }
     if on.minimum && st.numeric > 0 {
-        parts.push(part("Minimum", fmt(st.min)));
+        parts.push(part("minimum", "Minimum", fmt(st.min)));
     }
     if on.maximum && st.numeric > 0 {
-        parts.push(part("Maximum", fmt(st.max)));
+        parts.push(part("maximum", "Maximum", fmt(st.max)));
     }
     if on.sum && st.numeric > 0 {
-        parts.push(part("Sum", fmt(st.sum)));
+        parts.push(part("sum", "Sum", fmt(st.sum)));
     }
     parts
 }
 
 /// The status bar's context menu: a check item for each statistic, each one running `view.statusBar`.
-fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
+fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui, focus_first: bool) {
     ui.set_min_width(180.0);
     let st = app.session.prefs.status_bar;
     for (key, label, mut on) in [
@@ -656,7 +769,12 @@ fn status_bar_menu(app: &mut SheetApp, ui: &mut Ui) {
         ("maximum", "Maximum", st.maximum),
         ("sum", "Sum", st.sum),
     ] {
-        if ui.checkbox(&mut on, app.ui.language.tr(label)).changed() {
+        let check = ui.check(&mut on, app.ui.language.tr(label));
+        if focus_first && key == "average" {
+            check.request_focus();
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+        if check.changed() {
             app.run_or_alert("view.statusBar", json!({ key: on }));
         }
     }
@@ -690,6 +808,10 @@ mod tests {
         app.session.active().unwrap().wb.sheets.iter().map(|s| s.name.clone()).collect()
     }
 
+    fn statistic_labels(app: &SheetApp) -> Vec<String> {
+        super::selection_statistics(app).into_iter().map(|(_, label)| label).collect()
+    }
+
     #[test]
     fn status_bar_statistics_follow_the_interface_language() {
         use crate::i18n::Language;
@@ -703,10 +825,10 @@ mod tests {
         app.run("view.statusBar", json!({"numericalCount": true, "minimum": true, "maximum": true})).unwrap();
         let parts = [("Average", "2"), ("Count", "3"), ("Numerical Count", "3"), ("Minimum", "1"), ("Maximum", "3"), ("Sum", "6")];
         let english: Vec<String> = parts.iter().map(|(label, value)| format!("{label}: {value}")).collect();
-        assert_eq!(super::selection_statistics(&app), english);
+        assert_eq!(statistic_labels(&app), english);
         app.ui.language = Language::It;
         let italian: Vec<String> = parts.iter().map(|(label, value)| format!("{}: {value}", Language::It.tr(label))).collect();
-        assert_eq!(super::selection_statistics(&app), italian, "each label as the right-click menu shows it");
+        assert_eq!(statistic_labels(&app), italian, "each label as the right-click menu shows it");
         assert!(italian.iter().zip(&english).all(|(it, en)| it != en), "the Italian catalog translates every label: {italian:?}");
     }
 
@@ -729,19 +851,19 @@ mod tests {
             app.run("cell.set", json!({"cell": cell, "input": input})).unwrap();
         }
         app.run("selection.set", json!({"range": "A1:A5"})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Average: 4", "Count: 4", "Sum: 12"]);
+        assert_eq!(statistic_labels(&app), ["Average: 4", "Count: 4", "Sum: 12"]);
         app.run("view.statusBar", json!({"numericalCount": true, "minimum": true, "maximum": true})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Average: 4", "Count: 4", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"]);
+        assert_eq!(statistic_labels(&app), ["Average: 4", "Count: 4", "Numerical Count: 3", "Minimum: -1", "Maximum: 9", "Sum: 12"]);
         app.run("view.statusBar", json!({"average": false, "count": false, "sum": false})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Numerical Count: 3", "Minimum: -1", "Maximum: 9"]);
+        assert_eq!(statistic_labels(&app), ["Numerical Count: 3", "Minimum: -1", "Maximum: 9"]);
         // Text only: Count and Numerical Count, nothing that needs a number.
         app.run("view.statusBar", json!({"average": true, "count": true, "sum": true})).unwrap();
         app.run("cell.set", json!({"cell": "B1", "input": "a"})).unwrap();
         app.run("cell.set", json!({"cell": "B2", "input": "b"})).unwrap();
         app.run("selection.set", json!({"range": "B1:B2"})).unwrap();
-        assert_eq!(super::selection_statistics(&app), ["Count: 2", "Numerical Count: 0"]);
+        assert_eq!(statistic_labels(&app), ["Count: 2", "Numerical Count: 0"]);
         app.run("selection.set", json!({"range": "A1"})).unwrap();
-        assert!(super::selection_statistics(&app).is_empty(), "one cell shows no statistics");
+        assert!(statistic_labels(&app).is_empty(), "one cell shows no statistics");
     }
 
     #[test]

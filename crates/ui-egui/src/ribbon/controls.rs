@@ -1,4 +1,5 @@
 use super::{Rect, Sense, SheetApp, Stroke, StrokeKind, Style, Tokens, Ui, keytip_table, pos2, theme, vec2};
+use crate::controls::EditorUi as _;
 
 pub(super) fn sep(ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
@@ -86,6 +87,7 @@ struct ComboState {
     text: String,
     sel: i32,
     was_open: bool,
+    needs_focus: bool,
 }
 
 /// What the user did with an [`editable_combo`].
@@ -141,6 +143,7 @@ struct ComboPopupOptions {
 /// Arrow and Enter keys (taken out of the input so a filter field never sees them), the filter
 /// field when `text` is given, and the rows its text matches.
 fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool, sel: i32, items: &[(&str, String)]) -> ComboHead {
+    crate::controls::set_popup_key_nav(ui, crate::controls::PopupKeyNav::SelfManaged);
     let (mut down, mut up, mut enter) = (false, false, false);
     ui.input(|i| {
         down = i.key_pressed(egui::Key::ArrowDown);
@@ -152,6 +155,11 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
             i.events
                 .retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::ArrowDown | egui::Key::ArrowUp | egui::Key::Enter, pressed: true, .. }));
         });
+    }
+    if down || up {
+        // Prevent egui's menu keyboard handler from also moving focus (which would steal focus
+        // from the filter box or focus a different row than `sel`).
+        ui.ctx().memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     }
     let mut lower = String::new();
     if let Some((text, text_id)) = text {
@@ -165,7 +173,7 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
                 s.store(ui.ctx(), text_id);
             }
         }
-        ui.separator();
+        ui.rule();
         lower = text.to_lowercase();
     }
     let filtered: Vec<usize> = items.iter().enumerate().filter(|(_, (_, d))| d.to_lowercase().contains(&lower)).map(|(i, _)| i).collect();
@@ -184,24 +192,48 @@ fn combo_head(ui: &mut Ui, text: Option<(&mut String, egui::Id)>, open_now: bool
 }
 
 /// The rows of a combo popup. Returns the picked value and the highlighted row.
-fn combo_rows(ui: &mut Ui, head: ComboHead, items: &[(&str, String)], row_w: f32) -> (Option<String>, i32) {
+fn combo_rows(
+    ui: &mut Ui,
+    head: ComboHead,
+    items: &[(&str, String)],
+    row_w: f32,
+    focus_highlight: bool,
+    needs_focus: &mut bool,
+) -> (Option<String>, i32) {
     let ComboHead { filtered, mut sel, down, up, enter } = head;
     let mut picked = None;
     if enter && !filtered.is_empty() {
         let idx = filtered[sel.clamp(0, filtered.len() as i32 - 1) as usize];
         picked = Some(items[idx].0.to_string());
     }
+    let pointer_moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+    let should_focus_sel = focus_highlight && !ui.is_sizing_pass() && (*needs_focus || down || up);
+    if should_focus_sel {
+        *needs_focus = false;
+    }
     for (pos, i) in filtered.iter().enumerate() {
         let (value, disp) = &items[*i];
-        let row = ui.add(egui::Button::selectable(pos as i32 == sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
-        if (down || up) && pos as i32 == sel && !ui.clip_rect().contains_rect(row.rect) {
+        let is_sel = pos as i32 == sel;
+        let row = ui.add(crate::controls::Action::choice(is_sel, egui::RichText::new(disp)).min_size(vec2(row_w, 20.0)));
+        if should_focus_sel && is_sel {
+            row.request_focus();
+            if !ui.clip_rect().contains_rect(row.rect) {
+                row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
+            }
+        } else if (down || up) && is_sel && !ui.clip_rect().contains_rect(row.rect) {
             row.scroll_to_me(Some(if down { egui::Align::Max } else { egui::Align::Min }));
+        }
+        if focus_highlight && !should_focus_sel && row.gained_focus() {
+            sel = pos as i32;
         }
         if row.clicked() {
             picked = Some(value.to_string());
         }
-        if row.hovered() {
+        if pointer_moved && !down && !up && row.hovered() {
             sel = pos as i32;
+            if focus_highlight {
+                row.request_focus();
+            }
         }
     }
     if picked.is_some() {
@@ -229,9 +261,13 @@ fn combo_popup(
     if open_now && !st.was_open {
         st.text = String::new();
         st.sel = items.iter().position(|(v, _)| *v == current_value).map(|i| i as i32).unwrap_or(0);
+        st.needs_focus = !filter;
         // The reset lands on the frame AFTER the popup opens, which usually has no input of
         // its own — without a repaint request the stale filtered list stays on screen.
         ui.ctx().request_repaint();
+    }
+    if !open_now {
+        st.needs_focus = false;
     }
     st.was_open = open_now;
     // Below `under` and as wide as it, or below the anchor itself.
@@ -251,17 +287,19 @@ fn combo_popup(
     let menu = crate::combo_menu::Menu::new(ui, &field).height(height);
     let text_id = anchor.id.with(salt).with("__combo_text");
     let sel0 = st.sel;
+    let mut needs_focus = st.needs_focus;
     let shown = if filter {
         menu.show_ui_with_header(
             |ui| combo_head(ui, Some((&mut st.text, text_id)), open_now, sel0, items),
-            |ui, head| combo_rows(ui, head, items, row_w),
+            |ui, head| combo_rows(ui, head, items, row_w, false, &mut needs_focus),
         )
     } else {
         menu.show_ui(|ui| {
             let head = combo_head(ui, None, open_now, sel0, items);
-            combo_rows(ui, head, items, row_w)
+            combo_rows(ui, head, items, row_w, true, &mut needs_focus)
         })
     };
+    st.needs_focus = needs_focus;
     let mut result = ComboResult::None;
     if let Some((picked, sel)) = shown {
         st.sel = sel;
@@ -277,10 +315,11 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
     let mut buttons = Vec::new();
     for (label, id, p) in items {
         if *label == "-" {
-            ui.separator();
+            ui.rule();
             continue;
         }
         let lang = app.ui.language;
+        // Key tips move host focus directly between rows, including wrapping.
         let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
         if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));

@@ -40,7 +40,7 @@ fn page_setup_orientation_updates_backstage_preview_pdf_and_xlsx() {
         h.run_steps(2);
     }
     assert!(h.get_by_role_and_label(Role::RadioButton, "Portrait").is_focused(), "Tab did not reach the Portrait option");
-    h.key_press(Key::Tab);
+    h.key_press(Key::ArrowDown);
     h.run_steps(2);
     assert!(h.get_by_role_and_label(Role::RadioButton, "Landscape").is_focused());
     h.key_press(Key::Space);

@@ -304,6 +304,8 @@ pub struct ListPickerItems {
     pub(crate) sheet: usize,
     pub(crate) cell: CellRef,
     pub source: gridcraft_engine::cmd::data::ListSource,
+    /// Width of the longest of the first entries as the popup draws them; measured once per open.
+    pub(crate) text_width: Option<f32>,
 }
 
 #[derive(Default)]
