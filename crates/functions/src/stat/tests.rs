@@ -788,6 +788,17 @@ fn t_inv_2t_zero_probability_depends_on_degrees_of_freedom() {
 }
 
 #[test]
+fn binom_inv_rejects_endpoint_inputs_but_allows_endpoint_results() {
+    for endpoint in [0.0, 1.0] {
+        is_err(ev("BINOM.INV", vec![n(10.0), n(0.3), n(endpoint)]), CellError::Num);
+        is_err(ev("BINOM.INV", vec![n(10.0), n(endpoint), n(0.5)]), CellError::Num);
+    }
+    is_err(ev("CRITBINOM", vec![n(0.0), n(0.5), n(0.0)]), CellError::Num);
+    close(ev("BINOM.INV", vec![n(1.0), n(0.5), n(0.25)]), 0.0);
+    close(ev("BINOM.INV", vec![n(1.0), n(0.5), n(0.75)]), 1.0);
+}
+
+#[test]
 fn binom_inv_huge_trials_returns() {
     // Above 2^53 neighbouring f64 values are more than 1 apart; the bisection must still end.
     let cases: [(&str, f64, f64, f64); 3] = [("BINOM.INV", 1e17, 0.5, 0.5), ("CRITBINOM", 1e300, 1.0, 0.5), ("BINOM.INV", 1e300, 0.5, 0.5)];
