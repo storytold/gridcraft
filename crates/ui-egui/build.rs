@@ -50,7 +50,8 @@ fn main() {
 /// configuration: the only input is the environment variable. Barred Adobe/Source/Noto CJK faces
 /// stay in the shared repository for other consumers but are filtered here. A web build embeds
 /// only the explicit `WEB_ALLOWED` faces (no CJK collection). Native builds additionally opt into
-/// craft-fonts' `fonts/simplified-chinese-manifest.txt` (the OFL LXGW face DeckCraft uses): it is
+/// craft-fonts' `fonts/simplified-chinese-manifest.txt` (the OFL LXGW face DeckCraft uses) and to
+/// Carlito, the face with Calibri's widths, from its `fonts/latin-manifest.txt`: both are
 /// optional for ordinary builds and required for `CRAFT_FONTS_REQUIRED=1` native builds.
 fn emit_craft_fonts() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
@@ -115,13 +116,7 @@ fn emit_served_craft_fonts() {
 
 /// One `CraftFont { .. }` initialiser per manifest row GridCraft may embed.
 fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<String, String> {
-    // Every file embedded comes from inside the checkout: a manifest row (or a symlink) naming a
-    // path outside it would put that file of the build machine into the binary.
     let root = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let inside = |path: std::path::PathBuf| -> Result<std::path::PathBuf, String> {
-        let real = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
-        if real.starts_with(&root) { Ok(real) } else { Err(format!("{} is outside the craft-fonts checkout {}", path.display(), root.display())) }
-    };
     // Registered before validation, by the path as given (and its folder, to see the manifest appear
     // or a symlink replaced): a build that skipped the fonts must rebuild once they are there.
     let manifest_path = dir.join("fonts/manifest.txt");
@@ -129,7 +124,7 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     if let Some(parent) = manifest_path.parent() {
         println!("cargo::rerun-if-changed={}", parent.display());
     }
-    let manifest = inside(manifest_path)?;
+    let manifest = craft_fonts_policy::inside(&root, &manifest_path)?;
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let rows = craft_fonts_policy::parse_manifest(&text)?;
@@ -137,39 +132,36 @@ fn craft_fonts(dir: &std::path::Path, wasm: bool, required: bool) -> Result<Stri
     if required {
         craft_fonts_policy::check_required(&rows)?;
     }
-    let chinese = if wasm { Vec::new() } else { chinese_font_rows(&root, required)? };
+    let chinese =
+        if wasm { Vec::new() } else { native_font_rows(&root, "simplified-chinese", craft_fonts_policy::check_chinese_required, required)? };
+    let mut latin = if wasm { Vec::new() } else { native_font_rows(&root, "latin", craft_fonts_policy::check_carlito_required, required)? };
+    latin.retain(|row| row.family == craft_fonts_policy::CARLITO);
     for row in rows.iter().chain(&chinese) {
         if craft_fonts_policy::barred(&row.family) {
             println!("cargo::warning=craft-fonts: not embedding {} {} (repository asset policy)", row.family, row.style);
         }
     }
-    let mut out = String::new();
-    for row in craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm)) {
-        let path = inside(root.join(&row.file)).map_err(|e| format!("{}: {e}", row.file))?;
-        println!("cargo::rerun-if-changed={}", path.display());
-        let scripts: Vec<String> = row.scripts.iter().map(|s| format!("{s:?}")).collect();
-        let family = &row.family;
-        let style = &row.style;
-        let _ = writeln!(
-            out,
-            "    CraftFont {{ family: {family:?}, style: {style:?}, scripts: &[{}], bytes: include_bytes!({path:?}) }},",
-            scripts.join(", "),
-        );
-    }
-    Ok(out)
+    let base = craft_fonts_policy::embeddable(&rows, wasm).into_iter().chain(craft_fonts_policy::embeddable(&chinese, wasm));
+    craft_fonts_policy::font_entries(&root, base, &latin, required)
 }
 
-/// The opt-in native Simplified Chinese rows. Older craft-fonts checkouts may lack the manifest, so
-/// an ordinary build warns and carries on; a required acceptance build fails rather than passing
-/// Chinese coverage only because the face was silently absent.
-fn chinese_font_rows(dir: &std::path::Path, required: bool) -> Result<Vec<craft_fonts_policy::ManifestRow>, String> {
-    let manifest = dir.join("fonts/simplified-chinese-manifest.txt");
+/// The rows of the opt-in native `fonts/<name>-manifest.txt`, which must hold the faces `check`
+/// asks for. Older craft-fonts checkouts may lack the manifest, so an ordinary build warns and
+/// carries on; a required acceptance build fails rather than passing only because a face was
+/// silently absent.
+fn native_font_rows(
+    dir: &std::path::Path,
+    name: &str,
+    check: fn(&[craft_fonts_policy::ManifestRow]) -> Result<(), String>,
+    required: bool,
+) -> Result<Vec<craft_fonts_policy::ManifestRow>, String> {
+    let manifest = dir.join(format!("fonts/{name}-manifest.txt"));
     println!("cargo::rerun-if-changed={}", manifest.display());
     let optional = |e: String| -> Result<Vec<craft_fonts_policy::ManifestRow>, String> {
         if required {
             Err(format!("{}: {e}", manifest.display()))
         } else {
-            println!("cargo::warning=skipping optional Chinese fonts: {}: {e}", manifest.display());
+            println!("cargo::warning=skipping optional fonts: {}: {e}", manifest.display());
             Ok(Vec::new())
         }
     };
@@ -180,7 +172,7 @@ fn chinese_font_rows(dir: &std::path::Path, required: bool) -> Result<Vec<craft_
     match std::fs::read_to_string(&manifest) {
         Ok(text) => match craft_fonts_policy::parse_manifest(&text).and_then(|rows| {
             craft_fonts_policy::check_declared_scripts(&rows)?;
-            craft_fonts_policy::check_chinese_required(&rows)?;
+            check(&rows)?;
             Ok(rows)
         }) {
             Ok(rows) => Ok(rows),

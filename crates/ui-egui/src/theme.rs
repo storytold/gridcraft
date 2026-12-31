@@ -7,7 +7,8 @@
 //! `CRAFT_FONTS_DIR` also embeds the permitted OFL craft-fonts faces (barred Adobe/Source/Noto CJK
 //! families never enter it, and a web build keeps only its explicit allowlist). Native builds opt
 //! into craft-fonts' OFL LXGW Chinese face, so a host without a Han system face still draws Chinese
-//! interface text; no font file is stored in this repo.
+//! interface text, and into its OFL Carlito, so cells in Calibri keep that font's widths on a host
+//! without it; no font file is stored in this repo.
 //!
 //! Chrome colours belong in [`Tokens`], each with a light and a dark value; colours
 //! drawn on the sheet keep their light value in both themes, because the sheet stays white. The
@@ -31,17 +32,18 @@ use font_fallback::{
 };
 #[cfg(all(test, unix, not(target_os = "macos")))]
 use font_fallback::{covers_arabic, fontconfig_arabic, parse_fc_match};
+#[cfg(test)]
+pub(crate) use font_setup::drop_unparseable_fonts;
+pub(crate) use font_setup::font_parses;
 use font_setup::pick;
 pub use font_setup::{
     CELL, CELL_BOLD, CELL_BOLD_ITALIC, CELL_ITALIC, CraftFont, HanOrder, MATH, MATH_BOLD, MATH_ITALIC, MONO, SERIF, SERVED_FONTS, ServedFace, UI,
-    UI_BOLD, available_text, cell_family, cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts, craft_fonts_cover,
-    craft_fonts_loaded, craft_fonts_required, font_definitions, font_definitions_for_language, font_definitions_with, pinned_font_definitions,
-    symbol_fallback, ui_bold, ui_font,
+    UI_BOLD, available_text, carlito_fonts_loaded, cell_family, cell_text_width, chinese_font_loaded, craft_embedded_faces, craft_font_scripts,
+    craft_fonts_cover, craft_fonts_loaded, craft_fonts_required, font_definitions, font_definitions_for_language, font_definitions_with,
+    pinned_font_definitions, symbol_fallback, ui_bold, ui_font,
 };
 #[cfg(test)]
 use font_setup::{candidates, craft_font_faces, font_definitions_impl, try_load};
-#[cfg(test)]
-pub(crate) use font_setup::{drop_unparseable_fonts, font_parses};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
