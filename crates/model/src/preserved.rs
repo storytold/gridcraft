@@ -204,6 +204,11 @@ pub struct Preserved {
     pub vml: Option<PreservedPart>,
     /// Chart sheets, in file order (workbook owner only).
     pub sheets: Vec<PreservedSheet>,
+    /// The VBA project part's relationships to its signatures (workbook owner only). Kept apart
+    /// from `rels` and `parts`, because they are written only beside the project itself.
+    pub vba_rels: Vec<PreservedRel>,
+    /// Every kept part reachable from `vba_rels`.
+    pub vba_parts: Vec<PreservedPart>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
@@ -219,6 +224,8 @@ impl Preserved {
             && self.elements.is_empty()
             && self.vml.is_none()
             && self.sheets.is_empty()
+            && self.vba_rels.is_empty()
+            && self.vba_parts.is_empty()
             && self.charts.is_empty()
     }
     /// Total bytes held.
@@ -226,6 +233,7 @@ impl Preserved {
         self.parts
             .iter()
             .chain(self.vml.iter())
+            .chain(self.vba_parts.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
             .fold(0usize, |n, p| n.saturating_add(p.data.len()))
     }

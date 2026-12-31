@@ -635,6 +635,13 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
     }
 }
 
+/// Writes the kept digital signatures of the VBA project just written as `project`.
+pub fn write_vba_signatures(wb: &Workbook, project: &str, out: &mut Out) {
+    let Some(p) = wb.preserved.as_deref().filter(|p| !p.vba_rels.is_empty()) else { return };
+    let names = write_parts(out, &p.vba_parts);
+    out.part(&rels_part_name(project), None, part_rels_xml(&p.vba_rels, &names).into_bytes());
+}
+
 /// The workbook's kept elements of `slot` that refer to no part (`fileVersion`, `ext`).
 pub fn workbook_elements(wb: &Workbook, slot: &str) -> String {
     let Some(p) = wb.preserved.as_deref() else { return String::new() };
