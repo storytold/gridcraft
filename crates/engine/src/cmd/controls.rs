@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
 /// The longest caption or name a control takes.
 const MAX_TEXT: usize = 1_024;
 
-fn control_json(c: &FormControl) -> Json {
+pub(crate) fn control_json(c: &FormControl) -> Json {
     let mut o = json!({
         "id": c.id,
         "kind": match c.kind { ControlKind::Button => "button", ControlKind::Slider => "slider", ControlKind::Spin => "spinButton" },
