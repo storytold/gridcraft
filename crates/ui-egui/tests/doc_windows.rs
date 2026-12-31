@@ -18,6 +18,8 @@ thread_local! {
     static INFOS: RefCell<egui::ViewportIdMap<ViewportInfo>> = RefCell::new(egui::ViewportIdMap::default());
     /// The viewport commands the app sent this frame.
     static SENT: RefCell<Vec<(ViewportId, ViewportCommand)>> = const { RefCell::new(Vec::new()) };
+    /// Each child window's frame setting as received by the native backend.
+    static DECORATIONS: RefCell<egui::ViewportIdMap<Option<bool>>> = RefCell::new(egui::ViewportIdMap::default());
     /// Input events for the root window's next frame (a key pressed in it).
     static EVENTS: RefCell<Vec<egui::Event>> = const { RefCell::new(Vec::new()) };
 }
@@ -40,12 +42,17 @@ struct Desk {
 
 impl Desk {
     fn new(quit_with_last_window: bool) -> Desk {
+        Self::with_builder(quit_with_last_window, egui::ViewportBuilder::default())
+    }
+
+    fn with_builder(quit_with_last_window: bool, base: egui::ViewportBuilder) -> Desk {
         INFOS.with(|i| i.borrow_mut().clear());
         let ctx = Context::default();
         gridcraft_ui_egui::framework::install_headless(&ctx);
         ctx.set_embed_viewports(false);
         Context::set_immediate_viewport_renderer(|ctx, viewport| {
             let id = viewport.ids.this;
+            DECORATIONS.with(|d| d.borrow_mut().insert(id, viewport.builder.decorations));
             let mut input = RawInput { viewport_id: id, ..RawInput::default() };
             input.viewports = INFOS.with(|i| i.borrow().clone());
             input.viewports.entry(id).or_default().parent = Some(viewport.ids.parent);
@@ -55,7 +62,8 @@ impl Desk {
         let mut session = Session::new();
         session.new_workbook();
         let mut app = SheetApp::new(session, Default::default());
-        let windows = DocWindows::new(&mut app, egui::ViewportBuilder::default(), quit_with_last_window);
+        app.window_controls = base.decorations == Some(false);
+        let windows = DocWindows::new(&mut app, base, quit_with_last_window);
         let mut desk = Desk { ctx, app, windows };
         desk.frames(3);
         desk
@@ -65,6 +73,7 @@ impl Desk {
     /// commands sent.
     fn frame_with(&mut self, act: impl FnOnce(&mut SheetApp, &Context)) -> Vec<(ViewportId, ViewportCommand)> {
         SENT.with(|s| s.borrow_mut().clear());
+        DECORATIONS.with(|d| d.borrow_mut().clear());
         let mut input = RawInput { viewport_id: ViewportId::ROOT, ..RawInput::default() };
         input.viewports = INFOS.with(|i| i.borrow().clone());
         input.viewports.entry(ViewportId::ROOT).or_default();
@@ -233,6 +242,22 @@ fn each_window_keeps_its_own_selection_and_draft() {
         assert_eq!(desk.app.session.doc().unwrap().selection.active, CellRef::parse(cell).unwrap(), "window {w} keeps its selection");
     }
     assert!(desk.app.session.documents().iter().all(|d| !d.is_dirty()), "drawing the other window commits no draft");
+}
+
+#[test]
+fn new_workbook_window_respects_the_desktop_frame_choice() {
+    for decorations in [Some(false), Some(true), None] {
+        let mut base = egui::ViewportBuilder::default();
+        if let Some(on) = decorations {
+            base = base.with_decorations(on);
+        }
+        let mut desk = Desk::with_builder(true, base);
+        desk.app.run("file.new", json!({})).unwrap();
+        desk.frames(3);
+        let child = desk.viewport(desk.window_of(1));
+        let frame = DECORATIONS.with(|d| d.borrow()[&child]);
+        assert_eq!(frame, Some(decorations.unwrap_or(true)), "root decorations: {decorations:?}");
+    }
 }
 
 #[test]

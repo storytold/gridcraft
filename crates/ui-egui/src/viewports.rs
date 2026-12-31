@@ -92,8 +92,8 @@ impl Viewports {
     }
 
     /// Draws every window of `windows`: the root's into `ui`, every other one in an immediate
-    /// viewport built by `builder` (with system decorations) and drawn by `content`. Returns what
-    /// happened to the windows this frame.
+    /// viewport built by `builder` and drawn by `content`. System decorations are the default
+    /// unless the builder opts out. Returns what happened to the windows this frame.
     pub fn show<T>(
         &mut self,
         ui: &mut Ui,
@@ -122,7 +122,8 @@ impl Viewports {
         let children: Vec<WindowId> = windows.ids().filter(|&id| self.root != Some(id)).collect();
         for id in children {
             let Some(data) = windows.get(id) else { continue };
-            let mut viewport = builder(id, data).with_decorations(true);
+            let mut viewport = builder(id, data);
+            viewport.decorations.get_or_insert(true);
             let position = match self.seen.get(&id) {
                 Some(seen) => seen.position,
                 None => self.place(windows, id, &viewport),
