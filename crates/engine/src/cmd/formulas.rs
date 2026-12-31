@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gridcraft_core::{CellError, CellRef, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
 use serde_json::{Value as Json, json};
 
@@ -339,18 +339,22 @@ fn valid_name(n: &str) -> bool {
     n.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?'))
 }
 
-/// Looks like an R1C1 reference (`R`, `C`, `RC`, `R2`, `C3`, `R1C1`), which Excel doesn't
-/// accept as a name.
+/// Reads as an R1C1 reference or begins with one, which no name may: a workbook saved with a name
+/// such as `R1_Total` can fail to open in other spreadsheet software. That is `R` and a row number,
+/// or `C` or `RC` and a column number; or `R`, `C` or `RC` alone. The number is every digit that
+/// follows, and must be on the sheet (`R0C0` is a name). A `.` after it makes a name of the whole
+/// again (`R1.x`).
 pub(crate) fn is_r1c1(n: &str) -> bool {
-    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
-    let mut rest = n;
-    if let Some(r) = rest.strip_prefix(['R', 'r']) {
-        rest = r.get(digits(r)..).unwrap_or("");
-    }
-    if let Some(c) = rest.strip_prefix(['C', 'c']) {
-        rest = c.get(digits(c)..).unwrap_or("");
-    }
-    rest.is_empty() && !n.is_empty()
+    let numbered = |rest: Option<&str>, max: u32| {
+        rest.is_some_and(|rest| {
+            let (number, after) = rest.split_at(rest.bytes().take_while(u8::is_ascii_digit).count());
+            number.parse().is_ok_and(|v: u32| (1..=max).contains(&v)) && !after.starts_with('.')
+        })
+    };
+    let row = n.strip_prefix(['R', 'r']);
+    let col = n.strip_prefix(['C', 'c']);
+    let row_col = row.and_then(|r| r.strip_prefix(['C', 'c']));
+    [row, col, row_col].contains(&Some("")) || numbered(row, MAX_ROWS) || numbered(col, MAX_COLS) || numbered(row_col, MAX_COLS)
 }
 
 fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
@@ -358,7 +362,10 @@ fn define_name(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("defineName".into(), json!({})));
         return ok();
     };
-    if !valid_name(&name) {
+    // An edit that keeps the name doesn't check it again: a file may hold one refused here, and what
+    // it refers to must stay editable.
+    let kept = str_param(p, "oldName").is_some_and(|old| old.eq_ignore_ascii_case(&name));
+    if !kept && !valid_name(&name) {
         return Err(EngineError::Other("The name that you entered is not valid.".into()));
     }
     for n in [Some(name.as_str()), str_param(p, "oldName")].into_iter().flatten() {

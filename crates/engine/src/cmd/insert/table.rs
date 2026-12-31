@@ -297,10 +297,12 @@ fn valid_table_name(name: &str) -> bool {
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     let name = str_param(p, "name").ok_or_else(|| bad("table.rename", "missing `name`"))?.to_string();
-    if !valid_table_name(&name) {
+    let wb = &s.doc()?.wb;
+    // A file may hold a table whose name is refused here: it can keep the name.
+    let kept = wb.sheet(si).and_then(|sh| sh.tables.get(ti)).is_some_and(|t| t.name.eq_ignore_ascii_case(&name));
+    if !kept && !valid_table_name(&name) {
         return Err(EngineError::Other("The name that you entered is not valid.".into()));
     }
-    let wb = &s.doc()?.wb;
     if wb.table(&name).is_some_and(|x| x != (si, ti)) || wb.names.iter().any(|n| n.name.eq_ignore_ascii_case(&name)) {
         return Err(EngineError::Other("The name entered already exists. Enter a unique name.".into()));
     }

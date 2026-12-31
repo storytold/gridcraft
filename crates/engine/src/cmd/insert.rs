@@ -511,7 +511,7 @@ mod tests {
         assert!(e.to_string().contains("already exists"), "{e}");
         let e = s.execute("table.rename", json!({"table": "Table1", "name": "rate"})).unwrap_err();
         assert!(e.to_string().contains("already exists"), "{e}");
-        for n in ["R2C3", "c", "r", "RC", "C5"] {
+        for n in ["R2C3", "c", "r", "RC", "C5", "R1_Total"] {
             let e = s.execute("table.rename", json!({"table": "Table1", "name": n})).unwrap_err();
             assert!(e.to_string().contains("not valid"), "{n}: {e}");
             let e = s.execute("insert.table", json!({"range": "C1:C2", "name": n})).unwrap_err();
@@ -519,6 +519,10 @@ mod tests {
         }
         s.execute("table.rename", json!({"table": "Table1", "name": "Table1"})).unwrap();
         s.execute("table.rename", json!({"table": "Table1", "name": "Rates"})).unwrap();
+        // A file may hold a table whose name is refused here: it can keep the name, not take another such.
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0].name = "R1_Total".into();
+        s.execute("table.rename", json!({"table": "R1_Total", "name": "R1_Total"})).unwrap();
+        s.execute("table.rename", json!({"table": "R1_Total", "name": "R2_Total"})).unwrap_err();
     }
 
     #[test]
