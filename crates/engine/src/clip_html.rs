@@ -7,6 +7,8 @@
 //! it to keep such cells numeric (#257). Only the table structure, the cell text and these two
 //! attributes are read; everything else in the markup is ignored.
 
+use std::collections::HashMap;
+
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
 const MAX_HTML: usize = 16 * 1024 * 1024;
 /// Widest `colspan` honoured (the sheet's column count).
@@ -27,6 +29,7 @@ pub(crate) struct HtmlCell {
     pub text: String,
     pub num: Option<f64>,
     pub header: bool,
+    pub literal_text: bool,
 }
 
 /// The cells of the first table in `html`, row by row, read no further than `max_rows` rows of
@@ -37,6 +40,15 @@ pub(crate) struct HtmlCell {
 /// the first column; they get no `rowspan` padding, and outer rowspans count outer rows only.
 /// Empty when there is no table.
 pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<Vec<HtmlCell>> {
+    table_cells_with_class_formats(html, max_rows, max_cols, &HashMap::new())
+}
+
+pub(crate) fn table_cells_with_class_formats(
+    html: &str,
+    max_rows: usize,
+    max_cols: usize,
+    class_formats: &HashMap<&str, (bool, usize, bool)>,
+) -> Vec<Vec<HtmlCell>> {
     if html.len() > MAX_HTML {
         return Vec::new();
     }
@@ -70,7 +82,7 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
         rest = rest.get(gt + 1..).unwrap_or_default();
         let closing = tag.starts_with('/');
         let body = tag.trim_start_matches('/');
-        let name_end = body.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(body.len());
+        let name_end = body.find(|c: char| html_space(c) || c == '/').unwrap_or(body.len());
         let name = body.get(..name_end).unwrap_or_default().to_ascii_lowercase();
         let attrs = body.get(name_end..).unwrap_or_default();
         if ignored_depth > 0 {
@@ -135,10 +147,23 @@ pub(crate) fn table_cells(html: &str, max_rows: usize, max_cols: usize) -> Vec<V
                     frame.finish_cell();
                     let num =
                         attr(attrs, "x:num").or_else(|| attr(attrs, "sdval")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|n| n.is_finite());
+                    // For simple classes, compare declaration priority first and stylesheet order second.
+                    let literal_text = !class_formats.is_empty()
+                        && attr(attrs, "class").is_some_and(|classes| {
+                            craft_html::unescape_attr(classes)
+                                .split(html_space)
+                                .filter_map(|class| class_formats.get(class))
+                                .max_by_key(|(important, order, _)| (*important, *order))
+                                .is_some_and(|(_, _, text)| *text)
+                        });
                     let colspan = span(attrs, "colspan", MAX_SPAN);
                     let rowspan = span(attrs, "rowspan", MAX_ROW_SPAN);
-                    frame.cell =
-                        Some(OpenCell { cell: HtmlCell { text: String::new(), num, header: name == "th" }, colspan, rowspan, reserve: None });
+                    frame.cell = Some(OpenCell {
+                        cell: HtmlCell { text: String::new(), num, header: name == "th", literal_text },
+                        colspan,
+                        rowspan,
+                        reserve: None,
+                    });
                 }
             }
             ("td" | "th", true) => {
@@ -219,6 +244,64 @@ impl TableFrame {
             self.grid.nested_rows = self.grid.nested_rows.saturating_add(1);
         }
     }
+}
+
+/// Whether a worksheet's head links the standard sibling stylesheet.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn links_worksheet_stylesheet(html: &str) -> bool {
+    let mut rest = html;
+    let mut in_head = false;
+    let mut template_depth = 0usize;
+    let mut worksheet = false;
+    let mut linked = false;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        let Some(end) = tag_end(rest) else { return false };
+        let tag = rest.get(1..end).unwrap_or_default();
+        rest = rest.get(end + 1..).unwrap_or_default();
+        let name_end = tag.find(html_space).unwrap_or(tag.len());
+        let (name, attrs) = tag.split_at(name_end);
+        if name.eq_ignore_ascii_case("template") {
+            template_depth += 1;
+        } else if name.eq_ignore_ascii_case("/template") {
+            template_depth = template_depth.saturating_sub(1);
+        } else if name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("title") {
+            rest = find_end_tag(rest, name).and_then(|i| rest.get(i..)).unwrap_or_default();
+        }
+        if template_depth > 0 {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("body") || name.eq_ignore_ascii_case("/html") {
+            return false;
+        }
+        if name.eq_ignore_ascii_case("/head") {
+            return in_head && worksheet && linked;
+        }
+        if name.eq_ignore_ascii_case("head") {
+            in_head = true;
+        }
+        // Only a direct, unconditional sibling link can supply cell types.
+        let decoded = |key: &str| attr(attrs, key).map(craft_html::unescape_attr);
+        if name.eq_ignore_ascii_case("base") && attr(attrs, "href").is_some() {
+            return false;
+        }
+        if in_head && name.eq_ignore_ascii_case("meta") {
+            worksheet |= decoded("name").is_some_and(|v| v.eq_ignore_ascii_case("ProgId"))
+                && decoded("content").is_some_and(|value| {
+                    let Some((producer, kind)) = value.split_once('.') else { return false };
+                    !producer.is_empty() && producer.bytes().all(|b| b.is_ascii_alphanumeric()) && kind.eq_ignore_ascii_case("Sheet")
+                });
+        } else if in_head && name.eq_ignore_ascii_case("link") {
+            linked |= decoded("rel").is_some_and(|v| v.eq_ignore_ascii_case("stylesheet"))
+                && decoded("href").is_some_and(|v| v == "stylesheet.css")
+                && decoded("media").is_none_or(|v| v.trim_matches(html_space).is_empty() || v.trim_matches(html_space).eq_ignore_ascii_case("all"));
+        }
+    }
+    false
 }
 
 /// A `colspan`/`rowspan` attribute: at least 1, at most `max` (the sheet's extent), so a hostile
@@ -370,6 +453,11 @@ fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     (0..=h.len() - n.len()).find(|&i| h.get(i..i + n.len()).is_some_and(|w| w.eq_ignore_ascii_case(n)))
 }
 
+// HTML separates tokens on ASCII whitespace, including form feed but not NBSP.
+fn html_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
 /// Byte index of the end tag `</name>` in `hay`: the name must end there (whitespace, `/` or `>`
 /// follows, or the input ends), so `</scripture>` does not end a `<script>`.
 fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
@@ -380,7 +468,7 @@ fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
         let after = at.saturating_add(needle.len());
         match hay.as_bytes().get(after) {
             None => return Some(at),
-            Some(b) if b.is_ascii_whitespace() || *b == b'/' || *b == b'>' => return Some(at),
+            Some(b) if html_space(char::from(*b)) || *b == b'/' || *b == b'>' => return Some(at),
             Some(_) => from = after,
         }
     }
@@ -392,16 +480,16 @@ fn find_end_tag(hay: &str, name: &str) -> Option<usize> {
 fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
     let mut s = attrs;
     loop {
-        s = s.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        s = s.trim_start_matches(|c: char| html_space(c) || c == '/');
         if s.is_empty() {
             return None;
         }
-        let key_end = s.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(s.len());
+        let key_end = s.find(|c: char| html_space(c) || c == '=' || c == '/').unwrap_or(s.len());
         let key = s.get(..key_end).unwrap_or_default();
-        s = s.get(key_end..).unwrap_or_default().trim_start();
+        s = s.get(key_end..).unwrap_or_default().trim_start_matches(html_space);
         let mut value = None;
         if let Some(after) = s.strip_prefix('=') {
-            let after = after.trim_start();
+            let after = after.trim_start_matches(html_space);
             let (v, next) = match after.chars().next() {
                 Some(q @ ('"' | '\'')) => {
                     let inner = after.get(1..).unwrap_or_default();
@@ -409,7 +497,7 @@ fn attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
                     (inner.get(..end).unwrap_or_default(), inner.get(end + 1..).unwrap_or_default())
                 }
                 _ => {
-                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    let end = after.find(html_space).unwrap_or(after.len());
                     (after.get(..end).unwrap_or_default(), after.get(end..).unwrap_or_default())
                 }
             };
