@@ -148,12 +148,11 @@ fn cell_text_longer_than_excel_allows_is_kept_whole_with_a_warning() {
     let (wb, rep) = read_sst(plain(most + 1));
     assert_eq!(a1(&wb), Value::Text("a".repeat(most + 1).into()));
     assert!(rep.warnings.contains(&LONG_TEXT.to_string()), "{:?}", rep.warnings);
-    // A long shared string in a cell inside another formula's array isn't kept there (the array
-    // fills it), so it isn't counted.
+    // A retained array follower keeps its full text in the spill cache and counts once.
     let in_array = r#"<sheetData><row r="1"><c r="A1"><f t="array" ref="A1:A2">1</f><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>0</v></c></row></sheetData>"#;
     let (wb, rep) = read_xlsx(&minimal(in_array, &[("xl/sharedStrings.xml", &plain(most + 1))], SST_RELS, "")).unwrap();
-    assert_eq!(value(&wb, "A2"), Value::Empty);
-    assert!(!rep.warnings.iter().any(|w| w.contains("longer than Excel's")), "{:?}", rep.warnings);
+    assert_eq!(value(&wb, "A2"), Value::Text("a".repeat(most + 1).into()));
+    assert!(rep.warnings.contains(&LONG_TEXT.to_string()), "{:?}", rep.warnings);
     // A long shared string no cell uses is not warned about; the cells using
     // one are counted, each.
     let two = |cells: &str| {
@@ -187,12 +186,11 @@ fn cell_text_longer_than_excel_allows_is_kept_whole_with_a_warning() {
         assert_eq!(a1(&wb), Value::Text("a".repeat(most).into()));
         assert!(!rep.warnings.iter().any(|w| w.contains("longer than Excel's")), "{:?}", rep.warnings);
     }
-    // A formula's cached result is read as it is, but opening a workbook calculates the formulas
-    // that parse again, so the cached text isn't kept and isn't counted.
+    // Opening normally keeps a parsed formula's saved text too, so count it at import.
     let formula = format!(r#"<sheetData><row r="1"><c r="A1" t="str"><f>REPT("a",40000)</f><v>{}</v></c></row></sheetData>"#, "a".repeat(most + 1));
     let (wb, rep) = read_xlsx(&minimal(&formula, &[], "", "")).unwrap();
     assert_eq!(a1(&wb), Value::Text("a".repeat(most + 1).into()));
-    assert!(!rep.warnings.iter().any(|w| w.contains("longer than Excel's")), "{:?}", rep.warnings);
+    assert!(rep.warnings.contains(&LONG_TEXT.to_string()), "{:?}", rep.warnings);
     // A formula GridCraft can't parse isn't calculated, so its cached text is kept, and it is
     // counted.
     let unparsed = format!(r#"<sheetData><row r="1"><c r="A1" t="str"><f>1+</f><v>{}</v></c></row></sheetData>"#, "a".repeat(most + 1));
