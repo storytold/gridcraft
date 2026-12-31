@@ -365,16 +365,26 @@ impl NumberFormat {
                 Some(render::render_general(sec, &text))
             }
             SecKind::Date => {
-                if minus {
-                    None
-                } else if let Some(system) = sec.system {
-                    // The tokens after `[$-F800]` are only a fallback: the region decides.
+                // Excel shows a negative time (no calendar parts) in the 1904 system as the
+                // magnitude with a minus sign (-1.5 in `[h]:mm` is "-36:00"); the 1900 system and
+                // calendar sections overflow to hashes.
+                if let Some(system) = sec.system {
+                    // The tokens after `[$-F800]` are only a fallback: the region decides, so
+                    // whether the value may show as a negative time is decided by the calendar
+                    // parts of the section the region will actually render, not by the tag.
                     let code = if system == System::LongDate { region.long_date } else { region.long_time };
                     let own = region_code(code);
-                    match own.inner.sections.first() {
-                        Some(s) if s.kind == SecKind::Date => render::render_date(s, sec.calendar, n.abs(), sys, region),
-                        _ => render::render_date(sec, sec.calendar, n.abs(), sys, region),
+                    let resolved = match own.inner.sections.first() {
+                        Some(s) if s.kind == SecKind::Date => s,
+                        _ => sec,
+                    };
+                    if minus && (sys == DateSystem::D1900 || resolved.needs_date) {
+                        None
+                    } else {
+                        render::render_date(resolved, sec.calendar, n.abs(), sys, region)
                     }
+                } else if minus && (sys == DateSystem::D1900 || sec.needs_date) {
+                    None
                 } else {
                     render::render_date(sec, sec.calendar, n.abs(), sys, region)
                 }
