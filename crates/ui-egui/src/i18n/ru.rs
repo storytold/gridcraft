@@ -1760,6 +1760,8 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Validation List Items" => "Элементы списка проверки",
         "Value Field Settings" => "Параметры поля значений",
         "Windows" => "Окна",
+        "There's a problem with this formula: “{formula}”. At character {position}, use “{separator}” between function arguments." => "В этой формуле ошибка: «{formula}». В позиции {position} разделите аргументы функции знаком «{separator}».",
+        "There's a problem with this formula: “{formula}”. Check the formula near character {position}." => "В этой формуле ошибка: «{formula}». Проверьте формулу около позиции {position}.",
         _ => return None,
     })
 }
