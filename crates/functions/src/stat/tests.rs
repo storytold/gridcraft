@@ -903,6 +903,16 @@ fn continuous() {
 }
 
 #[test]
+fn beta_inv_probability_endpoints() {
+    is_err(ev("BETA.INV", vec![n(0.0), n(0.5), n(0.5)]), CellError::Num);
+    is_err(ev("BETA.INV", vec![n(1.0), n(0.5), n(0.5)]), CellError::Num);
+    close(ev("BETA.INV", vec![n(0.5), n(0.5), n(0.5)]), 0.5);
+    close(ev("BETAINV", vec![n(0.0), n(0.5), n(0.5), n(1.0), n(3.0)]), 1.0);
+    close(ev("BETAINV", vec![n(1.0), n(0.5), n(0.5), n(1.0), n(3.0)]), 3.0);
+    is_err(ev("BETA.INV", vec![n(0.0), n(0.5), n(0.5), e(CellError::NA), n(3.0)]), CellError::NA);
+}
+
+#[test]
 fn gamma_density_at_zero_shape_one_is_num() {
     for scale in [0.1, 0.9, 1.0, 1.9, 2.0, 10_000_000_000.0] {
         is_err(ev("GAMMA.DIST", vec![n(0.0), n(1.0), n(scale), b(false)]), CellError::Num);

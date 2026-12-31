@@ -768,9 +768,20 @@ pub(super) fn betadist_legacy(a: &[Arg], _: C) -> R<Value> {
 }
 
 pub(super) fn beta_inv(a: &[Arg], _: C) -> R<Value> {
+    beta_inv_impl(a, true)
+}
+
+pub(super) fn betainv_legacy(a: &[Arg], _: C) -> R<Value> {
+    beta_inv_impl(a, false)
+}
+
+fn beta_inv_impl(a: &[Arg], reject_endpoints: bool) -> R<Value> {
     let (p, al, be) = (num(a, 0)?, num(a, 1)?, num(a, 2)?);
     let (lo, hi) = beta_bounds(a, 3)?;
     if al <= 0.0 || be <= 0.0 || !(0.0..=1.0).contains(&p) {
+        return Err(CellError::Num);
+    }
+    if reject_endpoints && (p == 0.0 || p == 1.0) {
         return Err(CellError::Num);
     }
     let z = if p == 0.0 {
