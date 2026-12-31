@@ -213,6 +213,41 @@ fn cancel_leaves_the_selected_text_selected() {
 }
 
 #[test]
+fn accessibility_focus_on_second_name_then_enter_inserts_it() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness(true);
+    press(&mut h, Key::F3);
+    assert_eq!(dialog(&h), Some("pasteName"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"));
+
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sales").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sales").is_focused(), "screen-reader focus stays on the second name");
+    // Space selects only without confirming.
+    press(&mut h, Key::Space);
+    assert_eq!(dialog(&h), Some("pasteName"), "Space keeps Paste Name open");
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"), "Enter inserts the focused second name");
+
+    // Reopen and verify direct Action::Focus followed immediately by Enter inserts the second name.
+    h.state_mut().editor = None;
+    h.run_steps(2);
+    press(&mut h, Key::F3);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sales").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sales").is_focused());
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"));
+}
+
+#[test]
 fn paste_list_writes_the_names_from_the_active_cell() {
     let mut h = harness(true);
     h.state_mut().run("selection.set", json!({"range": "C2"})).unwrap();

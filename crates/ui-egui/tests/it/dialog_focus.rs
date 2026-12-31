@@ -994,25 +994,32 @@ fn command_journal_and_go_to_scroll_virtualized_rows_on_tab() {
     h.state_mut().dialog = None;
     h.run_steps(2);
 
-    // Go To with many named ranges: Tab scrolls past initially visible rows.
+    // Go To with many named ranges: the ListBox is one Tab stop and ArrowDown scrolls virtualized
+    // rows past initially visible entries to Name30.
     for i in 1..=30 {
         h.state_mut().session.execute("formulas.defineName", json!({"name": format!("Name{i:02}"), "refersTo": format!("=Sheet1!$A${i}")})).unwrap();
     }
     h.state_mut().open_dialog("goTo", json!({}));
     h.run_steps(4);
     assert!(h.query_by_label("Name30").is_none(), "Name30 starts scrolled out of view in Go To");
-    h.get_by_label("Name01").focus();
+    h.get_by_role_and_label(Role::ListBoxOption, "Name01").focus();
     h.run_steps(2);
     let mut saw_last = false;
-    for _ in 0..45 {
-        h.key_press(Key::Tab);
+    for _ in 0..35 {
+        h.key_press(Key::ArrowDown);
         h.run_steps(2);
-        if h.query_by_label("Name30").is_some() {
+        if h.query_by_role_and_label(Role::ListBoxOption, "Name30").is_some_and(|n| n.is_focused()) {
             saw_last = true;
             break;
         }
     }
-    assert!(saw_last, "Tab in Go To scrolls virtualized named ranges to Name30");
+    assert!(saw_last, "ArrowDown in Go To scrolls virtualized named ranges to Name30");
+    let list_rect = h.get_by_role_and_label(Role::ListBox, "Named ranges and recent references").rect();
+    let last_rect = h.get_by_role_and_label(Role::ListBoxOption, "Name30").rect();
+    assert!(list_rect.contains(last_rect.center()), "Name30 scrolled inside Go To list bounds");
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "Tab leaves the Go To list to Reference:");
 }
 
 #[test]
@@ -1053,4 +1060,113 @@ fn data_analysis_output_radio_enter_confirms_without_changing_choice() {
         sheets_before + 1,
         "Enter kept New Worksheet Ply instead of switching to Output Range before confirming"
     );
+}
+
+#[test]
+fn data_analysis_list_tab_space_enter_and_accessibility_focus() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness();
+    h.state_mut().open_dialog("analysisToolPak", json!({}));
+    h.run_steps(4);
+
+    // Tab enters the Analysis Tools list on the first tool without selecting or opening it.
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Anova: Single Factor").is_focused());
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Data Analysis");
+
+    // Space selects only without opening the tool form.
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Data Analysis");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["pick"], json!("anovaSingle"));
+
+    // ArrowDown to Histogram; Space still keeps the tool list open; Enter opens Histogram's form.
+    for _ in 0..9 {
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Histogram").is_focused());
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Data Analysis", "Space on Histogram selects without confirming");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Histogram", "Enter on focused Histogram opens its form");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["tool"], json!("histogram"));
+
+    // Screen-reader Action::Focus on another tool moves the lead and Enter opens that tool.
+    h.state_mut().open_dialog("analysisToolPak", json!({}));
+    h.run_steps(4);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Descriptive Statistics").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Descriptive Statistics").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().unwrap().title, "Descriptive Statistics");
+}
+
+#[test]
+fn recommended_charts_list_tab_space_enter_and_accessibility_focus() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness();
+    h.state_mut()
+        .session
+        .execute("range.setValues", json!({"range": "A1", "values": [["Fruit", "Sales"], ["Apples", 5], ["Pears", 3], ["Plums", 2]]}))
+        .unwrap();
+    h.state_mut().session.execute("selection.set", json!({"range": "A1:B4"})).unwrap();
+    h.state_mut().open_dialog("recommendedCharts", json!({}));
+    h.run_steps(4);
+
+    // Tab enters the dialog through its tab buttons into the Chart types list.
+    let mut reached_list = false;
+    for _ in 0..6 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_all_by_role(Role::ListBoxOption).any(|n| n.is_focused()) {
+            reached_list = true;
+            break;
+        }
+    }
+    assert!(reached_list, "Tab reaches the Chart types list");
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().charts.is_empty());
+
+    // ArrowDown to Pie, Space selects without inserting, Enter inserts Pie and closes the dialog.
+    let mut focused_pie = h.query_by_role_and_label(Role::ListBoxOption, "Pie").is_some_and(|n| n.is_focused());
+    for _ in 0..8 {
+        if focused_pie {
+            break;
+        }
+        h.key_press(Key::ArrowDown);
+        h.run_steps(2);
+        focused_pie = h.query_by_role_and_label(Role::ListBoxOption, "Pie").is_some_and(|n| n.is_focused());
+    }
+    assert!(focused_pie, "ArrowDown reaches Pie in Recommended Charts");
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("recommendedCharts"), "Space selects without inserting");
+    assert!(h.state().session.active().unwrap().wb.active().unwrap().charts.is_empty());
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter inserts the focused chart and closes Recommended Charts");
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::Pie]);
+
+    // Screen-reader Action::Focus on another chart moves focus and Enter inserts that chart.
+    h.state_mut().open_dialog("recommendedCharts", json!({}));
+    h.run_steps(4);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Pie").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Pie").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none());
+    let kinds: Vec<_> = h.state().session.active().unwrap().wb.active().unwrap().charts.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [gridcraft_engine::model::ChartKind::Pie, gridcraft_engine::model::ChartKind::Pie]);
 }

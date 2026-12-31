@@ -151,6 +151,7 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             index = index.saturating_sub(1);
         }
         let mut selected = Selection::single(index);
+        let mut lead = Some(index);
         let mut list = List::new(label)
             .id(list_id)
             .listbox()
@@ -158,17 +159,21 @@ pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
             .sizing(Sizing::FillWidth)
             .max_rows(10)
             .selection(Bind::bound(&mut selected))
-            .keyboard_lead(Bind::given(Some(index)));
+            .keyboard_lead(Bind::bound(&mut lead));
         if index != before {
             list = list.reveal(index);
         }
         let source = keyed(&rows, |&(i, _)| i);
-        let out = list.show_items(ui, &source, &mut |i, _| ListRow::new(rows[*i].1.to_owned()).option());
-        d.list_index = selected.lead.unwrap_or(index);
+        let out = ui.push_id("paste-names-list", |ui| list.show_items(ui, &source, &mut |i, _| ListRow::new(rows[*i].1.to_owned()).option())).inner;
+        d.list_index = lead.or(selected.lead).unwrap_or(index);
         for event in out.events {
-            if let CollectionEvent::Activate(i) = event {
-                d.list_index = i;
-                *confirm = true;
+            match event {
+                CollectionEvent::LeadMoved { key, .. } => d.list_index = key,
+                CollectionEvent::Activate(i) => {
+                    d.list_index = i;
+                    *confirm = true;
+                }
+                _ => {}
             }
         }
         d.values.insert("name".into(), json!(rows[d.list_index].1));

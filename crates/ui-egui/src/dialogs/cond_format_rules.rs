@@ -41,7 +41,7 @@ pub(super) fn manage_rules(app: &mut SheetApp, ui: &mut egui::Ui) {
                                 focused_rect = Some(resp.rect);
                             }
                         };
-                        ui.caption(format!("{}. {kind}  applies to {ranges}", i + 1));
+                        ui.add(egui::Label::new(format!("{}. {kind}  applies to {ranges}", i + 1)).selectable(true));
                         if kind.contains("ColorScale") {
                             let resp = ui.small_button(lang.tr("Edit"));
                             track(&resp);

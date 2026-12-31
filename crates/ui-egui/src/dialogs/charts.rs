@@ -75,25 +75,53 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
     let t = crate::theme::Tokens::get(ui.ctx());
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
+            use craft_behavior::{Selection, keyed};
+            use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+            use craft_ui::list::{List, ListRow};
+
             ui.set_width(190.0);
-            egui::ScrollArea::vertical().id_salt("chart_choices").max_height(300.0).show(ui, |ui| {
-                for (i, (kind, _, label)) in choices.iter().enumerate() {
-                    let resp = ui
-                        .horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                            icons::paint(ui.painter(), r.shrink(2.0), chart_icon(kind), t.text);
-                            ui.choice(i == d.list_index, label.as_str())
-                        })
-                        .inner;
-                    if resp.clicked() {
-                        select_chart(d, i);
-                    }
-                    if resp.double_clicked() {
-                        select_chart(d, i);
-                        *confirm = true;
+            if !choices.is_empty() {
+                let index = d.list_index.min(choices.len() - 1);
+                let mut selected = Selection::single(index);
+                let mut lead = Some(index);
+                let rows: Vec<usize> = (0..choices.len()).collect();
+                let source = keyed(&rows, |&i| i);
+                let out = ui
+                    .push_id("chart-choices-list", |ui| {
+                        List::new(app.ui.language.tr("Chart types"))
+                            .id(ui.make_persistent_id(("chart_choices", d.tab.as_str())))
+                            .listbox()
+                            .select(SelectMode::Single)
+                            .sizing(Sizing::FillWidth)
+                            .max_rows(12)
+                            .selection(Bind::bound(&mut selected))
+                            .keyboard_lead(Bind::bound(&mut lead))
+                            .show_items(ui, &source, &mut |&i, _| {
+                                let (kind, _, label) = &choices[i];
+                                let icon = chart_icon(kind);
+                                ListRow::new(label.clone()).option().lead_painter(move |cx, rect| {
+                                    let side = rect.width().min(rect.height());
+                                    let box_rect = egui::Rect::from_center_size(rect.center(), vec2(side, side));
+                                    icons::paint(&cx.painter, box_rect, icon, cx.ink());
+                                })
+                            })
+                    })
+                    .inner;
+                let mut next = lead.or(selected.lead).unwrap_or(index);
+                for event in out.events {
+                    match event {
+                        CollectionEvent::LeadMoved { key, .. } | CollectionEvent::Picked { key, .. } => next = key,
+                        CollectionEvent::Activate(i) => {
+                            next = i;
+                            *confirm = true;
+                        }
+                        _ => {}
                     }
                 }
-            });
+                if next != index || *confirm {
+                    select_chart(d, next);
+                }
+            }
         });
         ui.add_space(12.0);
         ui.vertical(|ui| {

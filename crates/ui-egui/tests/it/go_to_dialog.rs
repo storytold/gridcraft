@@ -227,3 +227,59 @@ fn a_reference_entered_is_listed_and_a_double_click_returns_to_it() {
     assert!(h.state().dialog.is_none(), "the dialog closed");
     assert_eq!(place(&h), (0, "B14:C22,F19:G30".to_string()));
 }
+
+#[test]
+fn go_to_list_tab_space_enter_and_accessibility_focus() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused());
+
+    // Tab reaches the Named ranges list cleanly.
+    let mut reached_list = false;
+    for _ in 0..12 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+        if h.query_all_by_role(Role::ListBoxOption).any(|n| n.is_focused()) {
+            reached_list = true;
+            break;
+        }
+    }
+    assert!(reached_list, "Tab reaches the named ranges list in Go To");
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Local").is_focused());
+
+    // Space selects Local into Reference without confirming or moving selection.
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("goTo"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"));
+    assert_eq!(place(&h), (0, "A1".to_string()));
+
+    // ArrowDown to Price; Space keeps Go To open; Enter confirms and navigates to Price.
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Price").is_focused());
+    h.key_press(Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("goTo"), "Space keeps Go To open");
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none(), "Enter on focused Price confirms Go To");
+    assert_eq!(place(&h), (0, "B2:B5".to_string()));
+
+    // Screen-reader Action::Focus on Sheet2!Local keeps focus there and Enter navigates to it.
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(place(&h), (1, "C3".to_string()));
+}

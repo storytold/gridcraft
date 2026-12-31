@@ -941,9 +941,14 @@ pub fn window(app: &mut SheetApp, ctx: &egui::Context, d: &mut Dialog, open: &mu
                     let ((), tracked) = crate::controls::with_dialog_stops(ctx, || {
                         if !home {
                             let t = Tokens::get(ui.ctx());
-                            ui.caption(
-                                egui::RichText::new(format!("This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."))
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!(
+                                        "This macro is in “{home_title}”. Switch back to it to edit, check or run the macro."
+                                    ))
                                     .color(t.danger),
+                                )
+                                .selectable(true),
                             );
                         }
                         ui.add_enabled_ui(home, |ui| {
@@ -1330,7 +1335,7 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
         if st["atBreakpoint"] == true {
             head.push_str(" · at a breakpoint");
         }
-        ui.caption(egui::RichText::new(head).strong().color(t.text));
+        ui.add(egui::Label::new(egui::RichText::new(head).strong().color(t.text)).selectable(true));
         let resolved = cur.get("params").or(cur.get("over")).or(cur.get("cell")).map(|p| p.to_string());
         if let Some(p) = resolved {
             ui.horizontal(|ui| {
@@ -1341,9 +1346,12 @@ fn status_line(app: &SheetApp, ui: &mut Ui, ed: &Editor, t: &Tokens) {
             ui.add(egui::Label::new(egui::RichText::new(e).color(t.danger)).selectable(true));
         }
         let changed: Vec<&str> = st["changed"].as_array().into_iter().flatten().filter_map(Json::as_str).take(6).collect();
-        ui.caption(
-            egui::RichText::new(format!("Changed so far: {}", if changed.is_empty() { "nothing".into() } else { changed.join(", ") }))
-                .color(t.text_dim),
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("Changed so far: {}", if changed.is_empty() { "nothing".into() } else { changed.join(", ") }))
+                    .color(t.text_dim),
+            )
+            .selectable(true),
         );
     } else if let Some(text) = &ed.outcome {
         let bad = !ed.errors.is_empty() || ed.check.as_ref().is_some_and(|c| c["ok"] == false);
@@ -2364,7 +2372,7 @@ fn output_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) 
     ui.caption(egui::RichText::new("Agents and other programs that run the macro get an error instead of the question.").small().color(t.text_dim));
     if !ed.draft.permissions.is_empty() {
         ui.add_space(6.0);
-        ui.caption(format!("May use files through: {}", ed.draft.permissions.join(", ")));
+        ui.add(egui::Label::new(format!("May use files through: {}", ed.draft.permissions.join(", "))).selectable(true));
     }
 }
 

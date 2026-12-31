@@ -207,7 +207,7 @@ pub(super) fn list_search(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: 
             let out = area.show_rows(ui, row_h, list.matches.len(), |ui, rows| {
                 for row in rows {
                     let Some(text) = list.matches.get(row).and_then(|&i| list.items.get(i)) else { continue };
-                    if list_row(ui, width, row_h, crate::controls::Action::choice(row == list.index, text.as_str())).clicked() {
+                    if list_row(ui, width, row_h, crate::controls::Action::choice(row == list.index, text.as_str()).truncate()).clicked() {
                         pick = Some(row);
                     }
                 }
@@ -256,24 +256,42 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     // Read the list once while it stays open on the same cell of the same workbook version, and
     // within the search budget, so a list over a huge column can't stall every frame.
     // Taken out while the popup draws (a click runs a command on `app`), put back below.
-    let list = match app.grid.list_picker_items.take() {
+    let mut list = match app.grid.list_picker_items.take() {
         Some(l) if Arc::ptr_eq(&l.wb, &wb) && l.sheet == si && l.cell == c => l,
         _ => {
             let budget = gridcraft_engine::cmd::data::LIST_SOURCE_BUDGET;
             let source = gridcraft_engine::cmd::data::list_search_source(&wb, si, c, dv, budget);
-            super::ListPickerItems { wb: wb.clone(), sheet: si, cell: c, source }
+            super::ListPickerItems { wb: wb.clone(), sheet: si, cell: c, source, text_width: None }
         }
     };
-    let (items, truncated) = (&list.source.items, list.source.truncated);
     let r = geo.cell_rect(sh, c);
     // Fit the popup to its rows (up to LIST_PICKER_MAX_ROWS); without a minimum the scroll area collapses to its 64 px default.
     let gap = ui.spacing().item_spacing.y;
     // A row is as tall as its button really is, so the popup shows LIST_PICKER_MAX_ROWS of them.
     let row_h = list_row_height(ui);
+    // Wide enough for the longest of the first entries, within reason. Measured once per open.
+    let longest = match list.text_width {
+        Some(w) => w,
+        None => {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let w = list
+                .source
+                .items
+                .iter()
+                .take(200)
+                .map(|t| ui.painter().layout_no_wrap(t.clone(), font.clone(), Color32::BLACK).size().x)
+                .fold(0.0_f32, f32::max);
+            list.text_width = Some(w);
+            w
+        }
+    };
+    let (items, truncated) = (&list.source.items, list.source.truncated);
     let height = list_picker_height(items.len(), row_h, gap);
     let note = if truncated { row_h + gap } else { 0.0 };
     // Open below the cell, or above it when the rows would run past the bottom of the window (as Excel does).
     let screen = ui.ctx().content_rect();
+    let max_width = (screen.width() - 16.0).clamp(100.0, 480.0);
+    let width = r.width().max(100.0).max((longest + 24.0).min(max_width));
     let (outer, top_room) = (height + note + LIST_PICKER_CHROME, r.top() - height - note - LIST_PICKER_CHROME);
     let above = r.bottom() + outer > screen.bottom() && top_room >= screen.top();
     let (at, pivot) = match (above, geo.rtl) {
@@ -286,11 +304,12 @@ pub(super) fn list_picker(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
     let mut close = false;
     let response = egui::Area::new(egui::Id::unique("dv_list")).fixed_pos(at).pivot(pivot).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(2.0).show(ui, |ui| {
-            ui.set_min_width(r.width().max(100.0));
+            ui.set_min_width(width);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             // Only the rows in view are drawn: a long list costs what eight rows cost.
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show_rows(ui, row_h, items.len(), |ui, rows| {
                 for it in rows.filter_map(|i| items.get(i)) {
-                    if list_row(ui, r.width().max(100.0), row_h, crate::controls::Action::new(it.as_str()).frame(false)).clicked() {
+                    if list_row(ui, width, row_h, crate::controls::Action::new(it.as_str()).frame(false).truncate()).clicked() {
                         app.run_or_alert("cell.set", json!({"cell": c.a1(), "input": it}));
                         close = true;
                     }

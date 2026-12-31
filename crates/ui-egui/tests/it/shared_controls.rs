@@ -450,3 +450,110 @@ fn the_formula_result_in_function_arguments_can_be_copied() {
     let rect = h.get_by(|n| n.role() == Role::Label && n.value().as_deref() == Some(result)).rect();
     assert_eq!(drag_copy_text(&mut h, rect).as_deref(), Some(result));
 }
+
+#[test]
+fn messages_results_and_descriptions_are_selectable_and_copyable() {
+    let label_in = |h: &Harness, container: Rect, needle: &str| {
+        h.query_all_by(|n| n.role() == Role::Label && n.value().as_deref().is_some_and(|v| v.contains(needle)))
+            .filter_map(|n| {
+                let b = n.accesskit_node().bounding_box()?;
+                let r = Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+                container.contains_rect(r).then_some(r)
+            })
+            .next()
+            .unwrap_or_else(|| panic!("selectable label containing {needle:?} inside {container:?}"))
+    };
+
+    // 1. Macro Options shortcut conflict error & Record Macro problem line
+    let mut h = blank_harness(4);
+    h.state_mut().run("macro.save", json!({"macro": {"name": "Alpha", "shortcut": "a", "steps": []}})).unwrap();
+    h.state_mut().run("macro.save", json!({"macro": {"name": "Beta", "steps": []}})).unwrap();
+    h.state_mut().open_dialog("macros", json!({"name": "Beta"}));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Options…").click();
+    h.run_steps(3);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("shortcut".into(), json!("a"));
+    h.run_steps(3);
+    let macros_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("macros"))).expect("macros rect");
+    let conflict_rect = label_in(&h, macros_win, "Alpha");
+    assert!(drag_copy_text(&mut h, conflict_rect).is_some_and(|s| s.contains("Alpha")));
+
+    h.state_mut().open_dialog("recordMacro", json!({}));
+    h.run_steps(3);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("name".into(), json!("Alpha"));
+    h.run_steps(3);
+    let rec_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("recordMacro"))).expect("recordMacro rect");
+    let prob_rect = label_in(&h, rec_win, "already");
+    assert!(drag_copy_text(&mut h, prob_rect).is_some_and(|s| s.contains("already")));
+
+    // 2. Solver Load/Save Model note
+    h.state_mut().open_dialog("solver", json!({}));
+    h.run_steps(3);
+    let solver_note = "Could not load Solver model from Z99.";
+    h.state_mut().dialog.as_mut().unwrap().values.insert("modelNote".into(), json!(solver_note));
+    h.run_steps(3);
+    let solver_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("solver"))).expect("solver rect");
+    let note_rect = label_in(&h, solver_win, solver_note);
+    assert!(drag_copy_text(&mut h, note_rect).is_some_and(|s| solver_note.contains(&s)));
+
+    // 3. Format Cells Number tab Sample value
+    h.state_mut().dialog = None;
+    h.state_mut().run("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+    h.run_steps(4);
+    let fc_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("formatCells"))).expect("formatCells rect");
+    let sample_rect = label_in(&h, fc_win, "1234.5");
+    assert!(drag_copy_text(&mut h, sample_rect).is_some_and(|s| s.contains("1234.5")));
+
+    // 4. Insert Function signature and description
+    h.state_mut().open_dialog("insertFunction", json!({}));
+    h.run_steps(4);
+    h.state_mut().dialog.as_mut().unwrap().search = "SUMPRODUCT".into();
+    h.run_steps(4);
+    let if_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("insertFunction"))).expect("insertFunction rect");
+    let sig_rect = label_in(&h, if_win, "SUMPRODUCT(");
+    assert!(drag_copy_text(&mut h, sig_rect).is_some_and(|s| s.contains("SUMPRODUCT")));
+    let desc_rect = label_in(&h, if_win, "products");
+    assert!(drag_copy_text(&mut h, desc_rect).is_some_and(|s| s.contains("products")));
+
+    // 5. Manage Rules ranges line
+    h.state_mut().run("home.conditionalFormat", json!({"range": "A1:B5", "rule": {"cellIs": {"op": "gt", "value": 10}}})).unwrap();
+    h.state_mut().open_dialog("manageRules", json!({}));
+    h.run_steps(4);
+    let mr_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("manageRules"))).expect("manageRules rect");
+    let rule_rect = label_in(&h, mr_win, "A1:B5");
+    assert!(drag_copy_text(&mut h, rule_rect).is_some_and(|s| s.contains("A1:B5")));
+
+    // 6. Macro Editor paused "Changed so far" line
+    h.state_mut()
+        .run(
+            "macro.save",
+            json!({"macro": {"name": "WriteA2", "output": {"onConflict": "overwrite"}, "steps": [{"command": "cell.set", "params": {"cell": "A2", "input": "9"}}]}}),
+        )
+        .unwrap();
+    h.state_mut().open_dialog("macroEditor", json!({"macro": "WriteA2", "debug": true}));
+    h.run_steps(4);
+    let changed_rect = h.get_by(|n| n.role() == Role::Label && n.value().as_deref().is_some_and(|v| v.contains("Changed so far:"))).rect();
+    assert!(drag_copy_text(&mut h, changed_rect).is_some_and(|s| s.contains("Changed so far")));
+
+    // 7. Save Loss dialog message list
+    h.state_mut().dialog = None;
+    h.state_mut().macros.editor = None;
+    h.state_mut().session.macro_debug = None;
+    h.state_mut().services.download = Some(Box::new(|_, _| {}));
+    h.state_mut().run("pageLayout.pageSetup", json!({"excluded": true})).unwrap();
+    h.state_mut().run_or_alert("file.saveAs", json!({}));
+    h.run_steps(4);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("saveLoss"));
+    let loss_win = h.ctx.memory(|m| m.area_rect(egui::Id::unique("dialog").with("saveLoss"))).expect("saveLoss rect");
+    let loss_rect = label_in(&h, loss_win, "print");
+    assert!(drag_copy_text(&mut h, loss_rect).is_some());
+
+    // 8. Print backstage feedback / error line
+    h.state_mut().dialog = None;
+    h.state_mut().printing.message = Some(gridcraft_ui_egui::printing::Feedback::Failed("printer is offline".into()));
+    h.state_mut().open_backstage(gridcraft_ui_egui::backstage::Page::Print);
+    h.run_steps(4);
+    let print_err_rect = h.get_by(|n| n.role() == Role::Label && n.value().as_deref().is_some_and(|v| v.contains("printer is offline"))).rect();
+    assert!(drag_copy_text(&mut h, print_err_rect).is_some_and(|s| s.contains("printer is offline")));
+}

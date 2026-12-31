@@ -594,7 +594,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     let lang = app.ui.language;
                     let pending = d.pending_save();
                     for loss in pending.iter().flat_map(|p| p.losses.messages()) {
-                        ui.add(crate::controls::Caption::new(loss).wrap());
+                        ui.add(egui::Label::new(loss).wrap().selectable(true));
                     }
                     ui.horizontal(|ui| {
                         for (label, answer) in [
@@ -1048,7 +1048,7 @@ pub(super) fn form_fields(app: &SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     // A note can carry user data (a URL, a file or sheet name); `tr` reads a `|` as a
                     // context separator, so such a note is shown as it is.
                     let text = if t.contains('|') { t.as_str() } else { lang.tr(&t) };
-                    ui.caption(egui::RichText::new(text).small());
+                    ui.add(egui::Label::new(egui::RichText::new(text).small()).selectable(true));
                 }
             }
             ui.end_row();

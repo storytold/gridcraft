@@ -212,7 +212,6 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
     let current = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     // A workbook can hold thousands of names: only the rows in view are laid out.
     let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
-    let row_step = row_height + ui.spacing().item_spacing.y;
     if let Some((doc_id, sheet_id)) = go_to_sheets(app, ui, row_height) {
         // A sheet button owns Enter, even if committing the edit opens a validation alert.
         ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
@@ -233,33 +232,58 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         }
         return;
     }
-    ui.caption(lang.tr("Named ranges and recent references"));
-    let mut refocus = false;
-    egui::ScrollArea::vertical().id_salt("go-to-references").max_height(160.0).auto_shrink([false, true]).show_rows(
-        ui,
-        row_height,
-        entries.len(),
-        |ui, rows| {
-            for n in entries.get(rows).unwrap_or_default() {
-                let resp = ui.choice(current == *n, n);
-                if resp.gained_focus() {
-                    ui.scroll_to_rect(resp.rect.expand2(egui::vec2(0.0, row_step)), None);
+    let list_label = lang.tr("Named ranges and recent references");
+    ui.caption(list_label);
+    if !entries.is_empty() {
+        use craft_behavior::{Selection, keyed};
+        use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::list::{List, ListRow};
+
+        let current_idx = entries.iter().position(|n| *n == current);
+        let mut selected = current_idx.map_or_else(Selection::default, Selection::single);
+        let mut lead = Some(d.list_index.min(entries.len() - 1));
+        let rows: Vec<usize> = (0..entries.len()).collect();
+        let source = keyed(&rows, |&i| i);
+        let out = ui
+            .push_id("go-to-references-list", |ui| {
+                List::new(list_label)
+                    .id(ui.make_persistent_id("go-to-references"))
+                    .listbox()
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::FillWidth)
+                    .max_rows(7)
+                    .selection(Bind::bound(&mut selected))
+                    .keyboard_lead(Bind::bound(&mut lead))
+                    .show_items(ui, &source, &mut |&i, _| ListRow::new(entries[i].clone()).option())
+            })
+            .inner;
+        if selected.lead != current_idx
+            && let Some(i) = selected.lead
+        {
+            d.list_index = i;
+            d.values.insert("reference".into(), json!(entries[i]));
+        }
+        for event in out.events {
+            match event {
+                CollectionEvent::LeadMoved { key, .. } => d.list_index = key,
+                CollectionEvent::Picked { key, .. } => {
+                    d.list_index = key;
+                    d.values.insert("reference".into(), json!(entries[key]));
                 }
-                if resp.clicked() || resp.double_clicked() {
-                    d.values.insert("reference".into(), json!(n));
-                    refocus = true;
-                }
-                if resp.double_clicked() {
+                CollectionEvent::Activate(i) => {
+                    d.list_index = i;
+                    d.values.insert("reference".into(), json!(entries[i]));
                     *confirm = true;
                 }
+                _ => {}
             }
-        },
-    );
+        }
+    }
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
         let label = ui.caption(lang.tr("Reference:"));
-        let response = ui.text_edit_singleline(&mut r).labelled_by(label.id);
-        if refocus || !d.focus_initialized {
+        let response = ui.add(egui::TextEdit::singleline(&mut r).id_salt("go-to-reference")).labelled_by(label.id);
+        if !d.focus_initialized {
             d.focus_initialized = response.has_focus();
             response.request_focus();
         }

@@ -214,7 +214,7 @@ pub fn question_box(app: &mut SheetApp, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("gridcraft.macro_question")).show(ctx, |ui| {
         ui.set_width(400.0);
         ui.caption(egui::RichText::new(&q.title).strong());
-        ui.add(crate::controls::Caption::new(&q.text).wrap());
+        ui.add(egui::Label::new(&q.text).wrap().selectable(true));
         ui.add_space(8.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.action("Cancel").clicked() || crate::framework::escape_pressed(ui.ctx()) {
@@ -516,7 +516,7 @@ pub fn macros_dialog(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, open: &mut
     ui.add_space(6.0);
     ui.caption("Description");
     let desc = list.iter().find(|e| e.kind == kind && e.name.eq_ignore_ascii_case(name.trim())).map(|e| e.description.clone()).unwrap_or_default();
-    ui.caption(egui::RichText::new(if desc.is_empty() { " ".to_string() } else { desc }).color(t.text_dim));
+    ui.add(egui::Label::new(egui::RichText::new(if desc.is_empty() { " ".to_string() } else { desc }).color(t.text_dim)).selectable(true));
     if vba {
         ui.add_space(6.0);
         ui.caption(

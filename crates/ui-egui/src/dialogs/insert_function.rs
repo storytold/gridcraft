@@ -105,8 +105,11 @@ pub(super) fn insert_function(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dia
     });
     if let Some(f) = hits.get(d.list_index) {
         ui.rule();
-        ui.caption(egui::RichText::new(crate::formula_locale::signature(&f.name, locale, language).unwrap_or_default()).strong());
-        ui.caption(crate::formula_locale::description(&f.name, locale, language).unwrap_or_default());
+        ui.add(
+            egui::Label::new(egui::RichText::new(crate::formula_locale::signature(&f.name, locale, language).unwrap_or_default()).strong())
+                .selectable(true),
+        );
+        ui.add(egui::Label::new(crate::formula_locale::description(&f.name, locale, language).unwrap_or_default()).selectable(true));
     }
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);

@@ -296,7 +296,7 @@ pub(super) fn function_arguments(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
         });
     });
     ui.rule();
-    ui.caption(crate::formula_locale::description(&canonical, FormulaLocale::En, language).unwrap_or_default());
+    ui.add(egui::Label::new(crate::formula_locale::description(&canonical, FormulaLocale::En, language).unwrap_or_default()).selectable(true));
     if let (Some(field), Some(label)) = (fields.get(active), shown.get(active)) {
         let help = help_text(language, &canonical, &field.name);
         ui.horizontal_wrapped(|ui| {

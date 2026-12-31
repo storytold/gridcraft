@@ -247,20 +247,52 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
     }
     let tool = d.values.get("tool").and_then(Json::as_str).unwrap_or("").to_string();
     let Some((_, label)) = TOOLS.iter().find(|(id, _)| *id == tool) else {
+        use craft_behavior::{Selection, keyed};
+        use craft_ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::list::{List, ListRow};
+
         ui.caption(egui::RichText::new("Analysis Tools").strong());
         let pick = d.values.get("pick").and_then(Json::as_str).unwrap_or("").to_string();
+        let picked = TOOLS.iter().position(|(id, _)| *id == pick);
+        let mut selected = picked.map_or_else(Selection::default, Selection::single);
+        let mut lead = Some(d.list_index.min(TOOLS.len().saturating_sub(1)));
+        let rows: Vec<usize> = (0..TOOLS.len()).collect();
+        let source = keyed(&rows, |&i| i);
+        let out = ui
+            .push_id("analysis-tools-list", |ui| {
+                List::new("Analysis Tools")
+                    .id(ui.make_persistent_id("analysis_tools"))
+                    .listbox()
+                    .select(SelectMode::Single)
+                    .sizing(Sizing::FillWidth)
+                    .max_rows(10)
+                    .selection(Bind::bound(&mut selected))
+                    .keyboard_lead(Bind::bound(&mut lead))
+                    .show_items(ui, &source, &mut |&i, _| ListRow::new(TOOLS[i].1.to_owned()).option())
+            })
+            .inner;
         let mut chosen = false;
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            for (id, label) in TOOLS {
-                let r = ui.choice(pick == *id, *label);
-                if r.clicked() {
-                    d.values.insert("pick".into(), json!(id));
+        if selected.lead != picked
+            && let Some(i) = selected.lead
+        {
+            d.list_index = i;
+            d.values.insert("pick".into(), json!(TOOLS[i].0));
+        }
+        for event in out.events {
+            match event {
+                CollectionEvent::LeadMoved { key, .. } => d.list_index = key,
+                CollectionEvent::Picked { key, .. } => {
+                    d.list_index = key;
+                    d.values.insert("pick".into(), json!(TOOLS[key].0));
                 }
-                if r.double_clicked() {
+                CollectionEvent::Activate(i) => {
+                    d.list_index = i;
+                    d.values.insert("pick".into(), json!(TOOLS[i].0));
                     chosen = true;
                 }
+                _ => {}
             }
-        });
+        }
         let mut ok = false;
         ok_cancel(ui, &mut ok, open);
         let pick = d.values.get("pick").and_then(Json::as_str).unwrap_or("").to_string();
@@ -655,7 +687,7 @@ pub(super) fn solver(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, conf
     }
     let note = text(d, "modelNote");
     if !note.is_empty() {
-        ui.caption(egui::RichText::new(note).small());
+        ui.add(egui::Label::new(egui::RichText::new(note).small()).selectable(true));
     }
     ui.add_space(8.0);
     // A row as tall as the buttons (see `ok_cancel`): the Load/Save area and the notes can make
