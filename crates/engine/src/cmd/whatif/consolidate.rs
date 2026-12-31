@@ -12,6 +12,11 @@ struct Agg {
     product: f64,
     min: f64,
     max: f64,
+    /// The first number, and the running mean and sum of squared deviations of the differences from
+    /// it: values that share a large offset keep their digits.
+    first: f64,
+    mean: f64,
+    m2: f64,
     error: Option<gridcraft_core::CellError>,
 }
 
@@ -27,12 +32,17 @@ impl Agg {
                     self.min = *n;
                     self.max = *n;
                     self.product = 1.0;
+                    self.first = *n;
                 }
                 self.nums += 1;
                 self.sum += n;
                 self.product *= n;
                 self.min = self.min.min(*n);
                 self.max = self.max.max(*n);
+                let x = n - self.first;
+                let d = x - self.mean;
+                self.mean += d / self.nums as f64;
+                self.m2 += d * (x - self.mean);
             }
             Value::Error(e) if self.error.is_none() => self.error = Some(*e),
             _ => {}
@@ -58,6 +68,15 @@ impl Agg {
             }
             "max" => Value::number(if self.nums == 0 { 0.0 } else { self.max }),
             "min" => Value::number(if self.nums == 0 { 0.0 } else { self.min }),
+            "stdDev" | "var" | "stdDevp" | "stdDevP" | "varp" | "varP" => {
+                // The sample forms divide by one less than the number of values.
+                let n = if matches!(func, "stdDev" | "var") { self.nums.saturating_sub(1) } else { self.nums };
+                if n == 0 {
+                    return Value::Error(gridcraft_core::CellError::Div0);
+                }
+                let var = self.m2 / n as f64;
+                Value::number(if func.starts_with("var") { var } else { var.sqrt() })
+            }
             "product" => Value::number(if self.nums == 0 { 0.0 } else { self.product }),
             _ => Value::number(self.sum),
         }
@@ -93,8 +112,10 @@ fn the_output_limit_counts_label_cells() {
 
 pub(super) fn consolidate(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "data.consolidate";
+    const FUNCS: [&str; 14] =
+        ["sum", "count", "countNums", "countnums", "average", "max", "min", "product", "stdDev", "stdDevp", "stdDevP", "var", "varp", "varP"];
     let func = str_param(p, "function").unwrap_or("sum").to_string();
-    if !["sum", "count", "countNums", "countnums", "average", "max", "min", "product"].contains(&func.as_str()) {
+    if !FUNCS.contains(&func.as_str()) {
         return Err(bad(CMD, format!("unknown function `{func}`")));
     }
     let top = bool_param(p, "topRow").unwrap_or(false);

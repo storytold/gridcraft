@@ -585,6 +585,54 @@ fn consolidate_propagates_source_errors_in_arithmetic_modes() {
     }
 }
 
+/// The variance functions of Consolidate next to the worksheet functions they compute.
+const VARIANCE_FUNCTIONS: [(&str, &str); 6] =
+    [("stdDev", "STDEV.S"), ("stdDevp", "STDEV.P"), ("stdDevP", "STDEV.P"), ("var", "VAR.S"), ("varp", "VAR.P"), ("varP", "VAR.P")];
+
+fn assert_same(got: &Value, want: &Value, what: &str) {
+    match (got, want) {
+        (Value::Number(g), Value::Number(w)) => assert!((g - w).abs() <= w.abs() * 1e-9, "{what}: {g}, the worksheet function gives {w}"),
+        _ => assert_eq!(got, want, "{what}"),
+    }
+}
+
+#[test]
+fn consolidate_variance_functions_by_position_match_the_worksheet_functions() {
+    let mut s = s();
+    // One source per column: plain numbers, numbers with a large common offset, a single number,
+    // no number at all, and an error.
+    let rows = json!([[4, 7, 12], [1000000001, 1000000002, 1000000004], [5, "text", null], ["x", "y", null], [3, null, 1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("cell.set", json!({"cell": "B5", "input": "=NA()"})).unwrap();
+    for (func, worksheet) in VARIANCE_FUNCTIONS {
+        s.execute("data.consolidate", json!({"sources": ["A1:A5", "B1:B5", "C1:C5"], "destination": "E1", "function": func})).unwrap();
+        for row in 1..=5 {
+            s.execute("cell.set", json!({"cell": format!("G{row}"), "input": format!("={worksheet}(A{row}:C{row})")})).unwrap();
+            assert_same(&v(&s, &format!("E{row}")), &v(&s, &format!("G{row}")), &format!("{func}, row {row}"));
+        }
+        assert!(n(&s, "E1") > 0.0 && n(&s, "E2") > 0.0, "{func}");
+        assert_eq!(v(&s, "E4"), Value::Error(gridcraft_core::CellError::Div0), "{func}");
+        assert_eq!(v(&s, "E5"), Value::Error(gridcraft_core::CellError::NA), "{func}");
+    }
+}
+
+#[test]
+fn consolidate_variance_functions_by_label_match_the_worksheet_functions() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["", "Q1"], ["Apples", 4], ["Pears", 9]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "D1", "values": [["", "Q1"], ["Pears", 1], ["Apples", 10]]})).unwrap();
+    for (func, worksheet) in VARIANCE_FUNCTIONS {
+        let sources = json!({"sources": ["A1:B3", "D1:E3"], "destination": "G1", "function": func, "topRow": true, "leftColumn": true});
+        s.execute("data.consolidate", sources).unwrap();
+        for (label, out, cells) in [("Apples", 2, "B2,E3"), ("Pears", 3, "B3,E2")] {
+            s.execute("cell.set", json!({"cell": "J1", "input": format!("={worksheet}({cells})")})).unwrap();
+            assert_eq!(v(&s, &format!("G{out}")), Value::from(label));
+            assert!(n(&s, "J1") > 0.0);
+            assert_same(&v(&s, &format!("H{out}")), &v(&s, "J1"), &format!("{func}, {label}"));
+        }
+    }
+}
+
 #[test]
 fn advanced_filter_matches_headers_by_value_not_formatted_display() {
     // Case 1: source text header `Code` formatted `0;0;0;"X"@` displays `XCode`, alongside literal `XCode`.

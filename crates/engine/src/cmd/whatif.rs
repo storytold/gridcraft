@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Consolidate…",
             ["Data", "Data Tools"],
             None,
-            "{sources: [\"Sheet2!A1:C10\", ..], destination?: \"A1\" (default active cell), function?: sum|count|countNums|average|max|min|product, topRow?: bool, leftColumn?: bool (consolidate by labels; else by position)}",
+            "{sources: [\"Sheet2!A1:C10\", ..], destination?: \"A1\" (default active cell), function?: sum|count|countNums|average|max|min|product|stdDev|stdDevp|var|varp, topRow?: bool, leftColumn?: bool (consolidate by labels; else by position)}",
             has_doc,
             consolidate
         ),
