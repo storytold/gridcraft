@@ -53,10 +53,10 @@ pub fn is_locale_format(id: u32) -> bool {
 }
 
 /// Id to write for a format code when it is a locale-independent built-in. The currency formats
-/// 5–8 and the accounting formats with a currency, 42 and 44, are written as custom formats because
-/// their meaning depends on the reader's locale.
+/// 5–8 and the accounting formats 37–40, 42 and 44 are written as custom formats because their
+/// meaning depends on the reader's locale.
 pub fn builtin_id(code: &str) -> Option<u32> {
-    BUILTIN_FORMATS.iter().find(|(i, c)| *c == code && !matches!(i, 5..=8 | 42 | 44)).map(|(i, _)| *i)
+    BUILTIN_FORMATS.iter().find(|(i, c)| *c == code && !matches!(i, 5..=8 | 37..=40 | 42 | 44)).map(|(i, _)| *i)
 }
 
 pub use gridcraft_core::color::INDEXED;
@@ -381,7 +381,7 @@ mod tests {
         // 23-36 are locale formats, above 49 is custom.
         assert_eq!((23..=36).find_map(builtin_format), None);
         assert_eq!(builtin_format(50), None);
-        // Writing: an exact (case-sensitive) code gives its id, except the locale-dependent currency and accounting formats 5-8, 42 and 44.
+        // Writing: an exact (case-sensitive) code gives its id, except the locale-dependent currency and accounting formats 5-8, 37-40, 42 and 44.
         assert_eq!(builtin_id("General"), Some(0));
         assert_eq!(builtin_id("GENERAL"), None);
         assert_eq!(builtin_id("[H]:MM:SS"), None);
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(builtin_id("#,##0.00_);(#,##0.00)"), None);
         for id in 0..=60 {
             let Some(code) = builtin_format(id) else { continue };
-            let expected = if matches!(id, 5..=8 | 42 | 44) { None } else { Some(id) };
+            let expected = if matches!(id, 5..=8 | 37..=40 | 42 | 44) { None } else { Some(id) };
             assert_eq!(builtin_id(code), expected, "id {id}");
         }
     }
