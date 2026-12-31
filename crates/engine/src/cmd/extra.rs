@@ -28,7 +28,7 @@ use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline}
 pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
-pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
+pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, move_watches, window_param};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -376,11 +376,16 @@ fn stash_map(wb: &Workbook, key: &str) -> Json {
 }
 
 fn stash_set(wb: &mut Workbook, key: &str, v: &Json) {
-    let text = v.to_string();
-    let formula = format!("\"{}\"", text.replace('"', "\"\""));
     let mut names = wb.names_mut();
     names.retain(|n| n.name != key);
-    names.push(DefinedName { name: key.into(), scope: None, formula, comment: String::new(), hidden: true });
+    names.push(stashed(key, v));
+}
+
+/// The hidden name `key` holding `v`.
+fn stashed(key: &str, v: &Json) -> DefinedName {
+    let text = v.to_string();
+    let formula = format!("\"{}\"", text.replace('"', "\"\""));
+    DefinedName { name: key.into(), scope: None, formula, comment: String::new(), hidden: true }
 }
 
 /// Number format that marks checkbox cells (TRUE/FALSE values drawn as boxes).

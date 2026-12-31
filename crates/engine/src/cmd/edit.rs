@@ -216,7 +216,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // redoing everything would not give the workbook back (#3865). A new edit clears it.
         crate::push_history_with_budget(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, usize::MAX);
     }
-    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(d, &now);
     super::extra::keep_page_breaks(d, &now);
     d.apply_region(region);
     d.calc.rebuild(&d.wb);
@@ -245,7 +245,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
     }
-    let list_kept = super::extra::keep_watch_list(&now, &mut d.wb);
+    let list_kept = super::extra::keep_watch_list(d, &now);
     super::extra::keep_page_breaks(d, &now);
     d.apply_region(region);
     d.calc.rebuild(&d.wb);

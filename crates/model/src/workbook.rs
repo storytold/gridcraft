@@ -544,6 +544,35 @@ pub struct Workbook {
     /// the links in memory are still written for the old one. Not in JSON.
     #[serde(skip)]
     pub source_path: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub watch_changes: WatchChanges,
+}
+
+/// What was added to and taken off the Watch Window list since the workbook was opened: undo and
+/// redo, which don't undo that, do it again on the workbook they restore. Never saved, and not
+/// content: any two compare equal, as [`crate::SheetUid`]s do.
+#[derive(Clone, Debug, Default)]
+pub struct WatchChanges {
+    /// Oldest first. The list that the workbook was opened with counts as added. The snapshots of the
+    /// undo history share it.
+    pub log: std::sync::Arc<Vec<WatchChange>>,
+    /// What tells the entries of the list apart, in its order, as edits move their cells: the places
+    /// in the log of the additions that each one stands for. Two watches can come to one cell.
+    pub entries: Vec<Vec<usize>>,
+}
+
+#[derive(Clone, Debug)]
+pub enum WatchChange {
+    /// A cell was added, such as `Sheet1!B5`.
+    Added(String),
+    /// The watch added at this place was taken off.
+    TakenOff(usize),
+}
+
+impl PartialEq for WatchChanges {
+    fn eq(&self, _: &WatchChanges) -> bool {
+        true
+    }
 }
 
 fn is_all(s: &ShowObjects) -> bool {
@@ -884,6 +913,7 @@ impl Workbook {
             source_dir: None,
             region: gridcraft_core::region::default_region(),
             source_path: None,
+            watch_changes: WatchChanges::default(),
         }
     }
     /// The defined names for writing. Every write to them goes through here, which moves
