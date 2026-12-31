@@ -25,6 +25,7 @@ mod pt_functions;
 mod ro;
 mod ru;
 mod shared;
+mod sk;
 mod sr;
 mod tr;
 mod uk;
@@ -55,6 +56,7 @@ pub enum Language {
     Vi,
     Nl,
     Ro,
+    Sk,
     Hi,
     Bn,
     Mr,
@@ -68,7 +70,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
@@ -87,6 +89,7 @@ impl Language {
         Self::Vi,
         Self::Nl,
         Self::Ro,
+        Self::Sk,
         Self::Tr,
         Self::Hi,
         Self::Bn,
@@ -145,6 +148,7 @@ impl Language {
             Self::Vi => "Tiếng Việt",
             Self::Nl => "Nederlands",
             Self::Ro => "Română",
+            Self::Sk => "Slovenčina",
             Self::Hi => "हिन्दी",
             Self::Bn => "বাংলা",
             Self::Mr => "मराठी",
@@ -180,6 +184,7 @@ impl Language {
             Self::Vi => "vi",
             Self::Nl => "nl",
             Self::Ro => "ro",
+            Self::Sk => "sk",
             Self::Hi => "hi",
             Self::Bn => "bn",
             Self::Mr => "mr",
@@ -224,6 +229,7 @@ impl Language {
             "vi" => Some(Self::Vi),
             "nl" => Some(Self::Nl),
             "ro" => Some(Self::Ro),
+            "sk" => Some(Self::Sk),
             "hi" => Some(Self::Hi),
             "bn" => Some(Self::Bn),
             "mr" => Some(Self::Mr),
@@ -285,7 +291,8 @@ impl Language {
             | Self::Uk
             | Self::Vi
             | Self::Nl
-            | Self::Ro => ',',
+            | Self::Ro
+            | Self::Sk => ',',
         }
     }
 
@@ -355,6 +362,7 @@ impl Language {
             Self::Vi => vi::translate(text),
             Self::Nl => nl::translate(text),
             Self::Ro => ro::translate(text),
+            Self::Sk => sk::translate(text),
         }
     }
 
@@ -597,6 +605,7 @@ mod tests {
             Language::Vi,
             Language::Nl,
             Language::Ro,
+            Language::Sk,
         ];
 
         for language in comma_languages {
@@ -986,6 +995,9 @@ mod tests {
         assert_eq!(Language::from_tag("ro-RO"), Some(Language::Ro));
         assert_eq!(Language::from_tag("ro_MD.UTF-8"), Some(Language::Ro));
         assert_eq!(Language::parse("ro"), Some(Language::Ro));
+        assert_eq!(Language::from_tag("sk-SK"), Some(Language::Sk));
+        assert_eq!(Language::from_tag("sk_SK.UTF-8"), Some(Language::Sk));
+        assert_eq!(Language::parse("sk"), Some(Language::Sk));
         assert_eq!(Language::from_tag("hi-IN"), Some(Language::Hi));
         assert_eq!(Language::from_tag("bn_BD.UTF-8"), Some(Language::Bn));
         assert_eq!(Language::from_tag("mr-IN"), Some(Language::Mr));
