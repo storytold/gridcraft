@@ -136,6 +136,11 @@ pub struct Out {
     /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
     pub persons: Vec<String>,
     pub table_id: u32,
+    /// Lowercased names a renamed table can't take (the workbook's tables and defined names, and
+    /// the renamed tables so far): a table's name must be unique in the whole workbook.
+    pub table_names: std::collections::HashSet<String>,
+    /// Lowercased names of the tables written so far, as the workbook holds them.
+    pub seen_table_names: std::collections::HashSet<String>,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
     pub cell_pictures: crate::richdata::PicturesOut,
@@ -332,6 +337,14 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         ctrl_props: 0,
         persons: vec![],
         table_id: 0,
+        table_names: wb
+            .sheets
+            .iter()
+            .flat_map(|s| s.tables.iter().map(|t| &t.name))
+            .chain(wb.names.iter().map(|n| &n.name))
+            .map(|n| n.to_ascii_lowercase())
+            .collect(),
+        seen_table_names: Default::default(),
         dynamic_arrays: false,
         needs_calc: false,
         cell_pictures: Default::default(),
