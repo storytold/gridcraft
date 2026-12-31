@@ -1,5 +1,27 @@
 use super::show::ok_cancel;
 use super::{Dialog, SheetApp, json, theme};
+use crate::controls::EditorUi as _;
+
+const NUMBER_CATEGORIES: [&str; 11] =
+    ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"];
+
+fn category_code(name: &str, prefs: &gridcraft_engine::Prefs) -> String {
+    if name == "Accounting" {
+        gridcraft_engine::cmd::format::preferred_accounting_format(prefs)
+    } else {
+        gridcraft_engine::cmd::format::format_code_for(name).to_string()
+    }
+}
+
+fn matching_category(code: &str, prefs: &gridcraft_engine::Prefs) -> Option<usize> {
+    NUMBER_CATEGORIES.iter().position(|&name| {
+        let c = category_code(name, prefs);
+        // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
+        // box, so a cell formatted before the default currency changed stays highlighted.
+        code == c
+            || (name == "Accounting" && gridcraft_engine::display::number_format(code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting)
+    })
+}
 
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
@@ -16,151 +38,213 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ("Fill", "Format Cells|Fill"),
             ("Protection", "Protection"),
         ] {
-            if ui.selectable_label(d.tab == tab, lang.tr(key)).clicked() {
+            if ui.choice(d.tab == tab, lang.tr(key)).clicked() {
                 d.tab = tab.to_string();
             }
         }
     });
-    ui.separator();
+    ui.rule();
     let mut st: gridcraft_engine::model::Style = d.values.get("style").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
     let sample = app.session.active().and_then(|doc| doc.wb.active().map(|s| s.value(doc.selection.active))).unwrap_or_default();
     match d.tab.as_str() {
         "Number" => {
             let mut code = st.num_fmt.as_str().to_string();
             let mut number_format_edited = false;
+            let prev_code_id = ui.make_persistent_id("format_cells_prev_code");
+            let prev_code = ui.data(|data| data.get_temp::<String>(prev_code_id));
+            let selected_idx = matching_category(&code, &app.session.prefs);
+            if (!d.focus_initialized || prev_code.as_deref() != Some(code.as_str()))
+                && let Some(i) = selected_idx
+            {
+                d.list_index = i;
+            }
+            d.focus_initialized = true;
             ui.columns(2, |cols| {
-                cols[0].label(egui::RichText::new(lang.tr("Category:")).strong());
-                for name in
-                    ["General", "Number", "Currency", "Accounting", "Short Date", "Long Date", "Time", "Percentage", "Fraction", "Scientific", "Text"]
+                let category_label = lang.tr("Category:");
+                cols[0].caption(egui::RichText::new(category_label).strong());
                 {
-                    let c = if name == "Accounting" {
-                        gridcraft_engine::cmd::format::preferred_accounting_format(&app.session.prefs)
-                    } else {
-                        gridcraft_engine::cmd::format::format_code_for(name).to_string()
-                    };
-                    // Any accounting-style code counts as Accounting, as in the ribbon's Number Format
-                    // box, so a cell formatted before the default currency changed stays highlighted.
-                    let selected = code == c
-                        || (name == "Accounting"
-                            && gridcraft_engine::display::number_format(&code).kind() == gridcraft_engine::numfmt::FormatKind::Accounting);
-                    if cols[0].selectable_label(selected, lang.tr(name)).clicked() {
-                        code = c;
+                    use craft_behavior::{Selection, keyed};
+                    use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
+                    use craft_ui::list::{List, ListRow};
+
+                    let mut selected = selected_idx.map_or_else(Selection::default, Selection::single);
+                    let mut lead = Some(d.list_index.min(NUMBER_CATEGORIES.len() - 1));
+                    let rows: Vec<usize> = (0..NUMBER_CATEGORIES.len()).collect();
+                    let source = keyed(&rows, |&i| i);
+                    let out = cols[0]
+                        .push_id("format-cells-categories-list", |ui| {
+                            List::new(category_label)
+                                .id(ui.make_persistent_id("format_cells_categories"))
+                                .listbox()
+                                .select(SelectMode::Single)
+                                .primary_picks(true)
+                                .sizing(Sizing::FillWidth)
+                                .max_rows(11)
+                                .selection(Bind::bound(&mut selected))
+                                .keyboard_lead(Bind::bound(&mut lead))
+                                .show_items(ui, &source, &mut |&i, _| ListRow::new(lang.tr(NUMBER_CATEGORIES[i]).to_owned()).option())
+                        })
+                        .inner;
+                    let list = crate::controls::resolve_dialog_list(cols[0].ctx(), &selected, out, false);
+                    if let Some(i) = list.keyboard_lead {
+                        d.list_index = i;
+                    }
+                    if let Some(i) = list.chosen {
+                        d.list_index = i;
+                        code = category_code(NUMBER_CATEGORIES[i], &app.session.prefs);
                         number_format_edited = true;
                     }
+                    if list.confirm {
+                        *confirm = true;
+                    }
                 }
-                cols[1].label(egui::RichText::new(lang.tr("Sample")).strong());
+                cols[1].caption(egui::RichText::new(lang.tr("Sample")).strong());
                 let preview = app.session.active().map(|doc| gridcraft_engine::display::format(&sample, &code, &doc.wb).text).unwrap_or_default();
-                cols[1].label(egui::RichText::new(preview).font(theme::ui_font(15.0)));
+                cols[1].add(egui::Label::new(egui::RichText::new(preview).font(theme::ui_font(15.0))).selectable(true));
                 cols[1].add_space(8.0);
-                let label = cols[1].label(lang.tr("Type (custom format code):"));
-                number_format_edited |= cols[1].text_edit_singleline(&mut code).labelled_by(label.id).changed();
-                for c in [
-                    "0",
-                    "0.00",
-                    "#,##0",
-                    "#,##0.00",
-                    "#,##0;[Red]-#,##0",
-                    "0%",
-                    "0.00%",
-                    "0.00E+00",
-                    "# ?/?",
-                    "m/d/yyyy",
-                    "d-mmm-yy",
-                    "mmmm d, yyyy",
-                    "h:mm AM/PM",
-                    "h:mm:ss",
-                    "[h]:mm:ss",
-                    "@",
-                ] {
-                    if cols[1].small_button(c).clicked() {
-                        code = c.to_string();
-                        number_format_edited = true;
+                let label = cols[1].caption(lang.tr("Type (custom format code):"));
+                let width = cols[1].available_width();
+                let mut right_edited = cols[1].add(crate::controls::Input::new(&mut code).desired_width(width)).labelled_by(label.id).changed();
+                egui::ScrollArea::vertical().id_salt("format_cells_number_presets").max_height(170.0).auto_shrink([false, true]).show(
+                    &mut cols[1],
+                    |ui| {
+                        for c in [
+                            "0",
+                            "0.00",
+                            "#,##0",
+                            "#,##0.00",
+                            "#,##0;[Red]-#,##0",
+                            "0%",
+                            "0.00%",
+                            "0.00E+00",
+                            "# ?/?",
+                            "m/d/yyyy",
+                            "d-mmm-yy",
+                            "mmmm d, yyyy",
+                            "h:mm AM/PM",
+                            "h:mm:ss",
+                            "[h]:mm:ss",
+                            "@",
+                        ] {
+                            let resp = ui.compact_action(c);
+                            let entered = crate::controls::pass_enter_to_dialog(ui.ctx(), resp.id);
+                            if resp.gained_focus() {
+                                resp.scroll_to_me(None);
+                            }
+                            if resp.clicked() || entered {
+                                code = c.to_string();
+                                right_edited = true;
+                            }
+                        }
+                    },
+                );
+                if right_edited {
+                    number_format_edited = true;
+                    if let Some(i) = matching_category(&code, &app.session.prefs) {
+                        d.list_index = i;
                     }
                 }
             });
+            ui.data_mut(|data| data.insert_temp(prev_code_id, code.clone()));
             if number_format_edited {
                 st.num_fmt = gridcraft_engine::model::NumFmt::new(&code);
             }
         }
         "Alignment" => {
             use gridcraft_engine::model::{HAlign, ReadingOrder, VAlign};
-            ui.label(egui::RichText::new(lang.tr("Horizontal")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Horizontal")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (h, n) in [
-                    (HAlign::General, "General"),
-                    (HAlign::Left, "Left"),
-                    (HAlign::Center, "Center"),
-                    (HAlign::Right, "Right"),
-                    (HAlign::Fill, "Fill"),
-                    (HAlign::Justify, "Justify"),
-                    (HAlign::CenterAcross, "Center Across Selection"),
-                    (HAlign::Distributed, "Distributed"),
-                ] {
-                    ui.radio_value(&mut st.align.h, h, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Horizontal"),
+                    &mut st.align.h,
+                    [
+                        (HAlign::General, "General"),
+                        (HAlign::Left, "Left"),
+                        (HAlign::Center, "Center"),
+                        (HAlign::Right, "Right"),
+                        (HAlign::Fill, "Fill"),
+                        (HAlign::Justify, "Justify"),
+                        (HAlign::CenterAcross, "Center Across Selection"),
+                        (HAlign::Distributed, "Distributed"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
-            ui.label(egui::RichText::new(lang.tr("Vertical")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Vertical")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (v, n) in [
-                    (VAlign::Top, "Top"),
-                    (VAlign::Center, "Center"),
-                    (VAlign::Bottom, "Bottom"),
-                    (VAlign::Justify, "Justify"),
-                    (VAlign::Distributed, "Distributed"),
-                ] {
-                    ui.radio_value(&mut st.align.v, v, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Vertical"),
+                    &mut st.align.v,
+                    [
+                        (VAlign::Top, "Top"),
+                        (VAlign::Center, "Center"),
+                        (VAlign::Bottom, "Bottom"),
+                        (VAlign::Justify, "Justify"),
+                        (VAlign::Distributed, "Distributed"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
-            ui.label(egui::RichText::new(lang.tr("Reading direction")).strong());
+            ui.caption(egui::RichText::new(lang.tr("Reading direction")).strong());
             ui.horizontal_wrapped(|ui| {
-                for (order, name) in
+                let mut direction = st.align.reading_order.unwrap_or_default();
+                if ui.options_activated(
+                    lang.tr("Reading direction"),
+                    &mut direction,
                     [(ReadingOrder::Context, "Context"), (ReadingOrder::LeftToRight, "Left to right"), (ReadingOrder::RightToLeft, "Right to left")]
-                {
-                    let selected = st.align.reading_order.unwrap_or_default() == order;
-                    if ui.radio(selected, lang.tr(name)).clicked() {
-                        st.align.reading_order = Some(order);
-                    }
+                        .map(|(value, name)| (value, lang.tr(name))),
+                ) {
+                    st.align.reading_order = Some(direction);
                 }
             });
             let mut indent = st.align.indent as f32;
-            ui.add(egui::Slider::new(&mut indent, 0.0..=15.0).text(lang.tr("Indent")));
+            crate::controls::number::slider(ui, &mut indent, 0.0..=15.0, 1.0, lang.tr("Indent"));
             st.align.indent = indent as u8;
             let mut rot = if st.align.rotation == 255 { 0.0 } else { st.align.rotation as f32 };
-            ui.add(egui::Slider::new(&mut rot, -90.0..=90.0).text(lang.tr("Orientation (degrees)")));
+            crate::controls::number::slider(ui, &mut rot, -90.0..=90.0, 1.0, lang.tr("Orientation (degrees)"));
             st.align.rotation = rot as i16;
-            ui.checkbox(&mut st.align.wrap, lang.tr("Wrap text"));
-            ui.checkbox(&mut st.align.shrink, lang.tr("Shrink to fit"));
+            ui.check(&mut st.align.wrap, lang.tr("Wrap text"));
+            ui.check(&mut st.align.shrink, lang.tr("Shrink to fit"));
         }
         "Font" => {
-            egui::ComboBox::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
+            crate::controls::Picker::from_label(lang.tr("Font")).selected_text(st.font.name.clone()).show_ui(ui, |ui| {
                 for f in crate::fonts::families() {
-                    ui.selectable_value(&mut st.font.name, f.clone(), f.clone());
+                    ui.choose(&mut st.font.name, f.clone(), f.clone());
                 }
             });
-            ui.add(egui::Slider::new(&mut st.font.size, 6.0..=72.0).text(lang.tr("Size")));
+            crate::controls::number::slider(ui, &mut st.font.size, 6.0..=72.0, 0.5, lang.tr("Size"));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut st.font.bold, lang.tr("Bold"));
-                ui.checkbox(&mut st.font.italic, lang.tr("Italic"));
-                ui.checkbox(&mut st.font.strike, lang.tr("Strikethrough"));
+                ui.check(&mut st.font.bold, lang.tr("Bold"));
+                ui.check(&mut st.font.italic, lang.tr("Italic"));
+                ui.check(&mut st.font.strike, lang.tr("Strikethrough"));
             });
             use gridcraft_engine::model::{Underline, VertAlign};
             ui.horizontal(|ui| {
-                for (u, n) in [
-                    (Underline::None, "None"),
-                    (Underline::Single, "Single"),
-                    (Underline::Double, "Double"),
-                    (Underline::SingleAccounting, "Single Accounting"),
-                    (Underline::DoubleAccounting, "Double Accounting"),
-                ] {
-                    ui.radio_value(&mut st.font.underline, u, lang.tr(n));
-                }
+                ui.options(
+                    lang.tr("Underline"),
+                    &mut st.font.underline,
+                    [
+                        (Underline::None, "None"),
+                        (Underline::Single, "Single"),
+                        (Underline::Double, "Double"),
+                        (Underline::SingleAccounting, "Single Accounting"),
+                        (Underline::DoubleAccounting, "Double Accounting"),
+                    ]
+                    .map(|(value, name)| (value, lang.tr(name))),
+                );
             });
             ui.horizontal(|ui| {
-                ui.radio_value(&mut st.font.vert, VertAlign::Baseline, lang.tr("Normal"));
-                ui.radio_value(&mut st.font.vert, VertAlign::Superscript, lang.tr("Superscript"));
-                ui.radio_value(&mut st.font.vert, VertAlign::Subscript, lang.tr("Subscript"));
+                ui.options(
+                    lang.tr("Position"),
+                    &mut st.font.vert,
+                    [
+                        (VertAlign::Baseline, lang.tr("Normal")),
+                        (VertAlign::Superscript, lang.tr("Superscript")),
+                        (VertAlign::Subscript, lang.tr("Subscript")),
+                    ],
+                );
             });
-            ui.label(lang.tr("Color:"));
+            ui.caption(lang.tr("Color:"));
             let colors = app.session.active().map(|doc| doc.wb.theme.colors).unwrap_or_default();
             if let Some(c) = crate::widgets::color_palette(ui, &colors, lang.tr("Automatic")) {
                 st.font.color =
@@ -171,10 +255,14 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             use gridcraft_engine::model::{BorderLine, BorderStyle};
             let line = BorderLine { style: BorderStyle::Thin, color: gridcraft_engine::model::Color::Auto };
             ui.horizontal(|ui| {
-                if ui.button(lang.tr("None")).clicked() {
+                let none = ui.action(lang.tr("None"));
+                let none_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), none.id);
+                if none.clicked() || none_entered {
                     st.borders = Default::default();
                 }
-                if ui.button(lang.tr("Outline")).clicked() {
+                let outline = ui.action(lang.tr("Outline"));
+                let outline_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), outline.id);
+                if outline.clicked() || outline_entered {
                     st.borders.top = line;
                     st.borders.bottom = line;
                     st.borders.left = line;
@@ -191,7 +279,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             ] {
                 let n = lang.tr(n);
                 ui.horizontal(|ui| {
-                    ui.label(format!("{n}:"));
+                    ui.caption(format!("{n}:"));
                     for (s, label) in [
                         (BorderStyle::None, "none"),
                         (BorderStyle::Thin, "thin"),
@@ -202,12 +290,13 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                         (BorderStyle::Double, "double"),
                     ] {
                         let label = lang.tr(label);
-                        let response = ui.selectable_label(slot.style == s, label);
-                        let selected = slot.style == s;
-                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
-                        if response.clicked() {
+                        let response = ui.choice(slot.style == s, label);
+                        let entered = crate::controls::pass_enter_to_dialog(ui.ctx(), response.id);
+                        if response.clicked() || entered {
                             slot.style = s;
                         }
+                        let selected = slot.style == s;
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
                     }
                 });
             }
@@ -216,7 +305,7 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
         }
         "Fill" => {
             let colors = app.session.active().map(|doc| doc.wb.theme.colors).unwrap_or_default();
-            ui.label(lang.tr("Background Color:"));
+            ui.caption(lang.tr("Background Color:"));
             if let Some(c) = crate::widgets::color_palette(ui, &colors, lang.tr("No Color")) {
                 st.fill = if c == "none" {
                     Default::default()
@@ -226,9 +315,9 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
             }
         }
         "Protection" => {
-            ui.checkbox(&mut st.protection.locked, lang.tr("Locked"));
-            ui.checkbox(&mut st.protection.hidden, lang.tr("Hidden"));
-            ui.label(
+            ui.check(&mut st.protection.locked, lang.tr("Locked"));
+            ui.check(&mut st.protection.hidden, lang.tr("Hidden"));
+            ui.caption(
                 egui::RichText::new(
                     lang.tr("Locking cells or hiding formulas has no effect until you protect the worksheet (Review › Protect Sheet)."),
                 )

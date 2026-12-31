@@ -1044,3 +1044,146 @@ fn quitting_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_orde
     assert_eq!(h.state().macros.editor.as_ref().map(|e| e.draft.steps.len()), Some(1), "the draft is kept");
     assert!(both_open(&h));
 }
+
+#[test]
+fn quick_click_on_checkbox_after_editing_text_param_keeps_both_changes() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    // "alpha" (Bool) sorts before "beta" (String) in the JSON object, so the checkbox renders
+    // above the text field. Clicking the checkbox in one pass while the text field loses focus
+    // must keep both the checkbox toggle and the edited text.
+    let steps = vec![json!({"command": "edit.find", "params": {"alpha": false, "beta": "old"}})];
+    h.state_mut().run("macro.save", json!({"macro": {"name": "ParamTest", "output": {"onConflict": "overwrite"}, "steps": steps}})).unwrap();
+    h.state_mut().open_dialog("macroEditor", json!({"macro": "ParamTest"}));
+    h.run_steps(4);
+
+    // Focus the "beta" text field and type a character into it.
+    let field = h.get_all_by_role(Role::TextInput).find(|n| n.value().as_deref() == Some("old")).expect("beta text field");
+    field.click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(2);
+
+    // Now click the "alpha" checkbox above it with press and release in the same pass.
+    let check_pos = h.get_by_role_and_label(Role::CheckBox, "alpha").rect().center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(check_pos),
+        Event::PointerButton { pos: check_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos: check_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.run_steps(3);
+
+    let ed = h.state().macros.editor.as_ref().unwrap();
+    let StepKind::Command { params, .. } = &ed.draft.steps[0].kind else { panic!("expected command step") };
+    assert_eq!(params["alpha"], json!(true), "quick click on the checkbox above the text field was not lost");
+    assert_eq!(params["beta"], json!("old!"), "the edited text parameter was also kept");
+}
+
+#[test]
+fn add_step_search_releases_focus_on_tab_announces_highlight_and_pickers_are_named() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = harness();
+    click(&mut h, "New Macro");
+
+    // Add Step search focuses once on open, announces highlighted commands, and lets Tab leave it.
+    click(&mut h, "Add Step");
+    h.run_steps(3);
+    let search_id = h.ctx.memory(|m| m.focused()).expect("Add Step search focused on open");
+    let _ = craft_ui::runtime::frame::take_output(&h.ctx);
+    h.input_mut().events.push(Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.step();
+    let announced = h.state().macros.editor.as_ref().and_then(|ed| ed.picker.as_ref()).and_then(|pk| pk.announced.clone()).unwrap_or_default();
+    assert!(!announced.is_empty(), "Add Step search records the highlighted command for announcement");
+    let announcements = craft_ui::runtime::frame::take_output(&h.ctx).announcements;
+    assert_eq!(announcements, [announced.as_str()], "runtime announces the newly highlighted Add Step command");
+    let status_text: String =
+        h.query_all_by_role(Role::Status).filter_map(|n| n.accesskit_node().label().or_else(|| n.value())).collect::<Vec<_>>().join(" ");
+    assert!(status_text.contains(&announced), "live status region announces {announced:?}, got {status_text:?}");
+    h.run_steps(2);
+
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert_ne!(h.ctx.memory(|m| m.focused()), Some(search_id), "Tab leaves the Add Step search box instead of being trapped");
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+
+    // Comparison picker on an If step and Column type picker on Inputs tab have accessible names.
+    {
+        let ed = h.state_mut().macros.editor.as_mut().unwrap();
+        ed.draft.steps.push(Step {
+            kind: StepKind::If { cell: "A1".into(), op: gridcraft_engine::model::CompareOp::Eq, value: json!(1), then: vec![], otherwise: vec![] },
+            enabled: true,
+            breakpoint: false,
+            note: String::new(),
+        });
+        ed.selected = Some("1".into());
+    }
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Comparison").is_some(), "If step comparison picker exposes 'Comparison'");
+
+    h.get_by_role_and_label(Role::ComboBox, "Comparison").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "equals").is_focused());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role(Role::ListBox).is_none());
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Comparison").is_focused());
+
+    // Enter on radio buttons inside the macro editor selects them (outside dialog confirm scope).
+    click(&mut h, "Inputs");
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::RadioButton, "single cell").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().macros.editor.as_ref().unwrap().draft.inputs[0].kind,
+        gridcraft_engine::model::InputKind::Cell,
+        "Enter selects a radio button inside the macro editor"
+    );
+
+    // Switch back to range and check Column type picker name.
+    h.get_by_role_and_label(Role::RadioButton, "range").click();
+    h.run_steps(3);
+    {
+        let ed = h.state_mut().macros.editor.as_mut().unwrap();
+        ed.example = "A1:B2".into();
+    }
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Column type:"))),
+        "Inputs tab column type picker exposes a descriptive Column type accessible name"
+    );
+}
+
+#[test]
+fn down_moves_the_note_caret_while_add_step_is_open() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    click(&mut h, "New Macro");
+    let ed = h.state_mut().macros.editor.as_mut().unwrap();
+    ed.draft.steps.push(Step {
+        kind: StepKind::Stop { message: "Done".into(), rollback: false },
+        enabled: true,
+        breakpoint: false,
+        note: "first\nsecond".into(),
+    });
+    ed.selected = Some("1".into());
+    h.run_steps(3);
+    click(&mut h, "Add Step");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Note:").click();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::MultilineTextInput, "Note:").is_focused());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    for key in [Key::ArrowLeft, Key::ArrowDown] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    h.input_mut().events.push(Event::Text("!".into()));
+    h.run_steps(2);
+    let ed = h.state().macros.editor.as_ref().unwrap();
+    assert_eq!(ed.draft.steps[0].note, "first\n!second");
+    assert_eq!(ed.picker.as_ref().unwrap().index, 0);
+}

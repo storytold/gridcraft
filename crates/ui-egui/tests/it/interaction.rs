@@ -735,8 +735,8 @@ fn format_cells_still_highlights_accounting_after_the_default_currency_changes()
     h.state_mut().run("options.defaultAccounting", json!({"currency": "EUR"})).unwrap();
     h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
     h.run_steps(3);
-    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the toggle.
-    let highlighted = h.get_all_by_label("Accounting").any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    // The ribbon's Number Format box also reads "Accounting"; the dialog's category is the listbox option.
+    let highlighted = h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Accounting").accesskit_node().is_selected() == Some(true);
     assert!(highlighted, "a dollar Accounting cell is still Accounting");
 }
 
