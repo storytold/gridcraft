@@ -1825,7 +1825,8 @@ fn find_all_results_and_contributor_headers_expose_non_toggle_buttons_with_one_t
         assert_eq!(tips.len(), 1, "truncated Find All row must show exactly one tooltip");
     }
 
-    // 2. About -> Contributors -> Table column headers: non-toggle buttons, single tooltip, clickable sort.
+    // 2. About -> Contributors -> Table column headers: non-toggle buttons, single tooltip,
+    //    accessible sort description on the active column, clickable sort.
     {
         let mut h = harness();
         h.ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
@@ -1835,10 +1836,27 @@ fn find_all_results_and_contributor_headers_expose_non_toggle_buttons_with_one_t
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Table").click();
         h.run_steps(4);
-        for label in ["Name", "PRs", "Commits"] {
+        for label in ["Name", "PRs", "Commits", "First"] {
             let hdr = h.get_by_role_and_label(Role::Button, label);
             assert_eq!(hdr.accesskit_node().toggled(), None, "sortable header {label:?} must not expose toggled state");
         }
+        // Default sort is First commit, ascending.
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "First").accesskit_node().description().as_deref(),
+            Some("First commit, sorted ascending"),
+            "default sorted header exposes its ascending sort state"
+        );
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "PRs").accesskit_node().description().as_deref(),
+            Some("Merged PRs"),
+            "inactive header keeps only its tooltip description"
+        );
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "Commits").accesskit_node().description(),
+            None,
+            "inactive header whose label matches its tooltip has no sort description"
+        );
+
         let prs = h.get_by_role_and_label(Role::Button, "PRs");
         let pos = prs.rect().center();
         h.input_mut().events.push(egui::Event::PointerMoved(pos));
@@ -1853,9 +1871,47 @@ fn find_all_results_and_contributor_headers_expose_non_toggle_buttons_with_one_t
             tips[0].accesskit_node().label(),
             tips[0].value()
         );
+
+        // Clicking PRs sorts by Merged PRs descending (its default direction) and clears First.
         h.get_by_role_and_label(Role::Button, "PRs").click();
         h.run_steps(3);
-        assert!(h.query_by_role_and_label(Role::Button, "PRs").is_some(), "clicking PRs header keeps the table intact");
+        let prs = h.get_by_role_and_label(Role::Button, "PRs");
+        assert_eq!(prs.accesskit_node().toggled(), None);
+        assert_eq!(prs.accesskit_node().description().as_deref(), Some("Merged PRs, sorted descending"), "clicking PRs announces sorted descending");
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "First").accesskit_node().description().as_deref(),
+            Some("First commit"),
+            "previously sorted First header clears its sort description"
+        );
+        let pos = prs.rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(egui::Pos2::ZERO));
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::PointerMoved(pos));
+        h.run_steps(6);
+        assert_eq!(h.query_all_by_role(Role::Tooltip).count(), 1, "active PRs header still shows a single tooltip");
+
+        // Clicking PRs again reverses to ascending.
+        h.get_by_role_and_label(Role::Button, "PRs").click();
+        h.run_steps(3);
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "PRs").accesskit_node().description().as_deref(),
+            Some("Merged PRs, sorted ascending"),
+            "clicking active PRs flips its description to sorted ascending"
+        );
+
+        // Clicking Commits (label == tooltip) exposes just "sorted descending" and clears PRs.
+        h.get_by_role_and_label(Role::Button, "Commits").click();
+        h.run_steps(3);
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "Commits").accesskit_node().description().as_deref(),
+            Some("sorted descending"),
+            "active Commits header announces sorted descending"
+        );
+        assert_eq!(
+            h.get_by_role_and_label(Role::Button, "PRs").accesskit_node().description().as_deref(),
+            Some("Merged PRs"),
+            "inactive PRs header clears its sort description"
+        );
     }
 }
 
@@ -1876,14 +1932,32 @@ fn format_cells_slider_confirms_on_enter_and_more_colors_keeps_enter_inside_pick
         assert!(h.state().dialog.is_none(), "Enter on focused Format Cells Slider must confirm the dialog");
     }
 
-    // 2. Pressing Enter in More Colors' Hex box inside Format Cells does not confirm Format Cells
-    //    or discard the typed color; clicking More Colors OK applies it to Format Cells.
+    // 2. Pressing Enter in More Colors' own controls (Hex, color value box, OK, Cancel) inside
+    //    Format Cells keeps Format Cells open without prematurely confirming.
     {
         let mut h = harness();
         h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
         h.run_steps(4);
         h.get_by_role_and_label(Role::Button, "More Colors…").click();
         h.run_steps(3);
+
+        // Color value box (first DragValue inside More Colors, distinct from Font Size).
+        let size_rect = h.get_by_role_and_label(Role::SpinButton, "Size").rect();
+        let color_box = h.query_all_by_role(Role::SpinButton).find(|n| n.rect() != size_rect).expect("More Colors color value SpinButton");
+        let color_box_rect = color_box.rect();
+        color_box.click();
+        h.run_steps(3);
+        assert!(
+            h.query_all_by_role(Role::SpinButton).any(|n| n.rect() == color_box_rect && n.is_focused())
+                || h.query_all_by_role(Role::TextInput).any(|n| n.rect().intersects(color_box_rect) && n.is_focused()),
+            "More Colors color value box holds focus before Enter"
+        );
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Enter in More Colors value box keeps Format Cells open");
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_some(), "More Colors stays open after Enter in color value box");
+
+        // Hex field.
         h.get_by_role_and_label(Role::TextInput, "Hex").click();
         h.run_steps(2);
         h.input_mut().events.extend([
@@ -1896,9 +1970,32 @@ fn format_cells_slider_confirms_on_enter_and_more_colors_keeps_enter_inside_pick
         h.run_steps(4);
         assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Enter in More Colors Hex must keep Format Cells open");
         assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_some(), "More Colors stays open after Enter in Hex");
-        h.get_by_role_and_label(Role::Button, "  OK  ").click();
+
+        // More Colors Cancel via Enter closes only More Colors.
+        h.get_by_role_and_label(Role::Button, "Cancel").focus();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
         h.run_steps(4);
-        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "More Colors OK returns to Format Cells");
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Enter on More Colors Cancel keeps Format Cells open");
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_none(), "More Colors closes on Cancel Enter");
+
+        // Reopen, enter #FF0000, and press Enter on More Colors OK: closes only More Colors and
+        // updates the draft color so Format Cells OK applies it to C3.
+        h.get_by_role_and_label(Role::Button, "More Colors…").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Hex").click();
+        h.run_steps(2);
+        h.input_mut().events.extend([
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND },
+            egui::Event::Text("#FF0000".into()),
+        ]);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "  OK  ").focus();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("formatCells"), "Enter on More Colors OK returns to Format Cells");
         assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_none(), "More Colors closes after OK");
         h.get_by_role_and_label(Role::Button, "   OK   ").click();
         h.run_steps(4);
@@ -1907,5 +2004,120 @@ fn format_cells_slider_confirms_on_enter_and_more_colors_keeps_enter_inside_pick
         let style_id = wb.active().unwrap().style_id(CellRef::new(2, 2));
         let c3_color = wb.styles.get(style_id).font.color;
         assert_eq!(c3_color, gridcraft_engine::model::Color::from_hex("#FF0000").unwrap(), "Format Cells OK applies the More Colors hex color to C3");
+    }
+
+    // 3. While More Colors is open, focusing Bold on the Font tab and pressing Enter confirms and
+    //    closes Format Cells and applies the changes.
+    {
+        let mut h = harness();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Font"}));
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "More Colors…").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_some(), "More Colors picker is open");
+
+        h.get_by_role_and_label(Role::CheckBox, "Bold").focus();
+        h.run_steps(2);
+        h.key_press(Key::Space);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::CheckBox, "Bold").is_focused(), "Bold holds focus");
+        assert!(h.query_by_role_and_label(Role::TextInput, "Hex").is_some(), "More Colors remains open");
+
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none(), "Enter on Bold while More Colors is open confirms and closes Format Cells");
+        let wb = &h.state().session.active().unwrap().wb;
+        let style_id = wb.active().unwrap().style_id(CellRef::new(2, 2));
+        assert!(wb.styles.get(style_id).font.bold, "Format Cells applied Bold to C3");
+    }
+}
+
+#[test]
+fn dialog_lists_accept_clicks_across_row_edge_and_release_with_move_in_one_pass() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+
+    // 1. Press near lower edge of Currency and release 3 points lower (across the row edge onto
+    //    Accounting): within click slop, so Currency is chosen and OK applies Currency.
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        let mut h = harness();
+        h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+        h.run_steps(4);
+
+        let currency_rect = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect();
+        let accounting_rect = h.get_by_role_and_label(Role::ListBoxOption, "Accounting").rect();
+        let press_pos = egui::pos2(currency_rect.center().x, currency_rect.bottom() - 1.0);
+        let release_pos = egui::pos2(press_pos.x, press_pos.y + 3.0);
+        assert!(currency_rect.contains(press_pos), "press starts inside Currency");
+        assert!(accounting_rect.contains(release_pos), "release 3pt lower lands on Accounting");
+
+        h.input_mut().events.extend([
+            Event::PointerMoved(press_pos),
+            Event::PointerButton { pos: press_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
+        ]);
+        h.step();
+        h.input_mut().events.extend([
+            Event::PointerMoved(release_pos),
+            Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
+        ]);
+        h.step();
+        h.run_steps(3);
+
+        assert_eq!(
+            h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
+            json!(gridcraft_engine::cmd::format::format_code_for("Currency")),
+            "3pt release across row edge ({mods:?}) chooses Currency"
+        );
+        h.get_by_role_and_label(Role::Button, "   OK   ").click();
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none());
+        let d = h.state().session.active().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert_eq!(
+            d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).num_fmt.as_str(),
+            gridcraft_engine::cmd::format::format_code_for("Currency"),
+            "OK applies Currency after 3pt release across row edge ({mods:?})"
+        );
+    }
+
+    // 2. Press Currency, then send release and a pointer move off the row in the same pass:
+    //    Currency is still chosen and OK applies Currency.
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        let mut h = harness();
+        h.state_mut().session.execute("selection.set", json!({"cell": "A1"})).unwrap();
+        h.state_mut().open_dialog("formatCells", json!({"tab": "Number"}));
+        h.run_steps(4);
+
+        let list_rect = h.get_by_role_and_label(Role::ListBox, "Category:").rect();
+        let currency_pos = h.get_by_role_and_label(Role::ListBoxOption, "Currency").rect().center();
+        let far_away = egui::pos2(list_rect.right() + 60.0, currency_pos.y + 40.0);
+
+        h.input_mut().events.extend([
+            Event::PointerMoved(currency_pos),
+            Event::PointerButton { pos: currency_pos, button: PointerButton::Primary, pressed: true, modifiers: mods },
+        ]);
+        h.step();
+        h.input_mut().events.extend([
+            Event::PointerButton { pos: currency_pos, button: PointerButton::Primary, pressed: false, modifiers: mods },
+            Event::PointerMoved(far_away),
+        ]);
+        h.step();
+        h.run_steps(3);
+
+        assert_eq!(
+            h.state().dialog.as_ref().unwrap().values["style"]["num_fmt"],
+            json!(gridcraft_engine::cmd::format::format_code_for("Currency")),
+            "release + move off row in one pass ({mods:?}) chooses Currency"
+        );
+        h.get_by_role_and_label(Role::Button, "   OK   ").click();
+        h.run_steps(4);
+        assert!(h.state().dialog.is_none());
+        let d = h.state().session.active().unwrap();
+        let sh = d.wb.active().unwrap();
+        assert_eq!(
+            d.wb.styles.get(sh.style_id(CellRef::new(0, 0))).num_fmt.as_str(),
+            gridcraft_engine::cmd::format::format_code_for("Currency"),
+            "OK applies Currency after release + move off row in one pass ({mods:?})"
+        );
     }
 }

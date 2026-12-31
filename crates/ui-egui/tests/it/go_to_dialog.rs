@@ -478,3 +478,53 @@ fn go_to_drag_away_and_right_click_do_not_change_the_chosen_reference() {
     assert!(h.state().dialog.is_none());
     assert_eq!(place(&h), (0, "E4".to_string()), "OK navigates to Local, not Price");
 }
+
+#[test]
+fn go_to_click_across_row_edge_or_release_with_move_still_picks_and_focuses_reference() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    control(&mut h, "ui.dialog", json!({"name": "goTo"}));
+    h.run_steps(2);
+
+    // 1. Press near the lower edge of Price and release 3pt lower across the edge onto Sheet2!Local:
+    //    Price is chosen and focus moves to Reference: for appending.
+    let price_rect = h.get_by_role_and_label(Role::ListBoxOption, "Price").rect();
+    let sheet2_rect = h.get_by_role_and_label(Role::ListBoxOption, "Sheet2!Local").rect();
+    let press_pos = egui::pos2(price_rect.center().x, price_rect.bottom() - 1.0);
+    let release_pos = egui::pos2(press_pos.x, press_pos.y + 3.0);
+    assert!(price_rect.contains(press_pos));
+    assert!(sheet2_rect.contains(release_pos));
+    h.input_mut().events.extend([
+        Event::PointerMoved(press_pos),
+        Event::PointerButton { pos: press_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        Event::PointerMoved(release_pos),
+        Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Price"));
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "3pt release across row edge moves focus to Reference:");
+
+    // 2. Press Local, then send release and a move off the row in the same pass:
+    //    Local is chosen and focus moves to Reference:.
+    let list_rect = h.get_by_role_and_label(Role::ListBox, "Named ranges and recent references").rect();
+    let local_pos = h.get_by_role_and_label(Role::ListBoxOption, "Local").rect().center();
+    let outside = egui::pos2(list_rect.right() + 60.0, local_pos.y + 40.0);
+    h.input_mut().events.extend([
+        Event::PointerMoved(local_pos),
+        Event::PointerButton { pos: local_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+    ]);
+    h.step();
+    h.input_mut().events.extend([
+        Event::PointerButton { pos: local_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        Event::PointerMoved(outside),
+    ]);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["reference"], json!("Local"));
+    assert!(h.get_by_role_and_label(Role::TextInput, "Reference:").is_focused(), "release + move off row in one pass moves focus to Reference:");
+}

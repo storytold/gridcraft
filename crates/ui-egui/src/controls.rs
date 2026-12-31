@@ -261,7 +261,7 @@ pub(crate) struct DialogListOutcome {
 }
 
 /// In-flight primary pointer press on a single-select dialog list row, kept until release so
-/// modifier-held presses (`Shift`, `Ctrl`/`Cmd`) commit only when released on the same row.
+/// modifier-held presses (`Shift`, `Ctrl`/`Cmd`) commit only when the press completes as a click.
 #[derive(Clone, Copy, Debug, Default)]
 struct PendingDialogListPress {
     row: usize,
@@ -278,11 +278,11 @@ fn single_selection_key(change: &craft_behavior::SelectionChange<usize>, selecte
 /// with `primary_picks(true)`.
 ///
 /// Craft `List` picks on press when `Shift` or `Ctrl`/`Cmd` is held, while plain presses wait for
-/// release. This helper defers any press-time pointer choice until the primary button is released
-/// over the same row (cancelling on drag-away or cancel), reports `completed_primary_click` on
-/// both plain and modifier-held primary clicks, and gates double-click confirmation on
-/// `confirm_on_double_click` (keeping keyboard `Enter` confirming whenever `Activate` fires with
-/// `activation_clicks == 0`).
+/// release. This helper defers any press-time pointer choice until the response reports a completed
+/// primary click (`Flags::CLICKED`, which the framework withholds after a drag past click distance
+/// or cancel), reports `completed_primary_click` on both plain and modifier-held primary clicks,
+/// and gates double-click confirmation on `confirm_on_double_click` (keeping keyboard `Enter`
+/// confirming whenever `Activate` fires with `activation_clicks == 0`).
 pub(crate) fn resolve_dialog_list<E>(
     ctx: &egui::Context,
     selected: &craft_behavior::Selection<usize>,
@@ -298,7 +298,6 @@ pub(crate) fn resolve_dialog_list<E>(
     let pending_key = out.response.id.with("gridcraft.dialog_list_press");
     let pointer_down = out.response.flags.contains(egui::response::Flags::IS_POINTER_BUTTON_DOWN_ON);
     let pointer_clicked = out.response.flags.contains(egui::response::Flags::CLICKED);
-    let list_clip = out.response.interact_rect;
 
     let mut keyboard_lead = None;
     let mut pointer_lead = None;
@@ -349,10 +348,7 @@ pub(crate) fn resolve_dialog_list<E>(
     }
 
     if let Some(PendingDialogListPress { row }) = pending {
-        let release_pos = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
-        let on_same_row =
-            release_pos.is_some_and(|pos| out.shown.iter().any(|shown| shown.key == row && shown.rect.intersect(list_clip).contains(pos)));
-        if pointer_clicked && on_same_row {
+        if pointer_clicked {
             return DialogListOutcome { keyboard_lead, chosen: Some(row), confirm: false, completed_primary_click: true };
         }
         return DialogListOutcome { keyboard_lead, chosen: key_selection, confirm: false, completed_primary_click: false };
@@ -954,12 +950,18 @@ pub(crate) fn table_sort_header_width(ui: &Ui, label: &str) -> f32 {
 }
 
 /// A sortable table column header button: visually highlights the active sort column without
-/// exposing toggle state, clamps to the column width so narrow headers elide cleanly, and carries
-/// a single tooltip without duplicating Craft's elision tooltip.
-pub(crate) fn table_sort_header(ui: &mut Ui, label: &str, active: bool, tooltip: &str) -> Response {
-    let mut button = table_sort_header_button(ui.ctx(), label, active);
+/// exposing toggle state, announces the active sort direction as an accessible description, clamps
+/// to the column width so narrow headers elide cleanly, and carries a single tooltip without
+/// duplicating Craft's elision tooltip.
+pub(crate) fn table_sort_header(ui: &mut Ui, label: &str, sorted_ascending: Option<bool>, tooltip: &str) -> Response {
+    let mut button = table_sort_header_button(ui.ctx(), label, sorted_ascending.is_some());
     if !tooltip.is_empty() {
         button = button.tooltip(tooltip.to_owned());
+    }
+    if let Some(ascending) = sorted_ascending {
+        let state = crate::i18n::current(ui.ctx()).tr(if ascending { "sorted ascending" } else { "sorted descending" });
+        let description = if !tooltip.is_empty() && tooltip != label { format!("{tooltip}, {state}") } else { state.to_owned() };
+        button = button.description(description);
     }
     let measured = craft_ui::runtime::measure::run(ui.ctx(), || button.measure_in(ui, craft_behavior::Proposal::Ideal));
     let avail = ui.available_width();

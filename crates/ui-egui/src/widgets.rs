@@ -616,41 +616,66 @@ fn palette(ui: &mut Ui, theme_colors: &[u32; 12], none_label: &str, more_colors:
     }
     if let Some(m) = more.as_mut() {
         let mut done = false;
-        // The saturation / value area with its hue bar and egui's red-green-blue boxes, then the hex
-        // box with the new colour beside it.
-        if egui::color_picker::color_picker_hsva_2d(ui, &mut m.hsva, egui::color_picker::Alpha::Opaque) {
-            m.hex = hex_of(m.hsva.to_srgb());
+        let focused_before = ui.memory(|mem| mem.focused());
+        let craft_focused_before = craft_ui::runtime::focus::focused_rec(ui.ctx()).map(|rec| rec.stop.id);
+        let candidates_before = ui.memory(|mem| mem.focus_candidates().len());
+        let ctx = ui.ctx().clone();
+        let ((hex_id, ok_id, cancel_id), picker_stops) = craft_ui::runtime::focus::stops_in(&ctx, || {
+            // The saturation / value area with its hue bar and egui's red-green-blue boxes, then the hex
+            // box with the new colour beside it.
+            if egui::color_picker::color_picker_hsva_2d(ui, &mut m.hsva, egui::color_picker::Alpha::Opaque) {
+                m.hex = hex_of(m.hsva.to_srgb());
+            }
+            let hex_id = ui
+                .horizontal(|ui| {
+                    let label = ui.caption("Hex");
+                    let r = ui.add(crate::controls::Input::new(&mut m.hex).desired_width(72.0).char_limit(7)).labelled_by(label.id);
+                    if r.changed()
+                        && let Some(c) = parse_hex(&m.hex)
+                    {
+                        m.hsva = egui::ecolor::Hsva::from_srgb(c);
+                    }
+                    let c = m.hsva.to_srgb();
+                    let (sw, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
+                    ui.painter().rect_filled(sw, 1.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
+                    ui.caption(egui::RichText::new("New").small());
+                    r.id
+                })
+                .inner;
+            let (ok_id, cancel_id) = ui
+                .horizontal(|ui| {
+                    let ok = ui.action("  OK  ");
+                    if ok.clicked() {
+                        // A hex still being typed that is not a colour falls back to the picker's.
+                        let c = parse_hex(&m.hex).unwrap_or_else(|| m.hsva.to_srgb());
+                        let hex = hex_of(c);
+                        remember_color(&mut recent, &hex);
+                        picked = Some(hex);
+                        done = true;
+                    }
+                    let cancel = ui.action("Cancel");
+                    if cancel.clicked() {
+                        done = true;
+                    }
+                    (ok.id, cancel.id)
+                })
+                .inner;
+            (hex_id, ok_id, cancel_id)
+        });
+        let focused_after = ui.memory(|mem| mem.focused());
+        let egui_picker_focused = ui.memory(|mem| {
+            mem.focus_candidates()
+                .get(candidates_before..)
+                .is_some_and(|candidates| candidates.iter().any(|c| focused_before == Some(c.id) || focused_after == Some(c.id)))
+        });
+        let craft_picker_focused = picker_stops.focused || craft_focused_before.is_some_and(|id| id == hex_id || id == ok_id || id == cancel_id);
+        // Keep plain Enter inside the open More Colors picker only while focus is on one of its
+        // own controls (color value boxes, Hex field, or OK/Cancel buttons), so controls elsewhere
+        // on the Format Cells tab (such as Bold) still confirm the dialog on Enter.
+        if egui_picker_focused || craft_picker_focused {
+            ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
-        ui.horizontal(|ui| {
-            let label = ui.caption("Hex");
-            let r = ui.add(crate::controls::Input::new(&mut m.hex).desired_width(72.0).char_limit(7)).labelled_by(label.id);
-            if r.changed()
-                && let Some(c) = parse_hex(&m.hex)
-            {
-                m.hsva = egui::ecolor::Hsva::from_srgb(c);
-            }
-            let c = m.hsva.to_srgb();
-            let (sw, _) = ui.allocate_exact_size(vec2(36.0, 18.0), Sense::hover());
-            ui.painter().rect_filled(sw, 1.0, Color32::from_rgb(c[0], c[1], c[2]));
-            ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, Color32::from_gray(160)), StrokeKind::Inside);
-            ui.caption(egui::RichText::new("New").small());
-        });
-        ui.horizontal(|ui| {
-            if ui.action("  OK  ").clicked() {
-                // A hex still being typed that is not a colour falls back to the picker's.
-                let c = parse_hex(&m.hex).unwrap_or_else(|| m.hsva.to_srgb());
-                let hex = hex_of(c);
-                remember_color(&mut recent, &hex);
-                picked = Some(hex);
-                done = true;
-            }
-            if ui.action("Cancel").clicked() {
-                done = true;
-            }
-        });
-        // Keep Enter inside the open More Colors picker (Hex or R/G/B boxes) so it does not leak
-        // to an enclosing dialog's OK button and close Format Cells without applying the color.
-        ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         if done {
             more = None;
         }

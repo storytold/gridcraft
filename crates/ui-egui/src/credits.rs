@@ -388,7 +388,8 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
         .header(h + 4.0, |mut header| {
             for k in SortKey::ALL {
                 header.col(|ui| {
-                    let r = aligned(ui, k != SortKey::Name, |ui| crate::controls::table_sort_header(ui, k.label().1, v.key == k, k.label().0));
+                    let sorted_ascending = (v.key == k).then_some(v.ascending);
+                    let r = aligned(ui, k != SortKey::Name, |ui| crate::controls::table_sort_header(ui, k.label().1, sorted_ascending, k.label().0));
 
                     if r.clicked() {
                         if v.key == k {
