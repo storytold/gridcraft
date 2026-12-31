@@ -23,6 +23,11 @@ fn matching_category(code: &str, prefs: &gridcraft_engine::Prefs) -> Option<usiz
     })
 }
 
+/// Dialog values: the outer sides clicked on the Border tab, and whether None was.
+const EDITED_EDGES: &str = "editedEdges";
+const CLEAR_BORDERS: &str = "clearBorders";
+const EDGES: [&str; 4] = ["top", "bottom", "left", "right"];
+
 /// Draws the six-tab Format Cells editor (number, alignment, font, border, fill, protection); the Number tab shows a sample preview, and the style draft updates.
 pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool) {
     // `d.tab` stays the English name (it is what `open_dialog` and tests pass); only the drawn
@@ -259,6 +264,8 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 let none_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), none.id);
                 if none.clicked() || none_entered {
                     st.borders = Default::default();
+                    d.values.insert(CLEAR_BORDERS.into(), json!(true));
+                    d.values.remove(EDITED_EDGES);
                 }
                 let outline = ui.action(lang.tr("Outline"));
                 let outline_entered = crate::controls::pass_enter_to_dialog(ui.ctx(), outline.id);
@@ -267,15 +274,16 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                     st.borders.bottom = line;
                     st.borders.left = line;
                     st.borders.right = line;
+                    d.values.insert(EDITED_EDGES.into(), json!(EDGES));
                 }
             });
-            for (n, slot) in [
-                ("Top", &mut st.borders.top),
-                ("Bottom", &mut st.borders.bottom),
-                ("Left", &mut st.borders.left),
-                ("Right", &mut st.borders.right),
-                ("Diagonal ↘", &mut st.borders.diag_down),
-                ("Diagonal ↗", &mut st.borders.diag_up),
+            for (n, edge, slot) in [
+                ("Top", Some("top"), &mut st.borders.top),
+                ("Bottom", Some("bottom"), &mut st.borders.bottom),
+                ("Left", Some("left"), &mut st.borders.left),
+                ("Right", Some("right"), &mut st.borders.right),
+                ("Diagonal ↘", None, &mut st.borders.diag_down),
+                ("Diagonal ↗", None, &mut st.borders.diag_up),
             ] {
                 let n = lang.tr(n);
                 ui.horizontal(|ui| {
@@ -294,6 +302,11 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                         let entered = crate::controls::pass_enter_to_dialog(ui.ctx(), response.id);
                         if response.clicked() || entered {
                             slot.style = s;
+                            if let Some(edge) = edge
+                                && let Some(edited) = d.values.entry(EDITED_EDGES).or_insert_with(|| json!([])).as_array_mut()
+                            {
+                                edited.push(json!(edge));
+                            }
                         }
                         let selected = slot.style == s;
                         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, format!("{n} {label}")));
@@ -332,11 +345,40 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
     if *confirm && let Some(style) = d.values.get("style").cloned() {
-        app.run_or_alert("home.formatCells", json!({"style": dialog_style_patch(style)}));
+        let mut params = json!({"style": dialog_style_patch(style)});
+        split_edges(app, d, &mut params);
+        app.run_or_alert("home.formatCells", params);
     }
     if !open {
         app.dialog = None;
         *confirm = true; // closes
+    }
+}
+
+/// The top, bottom, left and right lines belong to the selection's outline, not to each cell: moves
+/// the ones the user changed from the style to `edges`. The others are only what the active cell
+/// had, so they are dropped, unless None cleared the lines of every cell.
+fn split_edges(app: &SheetApp, d: &Dialog, params: &mut serde_json::Value) {
+    let Some(borders) = params.pointer_mut("/style/borders").and_then(serde_json::Value::as_object_mut) else { return };
+    let before = app.session.active().and_then(|doc| {
+        let cell = doc.wb.active()?.style_id(doc.selection.active);
+        serde_json::to_value(doc.wb.styles.get(cell).borders).ok()
+    });
+    let clicked = d.values.get(EDITED_EDGES).and_then(serde_json::Value::as_array);
+    let cleared = d.values.contains_key(CLEAR_BORDERS);
+    let mut edges = serde_json::Map::new();
+    for side in EDGES {
+        let Some(line) = borders.remove(side) else { continue };
+        if cleared {
+            borders.insert(side.into(), json!(gridcraft_engine::model::BorderLine::default()));
+        }
+        // A side can also be set through the control channel, without a click.
+        if clicked.is_some_and(|c| c.iter().any(|v| v == side)) || before.as_ref().is_none_or(|b| b[side] != line) {
+            edges.insert(side.into(), line);
+        }
+    }
+    if !edges.is_empty() {
+        params["edges"] = edges.into();
     }
 }
 

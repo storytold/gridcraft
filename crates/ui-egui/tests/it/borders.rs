@@ -191,6 +191,61 @@ fn border_preview_uses_the_colored_draft_until_ok_and_cancel_discards_it() {
     assert_eq!(borders(&h, "A1"), original);
 }
 
+/// Opens Format Cells on its Border tab, clicks `buttons` and then OK.
+fn format_borders(h: &mut egui_kittest::Harness<'static, SheetApp>, range: &str, buttons: &[&str]) {
+    h.state_mut().run("selection.set", json!({"range": range})).unwrap();
+    h.state_mut().open_dialog("formatCells", json!({"tab": "Border"}));
+    h.run_steps(6);
+    for button in buttons.iter().chain(&["   OK   "]) {
+        h.get_by_label(button).click();
+        h.run_steps(6);
+    }
+    assert!(h.state().dialog.is_none());
+}
+
+/// Which of a cell's top, bottom, left and right sides carry a line.
+fn sides(h: &egui_kittest::Harness<'static, SheetApp>, cell: &str) -> [bool; 4] {
+    let b = borders(h, cell);
+    [b.top, b.bottom, b.left, b.right].map(|line| !line.is_none())
+}
+
+/// #3230: Outline drew all four sides of every selected cell.
+#[test]
+fn format_cells_outline_goes_around_the_selection() {
+    let mut h = harness();
+    format_borders(&mut h, "B2:D4", &["Outline"]);
+    assert_eq!(sides(&h, "C3"), [false; 4]);
+    assert_eq!(sides(&h, "B2"), [true, false, true, false]);
+    assert_eq!(sides(&h, "D4"), [false, true, false, true]);
+    // The active cell, B2, already has a top and a left line; only the side clicked now changes.
+    format_borders(&mut h, "B2:D4", &["Bottom double"]);
+    assert_eq!(sides(&h, "C3"), [false; 4]);
+    assert_eq!(borders(&h, "C4").bottom.style, BorderStyle::Double);
+    assert_eq!(borders(&h, "D2").right.style, BorderStyle::Thin, "the outline's other sides stay");
+}
+
+#[test]
+fn format_cells_outline_is_drawn_even_where_the_active_cell_already_has_it() {
+    let mut h = harness();
+    h.state_mut().run("home.borders", json!({"range": "B2", "preset": "outside"})).unwrap();
+    format_borders(&mut h, "B2:D4", &["Outline"]);
+    assert_eq!(sides(&h, "D4"), [false, true, false, true]);
+}
+
+#[test]
+fn format_cells_none_clears_the_lines_inside_the_selection_too() {
+    let mut h = harness();
+    h.state_mut().run("home.borders", json!({"range": "B2:D4", "preset": "all"})).unwrap();
+    format_borders(&mut h, "B2:D4", &["Outline", "None"]);
+    for cell in ["B2", "C3", "D4"] {
+        assert_eq!(sides(&h, cell), [false; 4], "{cell}");
+    }
+    h.state_mut().run("home.borders", json!({"range": "B2:D4", "preset": "all"})).unwrap();
+    format_borders(&mut h, "B2:D4", &["None", "Outline"]);
+    assert_eq!(sides(&h, "C3"), [false; 4]);
+    assert_eq!(sides(&h, "B2"), [true, false, true, false]);
+}
+
 /// #376: a merged range's outline lives on the cells along each edge (the right edge on the last
 /// column's cells, the bottom on the last row's), not on the anchor alone. All four sides are drawn.
 #[test]

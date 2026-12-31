@@ -1,6 +1,6 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
-use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_core::{CellRef, MAX_COLS, RangeRef};
 use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
 use serde_json::{Value as Json, json};
 
@@ -85,7 +85,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}, edges?: {top?, bottom?, left?, right?: {style: Thin|Medium|Thick|Dashed|Dotted|Double|Hair|None…, color?}}} (partial Style JSON merged into every cell, `borders` included; `edges` draws lines along the outer edges of each range only; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
             has_doc,
             format_cells
         ),
@@ -615,7 +615,8 @@ pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
 }
 
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
-    let Some(mut patch) = p.get("style").map(snake_case_keys) else {
+    let edges = edge_lines(p)?;
+    let Some(mut patch) = p.get("style").map(snake_case_keys).or_else(|| (!edges.is_empty()).then(|| json!({}))) else {
         // Menu invocation without params: the UI opens the dialog.
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
@@ -647,11 +648,122 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
     let merged = merge_json(base, &patch);
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    if edges.is_empty() {
+        return apply_style_patch(s, p, &patch);
+    }
+    s.grouped("Format Cells", |s| {
+        // Without a style there is nothing to merge, and whole rows would still take a row style.
+        let r = if patch.as_object().is_some_and(serde_json::Map::is_empty) { ok()? } else { apply_style_patch(s, p, &patch)? };
+        apply_edges(s, p, &edges)?;
+        Ok(r)
+    })
+}
+
+/// A side of a range, as `home.formatCells` names it in `edges`.
+#[derive(Clone, Copy)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The `edges` parameter of `home.formatCells`: the line for each side it names.
+fn edge_lines(p: &Json) -> Result<Vec<(Side, BorderLine)>> {
+    let Some(edges) = p.get("edges").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let edges = edges.as_object().ok_or_else(|| bad("home.formatCells", "`edges` must be an object with top, bottom, left or right"))?;
+    edges
+        .iter()
+        .map(|(name, line)| {
+            let side = match name.as_str() {
+                "top" => Side::Top,
+                "bottom" => Side::Bottom,
+                "left" => Side::Left,
+                "right" => Side::Right,
+                _ => return Err(bad("home.formatCells", format!("unknown edge `{name}`"))),
+            };
+            let mut full = line.clone();
+            if let Some(fields) = full.as_object_mut() {
+                fields.entry("color").or_insert_with(|| json!(Color::Auto));
+            }
+            let line = serde_json::from_value(full).map_err(|e| bad("home.formatCells", format!("`edges.{name}`: {e}")))?;
+            Ok((side, line))
+        })
+        .collect()
+}
+
+/// Draws each line on the cells along its side of every target range.
+fn apply_edges(s: &mut Session, p: &Json, edges: &[(Side, BorderLine)]) -> Result<()> {
+    let sheet = target_sheet(s, p)?;
+    for r in target_ranges(s, p)? {
+        for &(side, line) in edges {
+            let (mut start, mut end) = (r.start, r.end);
+            match side {
+                // The far side of whole columns or rows is the end of the sheet; a line there would
+                // stretch the used range to it.
+                Side::Bottom if r.is_full_cols() => continue,
+                Side::Right if r.is_full_rows() => continue,
+                Side::Top => end.row = r.start.row,
+                Side::Bottom => start.row = r.end.row,
+                Side::Left => end.col = r.start.col,
+                Side::Right => start.col = r.end.col,
+            }
+            let along = RangeRef { start, end };
+            if along.is_full_rows() {
+                row_style_from_columns(s, sheet, along.start.row)?;
+            }
+            apply_style(s, &json!({"sheet": sheet, "range": along.to_string()}), |st| {
+                let b = &mut st.borders;
+                match side {
+                    Side::Top => b.top = line,
+                    Side::Bottom => b.bottom = line,
+                    Side::Left => b.left = line,
+                    Side::Right => b.right = line,
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives a row without a style of its own the one its empty cells take from their columns, so that
+/// formatting the row builds on it. Columns that differ from the most common style keep theirs in
+/// a cell of the row.
+fn row_style_from_columns(s: &mut Session, sheet: usize, row: u32) -> Result<()> {
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        if sh.rows.get(&row).is_some_and(|r| r.style.is_some()) {
+            return Ok(());
+        }
+        let styled: Vec<(u32, StyleId)> = sh.cols.iter().filter_map(|(&col, info)| Some((col, info.style?))).collect();
+        if styled.is_empty() {
+            return Ok(());
+        }
+        let mut columns: std::collections::BTreeMap<StyleId, usize> = std::collections::BTreeMap::new();
+        columns.insert(StyleId::default(), (MAX_COLS as usize).saturating_sub(styled.len()));
+        for (_, style) in &styled {
+            *columns.entry(*style).or_default() += 1;
+        }
+        let common = columns.into_iter().max_by_key(|(_, n)| *n).map(|(style, _)| style).unwrap_or_default();
+        let differ: Vec<CellRef> = (0..MAX_COLS).map(|col| CellRef::new(row, col)).filter(|c| sh.inherited_style_id(*c) != common).collect();
+        for c in differ {
+            if sh.cells.get(c).is_none() {
+                let style = sh.inherited_style_id(c);
+                sh.set_style(c, style);
+            }
+        }
+        sh.rows.entry(row).or_default().style = Some(common);
+        Ok(())
+    })
+}
+
+/// Merges a style patch into every target cell.
+fn apply_style_patch(s: &mut Session, p: &Json, patch: &Json) -> Result<Json> {
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, patch))
         {
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
@@ -1186,6 +1298,88 @@ mod tests {
         // The style's own snake_case keys keep working.
         s.execute("home.formatCells", json!({"range": "A1", "style": {"num_fmt": "0.00"}})).unwrap();
         assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["num_fmt"], "0.00");
+    }
+
+    /// Which of a cell's top, bottom, left and right sides carry a line.
+    fn sides(s: &mut crate::Session, cell: &str) -> [bool; 4] {
+        let b = s.execute("cell.get", json!({"cell": cell})).unwrap()["style"]["borders"].clone();
+        ["top", "bottom", "left", "right"].map(|side| b[side]["style"] != "None")
+    }
+
+    #[test]
+    fn format_cells_edges_go_around_each_range_in_one_undo_step() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let line = json!({"style": "Medium", "color": {"Rgb": 255}});
+        let edges = json!({"top": line, "bottom": line, "left": line, "right": line});
+        s.execute("home.formatCells", json!({"range": "B2:D4,F6", "style": {"font": {"bold": true}}, "edges": edges})).unwrap();
+        assert_eq!(sides(&mut s, "C3"), [false; 4], "inside the range");
+        assert_eq!(sides(&mut s, "B2"), [true, false, true, false]);
+        assert_eq!(sides(&mut s, "C2"), [true, false, false, false]);
+        assert_eq!(sides(&mut s, "D4"), [false, true, false, true]);
+        assert_eq!(sides(&mut s, "F6"), [true; 4], "a single cell is its own outline");
+        assert_eq!(s.execute("cell.get", json!({"cell": "C3"})).unwrap()["style"]["font"]["bold"], true, "the style goes on every cell");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(sides(&mut s, "B2"), [false; 4]);
+        assert_eq!(s.execute("cell.get", json!({"cell": "C3"})).unwrap()["style"]["font"]["bold"], false);
+    }
+
+    /// The far edge of a whole column is the sheet's last row: a line there would stretch the used
+    /// range to the end of the sheet.
+    #[test]
+    fn format_cells_edges_of_whole_columns_and_rows_stay_off_the_sheet_end() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let line = json!({"style": "Thin"});
+        let edges = json!({"top": line, "bottom": line, "left": line, "right": line});
+        s.execute("home.formatCells", json!({"range": "B:D", "edges": edges})).unwrap();
+        s.execute("home.formatCells", json!({"range": "8:9", "edges": edges})).unwrap();
+        assert_eq!(sides(&mut s, "B5"), [false, false, true, false]);
+        assert_eq!(sides(&mut s, "C5"), [false; 4]);
+        assert_eq!(sides(&mut s, "D5"), [false, false, false, true]);
+        assert_eq!(sides(&mut s, "C1"), [true, false, false, false]);
+        assert_eq!(sides(&mut s, "F8"), [true, false, false, false]);
+        assert_eq!(sides(&mut s, "F9"), [false, true, false, false]);
+        assert_eq!(sides(&mut s, "C1048576"), [false; 4]);
+        assert_eq!(sides(&mut s, "XFD8"), [true, false, false, false]);
+    }
+
+    /// A line along a whole row starts from the formatting its empty cells take from their columns.
+    #[test]
+    fn format_cells_edges_along_whole_rows_keep_column_formatting() {
+        let style = |s: &mut crate::Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["style"].clone();
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s.execute("home.italic", json!({"range": "C:C", "on": true})).unwrap();
+        let edges = json!({"top": {"style": "Thin"}, "left": {"style": "Thin"}});
+        s.execute("home.formatCells", json!({"range": "A1:XFD1048576", "style": {"font": {"bold": true}}, "edges": edges})).unwrap();
+        for cell in ["A1", "B1", "C1", "XFD1"] {
+            let st = style(&mut s, cell);
+            assert_eq!((&st["font"]["bold"], &st["borders"]["top"]["style"]), (&json!(true), &json!("Thin")), "{cell}");
+            assert_eq!(st["font"]["italic"], json!(cell == "C1"), "{cell}");
+            assert_eq!(st["borders"]["left"]["style"] == json!("Thin"), cell == "A1", "{cell}");
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(style(&mut s, "B1")["font"]["bold"], json!(false));
+        assert_eq!(style(&mut s, "C1")["font"]["italic"], json!(true));
+
+        // Lines alone on whole rows leave the columns' formatting, between the edges too.
+        s.execute("home.formatCells", json!({"range": "2:4", "edges": {"top": {"style": "Thin"}}})).unwrap();
+        for cell in ["C2", "C3"] {
+            assert_eq!(style(&mut s, cell)["font"]["italic"], json!(true), "{cell}");
+        }
+        assert_eq!(style(&mut s, "C2")["borders"]["top"]["style"], json!("Thin"));
+    }
+
+    #[test]
+    fn format_cells_refuses_unknown_edges_without_formatting_anything() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        for edges in [json!({"middle": {"style": "Thin"}}), json!({"top": {"style": "Wavy"}}), json!("top")] {
+            let r = s.execute("home.formatCells", json!({"range": "A1", "style": {"font": {"bold": true}}, "edges": edges}));
+            assert!(r.is_err(), "{edges}");
+        }
+        assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["font"]["bold"], false);
     }
 
     /// A table draws its header row bold; AutoFit measures that, not the cell's own plain font.

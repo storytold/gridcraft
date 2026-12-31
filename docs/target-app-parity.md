@@ -312,7 +312,8 @@ The inventory carried over from the 2026-10-07 ROADMAP.md, updated for what land
   duplicates, top/bottom, averages, data bars, colour scales with per-stop type/value/colour
   editors, icon sets, formulas), automatic
   row heights, autofit, hide/unhide, freeze panes.
-  Border presets include visual diagrams; Format Cells previews draft borders before applying.
+  Border presets include visual diagrams; Format Cells previews draft borders before applying and
+  draws them around the selection (Outline, or one side), with None clearing every cell.
 - Data: sort (multi-level, by colour, custom lists), AutoFilter (values, custom, top 10,
   average, colour), tables with totals rows, remove duplicates, text to columns, data validation
   with error alerts, grouping/outline, subtotals.
