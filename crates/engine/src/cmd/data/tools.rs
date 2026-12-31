@@ -130,6 +130,10 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
     let dest = cell_param_on(s, p, "destination", sheet)?.unwrap_or(r.start);
     edit(s, |cx| {
         let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
+        // Rows past the last row refuse the split, before any of a long range is read.
+        if dest.offset(i64::from(r.end.row - r.start.row), 0).is_none() {
+            return Err(EngineError::Other("The result doesn't fit on the sheet below the destination.".into()));
+        }
         let mut out: Vec<(CellRef, String)> = Vec::new();
         for (i, row) in (r.start.row..=r.end.row).enumerate() {
             let text = sh.value(CellRef::new(row, r.start.col)).display();
@@ -148,8 +152,10 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                 }
                 None => split_delimited(&text, &delims, consecutive, quote),
             };
+            // Fields that run past the last column are dropped.
             for (j, part) in parts.into_iter().enumerate() {
-                out.push((CellRef::new(dest.row + i as u32, dest.col + j as u32), part));
+                let Some(at) = dest.offset(i as i64, j as i64) else { break };
+                out.push((at, part));
             }
         }
         for (c, t) in out {
@@ -157,11 +163,11 @@ pub(super) fn text_to_columns(s: &mut Session, p: &Json) -> Result<Json> {
                 Ok(cell) => cell,
                 // `=PY(…)` doesn't make a Python cell (that takes python.set): the piece is kept
                 // as text rather than lost.
-                Err(_) if gridcraft_model::python::is_py_formula(&t) => {
+                // Like Excel, any other field that isn't a valid formula is kept as text too.
+                Err(_) => {
                     let style = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
                     Some(Cell { value: gridcraft_core::Value::text(t.as_str()), formula: None, style, py: None })
                 }
-                Err(_) => None,
             };
             let shm = cx.sheet_mut(sheet)?;
             match cell {
