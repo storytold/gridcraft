@@ -5,6 +5,7 @@ use egui::{Event, Key, PointerButton};
 use egui_kittest::kittest::{NodeT, Queryable};
 use gridcraft_engine::Session;
 use gridcraft_engine::model::{Trendline, TrendlineKind};
+use gridcraft_ui_egui::i18n::Language;
 use serde_json::json;
 
 use crate::common::Harness;
@@ -99,6 +100,19 @@ fn a_polynomial_takes_its_order() {
     type_number(&mut h, "Polynomial order", "3");
     click(&mut h, Role::Button, "Add Trendline");
     assert_eq!(trendlines(&h, 0)[0].kind, TrendlineKind::Polynomial(3));
+}
+
+#[test]
+fn a_forecast_takes_the_interface_language_s_decimal_separator() {
+    let mut h = open_pane("scatter", "");
+    h.state_mut().run("app.language.set", json!({"language": "de"})).unwrap();
+    h.run_steps(2);
+    let de = |label| Language::De.tr(label);
+    click(&mut h, Role::DisclosureTriangle, de("Trendline"));
+    type_number(&mut h, de("Forecast forward"), "1,5");
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, de("Forecast forward")).value().as_deref(), Some("1,5"));
+    click(&mut h, Role::Button, de("Add Trendline"));
+    assert_eq!(trendlines(&h, 0)[0].forward, 1.5);
 }
 
 /// A moving average has no curve to extend and no equation, so choices made for another type are

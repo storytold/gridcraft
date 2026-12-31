@@ -440,8 +440,15 @@ fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::
         let new = if matches!(t.kind, TrendlineKind::MovingAverage(_)) {
             Trendline { kind: t.kind, ..Trendline::default() }
         } else {
-            number(ui, "Forecast forward", egui::DragValue::new(&mut t.forward).speed(0.5).range(0.0..=Trendline::MAX_FORECAST));
-            number(ui, "Forecast backward", egui::DragValue::new(&mut t.backward).speed(0.5).range(0.0..=Trendline::MAX_FORECAST));
+            let separator = lang.ui_decimal_separator();
+            for (label, periods) in [("Forecast forward", &mut t.forward), ("Forecast backward", &mut t.backward)] {
+                let field = egui::DragValue::new(periods)
+                    .speed(0.5)
+                    .range(0.0..=Trendline::MAX_FORECAST)
+                    .custom_formatter(move |n, decimals| egui::emath::format_with_decimals_in_range(n, decimals).replace('.', &separator.to_string()))
+                    .custom_parser(move |text| text.trim().replace(separator, ".").parse().ok());
+                number(ui, label, field);
+            }
             ui.checkbox(&mut t.display_equation, lang.tr("Show equation"));
             ui.checkbox(&mut t.display_r_squared, lang.tr("Show R²"));
             t.clone()
