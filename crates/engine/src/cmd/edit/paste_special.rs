@@ -535,6 +535,25 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
+        let plain_all = what == What::All && !link && !transpose && op == "none" && !skip_blanks && clip.areas.is_empty();
+        if cut_move || plain_all {
+            paste_charts(
+                cx,
+                ChartPaste {
+                    src_sheet,
+                    src_sheet_name: &src_sheet_name,
+                    src_index,
+                    live_src,
+                    same_doc,
+                    cut_move,
+                    src,
+                    dest_sheet,
+                    at,
+                    tiles: (tiles_r, tiles_c),
+                    skip_rows: &skip_rows,
+                },
+            )?;
+        }
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
@@ -572,6 +591,265 @@ const MAX_PASTE_LINK_CELLS: u64 = 1_048_576;
 /// Most validation ranges one paste adds (a rule covering part of a small block tiled over a huge
 /// selection makes one range per tile).
 const MAX_PASTE_VALIDATION_RANGES: usize = 100_000;
+/// Most charts one paste may add (copying a row with a chart tiled over a huge selection).
+const MAX_PASTE_CHARTS: usize = 1_000;
+
+struct ChartPaste<'a> {
+    src_sheet: &'a gridcraft_model::Sheet,
+    src_sheet_name: &'a str,
+    src_index: usize,
+    live_src: Option<usize>,
+    same_doc: bool,
+    cut_move: bool,
+    src: RangeRef,
+    dest_sheet: usize,
+    at: CellRef,
+    tiles: (u32, u32),
+    skip_rows: &'a std::collections::BTreeSet<u32>,
+}
+
+/// Duplicates (for Copy) or moves (for Cut) charts whose anchor lies in `src` and follows its
+/// cells (`AnchorMode::MoveAndSize` or `MoveOnly`, skipping `Absolute`).
+///
+/// Cut-moved charts keep their workbook-unique id and have unqualified references qualified to
+/// the source sheet before crossing sheets so the subsequent `rewrite_all_formulas` move edit
+/// rewrites references inside `src` to the destination while leaving external references intact.
+/// Copied charts receive fresh workbook-unique ids and shift relative references by `(dr, dc)`.
+fn paste_charts(cx: &mut crate::cmd::Ctx<'_>, p: ChartPaste<'_>) -> Result<()> {
+    let movable = |ch: &gridcraft_model::Chart| ch.anchor.mode != gridcraft_model::AnchorMode::Absolute && p.src.contains(ch.anchor.cell);
+    if p.cut_move {
+        let dr = p.at.row as i64 - p.src.start.row as i64;
+        let dc = p.at.col as i64 - p.src.start.col as i64;
+        if p.dest_sheet == p.src_index && dr == 0 && dc == 0 {
+            return Ok(());
+        }
+        let any = cx.wb.sheet(p.src_index).is_some_and(|sh| sh.charts.iter().any(movable));
+        if !any {
+            return Ok(());
+        }
+        if cx.wb.sheet(p.src_index).is_some_and(|sh| sh.is_protected()) || cx.wb.sheet(p.dest_sheet).is_some_and(|sh| sh.is_protected()) {
+            return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+        }
+        let mut kept = Vec::new();
+        let mut moved = Vec::new();
+        for ch in std::mem::take(&mut cx.sheet_mut(p.src_index)?.charts) {
+            if movable(&ch) {
+                moved.push(ch);
+            } else {
+                kept.push(ch);
+            }
+        }
+        cx.sheet_mut(p.src_index)?.charts = kept;
+        let dest = cx.sheet_mut(p.dest_sheet)?;
+        for mut ch in moved {
+            if let Some(cell) = ch.anchor.cell.offset(dr, dc) {
+                ch.anchor.cell = cell;
+            }
+            if p.dest_sheet != p.src_index {
+                qualify_chart_references(&mut ch, p.src_sheet_name);
+            }
+            dest.charts.push(ch);
+        }
+        return Ok(());
+    }
+
+    let source_charts: Vec<&gridcraft_model::Chart> = p.src_sheet.charts.iter().filter(|ch| movable(ch)).collect();
+    if source_charts.is_empty() {
+        return Ok(());
+    }
+    let (tiles_r, tiles_c) = p.tiles;
+    let (h, w) = (p.src.height(), p.src.width());
+    let mut planned = Vec::new();
+    for tr in 0..tiles_r {
+        for tc in 0..tiles_c {
+            let dr = i64::from(tr * h) + (p.at.row as i64 - p.src.start.row as i64);
+            let dc = i64::from(tc * w) + (p.at.col as i64 - p.src.start.col as i64);
+            for &ch in &source_charts {
+                let Some(new_cell) = ch.anchor.cell.offset(dr, dc) else { continue };
+                if p.skip_rows.contains(&new_cell.row) {
+                    continue;
+                }
+                if p.same_doc
+                    && p.live_src == Some(p.dest_sheet)
+                    && dr == 0
+                    && dc == 0
+                    && cx
+                        .wb
+                        .sheet(p.dest_sheet)
+                        .is_some_and(|sh| sh.charts.iter().any(|existing| existing.id == ch.id && existing.anchor.cell == new_cell))
+                {
+                    continue;
+                }
+                if planned.len() >= MAX_PASTE_CHARTS {
+                    return Err(EngineError::Other("Too many charts to paste at once.".into()));
+                }
+                planned.push((ch, dr, dc, new_cell));
+            }
+        }
+    }
+    if planned.is_empty() {
+        return Ok(());
+    }
+    if cx.wb.sheet(p.dest_sheet).is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(crate::cmd::PROTECTED.into()));
+    }
+    let ids = cx.wb.free_object_ids(planned.len());
+    if ids.len() < planned.len() {
+        return Err(EngineError::Other("No free object ids are left for the pasted charts.".into()));
+    }
+    let dest = cx.sheet_mut(p.dest_sheet)?;
+    for ((src_chart, dr, dc, new_cell), id) in planned.into_iter().zip(ids) {
+        let mut ch = src_chart.clone();
+        ch.id = id;
+        ch.anchor.cell = new_cell;
+        // A PivotChart's PivotTable belongs to its source workbook; copying across workbooks
+        // detaches the link so the destination workbook cannot hijack or break the copied chart.
+        // A same-workbook copy stays bound to its PivotTable, so its series must not shift off it.
+        if !p.same_doc {
+            ch.pivot = None;
+        }
+        if ch.pivot.is_none() {
+            shift_chart_references(&mut ch, dr, dc);
+        }
+        dest.charts.push(ch);
+    }
+    Ok(())
+}
+
+/// Whether a series name is a formula/cell reference rather than a literal label (matching
+/// `Workbook::rewrite_references` and `resolve.rs`, so literal labels like `"Q1"`, `"Growth!"`,
+/// or quoted literals like `"\"Sheet1!A2\""` are never treated as cell references).
+fn is_series_name_ref(text: &str) -> bool {
+    let t = text.trim();
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        return false;
+    }
+    if t.starts_with('=') {
+        return true;
+    }
+    t.contains('!') && gridcraft_formula::parse(t).is_ok_and(|e| !e.references().is_empty())
+}
+
+fn expr_has_ref_error(text: &str) -> bool {
+    gridcraft_formula::parse(text.trim().trim_start_matches('=')).is_ok_and(|e| {
+        let mut hit = false;
+        e.walk(&mut |x| hit |= matches!(x, gridcraft_formula::Expr::Error(gridcraft_core::CellError::Ref)));
+        hit
+    })
+}
+
+fn has_lock_on_moved_axis(expr: &gridcraft_formula::Expr, dr: i64, dc: i64) -> bool {
+    use gridcraft_formula::RefKind;
+    let anchor_locked = |a: &gridcraft_formula::Anchor| (dr != 0 && a.row_abs) || (dc != 0 && a.col_abs);
+    expr.references().iter().any(|r| match &r.kind {
+        RefKind::Cell(a) => anchor_locked(a),
+        RefKind::Range(a, b) => anchor_locked(a) || anchor_locked(b),
+        RefKind::Rows(_, a0, _, a1) => dr != 0 && (*a0 || *a1),
+        RefKind::Cols(_, a0, _, a1) => dc != 0 && (*a0 || *a1),
+    })
+}
+
+/// Shifts relative references in a chart formula text by `(dr, dc)`, preserving `$` locks,
+/// sheet prefixes and a leading `=`. Returns `(shifted, pinned)`: `shifted` is true when any
+/// reference moved; `pinned` is true when the formula had non-cell-ref data, stayed unchanged, or
+/// contained an absolute `$` lock on a moved axis.
+fn shift_chart_ref(text: &mut String, dr: i64, dc: i64) -> (bool, bool) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (false, false);
+    }
+    let has_eq = trimmed.starts_with('=');
+    let Ok(expr) = gridcraft_formula::parse(trimmed.trim_start_matches('=')) else {
+        return (false, true);
+    };
+    if expr.references().is_empty() {
+        return (false, true);
+    }
+    let shifted = gridcraft_formula::adjust::shift_relative(expr.clone(), dr, dc);
+    if shifted == expr {
+        return (false, true);
+    }
+    let pinned = has_lock_on_moved_axis(&expr, dr, dc);
+    let printed = gridcraft_formula::print(&shifted);
+    *text = if has_eq { format!("={printed}") } else { printed };
+    (true, pinned)
+}
+
+fn shift_chart_references(ch: &mut gridcraft_model::Chart, dr: i64, dc: i64) {
+    if dr == 0 && dc == 0 {
+        return;
+    }
+    let mut shifted_any = false;
+    let mut pinned_any = false;
+    let mut track = |(shifted, pinned): (bool, bool)| {
+        shifted_any |= shifted;
+        pinned_any |= pinned;
+    };
+    for se in &mut ch.series {
+        track(shift_chart_ref(&mut se.values, dr, dc));
+        for t in [&mut se.categories, &mut se.bubble_sizes].into_iter().flatten() {
+            track(shift_chart_ref(t, dr, dc));
+        }
+        if let Some(t) = se.name.as_mut().filter(|t| is_series_name_ref(t)) {
+            track(shift_chart_ref(t, dr, dc));
+        }
+    }
+    // Keep `source` in sync with `series`: charts created by `insert.chart` store `$`-locked
+    // series references alongside an unlocked `bounds.a1()` in `source`, and series may also use
+    // non-cell references (defined names, structured table refs, array literals), so shifting
+    // `source` when no series moved would point `source` at the wrong cells. Drop `source` if only
+    // part of the series shifted (including partially-locked single expressions like `$B$2:$D2`)
+    // or if shifting pushed it off the sheet (`#REF!`).
+    if shifted_any && pinned_any {
+        ch.source = None;
+    } else if shifted_any || ch.series.is_empty() {
+        let was_dead = ch.source.as_deref().is_some_and(expr_has_ref_error);
+        let mut mismatch = false;
+        if let Some(src) = ch.source.as_mut() {
+            let (src_shifted, src_pinned) = shift_chart_ref(src, dr, dc);
+            if shifted_any && (!src_shifted || src_pinned) {
+                mismatch = true;
+            }
+        }
+        if mismatch || (!was_dead && ch.source.as_deref().is_some_and(expr_has_ref_error)) {
+            ch.source = None;
+        }
+    }
+}
+
+fn qualify_chart_ref(text: &mut String, src_sheet_name: &str) {
+    let trimmed = text.trim();
+    let has_eq = trimmed.starts_with('=');
+    let Ok(expr) = gridcraft_formula::parse(trimmed.trim_start_matches('=')) else {
+        return;
+    };
+    let qualified = expr.clone().map(&mut |x| match x {
+        gridcraft_formula::Expr::Ref(mut r) if r.sheet == gridcraft_formula::SheetSel::Current => {
+            r.sheet = gridcraft_formula::SheetSel::Named(src_sheet_name.to_owned());
+            gridcraft_formula::Expr::Ref(r)
+        }
+        other => other,
+    });
+    if qualified != expr {
+        let printed = gridcraft_formula::print(&qualified);
+        *text = if has_eq { format!("={printed}") } else { printed };
+    }
+}
+
+fn qualify_chart_references(ch: &mut gridcraft_model::Chart, src_sheet_name: &str) {
+    for se in &mut ch.series {
+        qualify_chart_ref(&mut se.values, src_sheet_name);
+        for t in [&mut se.categories, &mut se.bubble_sizes].into_iter().flatten() {
+            qualify_chart_ref(t, src_sheet_name);
+        }
+        if let Some(t) = se.name.as_mut().filter(|t| is_series_name_ref(t)) {
+            qualify_chart_ref(t, src_sheet_name);
+        }
+    }
+    if let Some(src) = ch.source.as_mut() {
+        qualify_chart_ref(src, src_sheet_name);
+    }
+}
 
 /// How a validation paste lays the rules out: transposed or not, keeping the destination's rule under
 /// blank source cells, and leaving the rows a filter hides as they are.

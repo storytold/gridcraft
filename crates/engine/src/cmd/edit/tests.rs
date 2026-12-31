@@ -1629,3 +1629,376 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+#[test]
+fn row_copy_paste_duplicates_chart_respects_anchor_mode_and_undoes() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    let c1 = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2", "title": "Row Chart"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    let c_move_only = s.execute("insert.chart", json!({"range": "A2:D2", "type": "line", "at": "J2", "anchorMode": "moveOnly"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+    let c_abs = s.execute("insert.chart", json!({"range": "A2:D2", "type": "pie", "at": "N2", "anchorMode": "absolute"})).unwrap()["chart"]
+        .as_u64()
+        .unwrap() as u32;
+
+    // Copy whole row 2 and paste directly below onto row 3.
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+
+    let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 5, "MoveAndSize and MoveOnly duplicate; Absolute stays put");
+    let orig = charts.iter().find(|c| c.id == c1).unwrap();
+    let copy = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+    assert_ne!(copy.id, c1);
+    assert_ne!(copy.id, c_move_only);
+    assert_ne!(copy.id, c_abs);
+    assert_eq!(copy.kind, orig.kind);
+    assert_eq!(copy.title, orig.title);
+    assert_eq!(copy.anchor.width, orig.anchor.width);
+    assert_eq!(copy.anchor.height, orig.anchor.height);
+    // Series created by `insert.chart` use `$`-locked refs, so both series and source stay in sync.
+    assert_eq!(copy.series[0].values, "Sheet1!$B$2:$D$2");
+    assert_eq!(copy.series[0].name.as_deref(), Some("Sheet1!$A$2"));
+    assert_eq!(copy.source.as_deref(), Some("Sheet1!A2:D2"));
+
+    let move_only_copy = charts.iter().find(|c| c.anchor.cell == CellRef::parse("J3").unwrap()).unwrap();
+    assert_ne!(move_only_copy.id, c_move_only);
+    assert!(charts.iter().all(|c| c.anchor.cell != CellRef::parse("N3").unwrap()));
+
+    // Undo removes the duplicated charts alongside the pasted cells; redo restores them.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 3);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 5);
+}
+
+#[test]
+fn insert_copied_cells_at_same_row_and_paste_after_delete_duplicate_chart() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    let orig_id = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap()["chart"].as_u64().unwrap() as u32;
+
+    // Insert Copied Cells at A2 shifts the original chart down to F3 and pastes a copy onto F2
+    // even though the paste lands at the original row (dr == 0, dc == 0).
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("home.insertCopiedCells", json!({"at": "A2"})).unwrap();
+    {
+        let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+        assert_eq!(charts.len(), 2);
+        let shifted_orig = charts.iter().find(|c| c.id == orig_id).unwrap();
+        let inserted_copy = charts.iter().find(|c| c.id != orig_id).unwrap();
+        assert_eq!(shifted_orig.anchor.cell, CellRef::parse("F3").unwrap());
+        assert_eq!(shifted_orig.series[0].values, "Sheet1!$B$3:$D$3");
+        assert_eq!(inserted_copy.anchor.cell, CellRef::parse("F2").unwrap());
+        assert_eq!(inserted_copy.series[0].values, "Sheet1!$B$2:$D$2");
+    }
+
+    // Copy row 2, delete its chart, then paste back onto A2 restores the copied chart.
+    let copy_id = s.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id != orig_id).unwrap().id;
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("object.delete", json!({"kind": "chart", "id": copy_id})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().charts.len(), 1);
+    s.execute("edit.paste", json!({"at": "A2"})).unwrap();
+    let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 2);
+    assert!(charts.iter().any(|c| c.anchor.cell == CellRef::parse("F2").unwrap() && c.id != orig_id));
+}
+
+#[test]
+fn row_copy_paste_shifts_relative_chart_refs_respects_locks_and_tiles() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:G2", "values": [["Item", "Jan", "Feb", "Mar", "S1", "S2", "S3"], ["Alpha", 1, 2, 3, 4, 5, 6]]}))
+        .unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "bubble", "at": "F2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+        ch.source = Some("Sheet1!A2:D2".into());
+        ch.series[0].name = Some("Sheet1!A2".into());
+        ch.series[0].values = "=Sheet1!$B2:$D2".into();
+        ch.series[0].categories = Some("Sheet1!B1:D1".into());
+        ch.series[0].bubble_sizes = Some("Sheet1!E2:G2".into());
+        // A second series with a literal label `"Q1"` (must not shift to `"Q2"`) and relative values.
+        ch.series.push(gridcraft_model::Series {
+            name: Some("Q1".into()),
+            categories: Some("Sheet1!B1:D1".into()),
+            values: "B2:D2".into(),
+            ..Default::default()
+        });
+    }
+
+    // Copy A2:G2 and tile across A2:G4: row 2 keeps its single original chart, rows 3 and 4 get shifted copies.
+    s.execute("edit.copy", json!({"range": "A2:G2"})).unwrap();
+    s.execute("selection.set", json!({"range": "A2:G4"})).unwrap();
+    s.execute("edit.paste", json!({})).unwrap();
+
+    let charts = &s.doc().unwrap().wb.active().unwrap().charts;
+    assert_eq!(charts.len(), 3, "no duplicate stacked on row 2; copies placed on rows 3 and 4");
+    let row3 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+    let row4 = charts.iter().find(|c| c.anchor.cell == CellRef::parse("F4").unwrap()).unwrap();
+    assert_eq!(row3.series[0].name.as_deref(), Some("Sheet1!A3"));
+    assert_eq!(row3.series[0].values, "=Sheet1!$B3:$D3");
+    assert_eq!(row3.series[0].categories.as_deref(), Some("Sheet1!B2:D2"));
+    assert_eq!(row3.series[0].bubble_sizes.as_deref(), Some("Sheet1!E3:G3"));
+    assert_eq!(row3.series[1].name.as_deref(), Some("Q1"), "literal label must not shift as a cell");
+    assert_eq!(row3.series[1].values, "B3:D3");
+    assert_eq!(row3.source.as_deref(), Some("Sheet1!A3:D3"));
+
+    assert_eq!(row4.series[0].values, "=Sheet1!$B4:$D4");
+    assert_eq!(row4.series[0].bubble_sizes.as_deref(), Some("Sheet1!E4:G4"));
+    assert_eq!(row4.source.as_deref(), Some("Sheet1!A4:D4"));
+
+    // Mixed pinned + relative series drops rectangular `source` when only part of the series moves.
+    let mut s2 = Session::new();
+    s2.new_workbook();
+    s2.execute("range.setValues", json!({"range": "A1:D2", "values": [["", "Jan", "Feb", "Mar"], ["Alpha", 1, 2, 3]]})).unwrap();
+    s2.execute("insert.chart", json!({"range": "A1:D2", "type": "column", "at": "F2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s2.active_mut().unwrap().wb);
+        let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+        ch.series[0].values = "Sheet1!B2:D2".into();
+        ch.series[0].categories = Some("Sheet1!$B$1:$D$1".into());
+        ch.series[0].name = Some("Sheet1!A2".into());
+    }
+    s2.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s2.execute("edit.paste", json!({"at": "A3"})).unwrap();
+    let copy = s2.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+    assert_eq!(copy.series[0].values, "Sheet1!B3:D3");
+    assert_eq!(copy.series[0].name.as_deref(), Some("Sheet1!A3"));
+    assert_eq!(copy.series[0].categories.as_deref(), Some("Sheet1!$B$1:$D$1"));
+    assert_eq!(copy.source, None);
+}
+
+#[test]
+fn cut_paste_moves_chart_and_rewrites_refs_same_and_cross_sheet() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:D2", "values": [["Item", "Jan", "Feb", "Mar"], ["Alpha", 10, 20, 30]]})).unwrap();
+    let id = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().charts[0].series[0].categories = Some("Sheet1!$B$1:$D$1".into());
+    }
+
+    // Same-sheet cut + paste moves the chart (no duplicate), shifts its anchor, and rewrites refs in `src`.
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A5"})).unwrap();
+    {
+        let charts = &s.doc().unwrap().wb.sheet(0).unwrap().charts;
+        assert_eq!(charts.len(), 1);
+        assert_eq!(charts[0].id, id);
+        assert_eq!(charts[0].anchor.cell, CellRef::parse("F5").unwrap());
+        assert_eq!(charts[0].series[0].values, "Sheet1!$B$5:$D$5");
+        assert_eq!(charts[0].series[0].name.as_deref(), Some("Sheet1!$A$5"));
+        assert_eq!(charts[0].series[0].categories.as_deref(), Some("Sheet1!$B$1:$D$1"));
+        assert_eq!(charts[0].source.as_deref(), Some("Sheet1!A5:D5"));
+    }
+
+    // Undo brings the chart back to row 2 with its original references.
+    s.execute("edit.undo", json!({})).unwrap();
+    {
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.anchor.cell, CellRef::parse("F2").unwrap());
+        assert_eq!(ch.series[0].values, "Sheet1!$B$2:$D$2");
+    }
+
+    // Cross-sheet cut + paste moves the chart to Sheet2 and rewrites moved refs to Sheet2 while
+    // keeping external refs (row 1 categories) pointing at Sheet1.
+    s.execute("home.insertSheet", json!({"name": "Target"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        // Unqualified ref outside `src` should qualify to Sheet1 and stay on Sheet1.
+        wb.sheet_mut(0).unwrap().charts[0].series[0].categories = Some("$B$1:$D$1".into());
+    }
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Target"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A4"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheet(0).unwrap().charts.is_empty());
+    let moved = &s.doc().unwrap().wb.sheet(1).unwrap().charts;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].id, id);
+    assert_eq!(moved[0].anchor.cell, CellRef::parse("F4").unwrap());
+    assert_eq!(moved[0].series[0].values, "Target!$B$4:$D$4");
+    assert_eq!(moved[0].series[0].name.as_deref(), Some("Target!$A$4"));
+    assert_eq!(moved[0].series[0].categories.as_deref(), Some("Sheet1!$B$1:$D$1"));
+    assert_eq!(moved[0].source.as_deref(), Some("Target!A4:D4"));
+
+    // Undo restores the chart to Sheet1.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts.len(), 1);
+    assert!(s.doc().unwrap().wb.sheet(1).unwrap().charts.is_empty());
+}
+
+#[test]
+fn paste_special_non_all_skips_charts_cross_sheet_copy_and_protection() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    let orig_id = s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.sheet_mut(0).unwrap().charts[0].series[0].values = "B2:D2".into();
+        wb.sheet_mut(0).unwrap().charts[0].series[0].name = Some("Sheet1!A2".into());
+    }
+
+    // Paste Values, Formulas, Formats, Link, and Transpose do NOT duplicate charts.
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    for params in [
+        json!({"what": "values", "at": "A3"}),
+        json!({"what": "formulas", "at": "A4"}),
+        json!({"what": "formats", "at": "A5"}),
+        json!({"what": "all", "link": true, "at": "A6"}),
+        json!({"what": "all", "skipBlanks": true, "at": "A7"}),
+    ] {
+        s.execute("edit.pasteSpecial", params.clone()).unwrap();
+        assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts.len(), 1, "{params} must not duplicate charts");
+    }
+    s.execute("edit.copy", json!({"range": "A2:G2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "A10"})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().charts.len(), 1, "transpose must not duplicate charts");
+
+    // Cross-sheet copy + paste duplicates chart onto Sheet2 with a fresh id and shifted relative refs.
+    s.execute("home.insertSheet", json!({"name": "CopySheet"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "CopySheet"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A5"})).unwrap();
+    let dst_charts = &s.doc().unwrap().wb.sheet(1).unwrap().charts;
+    assert_eq!(dst_charts.len(), 1);
+    assert_ne!(dst_charts[0].id, orig_id);
+    assert_eq!(dst_charts[0].anchor.cell, CellRef::parse("F5").unwrap());
+    assert_eq!(dst_charts[0].series[0].values, "B5:D5");
+    assert_eq!(dst_charts[0].series[0].name.as_deref(), Some("Sheet1!A5"));
+
+    // Protected destination sheet refuses pasting a chart even when cells are unlocked.
+    s.execute("home.insertSheet", json!({"name": "Locked"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1:Z10", "locked": false})).unwrap();
+    s.execute("review.protectSheet", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A2:G2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Locked"})).unwrap();
+    assert!(s.execute("edit.paste", json!({"at": "A2"})).is_err());
+    assert!(s.doc().unwrap().wb.sheet(2).unwrap().charts.is_empty());
+}
+
+#[test]
+fn chart_copy_paste_detaches_cross_workbook_pivot_and_handles_non_cell_and_partial_lock_refs() {
+    // 1. Cross-workbook copy detaches `pivot` while same-workbook copy keeps `pivot` and does not
+    // shift series refs off its PivotTable.
+    let mut s = Session::new();
+    let doc1 = s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+        ch.pivot = Some("Sheet1!PivotTable1".into());
+        ch.series[0].values = "Sheet1!B2:D2".into();
+        ch.series[0].name = Some("Sheet1!A2".into());
+    }
+    s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+    // Same-workbook copy keeps the pivot link intact and leaves PivotTable series unshifted.
+    s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+    let same_doc_copy = s.doc().unwrap().wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+    assert_eq!(same_doc_copy.pivot.as_deref(), Some("Sheet1!PivotTable1"));
+    assert_eq!(same_doc_copy.series[0].values, "Sheet1!B2:D2");
+    assert_eq!(same_doc_copy.series[0].name.as_deref(), Some("Sheet1!A2"));
+
+    // Cross-workbook copy clears `pivot` (and shifts relative refs on the detached copy).
+    let doc2 = s.new_workbook();
+    assert_ne!(doc1, doc2);
+    s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+    let other_doc_charts = &s.doc().unwrap().wb.sheet(0).unwrap().charts;
+    assert_eq!(other_doc_charts.len(), 1);
+    assert_eq!(other_doc_charts[0].anchor.cell, CellRef::parse("F3").unwrap());
+    assert_eq!(other_doc_charts[0].pivot, None);
+    assert_eq!(other_doc_charts[0].series[0].values, "Sheet1!B3:D3");
+
+    // 2. Literal series names with `!` or quotes do not drop `source` when series shift.
+    for literal_name in ["Growth!", "\"Sheet1!A2\""] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+            let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+            ch.source = Some("Sheet1!A2:D2".into());
+            ch.series[0].name = Some(literal_name.into());
+            ch.series[0].values = "Sheet1!B2:D2".into();
+        }
+        s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+        s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+        let copy = s.doc().unwrap().wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+        assert_eq!(copy.series[0].name.as_deref(), Some(literal_name));
+        assert_eq!(copy.series[0].values, "Sheet1!B3:D3");
+        assert_eq!(copy.source.as_deref(), Some("Sheet1!A3:D3"), "literal name `{literal_name}` must not drop source");
+    }
+
+    // 3. Locked or partially-locked `source` is dropped when relative series shift.
+    for locked_source in ["Sheet1!$A$2:$D$2", "Sheet1!$A$2:$D2"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+            let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+            ch.source = Some(locked_source.into());
+            ch.series[0].name = None;
+            ch.series[0].values = "Sheet1!B2:D2".into();
+        }
+        s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+        s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+        let copy = s.doc().unwrap().wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+        assert_eq!(copy.series[0].values, "Sheet1!B3:D3");
+        assert_eq!(copy.source, None, "locked source `{locked_source}` must drop when series shift");
+    }
+
+    // 2. Non-cell-ref series (defined names, structured table refs, array literals) keep `source` unshifted.
+    for values_expr in ["=SalesRange", "Table1[Sales]", "{10,20,30}"] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+            let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+            ch.source = Some("Sheet1!A2:D2".into());
+            ch.series[0].name = None;
+            ch.series[0].values = values_expr.into();
+        }
+        s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+        s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+        let copy = s.doc().unwrap().wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+        assert_eq!(copy.series[0].values, values_expr);
+        assert_eq!(copy.source.as_deref(), Some("Sheet1!A2:D2"), "source must not drift for `{values_expr}`");
+    }
+
+    // 3. Partially-locked single expression (`$B$2:$D2` or union `(B2:D2,$F$2:$H$2)`) drops `source`.
+    for (expr, expected) in [("Sheet1!$B$2:$D2", "Sheet1!$B$2:$D3"), ("(Sheet1!B2:D2,Sheet1!$F$2:$H$2)", "(Sheet1!B3:D3,Sheet1!$F$2:$H$2)")] {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A2:D2", "values": [["Alpha", 10, 20, 30]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A2:D2", "type": "column", "at": "F2"})).unwrap();
+        {
+            let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+            let ch = &mut wb.sheet_mut(0).unwrap().charts[0];
+            ch.source = Some("Sheet1!A2:D2".into());
+            ch.series[0].name = None;
+            ch.series[0].values = expr.into();
+        }
+        s.execute("edit.copy", json!({"range": "2:2"})).unwrap();
+        s.execute("edit.paste", json!({"at": "A3"})).unwrap();
+        let copy = s.doc().unwrap().wb.sheet(0).unwrap().charts.iter().find(|c| c.anchor.cell == CellRef::parse("F3").unwrap()).unwrap();
+        assert_eq!(copy.series[0].values, expected);
+        assert_eq!(copy.source, None, "partially-locked `{expr}` must drop mismatched source");
+    }
+}
