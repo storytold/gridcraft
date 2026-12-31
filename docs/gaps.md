@@ -171,7 +171,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 ### 14. Page Layout view and print polish (U, F)
 - Page Layout view landed (#329): paper view with rulers and in-place header/footer editing.
-  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers, Different First Page / Odd & Even pages. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Page ranges (Pages … to …) are in File › Print and Export › Create PDF (#3016). Driver tray/options UI remains. **Estimate:** 5–10 h.
+  Margins are dragged on the rulers (#792). Normal view shows dashed page breaks after Page Break Preview or with File › Options › Show page breaks (#2474). Remaining: pictures in headers/footers. Desktop now submits directly through craft-print with printer choice, copies, duplex and grayscale; browser printing stays available. Print Selection landed (File › Print › Settings); Set Print Area is in Page Layout. Page ranges (Pages … to …) are in File › Print and Export › Create PDF (#3016). Driver tray/options UI remains. **Estimate:** 5–10 h.
 
 ### 15. Remaining functions and an oracle suite (F)
 - 9 missing, 9 stubs; no Excel-computed oracle corpus; #137, #138. **Estimate:** 15–25 h.
@@ -221,6 +221,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-30 | trivial | Docs: "Different First Page / Odd & Even pages" removed from the §14 remainder; the first-page and even-page header/footer variants landed in #344 (`cdd71b4d`); pictures in headers/footers remain |
 | 2026-12-10 | minor | §2: names as static precedents, names parsed when written; measured 2026-12-09 and 10 against main as of `eef35f26`: about 8× faster (~1,292 s → ~165 s) to open, edit three times and save a LAMBDA-heavy workbook of 51,014 formulas |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
