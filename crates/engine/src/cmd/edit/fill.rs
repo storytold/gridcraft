@@ -42,6 +42,13 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
     if dc == 1 && r.width() == 1 && !shrink_cols {
         r.start.col = r.start.col.saturating_sub(1);
     }
+    // Every requested lane counts, blank ones included. Bands skip writing empty lanes
+    // but must not drop them from the cap: A1:Z1000000 stays too large when only two
+    // columns hold a value. The source edge itself is not part of the product, so A:E
+    // (every row, four columns copied) still fits.
+    if copied_cells(r, dr, dc) > crate::fill::MAX_FILL_CELLS {
+        return Err(bad("edit.fill", "range too large"));
+    }
     let bands = {
         let doc = s.doc()?;
         match doc.wb.sheet(sheet) {
@@ -49,12 +56,6 @@ pub(super) fn fill_dir(s: &mut Session, p: &Json, dr: i64, dc: i64) -> Result<Js
             None => return Ok(Json::Null),
         }
     };
-    // A whole column filled right is every row, which is over the cell cap even when only a few
-    // rows store anything. The cap is what will be copied, not the blank rectangle around it.
-    let total = bands.iter().fold(0u64, |n, band| n.saturating_add(copied_cells(*band, dr, dc)));
-    if total > crate::fill::MAX_FILL_CELLS {
-        return Err(bad("edit.fill", "range too large"));
-    }
     let skip = s.doc()?.wb.sheet(sheet).map(|sh| super::filtered_rows(sh, r)).unwrap_or_default();
     edit(s, |cx| {
         cx.entry = true;
