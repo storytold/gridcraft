@@ -38,6 +38,29 @@ fn every_tab_fits_the_card_height() {
     }
 }
 
+/// #6126: a row even 2 points narrower than its check box, gap and label wraps the label.
+#[test]
+fn check_box_labels_stay_on_one_line() {
+    for (tab, labels) in [("View", &["Ruler", "Formula Bar", "Gridlines", "Headings", "Animations"][..]), ("Page Layout", &["View", "Print"][..])] {
+        let mut h = app_at(1440.0, tab);
+        // The frames set the app's own label size, which the shared controls draw with.
+        crate::support::frames(&mut h, 4);
+        for label in labels {
+            let boxes = h.query_all_by_role_and_label(Role::CheckBox, label).map(|node| node.rect()).collect::<Vec<_>>();
+            assert!(!boxes.is_empty(), "{tab} has a {label} check box");
+            for check in boxes {
+                let text = h.output().shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == *label && check.y_range().contains(text.pos.y) && text.pos.x > check.right() => {
+                        Some(text)
+                    }
+                    _ => None,
+                });
+                assert_eq!(text.expect("the label is drawn beside its box").galley.rows.len(), 1, "{tab}: {label}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_overflowing_tab_shows_scroll_arrows_that_scroll() {
     let mut h = app_at(700.0, "Home");

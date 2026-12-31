@@ -687,16 +687,17 @@ pub trait EditorUi {
 
 fn show_checkbox(ui: &mut Ui, enabled: bool, check: Checkbox<'_>, label: String) -> Response {
     let height = ui.spacing().interact_size.y;
-    let side = ui.spacing().icon_width;
     let response = if label.is_empty() {
+        let side = ui.spacing().icon_width;
         let (id, rect) = ui.allocate_space(egui::vec2(side, height));
         check.id(id).show_at(ui, rect).response
     } else {
         // Bound the row to the label's ideal width so it doesn't consume a horizontal bar, while
         // capping at the available width so long field names wrap instead of overflowing.
         let text = ui.painter().layout_no_wrap(label.clone(), TextStyle::Body.resolve(ui.style()), ui.visuals().text_color());
-        let inline_gap = craft_ui::runtime::env::Env::of(ui).tokens.space.gap.inline;
-        let gap = ui.spacing().icon_spacing.max(ui.spacing().item_spacing.x).max(inline_gap);
+        let env = craft_ui::runtime::env::Env::of(ui);
+        // The box and the gap `Checkbox` draws. egui's own `icon_width` is narrower.
+        let (side, gap) = (env.tokens.size.icon.md, env.tokens.space.gap.inline);
         let ideal_width = side + gap + text.size().x.ceil();
         let max_width = if ui.layout().is_horizontal() && ui.layout().main_wrap { ui.max_rect().width() } else { ui.available_width() };
         let width = if max_width.is_finite() && max_width > 0.0 { ideal_width.min(max_width).max(side + gap) } else { ideal_width };
