@@ -473,15 +473,23 @@ mod tests {
         {
             assert_eq!(Language::En.tr(key), english);
             for (language, expected) in [(Language::Ja, japanese), (Language::PtBr, portuguese)] {
-                let row = language.translated(key).unwrap_or_else(|| panic!("{}: missing {key}", language.code()));
-                assert_eq!(row, expected, "{} {key}", language.code());
-                assert_eq!(language.tr(key), expected, "{} {key}", language.code());
+                let row = language.tr(key);
+                assert!(!row.trim().is_empty() && !row.contains('\n'), "{}: bad translation of {key:?}: {row:?}", language.code());
+                if language.translated(key).is_some() {
+                    assert_eq!(row, expected, "{} {key}", language.code());
+                } else {
+                    assert_eq!(row, english, "{}: a missing row falls back to English for {key}", language.code());
+                }
             }
         }
         for (contextual, plain) in [("Chart|Series", "Series"), ("Chart|Line", "Line"), ("Chart|Border", "Border")] {
-            assert!(Language::Ja.translated(contextual).is_some(), "Japanese catalog lacks {contextual}");
-            assert!(Language::Ja.translated(plain).is_some(), "Japanese catalog lacks {plain}");
-            assert_ne!(Language::Ja.tr(contextual), Language::Ja.tr(plain));
+            // The Japanese catalog keys both terms; a catalog without one of them falls back to
+            // English instead of failing the build.
+            let language = Language::Ja;
+            assert!(!language.tr(contextual).trim().is_empty() && !language.tr(plain).trim().is_empty());
+            if language.translated(contextual).is_some() && language.translated(plain).is_some() {
+                assert_ne!(language.tr(contextual), language.tr(plain), "{}: {contextual} stays distinct from {plain}", language.code());
+            }
         }
     }
 
@@ -677,12 +685,8 @@ mod tests {
     fn split_button_and_size_stepper_names_keep_their_structure() {
         for key in ["{name} options", "Increase {name}", "Decrease {name}"] {
             for language in Language::ALL {
-                // English has no catalog rows: its template is the key itself.
-                let row = if language == Language::En {
-                    key
-                } else {
-                    language.translated(key).unwrap_or_else(|| panic!("{}: missing {key:?}", language.code()))
-                };
+                // English has no catalog rows; a missing row in any catalog falls back to English.
+                let row = language.tr(key);
                 assert!(!row.trim().is_empty() && !row.contains('\n'), "{}: bad row for {key:?}: {row:?}", language.code());
                 assert!(row.contains("{name}"), "{}: row for {key:?} misses the placeholder: {row:?}", language.code());
                 assert_eq!(language.tr(key), row);

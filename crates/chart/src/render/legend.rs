@@ -139,13 +139,21 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
     }
 }
 
-/// A series' swatch colour: its solid fill, else its gradient/pattern midpoint, else the
-/// caller's default (the series colour).
-/// The legend's own painted colour: its solid fill, else the pattern or gradient midpoint.
-/// `None` when the legend has no colour fill (a picture fill is not one).
+/// The legend's own painted colour, following `Ctx::fill_rect`'s order and renderability checks:
+/// a renderable picture paints the image (no colour fill), then a renderable pattern or gradient
+/// contributes its midpoint, and anything unrenderable falls through to the stored solid fill.
 fn legend_fill(chart: &Chart) -> Option<Rgba> {
     let surface = &chart.format.legend;
-    surface.solid_fill().or_else(|| surface.pattern.as_ref().and_then(pattern::mid_color)).or_else(|| surface.gradient.as_ref().map(fill::mid_color))
+    if surface.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some()) {
+        return None;
+    }
+    if let Some(pattern) = surface.pattern.as_ref().filter(|p| pattern::renderable(p)) {
+        return pattern::mid_color(pattern);
+    }
+    if let Some(gradient) = surface.gradient.as_ref().filter(|g| fill::renderable(g)) {
+        return Some(fill::mid_color(gradient));
+    }
+    surface.fill
 }
 
 /// Paints the legend's own fill, gradient, border and effects behind its entries. A default

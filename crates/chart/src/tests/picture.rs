@@ -365,3 +365,21 @@ fn a_clipped_image_shows_the_matching_part_of_its_source() {
     assert!((source[0] - 0.5).abs() < 0.01 && (source[2] - 1.0).abs() < 0.01, "the right half of the payload: {source:?}");
     assert!((*w - 10.0).abs() < 0.01, "the destination is the visible half: {w}");
 }
+
+#[test]
+fn a_picture_filled_area_keeps_its_configured_border() {
+    let mut c = chart(ChartKind::Area);
+    c.legend = LegendPos::None;
+    c.title = None;
+    let border = [12, 34, 56, 255];
+    c.format
+        .series
+        .insert(0, ChartSeriesFormat { picture: Some(red_picture(None)), border_width: Some(2.0), line_color: Some(border), ..Default::default() });
+    let data = sample(ChartKind::Area);
+    let prims = render(&c, &data, 320.0, 240.0, &ApproxMeasure);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
+            if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the picture area emits one border outline over its clipped fill"
+    );
+}

@@ -4391,3 +4391,35 @@ fn an_oversized_wedge_is_clipped_instead_of_shrunk() {
     });
     assert!(lo[0] <= 0.01 && lo[1] <= 0.01 && hi[0] >= 99.99 && hi[1] >= 99.99, "the clipped disc still spans the canvas: {lo:?}..{hi:?}");
 }
+
+#[test]
+fn a_polygon_crossing_the_canvas_is_clipped_without_gaining_coverage() {
+    let out = crate::render::finalize(
+        vec![Prim::Polygon { pts: vec![[-10.0, 50.0], [10.0, 70.0], [10.0, 80.0], [-10.0, 80.0]], fill: [1, 2, 3, 255], stroke: None }],
+        100.0,
+        100.0,
+    );
+    let Prim::Polygon { pts, .. } = &out[0] else { panic!("the clipped polygon survives: {out:?}") };
+    assert!(pts.iter().all(|p| p[0] >= 0.0 && p[0] <= 100.0), "clipped to the canvas: {pts:?}");
+    assert!(
+        pts.iter().any(|p| p[0].abs() < 1e-3 && (p[1] - 60.0).abs() < 1e-3),
+        "the edge intersection with the left canvas boundary is kept: {pts:?}"
+    );
+    let contains = |q: [f32; 2]| {
+        let mut inside = false;
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            if (a[1] > q[1]) != (b[1] > q[1]) {
+                let x = a[0] + (q[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
+                if q[0] < x {
+                    inside = !inside;
+                }
+            }
+        }
+        inside
+    };
+    assert!(contains([5.0, 72.0]), "the visible interior stays filled: {pts:?}");
+    // The original left edge reaches x=5 at y=65; clamping the outside vertices to x=0 would
+    // lower that edge to y=60 and gain coverage at (5, 62).
+    assert!(!contains([5.0, 62.0]) && !contains([5.0, 60.0]), "no coverage is gained outside the original polygon: {pts:?}");
+}

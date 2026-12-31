@@ -471,7 +471,7 @@ fn val_pos_raw(v: f64, sc: &Scale, g: &SeriesGeom) -> f32 {
 }
 
 /// Clip a polygon to the plot rectangle (Sutherland–Hodgman).
-fn clip_plot(poly: &[[f32; 2]], plot: Bx) -> Vec<[f32; 2]> {
+pub(super) fn clip_plot(poly: &[[f32; 2]], plot: Bx) -> Vec<[f32; 2]> {
     if poly.iter().all(|p| p[0] >= plot.x && p[0] <= plot.right() && p[1] >= plot.y && p[1] <= plot.bottom()) {
         return poly.to_vec();
     }
@@ -578,12 +578,13 @@ fn draw_area_run_pattern(
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
+        if let Some(stroke) = border {
+            ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
+        }
         return;
     }
     let Some(p) = pattern.filter(|p| pattern::renderable(p)) else {
-        let start = ctx.out.len();
-        draw_area_run(ctx, top, base, cw, AreaFill { color, gradient, fx, border });
-        clip_plot_prims(ctx, start, plot);
+        draw_area_run(ctx, top, base, cw, AreaFill { color, gradient, fx, border, clip: Some(plot) });
         return;
     };
     let fill = pattern::mid_color(p).unwrap_or(color);
@@ -602,6 +603,9 @@ fn draw_area_run_pattern(
     }
     if let Some(fx) = fx {
         ctx.out.extend(effects::overlay(&shape, fill, fx, &mut ctx.raster, effects::FillFilter::Skipped));
+    }
+    if let Some(stroke) = border {
+        ctx.out.push(Prim::Polygon { pts: outline.clone(), fill: [0, 0, 0, 0], stroke: Some(stroke) });
     }
 }
 

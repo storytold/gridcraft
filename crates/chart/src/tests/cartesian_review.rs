@@ -534,3 +534,35 @@ fn an_extreme_scatter_segment_is_clipped_before_narrowing() {
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
     assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == SERIES)), "the visible crossing survives f32 narrowing");
 }
+
+#[test]
+fn an_unrenderable_legend_gradient_falls_back_to_the_solid_fill_for_contrast() {
+    let kind = ChartKind::ColumnClustered;
+    let d = data(kind, &[10.0]);
+    let mut c = chart(kind);
+    c.title = None;
+    let mut gradient = gridcraft_model::ChartGradient::two_stop([0, 0, 0, 255], [0, 0, 0, 255]);
+    gradient.path = Some(gridcraft_model::ChartGradientPath::Circle);
+    c.format.legend.gradient = Some(gradient);
+    c.format.legend.fill = Some([255, 255, 255, 255]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let color = label_color(&prims, "legend").expect("a text colour");
+    assert_ne!(color, WHITE, "white legend fill needs dark text when the stored radial gradient cannot render: {color:?}");
+}
+
+#[test]
+fn a_radar_square_marker_keeps_its_marker_fill_when_the_series_fill_is_overridden() {
+    let mut c = plain(ChartKind::Radar);
+    c.format.series.insert(0, ChartSeriesFormat { marker: Some("square".into()), fill_color: Some([255, 0, 0, 255]), ..Default::default() });
+    let d = data(ChartKind::Radar, &[1.0, 2.0, 3.0]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let squares: Vec<Rgba> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Polygon { pts, fill, .. } if pts.len() == 4 => Some(*fill),
+            _ => None,
+        })
+        .collect();
+    assert!(!squares.is_empty(), "the radar series draws square markers");
+    assert!(squares.iter().all(|fill| *fill == SERIES), "polygon markers keep their resolved fill, not the area fill override: {squares:?}");
+}

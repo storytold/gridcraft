@@ -370,11 +370,34 @@ fn chart_selection_elements(chart: &gridcraft_engine::model::Chart) -> Vec<crate
     elements
 }
 
+/// The Format Chart pane's Current Selection combo, registered with the chart it belongs to while
+/// the pane is rendered. A single entry means closing the pane clears it for every chart.
+fn chart_combo_key() -> egui::Id {
+    egui::Id::unique("chart_current_selection_combo")
+}
+
+/// Records the Current Selection combo widget of chart `id` while the Format Chart pane draws it.
+pub(crate) fn set_chart_combo(ctx: &egui::Context, id: u32, combo: egui::Id) {
+    ctx.data_mut(|data| data.insert_temp(chart_combo_key(), (id, combo)));
+}
+
+/// Clears the Current Selection combo registration when the Format Chart pane is not shown.
+pub(crate) fn clear_chart_combo(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<(u32, egui::Id)>(chart_combo_key()));
+}
+
+/// The registered Current Selection combo when it belongs to chart `id` and the pane is shown.
+fn chart_combo_target(ctx: &egui::Context, id: u32) -> Option<egui::Id> {
+    ctx.data(|data| data.get_temp::<(u32, egui::Id)>(chart_combo_key())).filter(|(chart, _)| *chart == id).map(|(_, combo)| combo)
+}
+
 /// Whether focus currently sits on chart `id`'s Current Selection combo or its painted chart
 /// surface (used when the pane is closed).
 pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
-    let target = ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))));
-    if target.is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)) && !egui::ComboBox::is_open(ctx, target)) {
+    if let Some(target) = chart_combo_target(ctx, id)
+        && ctx.memory(|memory| memory.focused() == Some(target))
+        && !egui::ComboBox::is_open(ctx, target)
+    {
         return true;
     }
     crate::chartview::surface_focus_target(ctx, id).is_some_and(|target| ctx.memory(|memory| memory.focused() == Some(target)))
@@ -386,9 +409,7 @@ pub(crate) fn chart_selection_focused(ctx: &egui::Context, id: u32) -> bool {
 fn chart_selection_focus(ctx: &egui::Context, id: u32) {
     // Only focus a widget that was actually rendered; a fallback id would park focus on a phantom
     // widget when neither the Current Selection control nor the chart surface exists.
-    let target = ctx
-        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("chart_current_selection_id", id))))
-        .or_else(|| crate::chartview::surface_focus_target(ctx, id));
+    let target = chart_combo_target(ctx, id).or_else(|| crate::chartview::surface_focus_target(ctx, id));
     let Some(target) = target else { return };
     ctx.memory_mut(|memory| {
         memory.request_focus(target);
@@ -545,7 +566,7 @@ mod chart_cycle_tests {
     fn chart_selection_focus_is_recognised_for_key_routing() {
         let ctx = egui::Context::default();
         let widget = egui::Id::unique("the pane combo");
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        set_chart_combo(&ctx, 7, widget);
         chart_selection_focus(&ctx, 7);
         assert!(chart_selection_focused(&ctx, 7), "focus parked on the combo still belongs to the chart");
         assert!(!chart_selection_focused(&ctx, 8), "another chart's combo is not this chart's focus");
@@ -555,7 +576,7 @@ mod chart_cycle_tests {
     fn chart_selection_shortcut_focuses_the_current_selection_combo() {
         let ctx = egui::Context::default();
         let widget = egui::Id::unique("the pane combo");
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_current_selection_id", 7)), widget));
+        set_chart_combo(&ctx, 7, widget);
         chart_selection_focus(&ctx, 7);
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(widget));
     }
@@ -569,5 +590,22 @@ mod chart_cycle_tests {
         assert_eq!(ctx.memory(|memory| memory.focused()), Some(surface));
         assert!(chart_selection_focused(&ctx, 7), "focus on the chart surface belongs to the chart's key routing");
         assert!(!chart_selection_focused(&ctx, 8), "another chart's surface is not this chart's focus");
+    }
+
+    #[test]
+    fn a_closed_pane_releases_the_cached_combo_for_the_chart_surface() {
+        let ctx = egui::Context::default();
+        let combo = egui::Id::unique("the pane combo");
+        let surface = egui::Id::unique("the chart surface");
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("chart_surface_focus_id", 0_u64, 0_u64, 7_u32)), surface));
+        set_chart_combo(&ctx, 7, combo);
+        clear_chart_combo(&ctx);
+        chart_selection_focus(&ctx, 7);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(surface),
+            "a closed pane's stale combo id is rejected in favour of the painted chart surface"
+        );
+        assert!(chart_selection_focused(&ctx, 7), "focus on the fallback surface belongs to the chart");
     }
 }

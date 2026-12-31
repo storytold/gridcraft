@@ -418,7 +418,15 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     } else if app.grid.pane.is_some() && app.session.comments_pane {
         app.run_or_alert("review.showComments", json!({"on": false}));
     }
-    let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else { return };
+    let Some(pane) = app.grid.pane.clone().or_else(|| app.session.comments_pane.then(|| "comments".to_string())) else {
+        crate::keymap::clear_chart_combo(ui.ctx());
+        return;
+    };
+    // The Current Selection combo id is valid only while the Format Chart pane renders it; a
+    // closed pane must not leave a stale id that would receive focus instead of the chart surface.
+    if pane != "formatChart" {
+        crate::keymap::clear_chart_combo(ui.ctx());
+    }
     let t = Tokens::get(ui.ctx());
     // Capped at half the window so a pane can never cover the sheet, whatever its content asks for.
     let max = (ui.available_width() / 2.0).max(300.0);
@@ -1189,7 +1197,7 @@ fn chart_format_controls(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engi
                 );
             }
         });
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("chart_current_selection_id", id)), selection_response.response.id));
+    crate::keymap::set_chart_combo(ui.ctx(), id, selection_response.response.id);
     select_element(ui.ctx(), id, selected);
     let category_id = ui.scope_id().with(("chart_pane_category", id, selected));
     let mut category = ui.ctx().data_mut(|d| d.get_temp::<u8>(category_id)).unwrap_or(0);

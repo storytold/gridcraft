@@ -1266,74 +1266,101 @@ fn is_convex(v: &[Pos2]) -> bool {
     true
 }
 
-/// Fills a closed area/shape polygon (area mountains, clipped annular bands) by ear-clipping
-/// its actual outline; pairing top and bottom vertices would cover a doughnut hole.
+/// Fills a closed area/shape polygon. An area strip (the outline `decimate_area` emits: a top
+/// polyline followed by the reversed base at the same x positions) is filled column by column in
+/// linear time, splitting a segment pair that crosses into its two lobes. Any other concave
+/// outline (clipped pattern areas, preset shapes) is triangulated by ear-clipping its actual
+/// outline, so a hole or notch is never bridged.
 fn area_mesh(v: &[Pos2], col: Color32) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
     if v.len() < 3 {
         return mesh;
     }
-    // An area series whose top crosses its constant baseline forms a self-intersecting polygon;
-    // split it at that baseline so both lobes are triangulated as simple polygons.
-    let mut counts = std::collections::HashMap::<u32, usize>::new();
-    for p in v {
-        *counts.entry(p.y.to_bits()).or_default() += 1;
+    if let Some(n) = paired_strip_len(v) {
+        fill_strip(&mut mesh, v, n, col);
+    } else {
+        push_mesh(&mut mesh, v, col);
     }
-    let (min_y, max_y) = v.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
-    let baseline = counts
-        .into_iter()
-        .filter_map(|(bits, count)| {
-            let y = f32::from_bits(bits);
-            (y > min_y && y < max_y && count >= v.len() / 3).then_some((y, count))
-        })
-        .max_by_key(|&(_, count)| count)
-        .map(|(y, _)| y);
-    if let Some(y) = baseline {
-        let base_count = v.iter().rev().take_while(|p| p.y.to_bits() == y.to_bits()).count();
-        // The trailing baseline run can begin with the top polyline's own final vertex (a data
-        // point that lies on the baseline); keep it as the top polyline's last point.
-        let top_len = v.len().saturating_sub(base_count).saturating_add(1).min(v.len());
-        // The split is only valid for a constant baseline: the trailing half of the outline is
-        // the reversed base polyline, so all of it must sit on the baseline. A varying base (a
-        // stacked area's cumulative total) is a simple polygon filled whole below.
-        if base_count >= v.len() / 2 && top_len >= 2 && v[top_len..].iter().all(|p| p.y.to_bits() == y.to_bits()) {
-            // The polygon is top polyline followed by the constant baseline; fill each top
-            // segment's trapezoid to the baseline, split above/below at crossings.
-            for pair in v[..top_len].windows(2) {
-                for above in [true, false] {
-                    let inside = |p: &Pos2| if above { p.y <= y + 1e-3 } else { p.y >= y - 1e-3 };
-                    let (a, b) = (pair[0], pair[1]);
-                    let (ia, ib) = (inside(&a), inside(&b));
-                    if !ia && !ib {
-                        continue;
-                    }
-                    let cut = |p: Pos2, q: Pos2| {
-                        let t = (y - p.y) / (q.y - p.y);
-                        pos2(p.x + (q.x - p.x) * t, y)
-                    };
-                    let (pa, pb) = match (ia, ib) {
-                        (true, true) => (a, b),
-                        (true, false) => (a, cut(a, b)),
-                        (false, true) => (cut(a, b), b),
-                        _ => continue,
-                    };
-                    if (pa.x - pb.x).abs() > 1e-4 {
-                        push_mesh(&mut mesh, &[pa, pb, pos2(pb.x, y), pos2(pa.x, y)], col);
-                    }
-                }
-            }
-            return mesh;
-        }
-        for above in [true, false] {
-            let clipped = clip_half(v, y, above);
-            if clipped.len() >= 3 {
-                push_mesh(&mut mesh, &clipped, col);
-            }
-        }
-        return mesh;
-    }
-    push_mesh(&mut mesh, v, col);
     mesh
+}
+
+/// The column count `n` when `v` has `decimate_area`'s paired vertical-strip topology: an even
+/// outline of `2n` points whose first half runs monotonically in x and whose second half is the
+/// reversed base at exactly the same x positions (`top[i]` pairs with `base[i]`).
+fn paired_strip_len(v: &[Pos2]) -> Option<usize> {
+    if v.len() < 4 || !v.len().is_multiple_of(2) {
+        return None;
+    }
+    let n = v.len() / 2;
+    let mut direction = 0i8;
+    for i in 0..n {
+        let top = v[i];
+        if top.x.to_bits() != v[v.len() - 1 - i].x.to_bits() {
+            return None;
+        }
+        if i > 0 {
+            let step = if top.x > v[i - 1].x {
+                1
+            } else if top.x < v[i - 1].x {
+                -1
+            } else {
+                0
+            };
+            if step != 0 {
+                if direction != 0 && step != direction {
+                    return None;
+                }
+                direction = step;
+            }
+        }
+    }
+    Some(n)
+}
+
+/// Fills a paired top/base strip column by column. Each column pair is a trapezoid between the
+/// top and base segments; when the two segments cross inside the column, the area fills its two
+/// lobes as triangles meeting at the crossing instead of a self-intersecting quad.
+fn fill_strip(mesh: &mut egui::Mesh, v: &[Pos2], n: usize, col: Color32) {
+    let base = |i: usize| v[v.len() - 1 - i];
+    for i in 0..n.saturating_sub(1) {
+        let (t0, t1, b0, b1) = (v[i], v[i + 1], base(i), base(i + 1));
+        if (t1.x - t0.x).abs() <= 1e-6 {
+            continue;
+        }
+        let cross = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        let (d0, d1) = (cross(t0, t1, b0), cross(t0, t1, b1));
+        let (e0, e1) = (cross(b0, b1, t0), cross(b0, b1, t1));
+        if d0 * d1 < 0.0 && e0 * e1 < 0.0 {
+            let (rx, ry) = (t1.x - t0.x, t1.y - t0.y);
+            let (sx, sy) = (b1.x - b0.x, b1.y - b0.y);
+            let den = rx * sy - ry * sx;
+            if den.abs() > f32::EPSILON {
+                let t = ((b0.x - t0.x) * sy - (b0.y - t0.y) * sx) / den;
+                let p = pos2(t0.x + rx * t, t0.y + ry * t);
+                push_triangle(mesh, [t0, b0, p], col);
+                push_triangle(mesh, [p, t1, b1], col);
+                continue;
+            }
+        }
+        let start = mesh.vertices.len() as u32;
+        for point in [t0, t1, b1, b0] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: point, uv: egui::epaint::WHITE_UV, color: col });
+        }
+        mesh.add_triangle(start, start + 1, start + 2);
+        mesh.add_triangle(start, start + 2, start + 3);
+    }
+}
+
+fn push_triangle(mesh: &mut egui::Mesh, tri: [Pos2; 3], col: Color32) {
+    let [a, b, c] = tri;
+    if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() <= 1e-9 {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    for p in tri {
+        mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: col });
+    }
+    mesh.add_triangle(base, base + 1, base + 2);
 }
 
 fn push_mesh(mesh: &mut egui::Mesh, poly: &[Pos2], col: Color32) {
@@ -1344,24 +1371,6 @@ fn push_mesh(mesh: &mut egui::Mesh, poly: &[Pos2], col: Color32) {
     for [a, b, c] in indices {
         mesh.add_triangle(base + a, base + b, base + c);
     }
-}
-
-fn clip_half(poly: &[Pos2], y: f32, above: bool) -> Vec<Pos2> {
-    let inside = |p: &Pos2| if above { p.y <= y + 1e-3 } else { p.y >= y - 1e-3 };
-    let mut out = Vec::with_capacity(poly.len() + 2);
-    for i in 0..poly.len() {
-        let a = poly[i];
-        let b = poly[(i + 1) % poly.len()];
-        let (ia, ib) = (inside(&a), inside(&b));
-        if ia {
-            out.push(a);
-        }
-        if ia != ib {
-            let t = (y - a.y) / (b.y - a.y);
-            out.push(pos2(a.x + (b.x - a.x) * t, y));
-        }
-    }
-    out
 }
 
 fn shaded(color: Color32, shade: f32) -> Color32 {
@@ -2924,20 +2933,51 @@ mod chart_image_tests {
 
 #[cfg(test)]
 mod baseline_area_tests {
-    use super::area_mesh;
+    use super::{area_mesh, paired_strip_len};
     use egui::{Color32, Pos2};
+
+    fn mesh_area(mesh: &egui::Mesh) -> f32 {
+        mesh.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&[i0, i1, i2]| {
+                let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
+                ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
+            })
+            .sum()
+    }
 
     #[test]
     fn baseline_crossing_area_is_split_into_simple_lobes() {
-        let v = vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 20.0), Pos2::new(20.0, 0.0), Pos2::new(20.0, 10.0), Pos2::new(0.0, 10.0)];
+        // Top [0, 20, 0] over the constant y=10 baseline, as `decimate_area` lays it out.
+        let v = vec![
+            Pos2::new(0.0, 0.0),
+            Pos2::new(10.0, 20.0),
+            Pos2::new(20.0, 0.0),
+            Pos2::new(20.0, 10.0),
+            Pos2::new(10.0, 10.0),
+            Pos2::new(0.0, 10.0),
+        ];
+        assert_eq!(paired_strip_len(&v), Some(3), "the outline is a paired top/base strip");
         let mesh = area_mesh(&v, Color32::BLACK);
         assert!(!mesh.indices.is_empty(), "the area has triangles");
-        let mut area = 0.0f32;
-        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
-            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
-            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
-        }
+        let area = mesh_area(&mesh);
         assert!((area - 100.0).abs() < 1.0, "both lobes are filled once: {area}");
+    }
+
+    #[test]
+    fn a_plateau_is_not_mistaken_for_a_baseline() {
+        // Top [80, 100, 100, 80] over the constant y=120 baseline: the repeated interior value
+        // 100 must not be chosen as the baseline (that produced 11,200 of fill for a 5,600 area).
+        let x = [50.0, 120.0, 190.0, 260.0];
+        let y = [80.0, 100.0, 100.0, 80.0];
+        let mut v: Vec<Pos2> = x.iter().zip(y).map(|(&x, y)| Pos2::new(x, y)).collect();
+        v.extend(x.iter().rev().map(|&x| Pos2::new(x, 120.0)));
+        assert_eq!(paired_strip_len(&v), Some(4), "the outline is a paired top/base strip");
+        let mesh = area_mesh(&v, Color32::BLACK);
+        let area = mesh_area(&mesh);
+        assert!((area - 5600.0).abs() < 1.0, "the plateau area is filled once: {area}");
     }
 
     #[test]
@@ -2956,26 +2996,35 @@ mod baseline_area_tests {
             Pos2::new(0.0, 20.0),
         ];
         let mesh = area_mesh(&v, Color32::BLACK);
-        let mut area = 0.0f32;
-        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
-            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
-            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
-        }
+        let area = mesh_area(&mesh);
         assert!((area - 300.0).abs() < 1.0, "the outlined area is filled exactly once: {area}");
     }
 
     #[test]
     fn a_top_vertex_on_the_baseline_keeps_the_final_area_segment() {
-        // Top [1, -1, 0] over a zero baseline: the final data point lies on the baseline and also
+        // Top [10, -10, 0] over a zero baseline: the final data point lies on the baseline and also
         // begins the trailing baseline run; the negative-to-zero segment must still be filled.
-        let v = vec![Pos2::new(0.0, 10.0), Pos2::new(10.0, -10.0), Pos2::new(20.0, 0.0), Pos2::new(20.0, 0.0), Pos2::new(0.0, 0.0)];
+        let v =
+            vec![Pos2::new(0.0, 10.0), Pos2::new(10.0, -10.0), Pos2::new(20.0, 0.0), Pos2::new(20.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(0.0, 0.0)];
         let mesh = area_mesh(&v, Color32::BLACK);
         assert!(!mesh.indices.is_empty(), "the area has triangles");
-        let mut area = 0.0f32;
-        for &[i0, i1, i2] in mesh.indices.as_chunks::<3>().0 {
-            let [a, b, c] = [mesh.vertices[i0 as usize].pos, mesh.vertices[i1 as usize].pos, mesh.vertices[i2 as usize].pos];
-            area += ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5;
-        }
+        let area = mesh_area(&mesh);
         assert!((area - 100.0).abs() < 1.0, "both lobes including the final segment are filled once: {area}");
+    }
+
+    #[test]
+    fn a_dense_paired_strip_fills_without_ear_clipping_and_keeps_arbitrary_outlines_general() {
+        let n = 2000;
+        let top: Vec<Pos2> = (0..n).map(|i| Pos2::new(i as f32, 50.0 + ((i * 37) % 20) as f32)).collect();
+        let mut v = top.clone();
+        v.extend((0..n).rev().map(|i| Pos2::new(i as f32, 150.0)));
+        assert_eq!(paired_strip_len(&v), Some(n), "the dense area uses the linear strip path");
+        let mesh = area_mesh(&v, Color32::BLACK);
+        let expected: f32 = (0..n - 1).map(|i| (300.0 - top[i].y - top[i + 1].y) * 0.5).sum();
+        assert!((mesh_area(&mesh) - expected).abs() <= expected * 0.001, "the dense strip area matches the trapezoids");
+        // An arbitrary concave outline still takes the ear-clipping path.
+        let arbitrary =
+            vec![Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0), Pos2::new(10.0, 4.0), Pos2::new(4.0, 4.0), Pos2::new(4.0, 10.0), Pos2::new(0.0, 10.0)];
+        assert_eq!(paired_strip_len(&arbitrary), None, "a non-strip outline keeps general triangulation");
     }
 }

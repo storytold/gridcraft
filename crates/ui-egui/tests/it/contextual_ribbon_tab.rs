@@ -459,8 +459,9 @@ fn size_fields_read_and_write_inches() {
     h.key_press(Key::Enter);
     h.run_steps(2);
     let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
-    let edit = edits.last().expect("typing the Width sends chart.set");
-    assert_eq!(edit.1["width"], json!(300.0), "4.17\" round-trips to the exact 300 point width");
+    assert!(edits.is_empty(), "re-entering the displayed Width leaves the exact width and sends no chart.set: {edits:?}");
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert_eq!(anchor.width, 300.0, "4.17\" round-trips to the exact 300 point width");
 
     h.state_mut().session.journal.clear();
     h.get_by_role_and_label(Role::SpinButton, "Width").click();

@@ -1,8 +1,10 @@
 //! Render-level coverage for the modelled effects (see `render::effects`).
 
-use gridcraft_model::{Chart, ChartBlur, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat};
+use gridcraft_model::{
+    Chart, ChartBlur, ChartEffects, ChartGlow, ChartReflection, ChartSeriesFormat, ChartShadow, ChartSoftEdge, ChartTextFormat, LegendPos,
+};
 
-use super::{ApproxMeasure, ChartKind, Prim, chart, render, sample};
+use super::{ApproxMeasure, ChartData, ChartKind, Prim, chart, render, sample, series};
 
 fn rendered(c: &Chart, kind: ChartKind) -> Vec<Prim> {
     render(c, &sample(kind), 480.0, 320.0, &ApproxMeasure)
@@ -362,4 +364,130 @@ fn the_raster_work_allowance_is_cumulative_across_a_drawing() {
     let prims = rendered(&both, kind);
     let images = prims.iter().filter(|p| matches!(p, Prim::Image { .. })).count();
     assert_eq!(images, 1, "the chart-area blur spends the allowance and the plot-area blur falls back to its crisp fill");
+}
+
+#[test]
+fn a_pattern_filled_area_keeps_its_configured_border() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    let border = [12, 34, 56, 255];
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            border_width: Some(2.0),
+            line_color: Some(border),
+            pattern: Some(gridcraft_model::ChartPattern { preset: "pct20".into(), foreground: [10, 20, 30, 255], background: [240, 240, 240, 255] }),
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&c, kind);
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some((color, width)), .. }
+            if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the pattern area emits one border outline over its clipped fill"
+    );
+}
+
+#[test]
+fn a_sharp_area_shadow_can_extend_below_the_plot() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    c.legend = LegendPos::None;
+    c.title = None;
+    let red = [255, 0, 0, 255];
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            effects: ChartEffects {
+                outer_shadow: Some(ChartShadow {
+                    color: Some(red),
+                    alpha: Some(100),
+                    distance: Some(8.0),
+                    direction: Some(90.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&c, kind);
+    let bottom_of = |color: [u8; 4]| {
+        prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Polygon { pts, fill, .. } if *fill == color => pts.iter().map(|q| q[1]).reduce(f32::max),
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    let area = bottom_of([20, 96, 130, 255]);
+    let shadow = bottom_of(red);
+    assert!(area.is_finite() && shadow.is_finite(), "the area and its shadow were drawn");
+    assert!(shadow > area + 7.0, "the sharp shadow extends below the area baseline: area {area}, shadow {shadow}");
+}
+
+#[test]
+fn an_oversized_soft_edge_area_fallback_keeps_the_border_on_the_original_outline() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    c.legend = LegendPos::None;
+    c.title = None;
+    let border = [12, 34, 56, 255];
+    let series_color = [20, 96, 130, 255];
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            border_width: Some(2.0),
+            line_color: Some(border),
+            effects: ChartEffects { soft_edge: Some(ChartSoftEdge { radius: 4.0 }), ..Default::default() },
+            ..Default::default()
+        },
+    );
+    // A rectangular area strip wider than the 4096-pixel raster limit: the soft edge falls back to
+    // the inset vector fill.
+    let data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        series: vec![series("S", &[10.0, 10.0], series_color, ChartKind::Area)],
+        ..Default::default()
+    };
+    // Two categories across a 9000-point chart put the strip's end points 4500 points apart,
+    // wider than the 4096-pixel raster limit.
+    let prims = render(&c, &data, 9000.0, 300.0, &ApproxMeasure);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the oversized soft edge cannot rasterise");
+    let bbox = |pts: &[[f32; 2]]| {
+        pts.iter().fold(([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]), |(mut lo, mut hi), p| {
+            lo[0] = lo[0].min(p[0]);
+            lo[1] = lo[1].min(p[1]);
+            hi[0] = hi[0].max(p[0]);
+            hi[1] = hi[1].max(p[1]);
+            (lo, hi)
+        })
+    };
+    let border_poly = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Polygon { pts, fill, stroke: Some((color, width)) } if fill[3] == 0 && *color == border && (*width - 2.0).abs() < 1e-3 => {
+                Some(pts.clone())
+            }
+            _ => None,
+        })
+        .expect("border outline on the original area outline");
+    let core = prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Polygon { pts, fill, stroke: None, .. } if *fill == series_color => Some(pts.clone()),
+            _ => None,
+        })
+        .expect("inset core fill");
+    let (blo, bhi) = bbox(&border_poly);
+    let (clo, chi) = bbox(&core);
+    assert!(
+        clo[0] > blo[0] + 2.0 && chi[0] < bhi[0] - 2.0,
+        "the core is inset inside the original outline border: border {blo:?}..{bhi:?}, core {clo:?}..{chi:?}"
+    );
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Polygon { fill, stroke: Some(_), .. } if *fill == series_color)),
+        "the later style pass does not put the border on the inset core"
+    );
 }

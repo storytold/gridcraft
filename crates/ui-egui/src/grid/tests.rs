@@ -118,6 +118,29 @@ fn undoing_a_series_delete_invalidates_other_windows_series_selections() {
 }
 
 #[test]
+fn a_label_drag_stops_when_its_chart_is_replaced_under_the_same_id() {
+    use super::interact::label_drag_target;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Q","Sales"],["Q1",10],["Q2",20]]})).unwrap();
+    let id = session.execute("insert.chart", json!({"range":"A1:B3","type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let lifetime = app.session.active_mut().unwrap().chart_lifetime(0, id);
+    // An edit to the same chart keeps its lifetime and the drag's target.
+    app.run("chart.set", json!({"chart": id, "title": "Sales"})).unwrap();
+    let wb = app.session.active().unwrap().wb.clone();
+    let sh = wb.active().unwrap().clone();
+    assert!(label_drag_target(&mut app, &wb, &sh, id, lifetime).is_some(), "the original chart stays the drag target");
+    // Deleting it and inserting a replacement reuses the id, but not the chart lifetime.
+    app.run("object.delete", json!({"kind": "chart", "id": id})).unwrap();
+    let replacement = app.run("insert.chart", json!({"range":"A1:B3","type":"column"})).unwrap()["chart"].as_u64().unwrap() as u32;
+    assert_eq!(replacement, id, "the replacement reuses the freed id");
+    let wb = app.session.active().unwrap().wb.clone();
+    let sh = wb.active().unwrap().clone();
+    assert!(label_drag_target(&mut app, &wb, &sh, id, lifetime).is_none(), "the drag must not write to a replacement chart");
+}
+
+#[test]
 fn explicit_left_and_right_keep_their_side_on_a_right_to_left_sheet() {
     use super::{HAlign, painted_halign};
     // Painted before the mirror: swapped, so they land where the user put them.

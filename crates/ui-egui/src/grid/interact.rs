@@ -181,6 +181,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                         .map(|origin| [origin.x / chart.anchor.width.max(1.0), origin.y / chart.anchor.height.max(1.0)])
                         .or(stored)
                         .unwrap_or_default();
+                    let lifetime = app.session.active_mut().map(|d| d.chart_lifetime(wb.active_sheet(), obj.id)).unwrap_or_default();
                     label_drag = Some(Drag::ChartLabel {
                         id: obj.id,
                         legend,
@@ -188,6 +189,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                         position,
                         size: [rect.width().max(1.0), rect.height().max(1.0)],
                         edited: false,
+                        lifetime,
                     });
                 }
             }
@@ -450,6 +452,20 @@ fn handle_row_header_press(app: &mut SheetApp, input: &InteractionInput<'_>, p: 
         select_ranges(app, range, mods.command, CellRef::new(r, geo.col_at(sh, geo.cells.left() + 1.0)));
         app.grid.drag = Drag::Rows(if mods.shift { sel.anchor.row } else { r });
     }
+}
+
+/// The chart a label drag started on while it is still the same chart instance. A replacement
+/// that reused the deleted chart's id has a fresh chart lifetime, so the drag stops instead of
+/// writing its position to the new chart.
+pub(super) fn label_drag_target<'a>(
+    app: &mut SheetApp,
+    wb: &Workbook,
+    sh: &'a Sheet,
+    id: u32,
+    lifetime: gridcraft_engine::ChartLifetime,
+) -> Option<&'a gridcraft_engine::model::Chart> {
+    let current = app.session.active_mut().map(|d| d.chart_lifetime(wb.active_sheet(), id))?;
+    (current == lifetime).then(|| sh.charts.iter().find(|c| c.id == id)).flatten()
 }
 
 /// The link of cell `c` on the active sheet as the session holds it now: a click may have just
@@ -853,25 +869,27 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 app.grid.drag = Drag::Move { grab, to: Some(src.start.offset_clamped(dr, dc)) };
                 scroll_by(app, auto);
             }
-            Drag::ChartLabel { id, legend, start, position, size, edited } => {
-                if let Some(chart) = sh.charts.iter().find(|c| c.id == id) {
-                    let delta = p - start;
-                    // The drag runs in logical coordinates while `position` maps into the chart
-                    // as painted: on a right-to-left sheet the x delta points the other way.
-                    let (dx, dy) = if geo.rtl { (-delta.x, delta.y) } else { (delta.x, delta.y) };
-                    let new = [(position[0] + dx / size[0]).clamp(0.0, 1.0), (position[1] + dy / size[1]).clamp(0.0, 1.0)];
-                    let mut format = chart.format.clone();
-                    if legend {
-                        format.legend_position = Some(new);
-                    } else {
-                        format.trendline_label_position = Some(new);
+            Drag::ChartLabel { id, legend, start, position, size, edited, lifetime } => {
+                let Some(chart) = label_drag_target(app, wb, sh, id, lifetime) else {
+                    app.grid.drag = Drag::None;
+                    return;
+                };
+                let delta = p - start;
+                // The drag runs in logical coordinates while `position` maps into the chart
+                // as painted: on a right-to-left sheet the x delta points the other way.
+                let (dx, dy) = if geo.rtl { (-delta.x, delta.y) } else { (delta.x, delta.y) };
+                let new = [(position[0] + dx / size[0]).clamp(0.0, 1.0), (position[1] + dy / size[1]).clamp(0.0, 1.0)];
+                let mut format = chart.format.clone();
+                if legend {
+                    format.legend_position = Some(new);
+                } else {
+                    format.trendline_label_position = Some(new);
+                }
+                if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() {
+                    if edited {
+                        coalesce_last_undo(app);
                     }
-                    if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() {
-                        if edited {
-                            coalesce_last_undo(app);
-                        }
-                        app.grid.drag = Drag::ChartLabel { id, legend, start, position, size, edited: true };
-                    }
+                    app.grid.drag = Drag::ChartLabel { id, legend, start, position, size, edited: true, lifetime };
                 }
             }
             Drag::Object { .. } => drag_object(app, geo, sh, p),
@@ -985,13 +1003,13 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             // The release can be the first frame to report the pointer's final position, so the
             // label's last move lands here exactly as the drag frames computed it. Esc already
             // dropped a cancelled drag before this arm is reached.
-            Drag::ChartLabel { id, legend, start, position, size, edited } => {
+            Drag::ChartLabel { id, legend, start, position, size, edited, lifetime } => {
                 if resp.drag_stopped()
                     && let Some(p) = pos
                     // Escape ends the drag too: cancellation keeps the last preview instead of
                     // committing the pointer's final frame.
                     && !crate::framework::consume_escape(&ctx)
-                    && let Some(chart) = sh.charts.iter().find(|c| c.id == id)
+                    && let Some(chart) = label_drag_target(app, wb, sh, id, lifetime)
                 {
                     let delta = p - start;
                     // The drag runs in logical coordinates while `position` maps into the chart

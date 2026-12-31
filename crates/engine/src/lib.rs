@@ -1175,7 +1175,12 @@ impl Session {
     /// Restoration follows the workbook identity, not success: a failed command can keep its edits
     /// (a script's completed steps), and the lifetimes must match the workbook it leaves behind.
     fn settle_chart_lifetimes(&mut self, checkpoint: Option<ChartCheckpoint>) {
-        let restored = self.chart_restored.take();
+        // A nested command (a script step, a macro step) leaves the restore marker for the
+        // enclosing command to settle too: a scripted `edit.undo` must keep the lifetimes its
+        // own settlement restored, exactly as a direct undo does, and a nested group rollback
+        // must still tell the outer command its workbook came back to an earlier one. Only the
+        // outermost command consumes the marker.
+        let restored = if self.depth == 0 { self.chart_restored.take() } else { self.chart_restored.clone() };
         let Some(ChartCheckpoint { uid, wb, saved }) = checkpoint else { return };
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
         if let Some(restored) = restored.filter(|(doc, _)| *doc == uid).map(|(_, wb)| wb) {

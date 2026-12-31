@@ -211,6 +211,8 @@ pub enum Drag {
         position: [f32; 2],
         size: [f32; 2],
         edited: bool,
+        /// The chart's lifetime when the drag began: a replacement that reuses the id is a new chart.
+        lifetime: gridcraft_engine::ChartLifetime,
     },
 }
 

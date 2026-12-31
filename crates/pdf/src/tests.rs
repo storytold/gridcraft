@@ -1445,10 +1445,38 @@ fn latin_extended_letters_use_each_faces_own_resource() {
 fn image_admission_reports_refusal_and_acceptance() {
     let mut d = PdfDoc::new();
     d.set_image_budget(64);
-    let mut p = d.add_page(100.0, 100.0);
+    let p = d.add_page(100.0, 100.0);
     let held = [9u8; 4 * 4 * 4];
     assert!(p.image_rgba(Rect::new(0.0, 0.0, 10.0, 10.0), &held, [4, 4]), "a picture in budget is admitted");
     assert!(!p.image_rgba(Rect::new(10.0, 0.0, 10.0, 10.0), &[7u8; 4 * 4 * 4], [4, 4]), "a new picture over budget is refused");
+}
+
+#[test]
+fn admits_images_matches_the_backend_admission_rules() {
+    let opaque = vec![255u8; 100 * 100 * 4];
+    let transparent = vec![0u8; 100 * 100 * 4];
+    let two = [(opaque.as_slice(), [100, 100]), (transparent.as_slice(), [100, 100])];
+    let mut d = PdfDoc::new();
+    d.set_image_budget(70_000);
+    let p = d.add_page(100.0, 100.0);
+    assert!(p.admits_images(two), "opaque + transparent fit 70,000: 40,000 admitted, 30,000 kept, 40,000 admitted");
+    assert_eq!(p.image_room(), 70_000, "checking a plan draws nothing");
+    let mut tight = PdfDoc::new();
+    tight.set_image_budget(69_999);
+    let p = tight.add_page(100.0, 100.0);
+    assert!(!p.admits_images(two), "the second layer is refused once the first left 39,999 bytes");
+    // An identical layer reuses the page's XObject even when the remaining room is below 4 bytes/pixel.
+    let mut d = PdfDoc::new();
+    d.set_image_budget(40_000);
+    let p = d.add_page(100.0, 100.0);
+    assert!(p.image_rgba(Rect::new(0.0, 0.0, 10.0, 10.0), &opaque, [100, 100]));
+    assert_eq!(p.image_room(), 10_000, "an opaque 100x100 keeps 30,000 bytes");
+    assert!(p.admits_images([(opaque.as_slice(), [100, 100])]), "an identical picture reuses the page XObject past the room");
+    assert!(!p.admits_images([(transparent.as_slice(), [100, 100])]), "a different picture of the same size is refused");
+    assert!(
+        p.admits_images([(opaque.as_slice(), [100, 100]), (opaque.as_slice(), [100, 100])]),
+        "a plan reusing one identical picture needs no extra room"
+    );
 }
 
 #[test]

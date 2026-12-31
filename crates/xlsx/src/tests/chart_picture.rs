@@ -407,3 +407,34 @@ fn charts_pointing_at_one_media_part_share_the_payload() {
     assert!(std::sync::Arc::ptr_eq(&fills[0].data, &fills[1].data), "one payload is shared by both charts");
     assert_eq!(fills[1].data.to_vec(), png());
 }
+
+#[test]
+fn a_missing_chart_picture_media_part_is_reported_and_skipped() {
+    use std::io::Write as _;
+
+    let mut ch = chart();
+    ch.format.chart_area.picture = Some(picture());
+    let bytes = write_xlsx(&workbook(vec![ch])).unwrap();
+    let media = names(&bytes).into_iter().find(|n| n.starts_with("xl/media/")).expect("a media part");
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        if name == media {
+            continue;
+        }
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    let broken = out.finish().unwrap().into_inner();
+    let (back, report) = read_xlsx(&broken).unwrap();
+    assert!(back.sheets[0].charts[0].format.chart_area.picture.is_none(), "the unavailable picture is skipped");
+    assert!(
+        report.warnings.iter().any(|w| w.contains("picture") && w.contains("chart")),
+        "the skipped chart picture is reported in ReadReport warnings: {:?}",
+        report.warnings
+    );
+}

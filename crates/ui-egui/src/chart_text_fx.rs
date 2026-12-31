@@ -292,8 +292,10 @@ pub(crate) fn paint(
     let mut images = vec![layer];
     if let Some(reflection) = effects.reflection.as_ref() {
         // `base` already carries the effect padding; mirror it directly and keep the fade over the
-        // original glyph bounds instead of expanding and moving the image a second time.
-        if let Some(refl) = reflection_layer(&base, layer_origin, text_rect, reflection, color, scale, zoom, border) {
+        // original glyph bounds instead of expanding and moving the image a second time. The
+        // inner shadow colour is reflected with the glyph.
+        let shadow_arg = shadow.as_ref().map(|(mask, shade, alpha)| (mask, *shade, *alpha));
+        if let Some(refl) = reflection_layer(&base, layer_origin, text_rect, reflection, color, shadow_arg, scale, zoom, border) {
             images.push(refl);
         }
     }
@@ -366,8 +368,9 @@ fn reflection_dims(glyph_w: usize, glyph_h: usize, border: usize, effects: &Char
 }
 
 /// The mirrored reflection image below the text: the processed mask (`base`, already padded by
-/// `border`) mirrored vertically and faded over the original glyph bounds. Padding is applied
-/// once, and the returned rect matches the mirrored mask's actual dimensions.
+/// `border`) and its inner-shadow colour mirrored vertically and faded over the original glyph
+/// bounds. Padding is applied once, and the returned rect matches the mirrored mask's actual
+/// dimensions.
 #[allow(clippy::too_many_arguments)]
 fn reflection_layer(
     processed: &Mask,
@@ -375,6 +378,7 @@ fn reflection_layer(
     text_rect: Rect,
     reflection: &ChartReflection,
     color: Color32,
+    shadow: Option<(&Mask, [u8; 4], u8)>,
     scale: f32,
     zoom: f32,
     border: usize,
@@ -404,47 +408,75 @@ fn reflection_layer(
     let glyph_span = (glyph_h * glyph_scale).max(1e-6);
     let span = (end_pos - start_pos).max(1e-6);
     let src_span = h as f32 / content_h as f32;
-    let mut alpha = vec![0.0f32; out_w * out_h];
-    for row in 0..content_h {
-        let t = ((row as f32 + 0.5 - glyph_bottom_pos) / glyph_span).clamp(0.0, 1.0);
-        let fade = start + (end - start) * ((t - start_pos) / span).clamp(0.0, 1.0);
-        // Mirrored source rows covered by this content row, measured up from the mask's bottom.
-        let y_lo = h as f32 - (row as f32 + 1.0) * src_span;
-        let y_hi = h as f32 - row as f32 * src_span;
-        let first = y_lo.floor().max(0.0) as usize;
-        let last = (y_hi.ceil().min(h as f32) as usize).max(first + 1).min(h);
-        let mut weight_total = 0.0f32;
-        for sy in first..last {
-            let overlap = ((sy as f32 + 1.0).min(y_hi) - (sy as f32).max(y_lo)).max(0.0);
-            weight_total += overlap;
-            if overlap <= 0.0 {
-                continue;
+    let blur = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0).map(|b| b * 0.5 * zoom * scale);
+    // The composited glyph is text colour blended with the inner-shadow colour by the shadow
+    // weight; both are linear masks, so resampling, fade and reflection blur apply to each with
+    // the same weights, and the colours recombine per pixel.
+    let shadow_cov = shadow.and_then(|(mask, shade, alpha)| {
+        let weight = (alpha as f32 / 100.0).clamp(0.0, 1.0) * (shade[3] as f32 / 255.0);
+        (weight > 0.0).then(|| Mask { w, h, alpha: (0..w * h).map(|i| processed.alpha[i] * (mask.alpha[i].min(1.0) * weight)).collect() })
+    });
+    let mirror = |mask: &Mask| -> Mask {
+        let mut alpha = vec![0.0f32; out_w * out_h];
+        for row in 0..content_h {
+            let t = ((row as f32 + 0.5 - glyph_bottom_pos) / glyph_span).clamp(0.0, 1.0);
+            let fade = start + (end - start) * ((t - start_pos) / span).clamp(0.0, 1.0);
+            // Mirrored source rows covered by this content row, measured up from the mask's bottom.
+            let y_lo = h as f32 - (row as f32 + 1.0) * src_span;
+            let y_hi = h as f32 - row as f32 * src_span;
+            let first = y_lo.floor().max(0.0) as usize;
+            let last = (y_hi.ceil().min(h as f32) as usize).max(first + 1).min(h);
+            let mut weight_total = 0.0f32;
+            for sy in first..last {
+                let overlap = ((sy as f32 + 1.0).min(y_hi) - (sy as f32).max(y_lo)).max(0.0);
+                weight_total += overlap;
+                if overlap <= 0.0 {
+                    continue;
+                }
+                let base = sy * w;
+                let dst = (border + row) * out_w + border;
+                for col in 0..w {
+                    alpha[dst + col] += mask.alpha[base + col] * overlap * fade;
+                }
             }
-            let base = sy * w;
-            let dst = (border + row) * out_w + border;
-            for col in 0..w {
-                alpha[dst + col] += processed.alpha[base + col] * overlap * fade;
+            if weight_total > 0.0 {
+                let dst = (border + row) * out_w + border;
+                for col in 0..w {
+                    alpha[dst + col] /= weight_total;
+                }
             }
         }
-        if weight_total > 0.0 {
-            let dst = (border + row) * out_w + border;
-            for col in 0..w {
-                alpha[dst + col] /= weight_total;
-            }
+        let mirrored = Mask { w: out_w, h: out_h, alpha };
+        match blur {
+            Some(sigma) => mirrored.blurred(sigma),
+            None => mirrored,
         }
+    };
+    let coverage = mirror(processed);
+    let shadowed = shadow_cov.as_ref().map(mirror);
+    let [tr, tg, tb, _] = color.to_srgba_unmultiplied();
+    let text_alpha = color.a() as f32 / 255.0;
+    let shade = shadow.map_or([0u8; 4], |(_, shade, _)| shade);
+    let mut pixels = Vec::with_capacity(out_w * out_h);
+    for i in 0..out_w * out_h {
+        let cov = coverage.alpha[i].clamp(0.0, 1.0);
+        let shade_cov = shadowed.as_ref().map_or(0.0, |m| m.alpha[i].clamp(0.0, 1.0)).min(cov);
+        let channel = |text: u8, shade: u8| {
+            let premultiplied = text_alpha * (text as f32 * (cov - shade_cov) + shade as f32 * shade_cov);
+            (premultiplied * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        let a = (text_alpha * cov * 255.0).round().clamp(0.0, 255.0) as u8;
+        pixels.push(Color32::from_rgba_premultiplied(channel(tr, shade[0]), channel(tg, shade[1]), channel(tb, shade[2]), a));
     }
-    let mut mirrored = Mask { w: out_w, h: out_h, alpha };
-    if let Some(blur) = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0) {
-        mirrored = mirrored.blurred(blur * 0.5 * zoom * scale);
-    }
+    let mirrored = ColorImage { size: [out_w, out_h], source_size: vec2(out_w as f32, out_h as f32), pixels };
     // The glyph's bottom edge sits at content coordinate `glyph_bottom_pos`; place it at the
     // reflection start `text_rect.bottom() + distance`.
     let glyph_bottom_row = border as f32 + glyph_bottom_pos;
     let rect = Rect::from_min_size(
         pos2(layer_origin.x - border as f32 / scale, text_rect.bottom() + distance - glyph_bottom_row / scale),
-        vec2(mirrored.w as f32 / scale, mirrored.h as f32 / scale),
+        vec2(mirrored.size[0] as f32 / scale, mirrored.size[1] as f32 / scale),
     );
-    Some(Layer { rect, image: mirrored.rgba(color, None) })
+    Some(Layer { rect, image: mirrored })
 }
 
 /// Draws one cached effect layer under the text transform.
@@ -702,10 +734,12 @@ fn effect_work(effects: &ChartEffects, glyph_w: usize, glyph_h: usize, border: u
         // scales to zero rows, so the padded reflection is free.
         if let Some((w, content_h, out_w, out_h)) = reflection_dims(glyph_w, glyph_h, border, effects) {
             let sigma = reflection.blur.filter(|v| v.is_finite()).filter(|v| *v > 0.0).map_or(0.0, |b| b * 0.5 * zoom * scale);
+            // An inner shadow is reflected as a second mask pass (resampling and blur).
+            let passes = if effects.inner_shadow.is_some() { 2 } else { 1 };
             work = work
-                .saturating_add((w as u64).saturating_mul(content_h as u64))
+                .saturating_add((w as u64).saturating_mul(content_h as u64).saturating_mul(passes))
                 .saturating_add((out_w as u64).saturating_mul(out_h as u64))
-                .saturating_add(blur_work(out_w, out_h, sigma));
+                .saturating_add(blur_work(out_w, out_h, sigma).saturating_mul(passes));
         }
     }
     work
@@ -1143,7 +1177,7 @@ mod tests {
         let layer_origin = pos2(0.0, 0.0);
         let glyph_origin = pos2(10.0, 10.0);
         let text_rect = Rect::from_min_size(glyph_origin, vec2(10.0, 20.0));
-        let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
+        let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, None, 1.0, 1.0, 10).expect("reflection layer");
         assert_eq!(layer.rect.left(), layer_origin.x - 10.0, "content keeps the padded left edge");
         assert_eq!(layer.rect.width(), 50.0, "processed width plus one unscaled blur margin");
         assert_eq!(layer.rect.height(), 60.0, "processed height plus the unscaled blur margins");
@@ -1165,7 +1199,8 @@ mod tests {
         let processed = Mask { w: 10, h: 20, alpha };
         let reflection = ChartReflection { size_y: Some(100.0), ..Default::default() };
         let text_rect = Rect::from_min_size(pos2(5.0, 5.0), vec2(0.0, 10.0));
-        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 5).expect("reflection layer");
+        let layer =
+            reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, None, 1.0, 1.0, 5).expect("reflection layer");
         assert!(layer.image.pixels.iter().any(|pixel| pixel.a() > 0), "reflected blur padding keeps visible coverage");
     }
 
@@ -1180,7 +1215,8 @@ mod tests {
         let processed = Mask { w: 12, h: 32, alpha };
         let reflection = ChartReflection { size_y: Some(20.0), ..Default::default() };
         let text_rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(12.0, 12.0));
-        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
+        let layer =
+            reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, Color32::WHITE, None, 1.0, 1.0, 10).expect("reflection layer");
         assert!(layer.image.pixels.iter().any(|pixel| pixel.a() > 0), "area sampling preserves the glyph interior");
     }
 
@@ -1201,7 +1237,7 @@ mod tests {
         let layer_origin = pos2(0.0, 0.0);
         let glyph_origin = pos2(10.0, 10.0);
         let text_rect = Rect::from_min_size(glyph_origin, vec2(10.0, 20.0));
-        let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, 1.0, 1.0, 10).expect("reflection layer");
+        let layer = reflection_layer(&processed, layer_origin, text_rect, &reflection, Color32::WHITE, None, 1.0, 1.0, 10).expect("reflection layer");
         // 40 processed rows at 25% is 10 content rows; the margin stays 10 rows on each side.
         assert_eq!(layer.rect.height(), 30.0, "ten content rows plus the unscaled ten-row margins");
         assert!(
@@ -1221,5 +1257,23 @@ mod tests {
         assert!(fits_frame_budget(0, light_work));
         assert!(!fits_frame_budget(MAX_FRAME_WORK - light_work + 1, light_work));
         assert!(!fits_frame_budget(0, u64::MAX), "overflow is rejected");
+    }
+
+    #[test]
+    fn reflection_keeps_the_inner_shadow_colour() {
+        let processed = Mask { w: 4, h: 4, alpha: vec![1.0; 16] };
+        let shadow = Mask { w: 4, h: 4, alpha: vec![1.0; 16] };
+        let reflection = ChartReflection { size_y: Some(100.0), ..Default::default() };
+        let text_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 4.0));
+        let red = Color32::from_rgba_unmultiplied(255, 0, 0, 255);
+        let layer = reflection_layer(&processed, pos2(0.0, 0.0), text_rect, &reflection, red, Some((&shadow, [0, 0, 0, 255], 100)), 1.0, 1.0, 0)
+            .expect("reflection layer");
+        let visible: Vec<_> = layer.image.pixels.iter().filter(|p| p.a() > 0).collect();
+        assert!(!visible.is_empty(), "the reflection draws");
+        assert!(
+            visible.iter().all(|p| p.to_srgba_unmultiplied()[..3] == [0, 0, 0]),
+            "the reflection mirrors the inner-shadow colour: {:?}",
+            visible.iter().map(|p| p.to_srgba_unmultiplied()).collect::<Vec<_>>()
+        );
     }
 }

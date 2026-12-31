@@ -925,6 +925,11 @@ fn clamp_stroke(s: Option<(Rgba, f32)>) -> Option<(Rgba, f32)> {
 
 /// Clip a polygon to the `w`×`h` canvas (Sutherland–Hodgman against four half-planes).
 fn clip_rect(mut poly: Vec<[f32; 2]>, w: f32, h: f32) -> Vec<[f32; 2]> {
+    // A polygon already inside keeps its vertex order (callers and hit tests read the outline's
+    // original ordering).
+    if poly.iter().all(|p| p[0] >= 0.0 && p[0] <= w && p[1] >= 0.0 && p[1] <= h) {
+        return poly;
+    }
     let edges = [0u8, 1, 2, 3];
     for edge in edges {
         if poly.len() < 3 {
@@ -1006,7 +1011,12 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                     if !pts_ok(&pts) || pts.len() < 3 {
                         return None;
                     }
-                    let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
+                    // Clip the actual outline: moving each outside vertex onto the canvas edge
+                    // would change the visible slope and cover points outside the original polygon.
+                    let pts = clip_rect(pts, w, h);
+                    if pts.len() < 3 {
+                        return None;
+                    }
                     Some(Prim::Polygon { pts, fill, stroke: clamp_stroke(stroke) })
                 }
                 Prim::Wedge { cx: x, cy: y, r_outer, r_inner, a0, a1, fill, stroke } => {

@@ -691,6 +691,25 @@ fn undoing_a_same_range_series_rebuild_rejects_a_pick_started_on_the_rebuilt_ser
 }
 
 #[test]
+fn a_scripted_undo_keeps_the_restored_series_lifetime() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))
+        .unwrap();
+    s.execute("selection.set", json!({"range": "A1:C4"})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:C4", "type": "column", "at": "E3"})).unwrap(), "chart");
+    let original = s.doc_mut().unwrap().chart_lifetime(0, id);
+    // Save the script before the edit it undoes: saving a script is itself an undoable step.
+    s.execute("automate.newScript", json!({"name": "Undo", "commands": [{"command": "edit.undo", "params": {}}]})).unwrap();
+    s.execute("chart.selectData", json!({"chart": id, "range": "A1:C4"})).unwrap();
+    let rebuilt = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_ne!(rebuilt.series, original.series, "selectData rebuilds the series even when the range is unchanged");
+    s.execute("automate.runScript", json!({"name": "Undo"})).unwrap();
+    let restored = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(restored.generation, rebuilt.generation, "the chart instance is unchanged");
+    assert_eq!(restored.series, original.series, "a scripted Undo keeps the series lifetime direct Undo restores");
+}
+
+#[test]
 fn undoing_a_formatting_edit_after_restoring_a_deleted_chart_keeps_the_generation() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))

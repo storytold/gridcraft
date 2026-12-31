@@ -95,32 +95,64 @@ impl PicCache {
     /// [`MAX_CHART_PRIMS`](super::MAX_CHART_PRIMS). `render` runs at most once per chart; a chart
     /// that doesn't fit is dropped at once and remembered, so its vectors are never retained.
     /// The ordered fallback layers and text runs for `key`, kept for later pages while the
-    /// document image allowance holds; `None` once the fallback count or bytes run out. The
-    /// builder receives the remaining image count and bytes so it can bound its own layers.
-    fn chart_fallback(&mut self, key: (usize, usize), make: impl FnOnce(usize, u64) -> Option<Vec<FallbackOp>>) -> Option<&[FallbackOp]> {
+    /// document image allowance holds; `None` once the fallback count or bytes run out or no plan
+    /// fits `admits`. `make` receives the remaining image count and bytes and whether the bounded
+    /// single-layer plan is requested. A plan rebuilt for a later page replaces the cached one.
+    fn chart_fallback(
+        &mut self,
+        key: (usize, usize),
+        mut make: impl FnMut(usize, u64, bool) -> Option<Vec<FallbackOp>>,
+        admits: impl Fn(&[FallbackOp]) -> bool,
+    ) -> Option<&[FallbackOp]> {
+        // A cached multi-layer plan can fail a later page's smaller remaining image allowance
+        // while its bounded single-layer fallback still fits: release the cached plan and retry
+        // with the single-layer plan instead of omitting the chart.
+        let cached_failed = self.fallbacks.get(&key).is_some_and(|ops| !admits(ops));
+        if cached_failed && let Some(old) = self.fallbacks.remove(&key) {
+            let (images, bytes) = fallback_charge(&old);
+            self.fallback_images = self.fallback_images.saturating_sub(images);
+            self.fallback_bytes = self.fallback_bytes.saturating_sub(bytes);
+        }
         if !self.fallbacks.contains_key(&key) && !self.rejected_fallbacks.contains(&key) {
             let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images);
             let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes);
             if room_images == 0 {
                 self.rejected_fallbacks.insert(key);
-            } else if let Some(ops) = make(room_images, room_bytes) {
-                let images = ops.iter().filter(|op| matches!(op, FallbackOp::Image(_))).count();
-                let bytes: u64 = ops
-                    .iter()
-                    .filter_map(|op| match op {
-                        FallbackOp::Image((rgba, ..)) => Some(rgba.len() as u64),
-                        FallbackOp::Text(_) => None,
-                    })
-                    .sum();
-                if images == 0 || images > room_images || bytes > room_bytes {
-                    self.rejected_fallbacks.insert(key);
-                } else {
-                    self.fallback_images += images;
-                    self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
-                    self.fallbacks.insert(key, ops);
-                }
             } else {
-                self.rejected_fallbacks.insert(key);
+                let mut page_refused = false;
+                let mut accept = |ops: Option<Vec<FallbackOp>>| -> Option<Vec<FallbackOp>> {
+                    let ops = ops?;
+                    let (images, bytes) = fallback_charge(&ops);
+                    if images == 0 || images > room_images || bytes > room_bytes {
+                        return None;
+                    }
+                    if !admits(&ops) {
+                        page_refused = true;
+                        return None;
+                    }
+                    Some(ops)
+                };
+                let chosen = if cached_failed {
+                    accept(make(room_images, room_bytes, true))
+                } else {
+                    accept(make(room_images, room_bytes, false)).or_else(|| accept(make(room_images, room_bytes, true)))
+                };
+                match chosen {
+                    Some(ops) => {
+                        let (images, bytes) = fallback_charge(&ops);
+                        self.fallback_images += images;
+                        self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
+                        self.fallbacks.insert(key, ops);
+                    }
+                    None => {
+                        if page_refused {
+                            log::warn!(
+                                "chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image"
+                            );
+                        }
+                        self.rejected_fallbacks.insert(key);
+                    }
+                }
             }
         }
         self.fallbacks.get(&key).map(Vec::as_slice)
@@ -488,8 +520,22 @@ fn simple_fallback_plan(prims: &[gridcraft_chart::Prim]) -> Vec<PlanStep> {
     steps
 }
 
-/// Rasterises `prims` into ordered layers and text runs within the document's remaining fallback
-/// image count and bytes. Returns `None` when the single-layer fallback cannot fit the budget.
+/// The raster layer count and RGBA bytes a fallback plan charges to the document allowance.
+fn fallback_charge(ops: &[FallbackOp]) -> (usize, u64) {
+    let images = ops.iter().filter(|op| matches!(op, FallbackOp::Image(_))).count();
+    let bytes: u64 = ops
+        .iter()
+        .filter_map(|op| match op {
+            FallbackOp::Image((rgba, ..)) => Some(rgba.len() as u64),
+            FallbackOp::Text(_) => None,
+        })
+        .sum();
+    (images, bytes)
+}
+
+/// Rasterises `prims` into ordered layers and text runs within the document's fallback image count
+/// and bytes. `single_layer` forces the bounded single-layer plan; otherwise the layered plan is
+/// used when it fits. Returns `None` when the requested plan cannot fit the allowance.
 #[allow(clippy::too_many_arguments)]
 fn build_fallback_ops(
     prims: &[gridcraft_chart::Prim],
@@ -499,13 +545,17 @@ fn build_fallback_ops(
     sy: f32,
     max_images: usize,
     max_bytes: u64,
+    single_layer: bool,
 ) -> Option<Vec<FallbackOp>> {
     let layer_bytes = u64::from(wpx).saturating_mul(u64::from(hpx)).saturating_mul(4);
     let layers_in = |plan: &[PlanStep]| plan.iter().filter(|s| matches!(s, PlanStep::Shapes(_))).count();
-    let mut plan = fallback_plan(prims);
+    let mut plan = if single_layer { simple_fallback_plan(prims) } else { fallback_plan(prims) };
     let max_layers = MAX_FALLBACK_LAYERS.min(max_images);
     let layers = layers_in(&plan);
     if layers == 0 || layers > max_layers || layer_bytes.saturating_mul(layers as u64) > max_bytes {
+        if single_layer {
+            return None;
+        }
         plan = simple_fallback_plan(prims);
         let simple_layers = layers_in(&plan);
         if simple_layers == 0 || simple_layers > max_images || layer_bytes.saturating_mul(simple_layers as u64) > max_bytes {
@@ -540,22 +590,6 @@ fn build_fallback_ops(
         }
     }
     Some(ops)
-}
-
-/// Whether every image layer of a fallback plan fits the page's remaining image allowance. The
-/// PDF admits an image only while four bytes per pixel fit what is left, then keeps three bytes
-/// per pixel (RGB) plus a fourth plane only when the image has transparency.
-fn fallback_plan_fits(ops: &[FallbackOp], mut room: u64) -> bool {
-    for op in ops {
-        let FallbackOp::Image((rgba, w, h)) = op else { continue };
-        let px = u64::from(*w).saturating_mul(u64::from(*h));
-        if px.saturating_mul(4) > room {
-            return false;
-        }
-        let opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-        room = room.saturating_sub(px.saturating_mul(if opaque { 3 } else { 4 }));
-    }
-    true
 }
 
 /// Draws charts, pictures, shapes and sparklines overlapping the body block of a page.
@@ -635,38 +669,48 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             // omitting it; a complete-chart fallback is not decoration, so it uses the document
             // image room directly instead of the optional-effect reserve.
             let (ix, iy, iw, ih) = place(r);
-            // A plan whose later layer the page refuses would leave a partial chart behind, so the
-            // builder bounds its layers by what the page can still admit and the whole plan is
-            // checked before anything is drawn.
-            let page_room = pg.image_room();
-            if let Some(ops) = pics.chart_fallback((si, chi), |max_images, max_bytes| {
-                let data = gridcraft_chart::resolve(wb, si, ch);
-                let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
-                let max_side = 1600.0_f64;
-                let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
-                let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
-                let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
-                // The bitmaps are stretched over the chart frame, so their geometry must be
-                // rendered in bitmap pixels: scale the shape primitives to match while the vector
-                // text stays in chart points under the same frame transform.
-                let (sx, sy) = (if r.2 > 0.0 { wpx as f32 / r.2 as f32 } else { 1.0 }, if r.3 > 0.0 { hpx as f32 / r.3 as f32 } else { 1.0 });
-                build_fallback_ops(&prims, wpx, hpx, sx, sy, max_images, max_bytes.min(page_room))
-            }) {
-                if fallback_plan_fits(ops, pg.image_room()) {
-                    let mut admitted = true;
-                    for op in ops {
-                        match op {
-                            FallbackOp::Image((rgba, wpx, hpx)) => {
-                                if !pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]) {
-                                    admitted = false;
-                                }
+            // The plan is built against the document's fallback cache allowance and preflighted
+            // with the PDF backend's own admission rules: a layer the page refuses would leave a
+            // partial chart behind, and a cached plan that no longer fits a later page is retried
+            // as the bounded single-layer plan before the chart is omitted.
+            let mut rebuilt: Option<(Vec<gridcraft_chart::Prim>, u32, u32, f32, f32)> = None;
+            if let Some(ops) = pics.chart_fallback(
+                (si, chi),
+                |max_images, max_bytes, single_layer| {
+                    let (prims, wpx, hpx, sx, sy) = rebuilt.get_or_insert_with(|| {
+                        let data = gridcraft_chart::resolve(wb, si, ch);
+                        let prims = gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure);
+                        let max_side = 1600.0_f64;
+                        let scale = (max_side / r.2.max(r.3).max(1.0)).min(2.0);
+                        let wpx = (r.2 * scale).round().clamp(1.0, max_side) as u32;
+                        let hpx = (r.3 * scale).round().clamp(1.0, max_side) as u32;
+                        // The bitmaps are stretched over the chart frame, so their geometry must
+                        // be rendered in bitmap pixels: scale the shape primitives to match while
+                        // the vector text stays in chart points under the same frame transform.
+                        let (sx, sy) = (if r.2 > 0.0 { wpx as f32 / r.2 as f32 } else { 1.0 }, if r.3 > 0.0 { hpx as f32 / r.3 as f32 } else { 1.0 });
+                        (prims, wpx, hpx, sx, sy)
+                    });
+                    build_fallback_ops(prims, *wpx, *hpx, *sx, *sy, max_images, max_bytes, single_layer)
+                },
+                |ops| {
+                    pg.admits_images(ops.iter().filter_map(|op| match op {
+                        FallbackOp::Image((rgba, wpx, hpx)) => Some((rgba.as_slice(), [*wpx, *hpx])),
+                        FallbackOp::Text(_) => None,
+                    }))
+                },
+            ) {
+                let mut admitted = true;
+                for op in ops {
+                    match op {
+                        FallbackOp::Image((rgba, wpx, hpx)) => {
+                            if !pg.image_rgba(Rect::new(ix, iy, iw, ih), rgba, [*wpx, *hpx]) {
+                                admitted = false;
+                                log::warn!("chart fallback layer was refused by the page after preflight");
                             }
-                            FallbackOp::Text(text) if admitted => draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k }),
-                            FallbackOp::Text(_) => {}
                         }
+                        FallbackOp::Text(text) if admitted => draw_prims(pg, text, Xf { ox: ix, oy: iy, k: b.k }),
+                        FallbackOp::Text(_) => {}
                     }
-                } else {
-                    log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
                 }
             }
         }
@@ -844,7 +888,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 
 #[cfg(test)]
 mod tests {
-    use super::{FallbackOp, PlanStep, fallback_plan, fallback_plan_fits, scale_prims};
+    use super::{FallbackOp, PicCache, PlanStep, fallback_plan, scale_prims};
     use gridcraft_chart::{HAlign, Prim, VAlign};
     use gridcraft_model::ChartTextFormat;
 
@@ -902,18 +946,23 @@ mod tests {
     }
 
     #[test]
-    fn fallback_plan_checks_every_layer_against_the_page_image_allowance() {
-        let opaque = || FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100));
-        let transparent = || FallbackOp::Image((vec![0u8; 100 * 100 * 4], 100, 100));
-        // Two 100x100 layers need 40,000 bytes to admit each; the first opaque layer keeps 30,000
-        // bytes, leaving 30,000 of a 60,000-byte allowance, which cannot admit the second.
-        assert!(!fallback_plan_fits(&[opaque(), opaque()], 60_000));
-        assert!(fallback_plan_fits(&[opaque(), opaque()], 80_000));
-        // A layer with transparency also keeps the alpha plane: four bytes per pixel.
-        assert!(fallback_plan_fits(&[transparent()], 40_000));
-        assert!(!fallback_plan_fits(&[transparent(), transparent()], 79_999));
-        assert!(fallback_plan_fits(&[transparent(), transparent()], 80_000));
-        assert!(fallback_plan_fits(&[FallbackOp::Text(Vec::new())], 0), "a text-only plan needs no image room");
+    fn a_cached_fallback_plan_retries_the_single_layer_plan_on_a_later_page() {
+        let plan = |layers: usize| -> Vec<FallbackOp> { (0..layers).map(|_| FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100))).collect() };
+        let mut cache = PicCache::default();
+        let key = (0usize, 0usize);
+        let make = |_, _, single: bool| Some(plan(if single { 1 } else { 2 }));
+        // The first page admits the two-layer plan and caches it.
+        let ops = cache.chart_fallback(key, make, |_| true).expect("layered plan");
+        assert_eq!(ops.len(), 2);
+        assert_eq!(cache.fallback_images, 2);
+        // A later page's smaller allowance refuses the cached plan; the single-layer plan is
+        // built, admitted, and replaces it in the cache.
+        let ops = cache.chart_fallback(key, make, |ops| ops.len() == 1).expect("single-layer fallback");
+        assert_eq!(ops.len(), 1, "the bounded single-layer plan is retained after the cached plan stops fitting");
+        assert_eq!(cache.fallback_images, 1, "the replaced plan's image charge is released");
+        // Once admitted, the retained plan serves later pages without re-entering the builder.
+        let ops = cache.chart_fallback(key, |_, _, _| panic!("cached single-layer plan reused"), |ops| ops.len() == 1).expect("cached plan");
+        assert_eq!(ops.len(), 1);
     }
 
     #[test]

@@ -185,10 +185,21 @@ fn chart_pictures(cx: &mut Ctx<'_>, part: &str) -> std::collections::HashMap<Str
         let data = if let Some(shared) = cx.chart_media.get(&rel.target) {
             std::sync::Arc::clone(shared)
         } else {
-            let Ok(Some(bytes)) = cx.pkg.read_optional_limited(&rel.target, gridcraft_model::MAX_CHART_PICTURE_BYTES) else { continue };
-            let data = std::sync::Arc::new(bytes);
-            cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
-            data
+            match cx.pkg.read_optional_limited(&rel.target, gridcraft_model::MAX_CHART_PICTURE_BYTES) {
+                Ok(Some(bytes)) => {
+                    let data = std::sync::Arc::new(bytes);
+                    cx.chart_media.insert(rel.target.clone(), std::sync::Arc::clone(&data));
+                    data
+                }
+                Ok(None) => {
+                    cx.warn(format!("skipped chart picture {}: the media part is missing", rel.target));
+                    continue;
+                }
+                Err(e) => {
+                    cx.warn(format!("skipped chart picture {}: {e}", rel.target));
+                    continue;
+                }
+            }
         };
         pictures.insert(rel.id, gridcraft_model::ChartPictureFill { data, mime: mime.to_string(), ..Default::default() });
     }
@@ -273,7 +284,17 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             let chartex = uri.contains("chartex");
                             let was_exceeded = cx.chart_budget.exceeded;
                             let pictures = if chartex { Default::default() } else { chart_pictures(cx, &target) };
-                            let lookup = |rid: &str| pictures.get(rid).cloned();
+                            // A chart part can name a relationship that delivered no picture (a
+                            // missing or unreadable media part): report it rather than silently
+                            // dropping the picture fill.
+                            let unresolved = std::cell::RefCell::new(Vec::<String>::new());
+                            let lookup = |rid: &str| {
+                                let found = pictures.get(rid).cloned();
+                                if found.is_none() {
+                                    unresolved.borrow_mut().push(format!("chart {target}: picture {rid} could not be read and was skipped"));
+                                }
+                                found
+                            };
                             let read = if chartex {
                                 crate::chart::with_pattern_theme(&cx.theme, || crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new())))
                             } else {
@@ -281,6 +302,9 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                     crate::chart::read_chart_media(&cx_xml, &mut cx.chart_budget, Some(&lookup))
                                 })
                             };
+                            for warning in unresolved.borrow_mut().drain(..) {
+                                cx.warn(warning);
+                            }
                             match read {
                                 Some((mut ch, caches)) => {
                                     ch.id = cx.next_object_id();

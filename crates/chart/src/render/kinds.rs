@@ -1001,16 +1001,17 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         // Segments ending at a point with its own line format are excluded from the base
         // geometry, so the point's resolved segment replaces them instead of blending over them.
         radar_base_lines(ctx, chart, si, &pts, ncat, s.color);
-        // Base markers are part of the series styling and are drawn before the style pass; point
+        // The base radar line takes the series line style before point-specific segments and
+        // markers, so point format still wins over the series style.
+        style_series(ctx, from, chart.format.series.get(&si), s.color);
+        // Markers are already resolved (marker fill and border): draw them after the style pass so
+        // the series area fill override cannot recolour a polygon marker, and so point
         // replacements follow it.
         if let Some(m) = points::base_mark(chart, si, 3.5, s.color) {
             for at in pts.iter().take(ncat) {
                 points::draw_mark(ctx, *at, &m);
             }
         }
-        // The base radar line takes the series line style before point-specific segments and
-        // markers, so point format still wins over the series style.
-        style_series(ctx, from, chart.format.series.get(&si), s.color);
         // The segment ending at a point takes the point's line style, but only when the series
         // draws a line at all; a point's own marker stays independent.
         let series_style = chart.format.series.get(&si);

@@ -582,6 +582,27 @@ impl ImageData {
     }
 }
 
+/// Splits `px` straight-alpha RGBA pixels out of `rgba` into the RGB plane and an optional alpha
+/// plane (allocated only once a transparent pixel shows up), as [`Page::image_rgba`] stores them.
+fn rgba_planes(rgba: &[u8], px: usize) -> (Vec<u8>, Option<Vec<u8>>) {
+    let mut rgb = Vec::with_capacity(px * 3);
+    let mut alpha: Option<Vec<u8>> = None;
+    for (i, p) in rgba.as_chunks::<4>().0.iter().take(px).enumerate() {
+        rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+        match &mut alpha {
+            Some(a) => a.push(p[3]),
+            None if p[3] != 255 => {
+                let mut a = Vec::with_capacity(px);
+                a.resize(i, 255);
+                a.push(p[3]);
+                alpha = Some(a);
+            }
+            None => {}
+        }
+    }
+    (rgb, alpha)
+}
+
 /// The part of the graphics state the writer tracks so that a style operator is only emitted
 /// when it changes. `None` = not set yet on this page (or since the last restore that undid it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1079,6 +1100,42 @@ impl Page {
         }
     }
 
+    /// Whether this page would admit `images` drawn in order through [`Page::image_rgba`]: an
+    /// image identical to one already on the page (or an earlier image of this plan) reuses that
+    /// XObject and needs no room, while a new picture needs four bytes per pixel of the page's
+    /// remaining room to be admitted and then keeps three bytes per pixel (RGB) or four when it
+    /// has transparency. A caller can check a whole plan before drawing any layer.
+    pub fn admits_images<'a>(&self, images: impl IntoIterator<Item = (&'a [u8], [u32; 2])>) -> bool {
+        if self.full() || self.saved.len() >= MAX_SAVE_DEPTH {
+            return false;
+        }
+        let mut room = self.image_room;
+        let mut added: Vec<ImageData> = Vec::new();
+        for (rgba, [pw, ph]) in images {
+            let px = u64::from(pw) * u64::from(ph);
+            if pw == 0 || ph == 0 || px > MAX_IMAGE_PIXELS || (rgba.len() as u64) < px * 4 {
+                return false;
+            }
+            let (rgb, alpha) = rgba_planes(rgba, px as usize);
+            let img = ImageData::new(pw, ph, rgb, alpha);
+            let over_budget = px * 4 > room;
+            let same_size = self.images.iter().chain(&added).any(|o| o.width == pw && o.height == ph);
+            if over_budget && !same_size {
+                return false;
+            }
+            if self.images.iter().chain(&added).any(|o| o.same(&img)) {
+                continue;
+            }
+            if over_budget {
+                return false;
+            }
+            let kept = (img.rgb.len() as u64).saturating_add(img.alpha.as_ref().map_or(0, |a| a.len() as u64));
+            room = room.saturating_sub(kept);
+            added.push(img);
+        }
+        true
+    }
+
     /// Draws an RGBA image (`pw`×`ph` pixels, row-major, straight alpha) into the box
     /// `(x, y, w, h)`. Returns whether the image was admitted; malformed or oversized buffers are
     /// refused, and so are images that do not fit in what is left of the document's image budget
@@ -1117,23 +1174,7 @@ impl Page {
         if over_budget && !self.images.iter().any(|o| o.width == pw && o.height == ph) {
             return false;
         }
-        let px = px as usize;
-        let mut rgb = Vec::with_capacity(px * 3);
-        // The alpha plane is only allocated once a non-opaque pixel shows up.
-        let mut alpha: Option<Vec<u8>> = None;
-        for (i, p) in rgba.as_chunks::<4>().0.iter().take(px).enumerate() {
-            rgb.extend_from_slice(&[p[0], p[1], p[2]]);
-            match &mut alpha {
-                Some(a) => a.push(p[3]),
-                None if p[3] != 255 => {
-                    let mut a = Vec::with_capacity(px);
-                    a.resize(i, 255);
-                    a.push(p[3]);
-                    alpha = Some(a);
-                }
-                None => {}
-            }
-        }
+        let (rgb, alpha) = rgba_planes(rgba, px as usize);
         let img = ImageData::new(pw, ph, rgb, alpha);
         // The same picture drawn again on this page shares one XObject. The lookup does not
         // insert: only an accepted picture gets an index entry, so refused pictures past the

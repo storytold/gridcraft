@@ -1,3 +1,4 @@
+use super::cartesian::clip_plot;
 use super::effects;
 use super::fill;
 use super::frame::Bx;
@@ -492,10 +493,28 @@ pub(super) struct AreaFill<'a> {
     pub fx: Option<&'a ChartEffects>,
     /// Configured border drawn over a raster replacement fill.
     pub border: Option<(Rgba, f32)>,
+    /// Plot rectangle the fill geometry is clipped to; backdrop and overlay effects stay outside it.
+    pub clip: Option<Bx>,
+}
+
+/// Pushes one fill-geometry primitive: a polygon is clipped to `clip`, while effects bypass it.
+fn push_fill(ctx: &mut Ctx, prim: Prim, clip: Option<Bx>) {
+    match prim {
+        Prim::Polygon { pts, fill, stroke } => {
+            let pts = match clip {
+                Some(plot) => clip_plot(&pts, plot),
+                None => pts,
+            };
+            if pts.len() >= 3 {
+                ctx.out.push(Prim::Polygon { pts, fill, stroke });
+            }
+        }
+        other => ctx.out.push(other),
+    }
 }
 
 pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec<[f32; 2]>, cw: f32, fill: AreaFill<'_>) {
-    let AreaFill { color, gradient, fx, border } = fill;
+    let AreaFill { color, gradient, fx, border, clip } = fill;
     if top.len() == 1 {
         // A single point: give it some width.
         if let (Some(t), Some(b)) = (top.first().copied(), base.first().copied()) {
@@ -520,7 +539,9 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
         ctx.out.extend(effects::backdrop(&shape, effect_color, fx, &mut ctx.raster, false));
     }
     if let Some(bands) = bands {
-        ctx.out.extend(bands);
+        for prim in bands {
+            push_fill(ctx, prim, clip);
+        }
         if let Some(fx) = fx {
             ctx.out.extend(effects::overlay(&shape, effect_color, fx, &mut ctx.raster, effects::FillFilter::Skipped));
         }
@@ -540,7 +561,20 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
         effects::FillFilter::Unavailable
     };
     if let Some(prims) = replacement {
-        ctx.out.extend(prims);
+        // The fallback fill is the area's fill geometry: the series style pass must not add the
+        // configured border to the inset core (it would move the border inward by the soft-edge
+        // radius); the original-outline border is emitted separately below.
+        let from = ctx.out.len();
+        for prim in prims {
+            push_fill(ctx, prim, clip);
+        }
+        ctx.pattern_ranges.push((from, ctx.out.len()));
+        if let Some(stroke) = border {
+            let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
+            if poly.len() >= 3 {
+                push_fill(ctx, Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) }, clip);
+            }
+        }
     } else if let Some(prim) = filtered {
         // A raster filter replaces the fill polygon with an image, which the series style pass
         // cannot stroke: emit the configured border as its own outline over the replacement.
@@ -548,13 +582,13 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
         if let Some(stroke) = border {
             let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
             if poly.len() >= 3 {
-                ctx.out.push(Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) });
+                push_fill(ctx, Prim::Polygon { pts: poly, fill: [0, 0, 0, 0], stroke: Some(stroke) }, clip);
             }
         }
     } else {
         let poly = decimate_area(top, base, MAX_LINE_PTS * 2);
         if poly.len() >= 3 {
-            ctx.out.push(Prim::Polygon { pts: poly, fill: color, stroke: None });
+            push_fill(ctx, Prim::Polygon { pts: poly, fill: color, stroke: None }, clip);
         }
     }
     if let Some(fx) = fx {
@@ -702,7 +736,7 @@ mod smooth_tests {
             }),
             ..Default::default()
         };
-        let fill = AreaFill { color: [0, 0, 255, 255], gradient: Some(&gradient), fx: Some(&fx), border: None };
+        let fill = AreaFill { color: [0, 0, 255, 255], gradient: Some(&gradient), fx: Some(&fx), border: None, clip: None };
         draw_area_run(&mut ctx, top, base, 10.0, fill);
         let first = ctx.out.first().expect("reflection strips precede the gradient bands");
         let Prim::Polygon { fill, .. } = first else { panic!("reflection strip is a polygon: {first:?}") };

@@ -284,17 +284,24 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
     fn radius_ok(value: f32) -> bool {
         value.is_finite() && value >= 0.0
     }
-    fn effects_ok(effects: &gridcraft_model::ChartEffects) -> bool {
+    // The renderer paints a reflection at 100% at most while XLSX import keeps a larger imported
+    // value unchanged: a new or changed size must be in the rendered 0–100% range, and an
+    // unchanged imported value above it stays editable. `stored` is that value before this edit.
+    fn reflection_size_ok(value: Option<f32>, stored: Option<f32>) -> bool {
+        value.is_none_or(|value| value.is_finite() && ((0.0..=100.0).contains(&value) || stored == Some(value)))
+    }
+    fn effects_ok(effects: &gridcraft_model::ChartEffects, existing: Option<&gridcraft_model::ChartEffects>) -> bool {
         let shadow_ok = |shadow: &gridcraft_model::ChartShadow| {
             length_ok(shadow.blur) && length_ok(shadow.distance) && shadow.alpha.is_none_or(|alpha| alpha <= 100)
         };
         let reflection_ok = |reflection: &gridcraft_model::ChartReflection| {
+            let stored = existing.and_then(|e| e.reflection.as_ref());
             length_ok(reflection.blur)
                 && length_ok(reflection.distance)
                 && reflection.start_pos.is_none_or(|pos| (0.0..=100.0).contains(&pos))
                 && reflection.end_pos.is_none_or(|pos| (0.0..=100.0).contains(&pos))
-                && length_ok(reflection.size_x)
-                && length_ok(reflection.size_y)
+                && reflection_size_ok(reflection.size_x, stored.and_then(|r| r.size_x))
+                && reflection_size_ok(reflection.size_y, stored.and_then(|r| r.size_y))
                 && reflection.start_alpha.is_none_or(|alpha| alpha <= 100)
                 && reflection.end_alpha.is_none_or(|alpha| alpha <= 100)
         };
@@ -305,22 +312,39 @@ fn validate_chart_format(cmd: &str, f: &mut ChartFormat, existing: Option<&Chart
             && effects.soft_edge.as_ref().is_none_or(|edge| radius_ok(edge.radius))
             && effects.reflection.as_ref().is_none_or(reflection_ok)
     }
+    let surface_effects = |surface: &gridcraft_model::ChartSurface, existing: Option<&gridcraft_model::ChartSurface>| {
+        effects_ok(&surface.effects, existing.map(|surface| &surface.effects))
+    };
+    let text_effects = |text: &gridcraft_model::ChartTextFormat, existing: Option<&gridcraft_model::ChartTextFormat>| {
+        effects_ok(&text.effects, existing.map(|text| &text.effects))
+    };
     let label_effects_ok = f.data_label_options.as_ref().is_none_or(|options| {
-        effects_ok(&options.fill.effects)
-            && effects_ok(&options.text.effects)
-            && options.points.values().all(|point| effects_ok(&point.fill.effects) && effects_ok(&point.text.effects))
+        let before = existing.and_then(|e| e.data_label_options.as_ref());
+        surface_effects(&options.fill, before.map(|o| &o.fill))
+            && text_effects(&options.text, before.map(|o| &o.text))
+            && options.points.iter().all(|(index, point)| {
+                let before = before.and_then(|o| o.points.get(index));
+                surface_effects(&point.fill, before.map(|p| &p.fill)) && text_effects(&point.text, before.map(|p| &p.text))
+            })
     });
-    let series_effects_ok = f.series.values().all(|style| {
-        effects_ok(&style.effects) && style.label_points.values().all(|label| effects_ok(&label.fill.effects) && effects_ok(&label.text.effects))
+    let series_effects_ok = f.series.iter().all(|(index, style)| {
+        let before = existing.and_then(|e| e.series.get(index));
+        effects_ok(&style.effects, before.map(|style| &style.effects))
+            && style.label_points.iter().all(|(point_index, label)| {
+                let before = before.and_then(|style| style.label_points.get(point_index));
+                surface_effects(&label.fill, before.map(|label| &label.fill)) && text_effects(&label.text, before.map(|label| &label.text))
+            })
     });
-    if ![&f.chart_area, &f.plot_area, &f.legend].iter().all(|surface| effects_ok(&surface.effects))
-        || f.text.values().any(|text| !effects_ok(&text.effects))
+    if !surface_effects(&f.chart_area, existing.map(|e| &e.chart_area))
+        || !surface_effects(&f.plot_area, existing.map(|e| &e.plot_area))
+        || !surface_effects(&f.legend, existing.map(|e| &e.legend))
+        || f.text.iter().any(|(role, text)| !text_effects(text, existing.and_then(|e| e.text.get(role))))
         || !label_effects_ok
         || !series_effects_ok
     {
         return Err(bad(
             cmd,
-            "Effect lengths must be finite and non-negative; shadow, glow and reflection alpha must be between 0 and 100; reflection positions must be between 0 and 100",
+            "Effect lengths must be finite and non-negative; shadow, glow and reflection alpha must be between 0 and 100; reflection positions and sizes must be between 0 and 100",
         ));
     }
     // One opacity source per gradient stop: fold a stop's colour alpha into its percent alpha so
@@ -688,6 +712,9 @@ mod tests {
             json!({"reflection": {"end_pos": -1}}),
             json!({"reflection": {"size_x": -1}}),
             json!({"reflection": {"size_y": -1}}),
+            json!({"reflection": {"size_x": 101}}),
+            json!({"reflection": {"size_y": 101}}),
+            json!({"reflection": {"size_y": 200}}),
             json!({"outer_shadow": {"alpha": 101}}),
             json!({"inner_shadow": {"alpha": 101}}),
             json!({"glow": {"alpha": 101}}),
@@ -727,6 +754,43 @@ mod tests {
             mutate(&mut format.chart_area.effects);
             assert!(validate_chart_format("chart.set", &mut format, None).is_err());
         }
+    }
+
+    #[test]
+    fn unchanged_imported_reflection_size_stays_editable_and_new_sizes_are_in_range() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Q", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+        s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap();
+        // Simulate an imported chart whose reflection sizes exceed the rendered 0–100% range.
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        let active = wb.active_sheet();
+        let chart = &mut wb.sheet_mut(active).unwrap().charts[0];
+        chart.format.series.insert(
+            0,
+            gridcraft_model::ChartSeriesFormat {
+                effects: gridcraft_model::ChartEffects {
+                    reflection: Some(gridcraft_model::ChartReflection { size_x: Some(150.0), size_y: Some(200.0), ..Default::default() }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let current = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        // Resubmitting the unchanged imported sizes is allowed so unrelated edits still work.
+        let mut edited = current.clone();
+        edited.border_width = Some(1.0);
+        s.execute("chart.set", json!({"format": serde_json::to_value(&edited).unwrap()})).unwrap();
+        let after = s.active().unwrap().wb.active().unwrap().charts[0].format.clone();
+        let reflection = after.series[&0].effects.reflection.clone().expect("imported reflection retained");
+        assert_eq!((reflection.size_x, reflection.size_y), (Some(150.0), Some(200.0)), "the unchanged imported sizes are retained");
+        // A new or changed size must be in the rendered range.
+        let mut changed = after.clone();
+        changed.series.get_mut(&0).unwrap().effects.reflection.as_mut().unwrap().size_y = Some(150.0);
+        assert!(s.execute("chart.set", json!({"format": serde_json::to_value(&changed).unwrap()})).is_err());
+        let mut in_range = after;
+        in_range.series.get_mut(&0).unwrap().effects.reflection.as_mut().unwrap().size_y = Some(100.0);
+        s.execute("chart.set", json!({"format": serde_json::to_value(&in_range).unwrap()})).unwrap();
     }
 
     #[test]

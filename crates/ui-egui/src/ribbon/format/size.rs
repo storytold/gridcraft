@@ -51,6 +51,19 @@ fn dimension_glyph(ui: &Ui, rect: Rect, horizontal: bool, color: Color32) {
     }
 }
 
+/// Parses a typed inch value back to points. Re-entering the displayed hundredths keeps the
+/// stored points, so focus and re-entry never drift the value, even at an exact eighth-inch
+/// midpoint such as 315 pt (shown as 4.38").
+fn parse_points(text: &str, current: f64) -> Option<f64> {
+    let text = text.trim();
+    let text = text.strip_suffix('"').unwrap_or(text).trim();
+    let inches = text.parse::<f64>().ok()?;
+    if format!("{inches:.2}") == format!("{:.2}", current / POINTS_PER_INCH) {
+        return Some(current);
+    }
+    Some(inches * POINTS_PER_INCH)
+}
+
 /// One labelled spinner: 20 px glyph, then Excel's 69 px value box and 21 px stepper column.
 fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, tag: &'static str) -> Edit {
     let t = Tokens::get(ui.ctx());
@@ -73,12 +86,7 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         // hundredths keeps the exact points, so merely focusing the field cannot drift it.
         let current = f64::from(*value);
         let formatter = |points: f64, _: std::ops::RangeInclusive<usize>| format!("{:.2}\"", points / POINTS_PER_INCH);
-        let parser = move |text: &str| {
-            let text = text.trim();
-            let text = text.strip_suffix('"').unwrap_or(text).trim();
-            let points = text.parse::<f64>().ok()? * POINTS_PER_INCH;
-            Some(if (points - current).abs() < 0.005 * POINTS_PER_INCH { current } else { points })
-        };
+        let parser = move |text: &str| parse_points(text, current);
         let resp = field_ui.add(
             egui::DragValue::new(value)
                 .speed(f64::from(STEP_POINTS))
@@ -221,6 +229,17 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reentering_the_displayed_inches_keeps_the_exact_points() {
+        for points in [297.0_f64, 300.0, 315.0, 333.0, 351.0] {
+            let shown = format!("{:.2}", points / POINTS_PER_INCH);
+            assert_eq!(parse_points(&shown, points), Some(points), "re-entering {shown}\" keeps {points} pt");
+            assert_eq!(parse_points(&format!("{shown}\""), points), Some(points), "a trailing quote is accepted");
+        }
+        let converted = parse_points("5.91", 300.0).unwrap();
+        assert!((converted - 5.91 * POINTS_PER_INCH).abs() < 1e-9, "a new inch value converts at 72 pt/in: {converted}");
+    }
 
     #[test]
     fn committing_an_unchanged_size_skips_chart_set() {
