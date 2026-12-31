@@ -277,3 +277,93 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
     );
     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
 }
+
+/// One empty sheet per name, as the names stand in the XML.
+fn sheets_named(names: &[&str]) -> String {
+    names.iter().map(|name| format!(r#"<table:table table:name="{name}"/>"#)).collect()
+}
+fn view(active: &str) -> String {
+    format!(
+        r#"<config:config-item-map-entry><config:config-item config:name="ViewId">v</config:config-item><config:config-item config:name="ActiveTable" config:type="string">{active}</config:config-item></config:config-item-map-entry>"#
+    )
+}
+fn settings(views: &str) -> String {
+    format!(
+        r#"<?xml version="1.0"?><office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0"><office:settings><config:config-item-set config:name="ooo:configuration-settings"><config:config-item config:name="ActiveTable">First</config:config-item></config:config-item-set><config:config-item-set config:name="ooo:view-settings"><config:config-item config:name="VisibleAreaTop">0</config:config-item><config:config-item-map-indexed config:name="Views">{views}</config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>"#
+    )
+}
+/// The index of the sheet a file with these sheets and this `settings.xml` opens on.
+fn opens_on(names: &[&str], settings: &[u8]) -> usize {
+    let content = content(&sheets_named(names));
+    let bytes = make_zip(&[("mimetype", MIME), ("content.xml", content.as_bytes()), ("settings.xml", settings)]);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    assert_eq!(wb.sheets.len(), names.len());
+    wb.active_sheet()
+}
+
+#[test]
+fn ods_opens_on_the_sheet_it_was_saved_on() {
+    let long_a = format!("{}a", "L".repeat(40));
+    let long_b = format!("{}b", "L".repeat(40));
+    for (names, active, expected) in [
+        (["First", "Second", "Third"], "Third", 2),
+        (["First", "Second", "Third"], "First", 0),
+        (["First", "R&amp;D &lt;1&gt; &quot;x&quot;", "Third"], "R&amp;D &lt;1&gt; &#34;x&#34;", 1),
+        (["First", "R&amp;D", "Third"], "<![CDATA[R&D]]>", 1),
+        (["First", "Été 日本 😀", "Third"], "Été 日本 😀", 1),
+        (["First", " two  spaces ", "Third"], " two  spaces ", 1),
+        // Names changed on import are still found by the name the file gives them.
+        (["ab", "a/b", "Third"], "a/b", 1),
+        (["Data", "data", "DATA"], "DATA", 2),
+        (["'History'", "[]:*?", "Third"], "[]:*?", 1),
+        ([&long_a, "Second", &long_b], &long_b, 2),
+        // The name a sheet gets on import is not a name of the file.
+        (["ab", "a/b", "Third"], "ab (2)", 0),
+    ] {
+        assert_eq!(opens_on(&names, settings(&view(active)).as_bytes()), expected, "{active:?} in {names:?}");
+    }
+    assert_eq!(opens_on(&["Only"], settings(&view("Only")).as_bytes()), 0);
+}
+
+#[test]
+fn ods_with_several_views_opens_on_the_sheet_of_the_first() {
+    let names = ["First", "Second", "Third"];
+    assert_eq!(opens_on(&names, settings(&(view("Second") + &view("Third"))).as_bytes()), 1);
+    assert_eq!(opens_on(&names, settings(&(view("Gone") + &view("Third"))).as_bytes()), 0);
+}
+
+#[test]
+fn ods_without_a_usable_saved_sheet_opens_on_the_first() {
+    let third = settings(&view("Third"));
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(third.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    let names = ["First", "Second", "Third"];
+    assert_eq!(opens_on(&names, &utf16), 2, "the settings are read before they are damaged");
+    let cut = third.find("Third").unwrap() + 2;
+    let oversized = format!("{third}{}", " ".repeat(8 * 1024 * 1024));
+    let deep = third.replace("<config:config-item-set", &format!("{}<config:config-item-set", "<x>".repeat(300)));
+    for (what, broken) in [
+        ("unknown sheet", settings(&view("Missing")).into_bytes()),
+        ("other case", settings(&view("THIRD")).into_bytes()),
+        ("empty name", settings(&view("")).into_bytes()),
+        ("no view", settings("").into_bytes()),
+        ("no active sheet", third.replace("ActiveTable", "Other").into_bytes()),
+        ("other settings only", third.replace("ooo:view-settings", "other").into_bytes()),
+        ("cut short", third.as_bytes()[..cut].to_vec()),
+        ("nested too deeply", deep.into_bytes()),
+        ("too large", oversized.into_bytes()),
+        ("not XML", vec![0, 159, 255, b'<', 7]),
+        ("empty", Vec::new()),
+    ] {
+        assert_eq!(opens_on(&names, &broken), 0, "{what}");
+    }
+    assert_eq!(read_ods(&ods(&sheets_named(&names))).unwrap().0.active_sheet(), 0, "no settings");
+}
+
+#[test]
+fn ods_saved_sheet_stays_active_in_xlsx() {
+    let content = content(&sheets_named(&["First", "a/b", "ab"]));
+    let settings = settings(&view("ab"));
+    let bytes = make_zip(&[("mimetype", MIME), ("content.xml", content.as_bytes()), ("settings.xml", settings.as_bytes())]);
+    let (reopened, _) = read_xlsx(&write_xlsx(&read_ods(&bytes).unwrap().0).unwrap()).unwrap();
+    assert_eq!(reopened.active_sheet(), 2);
+}

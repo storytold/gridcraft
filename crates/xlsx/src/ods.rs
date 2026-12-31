@@ -9,24 +9,47 @@ use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
 use crate::package::MAX_ENTRIES;
 use crate::read::SheetNames;
+use crate::xml::{self, El};
 use crate::{IoError, ReadReport};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MAX_SHEETS: usize = 1024;
+/// Largest unpacked `settings.xml` read.
+const MAX_SETTINGS: u64 = 8 * 1024 * 1024;
 
 /// Reads only the small, exact mimetype entry, including when the ZIP uses compression.
 /// Looking at a filename or at arbitrary bytes inside the archive is not sufficient.
 pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
-    let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(bytes)) else { return false };
+    read_entry(bytes, "mimetype", MIME.len() as u64).is_some_and(|value| value == MIME)
+}
+
+/// The entry `name` of the ZIP, `None` when it is missing, damaged or over `maximum` bytes.
+fn read_entry(bytes: &[u8], name: &str, maximum: u64) -> Option<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     if zip.len() > MAX_ENTRIES {
-        return false;
+        return None;
     }
-    let Ok(mut file) = zip.by_name("mimetype") else { return false };
-    if file.size() != MIME.len() as u64 {
-        return false;
+    let file = zip.by_name(name).ok()?;
+    let size = file.size();
+    if size > maximum {
+        return None;
     }
     let mut value = Vec::new();
-    (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
+    file.take(size.saturating_add(1)).read_to_end(&mut value).ok()?;
+    (value.len() as u64 == size).then_some(value)
+}
+
+/// The name of the sheet the file was saved on, from the first view in its settings.
+fn saved_active_sheet(bytes: &[u8]) -> Option<String> {
+    let settings = xml::parse(&read_entry(bytes, "settings.xml", MAX_SETTINGS)?).ok()?;
+    let view_settings = config_child(settings.child("settings")?, "ooo:view-settings")?;
+    let first_view = config_child(view_settings, "Views")?.child("config-item-map-entry")?;
+    config_child(first_view, "ActiveTable").map(|item| item.text.clone())
+}
+
+/// The child of `parent` whose `config:name` is `name`.
+fn config_child<'a>(parent: &'a El, name: &str) -> Option<&'a El> {
+    parent.children.iter().find(|child| child.attr("name") == Some(name))
 }
 
 /// Imports ODS sheets, typed values, displayed text and merges. Cached formula results are
@@ -44,6 +67,9 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     if book.sheets.len() > MAX_SHEETS {
         return Err(IoError::TooLarge("ODS contains more than 1024 sheets".into()));
     }
+
+    // Matched on the file's own names, before any is changed; each source sheet makes one sheet.
+    let saved = saved_active_sheet(bytes).and_then(|name| book.sheets.iter().position(|s| s.name == name));
 
     // `Workbook::new` starts with an empty Sheet1; the ODS tables are the only sheets.
     let mut wb = Workbook::new();
@@ -110,6 +136,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         }
         wb.sheets.push(Arc::new(sheet));
     }
+    crate::activate_saved_sheet(&wb, saved);
 
     Ok((wb, report))
 }

@@ -143,10 +143,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     // an .xlsx formula without `cm`. Ctrl+Shift+Enter arrays are read as they are.
     let legacy = wb.sheets.iter().enumerate().map(|(si, s)| (si, legacy_cells(s))).collect();
     crate::array_formula::apply_legacy(&mut wb, legacy, functions);
-    // The sheet the file was saved on, as Excel opens it, when it was read and is visible; else the
-    // first visible sheet.
-    let saved = book.active_sheet.filter(|&i| wb.sheets.get(i).is_some_and(|s| s.visibility == Visibility::Visible));
-    wb.set_active_sheet(saved.or_else(|| wb.sheets.iter().position(|s| s.visibility == Visibility::Visible)).unwrap_or(0));
+    crate::activate_saved_sheet(&wb, book.active_sheet);
     // The overview comes first.
     report.warnings.insert(
         0,
