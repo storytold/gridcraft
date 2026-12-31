@@ -12,7 +12,7 @@ use gridcraft_engine::model::{ControlKind, FormControl, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
-use crate::grid::Geo;
+use crate::grid::{Geo, Pane};
 use crate::theme::{self, Tokens};
 
 /// How long an arrow or the track waits before it repeats, and then between repeats (seconds).
@@ -45,6 +45,9 @@ pub struct Gesture {
     pub undo_start: usize,
     /// When a held arrow or track repeats next (egui time, seconds).
     pub next_repeat: f64,
+    /// The pane the press landed in: the control keeps that pane's projection while held, so a
+    /// control straddling a freeze line doesn't jump under a still pointer.
+    pub(crate) pane: Option<Pane>,
 }
 
 /// What a control looks like this frame.
@@ -271,7 +274,15 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
             app.grid.control = None;
             return true;
         };
-        let r = crate::chartview::anchor_rect(geo, sh, &c.anchor);
+        let r = g
+            .pane
+            .and_then(|pane| crate::chartview::pane_anchor_rect(geo, sh, &c.anchor, pane))
+            .unwrap_or_else(|| crate::chartview::anchor_rect(geo, sh, &c.anchor));
+        // The projection reaches past its pane (under the headers or another pane): only a pointer
+        // inside the pane the press landed in releases a button or repeats an arrow or the track.
+        let in_pane = pos.filter(|&p| {
+            g.pane.is_none_or(|pane| geo.pane_at(p).is_some_and(|q| (q.frozen_rows, q.frozen_cols) == (pane.frozen_rows, pane.frozen_cols)))
+        });
         if pointer.primary_down() {
             match g.part {
                 Part::Thumb => {
@@ -285,7 +296,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
                 Part::Button => {}
                 part => {
                     // Held arrows and track repeat while the pointer stays on them.
-                    let over = pos.and_then(|p| part_at(r, &c, geo.z, inner(geo, r, p))) == Some(part);
+                    let over = in_pane.and_then(|p| part_at(r, &c, geo.z, inner(geo, r, p))) == Some(part);
                     if over && time >= g.next_repeat {
                         step_part(app, &c, part);
                         if let Some(gg) = app.grid.control.as_mut() {
@@ -299,7 +310,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
         }
         // Released: a button runs when the pointer is still on it.
         app.grid.control = None;
-        if g.part == Part::Button && pos.is_some_and(|p| r.contains(p)) {
+        if g.part == Part::Button && in_pane.is_some_and(|p| r.contains(p)) {
             app.press_button(c.id);
         }
         resp.request_focus();
@@ -315,9 +326,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
     }
     let Some(p) = pointer.press_origin().map(|p| geo.mirror_pos(p)).or(pos) else { return false };
     // The selected object's handles reach past its frame and win over a control beneath them.
-    if let Some(r) = app.selected_object.and_then(|o| crate::chartview::object_rect(geo, sh, o))
-        && crate::objects::handle_at(r, p).is_some()
-    {
+    if crate::chartview::selected_handle(app, geo, sh, p).is_some() {
         return false;
     }
     let hit = crate::chartview::hit(app, geo, sh, p).filter(|(o, _)| o.kind == ObjKind::Control);
@@ -327,6 +336,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
         return false;
     };
     let Some(c) = find(sh, o.id).cloned() else { return false };
+    let pane = geo.pane_at(p);
     let p = inner(geo, r, p);
     let Some(part) = part_at(r, &c, geo.z, p) else { return false };
     app.selected_object = None;
@@ -338,7 +348,7 @@ pub fn interact(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Response, 
     } else {
         0.0
     };
-    app.grid.control = Some(Gesture { id: c.id, part, grab, undo_start, next_repeat: time + REPEAT_DELAY });
+    app.grid.control = Some(Gesture { id: c.id, part, grab, undo_start, next_repeat: time + REPEAT_DELAY, pane });
     if !matches!(part, Part::Button | Part::Thumb) {
         step_part(app, &c, part);
     }

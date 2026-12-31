@@ -1,5 +1,13 @@
 use super::{Arc, COL_HEADER_H, CellRef, DISPLAY_SCALE, LineIndex, MAX_COLS, MAX_ROWS, Pos2, RangeRef, Rect, Sheet, pos2};
 
+/// One viewport pane of the grid (the scrolling body, or a frozen strip/corner) and its clip rect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pane {
+    pub(crate) frozen_rows: bool,
+    pub(crate) frozen_cols: bool,
+    pub(crate) clip: Rect,
+}
+
 /// Geometry of the grid for one frame (handles zoom and frozen panes).
 #[derive(Clone)]
 pub struct Geo {
@@ -175,25 +183,33 @@ impl Geo {
     pub fn screen_cell_rect(&self, sh: &Sheet, c: CellRef) -> Rect {
         self.mirror_rect(self.cell_rect(sh, c))
     }
-    pub fn x(&self, _sh: &Sheet, col: u32) -> f32 {
+    /// Screen x of `col`'s left edge as projected into a pane (`frozen` = frozen-columns pane).
+    pub(crate) fn pane_x(&self, _sh: &Sheet, col: u32, frozen: bool) -> f32 {
         if let Some(pg) = &self.paper {
             return self.cells.left() + (pg.col_x(col) - self.scroll.x as f64) as f32 * self.z;
         }
-        if col < self.fc {
+        if frozen {
             self.cells.left() + self.ci.start(col) as f32 * self.z
         } else {
-            self.cells.left() + self.frozen_w + (self.ci.start(col) as f32 - self.ci.start(self.fc) as f32 - self.scroll.x) * self.z
+            self.cells.left() + self.frozen_w + ((self.ci.start(col) - self.ci.start(self.fc)) as f32 - self.scroll.x) * self.z
         }
     }
-    pub fn y(&self, _sh: &Sheet, row: u32) -> f32 {
+    /// Screen y of `row`'s top edge as projected into a pane (`frozen` = frozen-rows pane).
+    pub(crate) fn pane_y(&self, _sh: &Sheet, row: u32, frozen: bool) -> f32 {
         if let Some(pg) = &self.paper {
             return self.cells.top() + (pg.row_y(row) - self.scroll.y as f64) as f32 * self.z;
         }
-        if row < self.fr {
+        if frozen {
             self.cells.top() + self.ri.start(row) as f32 * self.z
         } else {
-            self.cells.top() + self.frozen_h + (self.ri.start(row) as f32 - self.ri.start(self.fr) as f32 - self.scroll.y) * self.z
+            self.cells.top() + self.frozen_h + ((self.ri.start(row) - self.ri.start(self.fr)) as f32 - self.scroll.y) * self.z
         }
+    }
+    pub fn x(&self, sh: &Sheet, col: u32) -> f32 {
+        self.pane_x(sh, col, col < self.fc)
+    }
+    pub fn y(&self, sh: &Sheet, row: u32) -> f32 {
+        self.pane_y(sh, row, row < self.fr)
     }
     /// Screen x of `col`'s right edge. Not `x(col + 1)`: across the freeze line (and between
     /// pages) the next column is laid out elsewhere (#2544).
@@ -263,6 +279,47 @@ impl Geo {
         let c0 = self.ci.at(left).max(self.fc);
         let c1 = self.ci.at(left + ((self.cells.width() - self.frozen_w) / self.z) as f64).min(MAX_COLS - 1);
         (c0, c1)
+    }
+    /// The visible panes of the grid (1 without freeze, up to 4 with frozen rows/columns),
+    /// partitioning `self.cells`.
+    pub(crate) fn panes(&self) -> Vec<Pane> {
+        if self.fr == 0 && self.fc == 0 {
+            return if self.cells.is_positive() { vec![Pane { frozen_rows: false, frozen_cols: false, clip: self.cells }] } else { Vec::new() };
+        }
+        let split = pos2(self.cells.left() + self.frozen_w, self.cells.top() + self.frozen_h);
+        let mut out = Vec::with_capacity(4);
+        let mut push = |frozen_rows, frozen_cols, r: Rect| {
+            let clip = r.intersect(self.cells);
+            if clip.is_positive() {
+                out.push(Pane { frozen_rows, frozen_cols, clip });
+            }
+        };
+        push(false, false, Rect::from_min_max(split, self.cells.max));
+        if self.fr > 0 {
+            push(true, false, Rect::from_min_max(pos2(split.x, self.cells.top()), pos2(self.cells.right(), split.y)));
+        }
+        if self.fc > 0 {
+            push(false, true, Rect::from_min_max(pos2(self.cells.left(), split.y), pos2(split.x, self.cells.bottom())));
+        }
+        if self.fr > 0 && self.fc > 0 {
+            push(true, true, Rect::from_min_max(self.cells.min, split));
+        }
+        out
+    }
+    /// The pane that owns logical point `p`, or `None` outside `self.cells`.
+    pub(crate) fn pane_at(&self, p: Pos2) -> Option<Pane> {
+        if !self.cells.contains(p) {
+            return None;
+        }
+        let split = pos2(self.cells.left() + self.frozen_w, self.cells.top() + self.frozen_h);
+        let frozen_cols = self.fc > 0 && p.x < split.x;
+        let frozen_rows = self.fr > 0 && p.y < split.y;
+        let clip = Rect::from_min_max(
+            pos2(if frozen_cols { self.cells.left() } else { split.x }, if frozen_rows { self.cells.top() } else { split.y }),
+            pos2(if frozen_cols { split.x } else { self.cells.right() }, if frozen_rows { split.y } else { self.cells.bottom() }),
+        )
+        .intersect(self.cells);
+        clip.is_positive().then_some(Pane { frozen_rows, frozen_cols, clip })
     }
     /// Screen areas of the panes (frozen rows/columns or the scrolling part) that hold part of `r`.
     /// The panes share one coordinate system, so a range that is not clipped to these is also drawn
