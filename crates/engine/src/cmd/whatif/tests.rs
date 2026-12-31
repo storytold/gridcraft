@@ -499,6 +499,47 @@ fn scenario_summary_keeps_full_precision_when_precision_as_displayed_is_off() {
 }
 
 #[test]
+fn scenario_summary_calculates_with_the_type_the_scenario_captured() {
+    let text = |t: &str| Value::from(t);
+    // (format, entry, value the report shows, B1): B1 is 101 for text, 202 for a number, 303 for a Boolean.
+    for (format, entry, shown, result) in [
+        ("Text", "TRUE", text("TRUE"), 101.0),
+        ("Text", "FALSE", text("FALSE"), 101.0),
+        ("General", "'true", text("true"), 101.0),
+        ("Text", "=1+1", text("=1+1"), 101.0),
+        ("Text", "Alpha", text("Alpha"), 101.0),
+        ("Text", "0012", Value::Number(12.0), 202.0),
+        ("General", "'0012", Value::Number(12.0), 202.0),
+        ("General", "12", Value::Number(12.0), 202.0),
+        ("General", "TRUE", Value::Bool(true), 303.0),
+        ("General", "FALSE", Value::Bool(false), 303.0),
+    ] {
+        let mut s = s();
+        s.execute("home.numberFormat", json!({"range": "A1", "format": format})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": entry})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "=IF(ISTEXT(A1),101,IF(ISLOGICAL(A1),303,202))"})).unwrap();
+        s.execute("data.scenarioAdd", json!({"name": "Captured", "changing": "A1"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "Before"})).unwrap();
+
+        s.execute("data.scenarioSummary", json!({"resultCells": "B1"})).unwrap();
+
+        assert_eq!(n(&s, "'Scenario Summary'!D7"), result, "{format}: {entry}");
+        assert_eq!(v(&s, "'Scenario Summary'!D5"), shown, "{format}: {entry}");
+        assert_eq!(v(&s, "Sheet1!A1"), text("Before"), "{format}: {entry}");
+    }
+}
+
+#[test]
+fn scenario_summary_reads_given_booleans_and_text_as_they_are() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "B1", "input": "=IF(ISTEXT(A1),101,IF(ISLOGICAL(A1),303,202))"})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Boolean", "changing": "A1", "values": [true]})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Text", "changing": "A1", "values": ["TRUE"]})).unwrap();
+    s.execute("data.scenarioSummary", json!({"resultCells": "B1"})).unwrap();
+    assert_eq!((n(&s, "'Scenario Summary'!D7"), n(&s, "'Scenario Summary'!E7")), (303.0, 101.0));
+}
+
+#[test]
 fn a_protected_sheet_refuses_replacing_or_deleting_its_scenarios() {
     let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "10"})).unwrap();
