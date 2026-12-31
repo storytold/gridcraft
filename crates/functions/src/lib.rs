@@ -68,6 +68,7 @@ pub(crate) mod date;
 pub(crate) mod dynamic;
 pub(crate) mod engineering;
 pub(crate) mod ets;
+pub(crate) mod filterxml;
 pub(crate) mod financial;
 pub(crate) mod info;
 pub(crate) mod lift;
@@ -78,6 +79,8 @@ pub(crate) mod special;
 pub(crate) mod stat;
 pub(crate) mod text;
 pub(crate) mod util;
+pub(crate) mod xml;
+pub(crate) mod xpath;
 
 pub use ets::Timeline;
 pub use stat::{aggregate_values, aggregate_values_k};
@@ -133,6 +136,12 @@ pub trait Ctx {
     /// criteria then, as every one would fail at once.
     fn exhausted(&self) -> bool {
         false
+    }
+    /// Charges `units` of work to the cell's budget, for a function whose work depends on its
+    /// input more than on its argument sizes (FILTERXML). `false` when the budget has run out;
+    /// the function should then stop. Without a budget every charge succeeds.
+    fn spend_work(&mut self, _units: u64) -> bool {
+        true
     }
     /// For GROUPBY/PIVOTBY: whether their function argument is a LAMBDA (its value is then not used).
     fn has_lambda(&self) -> bool {
