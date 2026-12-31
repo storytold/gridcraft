@@ -2292,3 +2292,512 @@ fn simplex_integer_branch_and_bound_ignores_cancelled_unfixed_variable_offset() 
         assert!((n(&s, "A1") - 2.0).abs() < 1e-9 && n(&s, "A2").abs() < 1e-9 && (n(&s, "A3") - 1.0).abs() < 1e-9, "{goal}: {r}");
     }
 }
+
+#[test]
+fn simplex_infeasible_with_redundant_large_bound() {
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1",
+                "constraints": ["B1 >= 2", "B1 <= 1", "B1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Same contradiction with maximization and a large bound on a separate variable.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1"), ("C1", "=A2")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 2", "B1 <= 1", "C1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Sub-unit contradiction beside an unrelated large bound.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1"), ("C1", "=A2")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1.00001", "B1 <= 1", "C1 <= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // Large-RHS unit contradiction.
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1",
+                "constraints": ["B1 >= 5000002", "B1 <= 5000001"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // A binding large bound forces the variables to be large; the contradiction must still show.
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1-A2"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1", "B1 <= 0", "C1 >= 1000000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+}
+
+#[test]
+fn simplex_scaled_bound_cannot_hide_a_unit_contradiction() {
+    // 1e-6 * A1 >= 1e6 forces A1 and A2 to 1e12, where B1 = A1 - A2 cancels: the miss of 1 between
+    // B1 >= 1 and B1 <= 0 is far above rounding error there.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("A2", "0"), ("B1", "=A1-A2"), ("C1", "=A1*0.000001")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1:A2",
+                "constraints": ["B1 >= 1", "B1 <= 0", "C1 >= 1000000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "infeasible", "{r}");
+
+    // The row check itself, which Phase I and the final point share.
+    let row = |sense, rhs| [(vec![1.0, -1.0], sense, rhs)];
+    let (ge, le) = (super::lp::Sense::Ge, super::lp::Sense::Le);
+    assert!(super::lp::violates_rows(&row(ge, 1.0), &[], &[1e12, 1e12], &[]));
+    assert!(super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 1.0, 1e12], &[]));
+    // One unit in the last place of a value that large is rounding, not a violation.
+    assert!(!super::lp::violates_rows(&row(le, 0.0), &[], &[1e12 + 0.0001220703125, 1e12], &[]));
+}
+
+#[test]
+fn simplex_near_boundary_feasible_models() {
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("B2", "=3*A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1",
+                "constraints": ["B1 <= 0.33333333", "B2 >= 1"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "A1") - 1.0 / 3.0).abs() < 1e-6, "{r}");
+
+    set(&mut s, &[("A1", "0"), ("B1", "=A1"), ("B2", "=3*A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "max",
+                "variables": "A1",
+                "constraints": ["B1 = 0.33333333", "B2 = 1"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "A1") - 1.0 / 3.0).abs() < 1e-6, "{r}");
+
+    // Linearization rounding control.
+    set(&mut s, &[("A1", "10000"), ("A2", "10000"), ("B1", "=A1*0.1+A2*0.7"), ("B2", "=A1*0.3+A2*2.1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "B1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 0.8", "B2 = 2.4"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!((n(&s, "B1") - 0.8).abs() < 1e-6, "{r}");
+    assert!((n(&s, "B2") - 2.4).abs() < 1e-6, "{r}");
+}
+
+#[test]
+fn simplex_cleanup_ignores_linearisation_rounding_in_a_redundant_equality() {
+    // B2 is three times B1, so the second equality is redundant. At A1 = A2 = 100000 the two
+    // linearised rows differ by rounding of the cell values (about 1e-11), which the cleanup must
+    // not use as a coefficient: pivoting on it would hold A1 at its start value. A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "100000"), ("A2", "100000"), ("B1", "=A1*0.1+A2*0.7"), ("B2", "=A1*0.3+A2*2.1"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 80000", "B2 = 240000"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 80000.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
+fn simplex_cleanup_ignores_linearisation_rounding_beside_small_coefficients() {
+    // The same redundant pair with coefficients of 0.001 and 0.003: the rounding of the cell values
+    // (about 5e-12 in the A1 entry) is then several million times larger than the coefficients'
+    // size allows for, yet it is still rounding. A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "100000"), ("A2", "100000"), ("B1", "=A1*0.001+A2*0.7"), ("B2", "=A1*0.003+A2*2.1"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 70100", "B2 = 210300"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 70100.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
+fn simplex_cleanup_ignores_linearisation_rounding_of_a_large_constant() {
+    // The redundant pair with constants of 1e5 and 3e5 in the constraint cells: the LP right sides
+    // are only 8 and 24, but the cell values are about 1e5 and 3e5, so the coefficients still carry
+    // about 1e-11 of rounding. The start point satisfies both rows; A1 = 0 is optimal.
+    let mut s = s();
+    set(&mut s, &[("A1", "10"), ("A2", "10"), ("B1", "=A1*0.1+A2*0.7+100000"), ("B2", "=A1*0.3+A2*2.1+300000"), ("C1", "=A1")]);
+    let r = s
+        .execute(
+            "data.solver",
+            json!({
+                "objective": "C1",
+                "goal": "min",
+                "variables": "A1:A2",
+                "constraints": ["B1 = 100008", "B2 = 300024"],
+                "method": "simplex",
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["status"], "optimal", "{r}");
+    assert!(n(&s, "A1").abs() < 1e-3, "{r}");
+    assert!((n(&s, "B1") - 100008.0).abs() < 1e-3, "{r}");
+}
+
+#[test]
+fn simplex_rejects_point_amplified_by_phase_one_cleanup() {
+    // Phase I stops at x = 1 with a miss of 5e-8 in each row, which is a change of 0.5 in x: far
+    // more than the rows' own size allows, so no cleanup pivot can hide it as a negative surplus.
+    let small = || (vec![1e-7], super::lp::Sense::Ge, 1.5e-7);
+    let rows = vec![(vec![1.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
+    let mut budget = 1_000_000;
+    let out = super::lp::solve_lp(&[1.0], &rows, &[], &[0.0], &[f64::INFINITY], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
+}
+
+#[test]
+fn simplex_cleanup_point_checked_before_unbounded_exit() {
+    // Equality rows can only be closed by moving x to 1.5, past x <= 1. With an unconstrained
+    // variable z whose cost makes Phase II report a ray, the ray would start from that infeasible
+    // point; no column can close the rows, so the model is infeasible.
+    let small = || (vec![1e-7, 0.0], super::lp::Sense::Eq, 1.5e-7);
+    let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), small(), small(), small()];
+    let mut budget = 1_000_000;
+    let inf = f64::INFINITY;
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[], &[0.0, 0.0], &[inf, inf], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Infeasible), "{out:?}");
+
+    // A feasible start keeps the unbounded verdict.
+    let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0)];
+    let mut budget = 1_000_000;
+    let out = super::lp::solve_lp(&[1.0, -1.0], &rows, &[], &[0.0, 0.0], &[inf, inf], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}
+
+#[test]
+fn simplex_equality_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
+    // x <= 1 and 1e-7 x + 1e-10 z = 1.5e-7 are feasible (x = 1, z = 500) though z never enters
+    // Phase I's first pass. As an equality the row has no surplus column, so closing it by x
+    // would move x to 1.5, past x <= 1. Phase I's second pass closes it through z instead, and the
+    // model is not called infeasible.
+    let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Eq, 1.5e-7)];
+    let mut budget = 1_000_000;
+    let inf = f64::INFINITY;
+    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[], &[0.0; 3], &[inf; 3], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}
+
+#[test]
+fn simplex_cleanup_keeps_a_feasible_bounded_model_feasible() {
+    // The same rows as the unbounded models around it, minimising x. x = 0, z = 1500 is optimal.
+    // The cleanup closes the leftover artificial through z (x = 1, z = 500) instead of leaving it
+    // for Phase II to grow into a miss of 1.5e-7, which would read as infeasible.
+    let inf = f64::INFINITY;
+    for sense in [super::lp::Sense::Ge, super::lp::Sense::Eq] {
+        let rows = vec![(vec![1.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10], sense, 1.5e-7)];
+        let mut budget = 1_000_000;
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[], &[0.0; 2], &[inf; 2], &mut budget);
+        let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?}: {out:?}") };
+        assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?}: {x:?} {val}");
+    }
+}
+
+#[test]
+fn simplex_cleanup_closes_a_row_with_only_tiny_coefficients() {
+    // No coefficient of the leftover artificial rows is above the pivot size, yet z closes them.
+    // With x <= 150 Phase I leaves 7.5e-8 of each row; with x <= 300 it leaves nothing, but
+    // Phase II would still grow the artificials. x = 0, z = 15000 is optimal.
+    use super::lp::Sense;
+    for (sense, cap) in [(Sense::Eq, 150.0), (Sense::Ge, 150.0), (Sense::Eq, 300.0)] {
+        let tiny = || (vec![5e-10, 1e-11], sense, 1.5e-7);
+        let rows = vec![(vec![1.0, 0.0], Sense::Le, cap), tiny(), tiny(), tiny()];
+        let mut budget = 1_000_000;
+        let out = super::lp::solve_lp(&[1.0, 0.0], &rows, &[], &[0.0; 2], &[f64::INFINITY; 2], &mut budget);
+        let super::lp::Outcome::Solved(x, val, _) = out else { panic!("{sense:?} {cap}: {out:?}") };
+        assert!(val.abs() < 1e-6 && x[1] > 1.0, "{sense:?} {cap}: {x:?} {val}");
+    }
+}
+
+#[test]
+fn simplex_cleanup_keeps_a_feasible_unbounded_model_unbounded() {
+    // x <= 1 and 1e-7 x + 1e-10 z >= 1.5e-7 are feasible (x = 1, z = 1000) though z never enters
+    // Phase I's first pass. Phase I must close the residual of 5e-8 through z, not by x = 1.5.
+    let rows = vec![(vec![1.0, 0.0, 0.0], super::lp::Sense::Le, 1.0), (vec![1e-7, 1e-10, 0.0], super::lp::Sense::Ge, 1.5e-7)];
+    let mut budget = 1_000_000;
+    let inf = f64::INFINITY;
+    let out = super::lp::solve_lp(&[0.0, 0.0, -1.0], &rows, &[], &[0.0; 3], &[inf; 3], &mut budget);
+    assert!(matches!(out, super::lp::Outcome::Unbounded), "{out:?}");
+}
+
+#[test]
+fn simplex_redundant_variable_bound_cannot_hide_a_unit_contradiction() {
+    // A1 >= -1e9 moves into the tableau as an offset, which would make the right sides of the
+    // contradictory rows B1 >= 2 and B1 <= 1 (B1 = A1) about 1e9 and let a miss of 1 pass.
+    let mut s = s();
+    set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+    for goal in ["max", "min"] {
+        let r = s
+            .execute(
+                "data.solver",
+                json!({
+                    "objective": "B1",
+                    "goal": goal,
+                    "variables": "A1",
+                    "constraints": ["B1 >= 2", "B1 <= 1", "A1 >= -1000000000"],
+                    "nonNegative": false,
+                    "method": "simplex",
+                }),
+            )
+            .unwrap();
+        assert_eq!(r["status"], "infeasible", "{goal}: {r}");
+    }
+
+    // The same rows over the LP, and feasible ones beside the same bound stay solved.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for (low, high) in [(2.0, 1.0), (2.0, 1.5)] {
+        let rows = vec![(vec![1.0], Sense::Ge, low), (vec![1.0], Sense::Le, high)];
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[-1.0], &rows, &[], &[-1e9], &[inf], &mut budget);
+        assert!(matches!(out, Outcome::Infeasible), "{low} {high}: {out:?}");
+    }
+    let rows = vec![(vec![1.0], Sense::Ge, 2.0), (vec![1.0], Sense::Le, 3.0)];
+    let mut budget = 1_000_000;
+    let Outcome::Solved(x, _, _) = solve_lp(&[-1.0], &rows, &[], &[-1e9], &[inf], &mut budget) else { panic!("feasible rows") };
+    assert!((x[0] - 3.0).abs() < 1e-6, "{x:?}");
+}
+
+#[test]
+fn simplex_phase_one_uses_a_pivot_below_the_cutoff_to_reach_a_feasible_point() {
+    // 1e10 x - y <= 0, x >= 1, y <= 2e10: Phase I pivots x in at zero, and the only way left to
+    // close x >= 1 is y, whose improvement is 1e-10. x = 2, y = 2e10 is the optimum.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let rows = vec![(vec![1e10, -1.0], Sense::Le, 0.0), (vec![1.0, 0.0], Sense::Ge, 1.0)];
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, -1.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 2e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!((x[1] - 2e10).abs() < 1.0 && (x[0] - 2.0).abs() < 1e-6, "{x:?}");
+
+    // Left to Phase I alone (no objective), it still reaches a point that holds both rows.
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, 0.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 2e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!(x[0] > 1.0 - 1e-6 && 1e10 * x[0] - x[1] < 1e-3, "{x:?}");
+
+    // The same rows with a cap too small for x >= 1 are still infeasible.
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[0.0, -1.0], &rows, &[], &[0.0, 0.0], &[f64::INFINITY, 5e9], &mut budget);
+    assert!(matches!(out, Outcome::Infeasible), "{out:?}");
+}
+
+#[test]
+fn simplex_small_rows_that_contradict_a_cap_are_infeasible_in_both_directions() {
+    // x <= 1 against 1e-7 x >= 1.5e-7 (x >= 1.5), three times: each miss of 5e-8 is a change of
+    // 0.5 in x, whichever way the objective points.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for c in [1.0, -1.0] {
+        for copies in [1, 3] {
+            let mut rows = vec![(vec![1.0], Sense::Le, 1.0)];
+            rows.extend((0..copies).map(|_| (vec![1e-7], Sense::Ge, 1.5e-7)));
+            let mut budget = 1_000_000;
+            let out = solve_lp(&[c], &rows, &[], &[0.0], &[inf], &mut budget);
+            assert!(matches!(out, Outcome::Infeasible), "c {c}, {copies} rows: {out:?}");
+        }
+    }
+    // Near the boundary the same rows are feasible: a cap of 1.5 leaves x = 1.5.
+    for c in [1.0, -1.0] {
+        let mut rows = vec![(vec![1.0], Sense::Le, 1.5)];
+        rows.extend((0..3).map(|_| (vec![1e-7], Sense::Ge, 1.5e-7)));
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[c], &rows, &[], &[0.0], &[inf], &mut budget);
+        let Outcome::Solved(x, _, true) = out else { panic!("c {c}: {out:?}") };
+        assert!((x[0] - 1.5).abs() < 1e-6, "c {c}: {x:?}");
+    }
+}
+
+#[test]
+fn simplex_cleanup_work_is_bounded_and_charged_to_the_budget() {
+    // Many equality rows 1.1e-12·Σx = r over capped variables: every row offers every variable as
+    // a candidate to close it, and one variable alone would have to reach r / 1.1e-12.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let n = 40;
+    let rows_with = |rhs: f64| (0..160).map(|_| (vec![1.1e-12; n], Sense::Eq, rhs)).collect::<Vec<_>>();
+    let (lo, hi, c) = (vec![0.0; n], vec![0.5; n], vec![-1.0; n]);
+
+    // Feasible at the caps (Σx = 20): solved there.
+    let rows = rows_with(1.1e-12 * 20.0);
+    let mut budget = 2_000_000_000;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    let Outcome::Solved(x, val, true) = out else { panic!("{out:?}") };
+    assert!(x.iter().all(|v| (v - 0.5).abs() < 1e-6) && (val + 20.0).abs() < 1e-6, "{x:?} {val}");
+    let used = 2_000_000_000 - budget;
+
+    // Out of reach of the caps (Σx would have to be 100): infeasible, with no more work.
+    let rows = rows_with(1.1e-10);
+    let mut budget = 2_000_000_000;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    assert!(matches!(out, Outcome::Infeasible), "{out:?}");
+    assert!(2_000_000_000 - budget < 4 * used, "{} {}", 2_000_000_000 - budget, used);
+
+    // The work is taken from the budget: with less than the solve needs it ends at the limit.
+    let rows = rows_with(1.1e-12 * 20.0);
+    let mut budget = used / 2;
+    let out = solve_lp(&c, &rows, &[], &lo, &hi, &mut budget);
+    assert!(matches!(out, Outcome::Limit), "{out:?}");
+}
+
+#[test]
+fn simplex_large_one_sided_bound_keeps_a_feasible_model_feasible() {
+    // A1 <= 1e10 (or >= -1e10) moves into the tableau as an offset, so A1 is rebuilt from numbers
+    // of 1e10 and misses 0.3 by their rounding (about 8e-7). That is not a contradiction.
+    let mut s = s();
+    for bound in ["A1 <= 10000000000", "A1 >= -10000000000"] {
+        for goal in ["max", "min"] {
+            set(&mut s, &[("A1", "0"), ("B1", "=A1")]);
+            let r = s
+                .execute(
+                    "data.solver",
+                    json!({
+                        "objective": "B1",
+                        "goal": goal,
+                        "variables": "A1",
+                        "constraints": ["B1 = 0.3", bound],
+                        "nonNegative": false,
+                        "method": "simplex",
+                    }),
+                )
+                .unwrap();
+            assert_eq!(r["status"], "optimal", "{bound}, {goal}: {r}");
+            assert!((n(&s, "A1") - 0.3).abs() < 1e-5, "{bound}, {goal}: {r}");
+        }
+    }
+
+    // Pivots carry that rounding to y, which has no offset of its own: x = y = 0.3 is the only
+    // point, whatever way the rows on y read.
+    use super::lp::{Outcome, Sense, solve_lp};
+    let inf = f64::INFINITY;
+    for sense in [Sense::Ge, Sense::Le, Sense::Eq] {
+        let link = (vec![1.0, -1.0], Sense::Eq, 0.0);
+        let (x_is, y_is) = ((vec![1.0, 0.0], Sense::Eq, 0.3), (vec![0.0, 1.0], sense, 0.3));
+        for rows in [[link.clone(), x_is.clone(), y_is.clone()], [y_is, link, x_is]] {
+            for (lo, hi) in [(-inf, 1e10), (-1e10, inf)] {
+                for c in [1.0, -1.0] {
+                    let mut budget = 1_000_000;
+                    let out = solve_lp(&[0.0, c], &rows, &[], &[lo, 0.0], &[hi, inf], &mut budget);
+                    let Outcome::Solved(x, _, true) = out else { panic!("{rows:?} {lo} {hi} {c}: {out:?}") };
+                    assert!(x.iter().all(|v| (v - 0.3).abs() < 1e-5), "{rows:?} {lo} {hi} {c}: {x:?}");
+                }
+            }
+        }
+    }
+
+    // Phase I leaves a surplus at about -2e-6 here, zero but for that rounding: Phase II must not
+    // pivot on it, which would move the point far enough to break a row.
+    let rows = [
+        (vec![1.0, 1.0, -0.5, 3.0], Sense::Eq, 1.15),
+        (vec![-0.5, 3.0, 0.0, 0.0], Sense::Ge, 0.7),
+        (vec![1.0, 1.0, -0.5, 2.0], Sense::Ge, 0.95),
+        (vec![1.0, 3.0, 2.0, -0.5], Sense::Eq, 1.8),
+        (vec![2.0, 3.0, 0.0, 1.0], Sense::Eq, 1.9),
+    ];
+    let mut budget = 1_000_000;
+    let out = solve_lp(&[-1.0, -1.0, 1.0, 0.0], &rows, &[], &[-1e10, 0.0, -1e10, -inf], &[inf, inf, inf, 1e10], &mut budget);
+    let Outcome::Solved(x, _, true) = out else { panic!("{out:?}") };
+    assert!(x.iter().zip([0.4, 0.3, 0.3, 0.2]).all(|(v, want)| (v - want).abs() < 1e-5), "{x:?}");
+
+    // A miss of 1 beside the same bounds is still a contradiction.
+    for (lo, hi) in [(-inf, 1e10), (-1e10, inf)] {
+        let rows = [(vec![1.0, -1.0], Sense::Eq, 0.0), (vec![1.0, 0.0], Sense::Eq, 0.3), (vec![0.0, 1.0], Sense::Ge, 1.3)];
+        let mut budget = 1_000_000;
+        let out = solve_lp(&[0.0, 1.0], &rows, &[], &[lo, 0.0], &[hi, inf], &mut budget);
+        assert!(matches!(out, Outcome::Infeasible), "{lo} {hi}: {out:?}");
+    }
+}

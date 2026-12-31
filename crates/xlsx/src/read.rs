@@ -704,6 +704,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     crate::array_formula::apply_legacy(&mut wb, legacy_formulas, functions);
     wb.styles = cx.styles;
     wb.phonetics = cx.phonetics;
+    crate::pivot::recover_cache_texts(&mut wb, functions.cell_text);
     if let Some(warning) = cx.google_sheets_fallbacks.warning() {
         // The file-open notice displays the first ordinary reader warning.
         cx.report.warn_first(warning);

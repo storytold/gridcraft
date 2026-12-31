@@ -157,8 +157,8 @@ password returns "The password is incorrect." The password is left out of the jo
 quoted in an error. The opened workbook has no save path, so Save asks where to save it, without
 the password, and never replaces the encrypted original.
 
-For a headless equivalent (no window), use `gridcraft-cli mcp` or `gridcraft-cli run`;
-see [`mcp.md`](mcp.md) and [`cli.md`](cli.md).
+For a session without a window, use `gridcraft-cli mcp --headless` with both automation roots,
+or use `gridcraft-cli run`. See [MCP folder access](mcp.md#restrict-file-access-to-a-folder) and [the CLI reference](cli.md).
 
 ### Region and date-text recalculation
 

@@ -1,7 +1,7 @@
 //! Renders the whole GridCraft window offscreen (wgpu, no window) to a PNG.
 //!
 //! `cargo run --release -p gridcraft-ui-egui --example snapshot -- [--sample sales] [--in file.xlsx]
-//!  [--size 1440x900] [--scale 2] [--cmd 'id={json}']... [--tab Insert] [--dark] [--language en|es|zh|ja|ko|ru|pt|de|cs|fr|tr]
+//!  [--size 1440x900] [--scale 2] [--cmd 'id={json}']... [--tab Insert] [--dark] [--language en|es|zh|ja|ko|ru|pt|de|cs|fr|tr|hi|bn|mr|te|ta|gu|kn|ml|or|pa]
 //!  [--pane name] [--object id] [--dialog 'name={json}'] [--quick-analysis formatting|charts|totals|tables|sparklines] [--refedit key=A1:B2] [--hf-edit header|footer] out.png`
 //!
 //! `--refedit key=range` collapses the open dialog to its reference box `key`, then selects
@@ -110,8 +110,15 @@ fn main() {
             eprintln!("{id}: {e}");
         }
     }
-    let mut harness =
-        egui_kittest::Harness::builder().with_size(egui::vec2(size.0, size.1)).with_pixels_per_point(scale).with_max_steps(12).wgpu().build_ui_state(
+    let ctx = egui::Context::default();
+    gridcraft_ui_egui::framework::install_headless(&ctx);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_context(ctx.clone())
+        .with_size(egui::vec2(size.0, size.1))
+        .with_pixels_per_point(scale)
+        .with_max_steps(12)
+        .wgpu()
+        .build_ui_state(
             move |ui, app: &mut SheetApp| {
                 let ctx = ui.ctx().clone();
                 app.logic(&ctx);
@@ -154,12 +161,17 @@ fn main() {
                     let zone = gridcraft_engine::paper::HfZone { footer: part == "footer", section: 1 };
                     gridcraft_ui_egui::paper_view::begin(&mut app, si, &sh, (0, 0), zone);
                 }
+                app.before_input(&ctx);
                 app
             },
         );
     // The workbook's installed fonts bind once the font scan is done; frames past the first few
     // apply them, so the snapshot shows them as the app does.
-    harness.run_steps(14);
+    // Keep the Craft runtime on the same theme and scale as the production host.
+    for _ in 0..14 {
+        harness.state_mut().before_input(&ctx);
+        harness.step();
+    }
     if let Some((key, range)) = refedit.as_deref().and_then(|r| r.split_once('=')) {
         let app = harness.state_mut();
         if let Some(mut d) = app.dialog.take() {
@@ -167,7 +179,10 @@ fn main() {
             app.dialog = Some(d);
         }
         app.session.execute("selection.set", json!({"range": range})).expect("select");
-        harness.run_steps(8);
+        for _ in 0..8 {
+            harness.state_mut().before_input(&ctx);
+            harness.step();
+        }
     }
     let img = harness.render().expect("render");
     img.save(&out).expect("save png");
