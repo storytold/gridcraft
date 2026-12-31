@@ -511,25 +511,37 @@ impl GridState {
     }
 }
 
-/// Ctrl+wheel zoom for one (doc uid, sheet). egui eases a notch in over several frames and
+/// Ctrl+wheel zoom for one (doc uid, sheet uid). egui eases a notch in over several frames and
 /// fine-grained wheels send parts of one, so the turning is counted in notches, and each whole
 /// notch steps [`WHEEL_ZOOM_LADDER`]. With animations on the zoom then glides to that step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelZoom {
-    pub place: (u64, usize),
+    pub place: (u64, u64),
     /// Turned so far towards the next step, in notches (+ in, − out).
     pub notches: f32,
     /// When `notches` last changed.
     pub time: f64,
     /// The step the zoom is gliding to, and the percentage set last on the way.
     pub glide: Option<(u16, u16)>,
+    /// What to keep under the pointer once the sheet shows the percentage set last.
+    pub anchor: Option<ZoomAnchor>,
+}
+
+/// Ctrl+wheel zooms around the pointer: the sheet point under it (`Geo::scrolled_point` at the
+/// logical position `at`) goes back under it on the first frame that shows `zoom` percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoomAnchor {
+    pub zoom: u16,
+    pub at: Pos2,
+    pub point: (Option<f32>, Option<f32>),
 }
 
 impl WheelZoom {
     /// The state for `place` showing `zoom` percent: fresh for another document or sheet, and
     /// without its glide if the zoom was changed some other way since the glide set it.
-    fn at(app: &SheetApp, place: (u64, usize), zoom: u16, now: f64) -> WheelZoom {
-        let mut w = app.grid.wheel_zoom.filter(|w| w.place == place).unwrap_or(WheelZoom { place, notches: 0.0, time: now, glide: None });
+    fn at(app: &SheetApp, place: (u64, u64), zoom: u16, now: f64) -> WheelZoom {
+        let fresh = WheelZoom { place, notches: 0.0, time: now, glide: None, anchor: None };
+        let mut w = app.grid.wheel_zoom.filter(|w| w.place == place).unwrap_or(fresh);
         if w.glide.is_some_and(|(_, shown)| shown != zoom) {
             w.glide = None;
         }

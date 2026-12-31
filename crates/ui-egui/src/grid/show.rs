@@ -63,6 +63,8 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     let Some(sh) = wb.sheet(si) else { return };
     let sel = d.selection.clone();
     let place = (d.uid, si);
+    // By the sheet's own id: another sheet can take this one's index.
+    let zoom_place = (d.uid, sh.uid.get());
     let mut view = app.view();
     // Page Layout view: pages on a desk, rulers above and left of the headings.
     let paper = sh.view == gridcraft_engine::model::SheetViewMode::PageLayout;
@@ -86,12 +88,14 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     };
     // Scrolling.
     let (scroll_delta, zoom_delta, modifiers, now) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.time));
+    // Before this frame's own scrolling, which moves on from there.
+    apply_zoom_anchor(app, zoom_place, sh.zoom, now, &mut view.scroll, &make_geo);
     if (resp.hovered() || resp.contains_pointer()) && !crate::text_box::contains_pointer(app, ui.ctx()) {
         if zoom_delta != 1.0 {
             // egui's zoom factor is e^(speed × points); one notch is `line_scroll_speed` points.
             let notch = ui.ctx().options(|o| o.input_options.scroll_zoom_speed * o.input_options.line_scroll_speed);
             let turned = zoom_delta.ln() / notch;
-            let mut zooming = WheelZoom::at(app, place, sh.zoom, now);
+            let mut zooming = WheelZoom::at(app, zoom_place, sh.zoom, now);
             if now - zooming.time > WHEEL_ZOOM_IDLE {
                 zooming.notches = 0.0;
             }
@@ -143,7 +147,7 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
         }
         view.scroll -= d / z;
     }
-    update_zoom_glide(app, ui, place, sh.zoom, now);
+    update_zoom_glide(app, ui, zoom_place, sh.zoom, now, view.scroll, &make_geo);
     view.scroll = view.scroll.max(egui::Vec2::ZERO);
     let (mut max_x, mut max_y) = (lines.ci.start(MAX_COLS - 20) as f32, lines.ri.start(MAX_ROWS - 40) as f32);
     if paper {
@@ -418,18 +422,50 @@ fn show_grid_interactions(
     crate::quick_analysis::show(app, ui, geo, sh);
 }
 
-fn update_zoom_glide(app: &mut SheetApp, ui: &egui::Ui, place: (u64, usize), zoom: u16, now: f64) {
+/// The first frame at the new zoom puts the sheet point that was under the pointer back under it.
+fn apply_zoom_anchor(
+    app: &mut SheetApp,
+    place: (u64, u64),
+    zoom: u16,
+    now: f64,
+    scroll: &mut egui::Vec2,
+    make_geo: &impl Fn(&mut SheetApp, egui::Vec2) -> Geo,
+) {
+    let mut zooming = WheelZoom::at(app, place, zoom, now);
+    let Some(a) = zooming.anchor.take() else { return };
+    app.grid.wheel_zoom = Some(zooming);
+    if a.zoom == zoom {
+        // Rows first: the row-header width follows the visible rows, and the columns start after it.
+        scroll.y = make_geo(app, *scroll).scroll_keeping(a.at, a.point).y.max(0.0);
+        scroll.x = make_geo(app, *scroll).scroll_keeping(a.at, a.point).x;
+    }
+}
+
+fn update_zoom_glide(
+    app: &mut SheetApp,
+    ui: &egui::Ui,
+    place: (u64, u64),
+    zoom: u16,
+    now: f64,
+    scroll: egui::Vec2,
+    make_geo: &impl Fn(&mut SheetApp, egui::Vec2) -> Geo,
+) {
     let mut zooming = WheelZoom::at(app, place, zoom, now);
     if let Some((to, shown)) = zooming.glide {
         let glides = app.ui.animations && ui.ctx().global_style().animation_time > 0.0 && !app.shots.in_flight();
         let share = egui::emath::exponential_smooth_factor(0.9, 0.1, ui.input(|i| i.stable_dt).min(0.1));
         let z = if glides { zoom_glide_step(shown, to, share) } else { to };
+        // Zoom around the pointer: note the sheet point under it (this frame still shows the old zoom).
+        if let Some(at) = ui.input(|i| i.pointer.hover_pos()).filter(|_| z != zoom) {
+            zooming.anchor = make_geo(app, scroll).zoom_anchor(at, z);
+        }
         let from = Trace::key(app);
         let _ = app.session.run("view.zoom", json!({"percent": z}));
         Trace::keep_through_zoom(app, from);
         zooming.glide = (z != to).then_some((to, z));
         ui.ctx().request_repaint();
     }
+    // Store a glide's progress, or that it stopped.
     if app.grid.wheel_zoom.is_some_and(|w| w.glide.is_some()) {
         app.grid.wheel_zoom = Some(zooming);
     }
