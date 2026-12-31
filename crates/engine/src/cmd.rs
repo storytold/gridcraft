@@ -29,6 +29,7 @@ pub mod view;
 pub mod whatif;
 pub mod wordart;
 
+mod inspect_charts;
 mod name_readers;
 
 use gridcraft_calc::Key;
@@ -191,6 +192,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(analysis::specs());
         v.extend(print::specs());
         v.extend(quick_analysis::specs());
+        v.extend(inspect_charts::specs());
         v
     })
 }

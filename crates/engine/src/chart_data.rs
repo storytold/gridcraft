@@ -64,14 +64,33 @@ impl ChartData {
 /// The sheet and cells a series reference names. `home` is the chart's own sheet, for an
 /// unqualified reference. Literals, names, 3-D spans, other workbooks and whole rows or columns
 /// are not blocks.
-pub(crate) fn block(wb: &Workbook, home: usize, text: &str) -> Option<(usize, RangeRef)> {
-    let Ok(Expr::Ref(r)) = parse(text.trim().trim_start_matches('=')) else { return None };
+pub(crate) enum BlockResolution {
+    Resolved(usize, RangeRef),
+    MissingSheet,
+    Unsupported,
+}
+
+pub(crate) fn resolve_block(wb: &Workbook, home: usize, text: &str) -> BlockResolution {
+    let Ok(Expr::Ref(r)) = parse(text.trim().trim_start_matches('=')) else { return BlockResolution::Unsupported };
+    if !matches!(r.kind, RefKind::Cell(_) | RefKind::Range(..)) {
+        return BlockResolution::Unsupported;
+    }
     let sheet = match &r.sheet {
         SheetSel::Current => home,
-        SheetSel::Named(n) => wb.sheet_index(n)?,
-        SheetSel::Span(..) => return None,
+        SheetSel::Named(n) => match wb.sheet_index(n) {
+            Some(index) => index,
+            None => return BlockResolution::MissingSheet,
+        },
+        SheetSel::Span(..) => return BlockResolution::Unsupported,
     };
-    matches!(r.kind, RefKind::Cell(_) | RefKind::Range(..)).then(|| (sheet, r.range()))
+    BlockResolution::Resolved(sheet, r.range())
+}
+
+pub(crate) fn block(wb: &Workbook, home: usize, text: &str) -> Option<(usize, RangeRef)> {
+    match resolve_block(wb, home, text) {
+        BlockResolution::Resolved(sheet, range) => Some((sheet, range)),
+        BlockResolution::MissingSheet | BlockResolution::Unsupported => None,
+    }
 }
 
 /// `chart`'s data on `home`'s workbook as blocks, when its series form one: every series' values
