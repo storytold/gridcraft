@@ -838,6 +838,22 @@ fn discrete() {
 }
 
 #[test]
+fn negbinom_dist_probability_one_is_num() {
+    is_err(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(1.0), b(false)]), CellError::Num);
+    is_err(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(1.0), b(true)]), CellError::Num);
+    is_err(ev("NEGBINOM.DIST", vec![n(1.0), n(1.0), n(1.0), b(false)]), CellError::Num);
+    is_err(ev("NEGBINOM.DIST", vec![n(1.0), n(1.0), n(1.0), b(true)]), CellError::Num);
+    is_err(ev("NEGBINOMDIST", vec![n(0.0), n(1.0), n(1.0)]), CellError::Num);
+    close(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(0.0), b(false)]), 0.0);
+    close(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(0.0), b(true)]), 0.0);
+    close(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(0.5), b(false)]), 0.5);
+    close_tol(ev("NEGBINOM.DIST", vec![n(1.0), n(2.0), n(0.5), b(true)]), 0.5, 1e-12);
+    close(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(0.999999), b(false)]), 0.999999);
+    close(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(0.999999), b(true)]), 0.999999);
+    is_err(ev("NEGBINOM.DIST", vec![n(0.0), n(1.0), n(1.0), t("x")]), CellError::Value);
+}
+
+#[test]
 fn hypgeom_dist_out_of_support_clamps() {
     // Support is [max(0, n - nn + kk), min(n, kk)].
     // Above support: k=2, n=1, kk=1, nn=3 -> high = min(1, 1) = 1, so 2 is above.
