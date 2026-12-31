@@ -853,6 +853,127 @@ fn cut_paste_that_overflows_the_grid_moves_nothing() {
     assert_eq!(get(&mut s, "XFD2")["value"], json!(2.0));
 }
 
+/// The legacy array `=A1:A3*2` in C1:C3, its total in F1, and values beside the place it is moved to.
+fn legacy_array_book() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[10], [20], [30]]})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"input": "=A1:A3*2", "array": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SUM(C1:C3)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "H2", "values": [[111], [222]]})).unwrap();
+    s
+}
+
+fn values(s: &mut Session, range: &str) -> Json {
+    s.execute("sheet.read", json!({"range": range})).unwrap()["values"].take()
+}
+
+/// `run` is refused as an edit of part of an array, and neither the sheet nor its history changes.
+fn refused_as_part_of_an_array(s: &mut Session, what: &str, run: impl Fn(&mut Session) -> Result<Json>) {
+    let state = |s: &mut Session| (values(s, "A1:L14"), s.execute("history.list", json!({})).unwrap());
+    let before = state(s);
+    let e = run(s).expect_err(what).to_string();
+    assert!(e.contains("part of an array"), "{what}: {e}");
+    assert_eq!(state(s), before, "{what}");
+}
+
+#[test]
+fn a_cut_of_part_of_a_legacy_array_is_refused() {
+    // #3747: cutting the formula cell alone moved the whole array, so the cells that were not cut
+    // went blank and the array covered the values below the place it was pasted to.
+    let mut s = legacy_array_book();
+    assert_eq!(values(&mut s, "F1"), json!([[120.0]]));
+    // The formula cell alone, cells without it, blocks that cross the array, and a whole row.
+    for (cut, to) in [("C1", "H1"), ("C2", "H1"), ("C2:C3", "J5"), ("B2:D2", "H5"), ("A1:C2", "H5"), ("2:2", "A10")] {
+        s.execute("edit.cut", json!({"range": cut})).unwrap();
+        s.execute("selection.set", json!({"range": to})).unwrap();
+        refused_as_part_of_an_array(&mut s, cut, |s| s.execute("edit.paste", json!({})));
+        assert!(s.clipboard.as_ref().is_some_and(|c| c.cut), "{cut} stays cut");
+    }
+    // Insert Cut Cells pastes the row it cut, and puts back the row it made room with. What was
+    // undone before can still be redone.
+    s.execute("cell.set", json!({"cell": "L1", "input": "undone"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.cut", json!({"range": "2:2"})).unwrap();
+    refused_as_part_of_an_array(&mut s, "insert row 2", |s| s.execute("home.insertCopiedCells", json!({"at": "A10"})));
+}
+
+#[test]
+fn a_dragged_part_of_a_legacy_array_is_refused() {
+    let mut s = legacy_array_book();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    for range in ["C1", "C2:C3", "B1:D2"] {
+        refused_as_part_of_an_array(&mut s, range, |s| s.execute("range.move", json!({"range": range, "to": "J5"})));
+        assert!(s.clipboard.as_ref().is_some_and(|c| !c.cut), "the copy made before {range} is kept");
+    }
+    s.execute("range.move", json!({"range": "C1:C3", "to": "J5"})).unwrap();
+    assert_eq!(values(&mut s, "J5:J7"), json!([[20.0], [40.0], [60.0]]));
+    assert_eq!(values(&mut s, "F1"), json!([[120.0]]));
+}
+
+#[test]
+fn a_cut_that_holds_a_whole_legacy_array_moves_it() {
+    for (cut, to, array) in [("C1:C3", "H5", "H5:H7"), ("B1:D4", "H5", "I5:I7"), ("C:C", "K1", "K1:K3")] {
+        let mut s = legacy_array_book();
+        s.execute("edit.cut", json!({"range": cut})).unwrap();
+        s.execute("edit.paste", json!({"at": to})).unwrap();
+        assert_eq!(values(&mut s, array), json!([[20.0], [40.0], [60.0]]), "{cut}");
+        assert_eq!(values(&mut s, "C1:C3"), json!([[null], [null], [null]]), "{cut}");
+        assert_eq!(values(&mut s, "F1"), json!([[120.0]]), "{cut}: the total follows the array");
+        // It is still one array over its new cells.
+        s.execute("cell.set", json!({"cell": "A2", "input": "0"})).unwrap();
+        assert_eq!(values(&mut s, array), json!([[20.0], [0.0], [60.0]]), "{cut}");
+    }
+}
+
+#[test]
+fn a_cut_checks_the_arrays_the_sheet_holds_when_it_is_pasted() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[1], [2], [3]]})).unwrap();
+    s.execute("edit.cut", json!({"range": "C1"})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C3"})).unwrap();
+    s.execute("cell.set", json!({"input": "=A1:A3*2", "array": true})).unwrap();
+    assert!(s.clipboard.is_some());
+    refused_as_part_of_an_array(&mut s, "array entered after the cut", |s| s.execute("edit.paste", json!({"at": "H1"})));
+}
+
+#[test]
+fn the_value_in_the_way_of_a_legacy_array_can_be_cut() {
+    use gridcraft_model::{Formula, Workbook};
+
+    // The array never filled C2: the value there is not a part of it.
+    let at = |name| CellRef::parse(name).unwrap();
+    let mut wb = Workbook::new();
+    let mut array = Formula::new("=SEQUENCE(3,1,20,20)");
+    array.array = RangeRef::parse("C1:C3");
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.cells.set(at("C1"), Cell::formula(array));
+    sh.set_value(at("C2"), Value::number(5.0));
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Blocked".into(), crate::Trust::FromFile));
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().value(at("C1")), Value::Error(gridcraft_core::CellError::Spill));
+
+    // Column C holds the whole array, though its last used cell is C2.
+    for (command, array, value) in [("edit.paste", "H1:H3", "H2"), ("home.insertCopiedCells", "G1:G3", "G2")] {
+        s.execute("edit.cut", json!({"range": "C:C"})).unwrap();
+        s.execute(command, json!({"at": "H1"})).unwrap();
+        let array = RangeRef::parse(array).unwrap();
+        let moved = s.doc().unwrap().wb.active().unwrap().cell(array.start).and_then(|c| c.formula.as_ref()?.array);
+        assert_eq!(moved, Some(array), "{command}");
+        assert_eq!(values(&mut s, value), json!([[5.0]]), "{command}");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    // Moving the formula alone would still carry the array over to cells nobody picked.
+    s.execute("edit.cut", json!({"range": "C1"})).unwrap();
+    refused_as_part_of_an_array(&mut s, "the formula cell", |s| s.execute("edit.paste", json!({"at": "H1"})));
+    s.execute("edit.cut", json!({"range": "C2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "H1"})).unwrap();
+    assert_eq!(values(&mut s, "H1"), json!([[5.0]]));
+    assert_eq!(values(&mut s, "C1:C3"), json!([[20.0], [40.0], [60.0]]));
+}
+
 #[test]
 fn transposed_paste_turns_the_formula_with_the_cell_that_carries_it() {
     // #2450: the values moved but the formula kept the offset it had in the source column,
