@@ -1984,3 +1984,10 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
+
+#[test]
+fn json_workbook_over_the_size_limit_is_refused() {
+    assert!(check_json_size("big.json", 10, 10).is_ok());
+    let err = check_json_size("big.json", 3 << 20, 2 << 20).unwrap_err().to_string();
+    assert!(err.contains("'big.json'") && err.contains("3 MB") && err.contains("2 MB"), "{err}");
+}
