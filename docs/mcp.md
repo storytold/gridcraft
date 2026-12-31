@@ -4,7 +4,8 @@
 newline-delimited JSON-RPC 2.0 on stdin/stdout (protocol `2025-06-18`; `2025-03-26` and `2024-11-05` clients are
 answered in their own version). Logs go to stderr.
 
-Two backends:
+One command-line mode (the `gridcraft-mcp` library also offers a Remote backend for a running app, see
+[Embedding](#embedding)):
 
 | Mode | Command | What it drives |
 |---|---|---|
