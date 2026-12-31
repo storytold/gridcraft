@@ -200,7 +200,7 @@ fn shown_with(s: &Session, style: &str, edit: impl Fn(&mut Table)) -> Vec<Vec<St
     t.style = format!("TableStyle{style}");
     edit(&mut t);
     let e = shown_edges(wb.sheet(0).unwrap(), &t);
-    (0..ROWS).map(|r| (0..COLS).map(|c| table_cell_shown_style(wb, 0, &t, e, CellRef::new(r, c))).collect()).collect()
+    (0..ROWS).map(|r| (0..COLS).map(|c| table_cell_shown_style(wb, 0, &t, &e, CellRef::new(r, c))).collect()).collect()
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn unstyled_table_keeps_its_cell_formatting_and_omits_the_style_name_on_save() {
     assert_eq!(named.style, "TableStyleMedium5");
     assert_eq!(fresh.style, "TableStyleMedium2");
     let own = |cell| reopened.styles.get(sh.style_id(cell));
-    let shown = |table: &Table, cell| table_cell_shown_style(&reopened, 0, table, shown_edges(sh, table), cell);
+    let shown = |table: &Table, cell| table_cell_shown_style(&reopened, 0, table, &shown_edges(sh, table), cell);
     let formatted = CellRef::new(2, 1);
     assert_eq!(own(formatted).fill, Fill::solid(Color::Rgb(0xFF0000)));
     assert_eq!(own(formatted).font.color, Color::Rgb(0x00FF00));
@@ -280,7 +280,7 @@ fn frame_follows_the_last_visible_row_and_column() {
     s.execute("home.hideRows", json!({"rows": "5:6"})).unwrap();
     s.execute("home.hideColumns", json!({"cols": "E:E"})).unwrap();
     let t = &s.doc().unwrap().wb.sheet(0).unwrap().tables[0];
-    assert_eq!(shown_edges(s.doc().unwrap().wb.sheet(0).unwrap(), t), ShownEdges { top: 0, bottom: 3, left: 0, right: 3 });
+    assert_eq!(shown_edges(s.doc().unwrap().wb.sheet(0).unwrap(), t), ShownEdges { top: 0, bottom: 3, left: 0, right: 3, hidden_rows: vec![4, 5] });
     let g = shown_with(&s, "Medium2", |_| {});
     for (c, cell) in g[3].iter().take(4).enumerate() {
         assert_eq!(cell.borders.bottom, frame, "bottom frame on row 4, col {c}");
@@ -308,4 +308,17 @@ fn frame_follows_the_last_visible_row_and_column() {
     let g = shown_with(&s, "Medium2", |_| {});
     assert_eq!(g[4][1].borders.bottom, frame);
     assert_eq!(g[4][2].borders.bottom.color, Color::Auto);
+}
+
+#[test]
+fn row_bands_alternate_over_the_visible_rows() {
+    let mut s = session();
+    let all = shown_with(&s, "Medium2", |_| {});
+    s.execute("home.hideRows", json!({"rows": "3:3"})).unwrap();
+    let g = shown_with(&s, "Medium2", |_| {});
+    assert_ne!(g[1][1].fill, g[3][1].fill, "the rows either side of a hidden one differ");
+    assert_ne!(g[3][1].fill, g[4][1].fill);
+    assert_eq!(g[1][1].fill, all[1][1].fill, "rows above it keep their look");
+    // The table as it is, which Convert to Range writes, doesn't depend on what is hidden.
+    assert_eq!(grid_with(&s, "Medium2", |_| {}), all);
 }
