@@ -270,6 +270,93 @@ mod inner {
         assert_close(eval("STDEV.S(Wide[Value])").expect("STDEV.S wide"), 2.0_f64.sqrt());
     }
 
+    /// `WideInts` holds two `Integer` rows one apart above 2^53; `WideMoney` two `Currency` rows
+    /// one hundredth apart at 9e14 major units; `MeanInts` four rows whose exact mean is 2^53 + 2.
+    /// A ragged `Ragged` row makes storage unfaithful, so the evaluator takes the row-scan path.
+    fn wide_integer_model(row_scan: bool) -> DataModel {
+        let mut model = DataModel {
+            tables: vec![
+                ModelTable {
+                    name: "WideInts".into(),
+                    columns: vec![column("Value", "Int64")],
+                    rows: vec![vec![Scalar::Integer(9_007_199_254_740_992)], vec![Scalar::Integer(9_007_199_254_740_993)]],
+                },
+                ModelTable {
+                    name: "WideMoney".into(),
+                    columns: vec![column("Value", "Currency")],
+                    rows: vec![vec![Scalar::Currency(9_000_000_000_000_000_000)], vec![Scalar::Currency(9_000_000_000_000_000_001)]],
+                },
+                ModelTable {
+                    name: "MeanInts".into(),
+                    columns: vec![column("Value", "Int64")],
+                    rows: vec![
+                        vec![Scalar::Integer(9_007_199_254_740_993)],
+                        vec![Scalar::Integer(9_007_199_254_740_993)],
+                        vec![Scalar::Integer(9_007_199_254_740_993)],
+                        vec![Scalar::Integer(9_007_199_254_740_997)],
+                    ],
+                },
+            ],
+            relationships: vec![],
+            measures: vec![],
+        };
+        if row_scan {
+            model.tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        model.parse_formulas().expect("model parses");
+        model
+    }
+
+    fn eval_model(model: &DataModel, source: &str) -> Scalar {
+        let evaluator = Evaluator::new(model).expect("evaluator");
+        let expr = parse_expression(source).expect("parse");
+        let bound = Binder::new(model).bind_expression(&expr).expect("bind");
+        evaluator.evaluate(&bound).unwrap_or_else(|error| panic!("{source}: {error}"))
+    }
+
+    #[test]
+    fn integer_variance_keeps_the_difference_above_2_53() {
+        // 9007199254740992 and 9007199254740993 widen to the same `f64`; the variance family must
+        // subtract the exact integer payloads instead of reading both rows as one value (0).
+        for row_scan in [false, true] {
+            let model = wide_integer_model(row_scan);
+            let evaluator = Evaluator::new(&model).expect("evaluator");
+            assert_eq!(evaluator.storage().expect("storage").is_faithful(), !row_scan, "row_scan={row_scan}");
+            for (source, expected) in [
+                ("VARX.P(WideInts, WideInts[Value])", 0.25),
+                ("VARX.S(WideInts, WideInts[Value])", 0.5),
+                ("STDEVX.P(WideInts, WideInts[Value])", 0.5),
+                ("STDEVX.S(WideInts, WideInts[Value])", 0.5_f64.sqrt()),
+                ("VAR.P(WideInts[Value])", 0.25),
+                ("VAR.S(WideInts[Value])", 0.5),
+                ("STDEV.P(WideInts[Value])", 0.5),
+                ("STDEV.S(WideInts[Value])", 0.5_f64.sqrt()),
+                // One hundredth apart at 9e14 major units: both rows divide to the same `f64`,
+                // while the population variance of the exact payloads is 2.5e-9.
+                ("VAR.P(WideMoney[Value])", 2.5e-9),
+                ("VARX.P(WideMoney, WideMoney[Value])", 2.5e-9),
+            ] {
+                assert_close(eval_model(&model, source), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn average_keeps_the_exact_integer_total_above_2_53() {
+        // Four rows whose exact mean is 2^53 + 2: widening each row to `f64` first rounds three of
+        // them down and averages to 2^53.
+        for row_scan in [false, true] {
+            let model = wide_integer_model(row_scan);
+            for source in ["AVERAGE(MeanInts[Value])", "AVERAGEX(MeanInts, MeanInts[Value])", "AVERAGEA(MeanInts[Value])"] {
+                assert_eq!(eval_model(&model, source), Scalar::Decimal(9_007_199_254_740_994.0), "{source} row_scan={row_scan}");
+            }
+        }
+    }
+
     #[test]
     fn variance_requires_two_values() {
         // Microsoft documents "An error is returned if `columnName` contains less than 2 non-blank

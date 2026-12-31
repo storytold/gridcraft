@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use crate::ast::{BinaryOp, Literal, UnaryOp};
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::model::DataModel;
-use crate::storage::{ColumnKind, ModelStorage, StorageError, TableStorage};
+use crate::storage::{ColumnKind, ModelStorage, NumericObservation, StorageError, TableStorage};
 use crate::value::{EvalError, Scalar, ScalarKey, TableColumn, TableValue, distinct_key, fold_intersect, folded_key, relationship_key};
 
 use support::*;
@@ -4520,14 +4520,22 @@ impl<'a> Evaluator<'a> {
                 if !matches!(kind, ColumnKind::Integer | ColumnKind::Currency | ColumnKind::Decimal | ColumnKind::DateTime) {
                     return None;
                 }
-                let numbers = table_storage.numeric_values(column, &rows).ok()?;
+                let observations = table_storage.numeric_observations(column, &rows).ok()?;
                 match aggregate.as_str() {
-                    "SUM" if numbers.is_empty() => Scalar::Blank,
-                    "SUM" => Scalar::Decimal(numbers.iter().sum()),
-                    "PRODUCT" if numbers.is_empty() => Scalar::Blank,
-                    "PRODUCT" => Scalar::Decimal(numbers.iter().product()),
-                    _ if numbers.is_empty() => Scalar::Blank,
-                    _ => Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64),
+                    "SUM" if observations.is_empty() => Scalar::Blank,
+                    "SUM" => Scalar::Decimal(observations.iter().map(|observation| observation.to_number()).sum()),
+                    "PRODUCT" if observations.is_empty() => Scalar::Blank,
+                    "PRODUCT" => Scalar::Decimal(observations.iter().map(|observation| observation.to_number()).product()),
+                    // `AVERAGE` keeps the exact integer and currency payloads and divides once, like
+                    // the row path; widening each observation to `f64` first would merge adjacent
+                    // whole numbers above 2^53.
+                    _ => {
+                        let mut total = AverageTotal::default();
+                        for observation in observations {
+                            total.add_observation(observation);
+                        }
+                        total.mean()
+                    }
                 }
             }
             "COUNT" | "COUNTA" => {
@@ -4610,21 +4618,22 @@ impl<'a> Evaluator<'a> {
         Some(values)
     }
 
-    /// Finite numeric observations of a column over the filtered row set.
+    /// Exact numeric observations of a column over the filtered row set.
     ///
     /// The statistical aggregates (`STDEV`, `VAR`, `MEDIAN`, `PERCENTILE`, `GEOMEAN`) need the
-    /// numbers, not a scalar list; this reads them from columns. `None` keeps those functions on
-    /// their column path, which also reports its errors.
+    /// observations, not a scalar list; this reads them from columns with integer and currency
+    /// payloads kept exact, so the variance family can difference adjacent values above 2^53.
+    /// `None` keeps those functions on their column path, which also reports its errors.
     #[allow(dead_code)] // the statistical family reads columns through this
-    pub(crate) fn storage_numeric_values(&self, expr: &BoundExpr, ctx: &Context) -> Option<Vec<f64>> {
+    pub(crate) fn storage_numeric_observations(&self, expr: &BoundExpr, ctx: &Context) -> Option<Vec<NumericObservation>> {
         let (table, column) = self.resolve_column(expr)?;
         let storage = self.substrate()?;
         let table_storage = storage.table(table)?;
         let rows = self.filtered_row_ids(table, &ctx.filters)?;
-        let numbers: Vec<f64> = table_storage.numeric_values(column, &rows).ok()?.into_iter().filter(|number| number.is_finite()).collect();
+        let observations = table_storage.numeric_observations(column, &rows).ok()?;
         self.bump(|counters| &counters.aggregates);
         self.note_rows(rows.len());
-        Some(numbers)
+        Some(observations)
     }
 
     fn column_values(&self, expr: &BoundExpr, ctx: &mut Context) -> Result<Vec<Scalar>, EvalError> {

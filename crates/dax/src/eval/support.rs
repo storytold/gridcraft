@@ -676,6 +676,76 @@ pub(crate) fn lcm(a: i64, b: i64) -> Option<i64> {
     (a.unsigned_abs() / gcd(a, b)).checked_mul(b.unsigned_abs()).and_then(|value| i64::try_from(value).ok())
 }
 
+/// The exact running total `AVERAGE` and `AVERAGEA` divide by the row count.
+///
+/// `Integer` and `Currency` payloads are summed in `i128` and widened once, when the mean is
+/// taken: converting every observation to `f64` first merges adjacent whole numbers above 2^53,
+/// so four rows `9007199254740993, 9007199254740993, 9007199254740993, 9007199254740997` averaged
+/// to `9007199254740992` instead of their exact mean `9007199254740994`.
+#[derive(Default)]
+pub(crate) struct AverageTotal {
+    integer: i128,
+    currency: i128,
+    decimal: f64,
+    count: usize,
+}
+
+impl AverageTotal {
+    /// Adds a `Scalar::Integer`/`Currency`/`Decimal`/`DateTime` observation and reports whether
+    /// the scalar was numeric. Logical, text and blank values are left to the caller, because
+    /// `AVERAGE` skips them while `AVERAGEA` counts them as one or zero.
+    pub(crate) fn add(&mut self, value: &Scalar) -> bool {
+        match value {
+            Scalar::Integer(payload) => {
+                self.count += 1;
+                self.integer += i128::from(*payload);
+                true
+            }
+            Scalar::Currency(payload) => {
+                self.count += 1;
+                self.currency += i128::from(*payload);
+                true
+            }
+            Scalar::Decimal(number) | Scalar::DateTime(number) => {
+                self.count += 1;
+                self.decimal += *number;
+                true
+            }
+            Scalar::Blank | Scalar::Boolean(_) | Scalar::String(_) => false,
+        }
+    }
+
+    /// Adds one storage observation, which already skipped the non-numeric cells.
+    pub(crate) fn add_observation(&mut self, observation: NumericObservation) {
+        self.count += 1;
+        match observation {
+            NumericObservation::Integer(payload) => self.integer += i128::from(payload),
+            NumericObservation::Currency(payload) => self.currency += i128::from(payload),
+            NumericObservation::Double(number) => self.decimal += number,
+        }
+    }
+
+    /// Counts a row whose value is `value` (`AVERAGEA`'s logicals).
+    pub(crate) fn add_value(&mut self, value: i64) {
+        self.count += 1;
+        self.integer += i128::from(value);
+    }
+
+    /// Counts a row whose value is zero (`AVERAGEA`'s text and BLANK members).
+    pub(crate) fn add_zero(&mut self) {
+        self.count += 1;
+    }
+
+    /// The mean of the counted rows, or BLANK when no row was counted.
+    pub(crate) fn mean(self) -> Scalar {
+        if self.count == 0 {
+            return Scalar::Blank;
+        }
+        let total = self.integer as f64 + self.currency as f64 / 10_000.0 + self.decimal;
+        Scalar::Decimal(total / self.count as f64)
+    }
+}
+
 /// Applies a scalar aggregation over already-evaluated values.
 pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     // Plain aggregations take numeric values only: DAX specifies that SUM/AVERAGE/MIN/MAX/PRODUCT
@@ -695,8 +765,11 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
             Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum()) })
         }
         "AVERAGE" => {
-            let numbers = numbers();
-            Ok(if numbers.is_empty() { Scalar::Blank } else { Scalar::Decimal(numbers.iter().sum::<f64>() / numbers.len() as f64) })
+            let mut total = AverageTotal::default();
+            for value in values {
+                total.add(value);
+            }
+            Ok(total.mean())
         }
         "AVERAGEA" => {
             // Every row counts: text (numeric or not) counts as 0, TRUE/FALSE as 1/0, and a BLANK
@@ -705,15 +778,18 @@ pub(crate) fn aggregate_values(name: &str, values: &[Scalar]) -> Result<Scalar, 
             if values.is_empty() {
                 return Ok(Scalar::Blank);
             }
-            let sum: f64 = values
-                .iter()
-                .map(|value| match value {
-                    Scalar::String(_) => 0.0,
-                    Scalar::Boolean(value) => f64::from(u8::from(*value)),
-                    other => other.to_number().unwrap_or(0.0),
-                })
-                .sum();
-            Ok(Scalar::Decimal(sum / values.len() as f64))
+            let mut total = AverageTotal::default();
+            for value in values {
+                match value {
+                    Scalar::Boolean(flag) => total.add_value(i64::from(*flag)),
+                    // Text and a BLANK cell count as zero, but both stay in the denominator.
+                    Scalar::Blank | Scalar::String(_) => total.add_zero(),
+                    numeric => {
+                        total.add(numeric);
+                    }
+                }
+            }
+            Ok(total.mean())
         }
         "PRODUCT" => {
             let numbers = numbers();

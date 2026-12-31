@@ -159,9 +159,18 @@ fn combinations_to_integer(number: i64, chosen: i64, name: &str) -> Result<Scala
 
 /// One observation of a statistical function. Blanks are kept as their own variant because the
 /// iterator forms include them while the column forms filter them out first.
+///
+/// `Integer` and `Currency` keep their exact payload: widening each observation to `f64` first
+/// would merge adjacent values above 2^53 before the variance takes the difference between them,
+/// so two integer rows `9007199254740992` and `9007199254740993` would compute a variance of 0
+/// instead of 0.25.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum StatValue {
     Blank,
+    Integer(i64),
+    /// A `Currency` payload, scaled by 10,000 like the scalar's own representation.
+    Currency(i64),
+    /// A `Decimal` or `DateTime` observation, already a binary float.
     Number(f64),
 }
 
@@ -171,14 +180,46 @@ impl StatValue {
             Scalar::Blank => Some(StatValue::Blank),
             // Logical values and text are ignored by MEDIANX, PERCENTILEX and the X statistics.
             Scalar::Boolean(_) | Scalar::String(_) => None,
-            _ => value.to_number().filter(|number| number.is_finite()).map(StatValue::Number),
+            Scalar::Integer(payload) => Some(StatValue::Integer(*payload)),
+            Scalar::Currency(payload) => Some(StatValue::Currency(*payload)),
+            Scalar::Decimal(number) | Scalar::DateTime(number) => number.is_finite().then_some(StatValue::Number(*number)),
+        }
+    }
+
+    /// One observation read from storage, which already skipped BLANK, logical and text cells.
+    fn from_observation(observation: NumericObservation) -> Option<Self> {
+        match observation {
+            NumericObservation::Integer(payload) => Some(StatValue::Integer(payload)),
+            NumericObservation::Currency(payload) => Some(StatValue::Currency(payload)),
+            NumericObservation::Double(number) => number.is_finite().then_some(StatValue::Number(number)),
         }
     }
 
     fn number(self) -> f64 {
         match self {
             StatValue::Blank => 0.0,
+            StatValue::Integer(payload) => payload as f64,
+            StatValue::Currency(payload) => payload as f64 / 10_000.0,
             StatValue::Number(number) => number,
+        }
+    }
+
+    /// The observation in hundredths (the currency scale) when it carries an exact integer
+    /// payload, so two values above 2^53 still compare and differ exactly.
+    fn scaled(self) -> Option<i128> {
+        match self {
+            StatValue::Integer(payload) => Some(i128::from(payload) * 10_000),
+            StatValue::Currency(payload) => Some(i128::from(payload)),
+            StatValue::Blank | StatValue::Number(_) => None,
+        }
+    }
+
+    /// `self - origin` as a number. Two exact payloads subtract in `i128` before the single
+    /// conversion to `f64`, so their difference survives values above 2^53.
+    fn difference(self, origin: Self) -> f64 {
+        match (self.scaled(), origin.scaled()) {
+            (Some(a), Some(b)) => (a - b) as f64 / 10_000.0,
+            _ => self.number() - origin.number(),
         }
     }
 }
@@ -188,17 +229,20 @@ fn stat_order(left: &StatValue, right: &StatValue) -> Ordering {
         (StatValue::Blank, StatValue::Blank) => Ordering::Equal,
         (StatValue::Blank, _) => Ordering::Less,
         (_, StatValue::Blank) => Ordering::Greater,
-        (StatValue::Number(a), StatValue::Number(b)) => a.total_cmp(b),
+        _ => match (left.scaled(), right.scaled()) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => left.number().total_cmp(&right.number()),
+        },
     }
 }
 
 /// Numeric column values, ignoring BLANK, logical and text values.
-fn numeric_values(values: &[Scalar]) -> Vec<f64> {
+fn numeric_values(values: &[Scalar]) -> Vec<StatValue> {
     values
         .iter()
         .filter_map(|value| match value {
             Scalar::Blank | Scalar::Boolean(_) | Scalar::String(_) => None,
-            _ => value.to_number().filter(|number| number.is_finite()),
+            _ => StatValue::from_scalar(value),
         })
         .collect()
 }
@@ -280,14 +324,13 @@ impl Statistic {
 fn column_statistic(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, statistic: Statistic) -> Result<Scalar, EvalError> {
     let name = statistic.name();
     let column = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
-    // Storage supplies the same finite observations straight from the column; `numeric_values`
-    // stays the fallback for models that cannot be stored faithfully (ragged or promoted
-    // columns).
-    let numbers = match ev.storage_numeric_values(column, ctx) {
-        Some(numbers) => numbers,
+    // Storage supplies the same finite observations straight from the column, keeping integer and
+    // currency payloads exact; `numeric_values` stays the fallback for models that cannot be
+    // stored faithfully (ragged or promoted columns).
+    let observations: Vec<StatValue> = match ev.storage_numeric_observations(column, ctx) {
+        Some(observations) => observations.into_iter().filter_map(StatValue::from_observation).collect(),
         None => numeric_values(&column_values(ev, column, ctx, name)?),
     };
-    let observations: Vec<StatValue> = numbers.into_iter().map(StatValue::Number).collect();
     statistic_result(statistic, observations)
 }
 
@@ -332,7 +375,10 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             let mut log_sum = 0.0;
             let mut count = 0usize;
             for observation in &observations {
-                let StatValue::Number(number) = *observation else { continue };
+                if matches!(observation, StatValue::Blank) {
+                    continue;
+                }
+                let number = observation.number();
                 if number <= 0.0 {
                     continue;
                 }
@@ -349,34 +395,30 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
             Ok(Scalar::Decimal(mean))
         }
         _ => {
-            let numbers: Vec<f64> = observations
-                .iter()
-                .filter_map(|observation| match observation {
-                    StatValue::Number(number) => Some(*number),
-                    StatValue::Blank => None,
-                })
-                .collect();
+            let numbers: Vec<StatValue> = observations.iter().filter(|observation| !matches!(observation, StatValue::Blank)).copied().collect();
             if numbers.len() < 2 {
                 return Err(EvalError::new(format!("{name} requires at least two non-blank numeric values")));
             }
             let count = numbers.len() as f64;
             // The absolute mean of huge, nearly equal values is often not representable, while
-            // their deviations are: center on the first observation before averaging. When that
-            // subtraction overflows (opposite extreme observations), normalize the observations
-            // first and restore the scale after the spread is computed.
+            // their deviations are: center on the first observation before averaging. Two exact
+            // integer or currency payloads subtract exactly on the way, so values above 2^53 that
+            // share an `f64` keep their difference. When that subtraction overflows (opposite
+            // extreme observations), normalize the observations first and restore the scale after
+            // the spread is computed.
             let origin = numbers[0];
             let mut scale = 1.0;
-            let mut unit: Vec<f64> = numbers.iter().map(|number| number - origin).collect();
+            let mut unit: Vec<f64> = numbers.iter().map(|number| number.difference(origin)).collect();
             if !unit.iter().all(|value| value.is_finite()) {
-                scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
-                unit = numbers.iter().map(|number| number / scale).collect();
+                scale = numbers.iter().map(|number| number.number().abs()).fold(0.0, f64::max);
+                unit = numbers.iter().map(|number| number.number() / scale).collect();
             }
             let sum = unit.iter().sum::<f64>();
             let mean = if sum.is_finite() { sum / count } else { unit.iter().map(|value| value / count).sum::<f64>() };
             let mut deviations: Vec<f64> = unit.iter().map(|value| value - mean).collect();
             if deviations.iter().any(|value| !value.is_finite()) {
-                scale = numbers.iter().map(|number| number.abs()).fold(0.0, f64::max);
-                unit = numbers.iter().map(|number| number / scale).collect();
+                scale = numbers.iter().map(|number| number.number().abs()).fold(0.0, f64::max);
+                unit = numbers.iter().map(|number| number.number() / scale).collect();
                 let sum = unit.iter().sum::<f64>();
                 let fallback_mean = if sum.is_finite() { sum / count } else { unit.iter().map(|value| value / count).sum::<f64>() };
                 deviations = unit.iter().map(|value| value - fallback_mean).collect();
@@ -421,7 +463,7 @@ fn statistic_result(statistic: Statistic, mut observations: Vec<StatValue>) -> R
 fn scalar_from_stat(value: &StatValue) -> Scalar {
     match value {
         StatValue::Blank => Scalar::Blank,
-        StatValue::Number(number) => Scalar::Decimal(*number),
+        _ => Scalar::Decimal(value.number()),
     }
 }
 
@@ -434,7 +476,7 @@ fn percentile_column(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, 
     let column = args.first().ok_or_else(|| EvalError::new(format!("{name} needs a column")))?;
     let values = column_values(ev, column, ctx, name)?;
     let k = percentile_k(ev, args, 1, ctx, name)?;
-    let mut observations: Vec<StatValue> = numeric_values(&values).into_iter().map(StatValue::Number).collect();
+    let mut observations: Vec<StatValue> = numeric_values(&values);
     percentile_result(&mut observations, k, exclusive, name)
 }
 

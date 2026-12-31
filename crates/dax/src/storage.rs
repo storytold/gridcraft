@@ -303,6 +303,32 @@ impl ValueRef<'_> {
     }
 }
 
+/// One numeric observation with its exact integer payload kept.
+///
+/// Widening an `Integer` or `Currency` payload to `f64` merges adjacent values above 2^53; an
+/// aggregate that differences its observations (the variance and standard deviation family) needs
+/// the exact payload to keep them apart. `Decimal` and `DateTime` cells are already binary floats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NumericObservation {
+    Integer(i64),
+    /// Currency stored as an integer scaled by 10,000, matching [`Scalar::Currency`].
+    Currency(i64),
+    /// A `Decimal` or `DateTime` cell, already a binary float.
+    Double(f64),
+}
+
+impl NumericObservation {
+    /// The DAX numeric coercion: an `Integer` is itself, `Currency` is divided by 10,000 and a
+    /// `Decimal` or `DateTime` cell is already a number.
+    pub fn to_number(self) -> f64 {
+        match self {
+            NumericObservation::Integer(payload) => payload as f64,
+            NumericObservation::Currency(payload) => payload as f64 / 10_000.0,
+            NumericObservation::Double(number) => number,
+        }
+    }
+}
+
 /// The physical representation of a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnKind {
@@ -1116,6 +1142,28 @@ impl TableStorage {
             ValueRef::Integer(cell) => values.push(cell as f64),
             ValueRef::Currency(cell) => values.push(cell as f64 / 10_000.0),
             ValueRef::Decimal(cell) | ValueRef::DateTime(cell) => values.push(cell),
+            ValueRef::Blank | ValueRef::Boolean(_) | ValueRef::Text(_) => {}
+        });
+        Ok(values)
+    }
+
+    /// The numeric observations of `column` over `rows`, in row order, with integer and currency
+    /// payloads kept exact.
+    ///
+    /// The same observation list as [`Self::numeric_values`], for aggregates whose result depends
+    /// on the difference between two observations: a variance over `Integer` rows above 2^53 needs
+    /// the exact payloads, which `f64` cannot hold apart. Non-finite `Decimal` cells are kept;
+    /// callers that need finite observations filter them.
+    pub fn numeric_observations(&self, column: usize, rows: &[usize]) -> Result<Vec<NumericObservation>, StorageError> {
+        let storage = self.column_checked(column)?;
+        self.check_rows(storage, rows)?;
+        let mut values = Vec::with_capacity(rows.len());
+        // Every representation decodes through the borrowed view, so a run-length encoded column
+        // and a plain one take the same path and a text cell never clones its label here.
+        storage.data().visit_rows(rows, |_, value| match value {
+            ValueRef::Integer(cell) => values.push(NumericObservation::Integer(cell)),
+            ValueRef::Currency(cell) => values.push(NumericObservation::Currency(cell)),
+            ValueRef::Decimal(cell) | ValueRef::DateTime(cell) => values.push(NumericObservation::Double(cell)),
             // BLANK, logical and text values are not numeric observations in DAX.
             ValueRef::Blank | ValueRef::Boolean(_) | ValueRef::Text(_) => {}
         });
