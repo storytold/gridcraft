@@ -3271,6 +3271,8 @@ dependencies = [
  "gridcraft-xlsx",
  "image",
  "log",
+ "rustix 1.1.6",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
@@ -3278,6 +3280,8 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "web-time",
+ "winsafe",
+ "winx",
  "zip",
 ]
 

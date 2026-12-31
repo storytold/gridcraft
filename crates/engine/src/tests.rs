@@ -7467,6 +7467,44 @@ fn encrypted_book(password: &str) -> Vec<u8> {
 }
 
 #[test]
+fn open_bytes_with_a_save_target_keeps_it_without_recording_a_disk_source() {
+    let mut session = s();
+    let bytes = crate::io::save_bytes(&session.doc().unwrap().wb, "book.xlsx").unwrap();
+    session.execute("file.open", json!({"name": "book.xlsx", "base64": crate::io::base64_encode(&bytes), "path": "copy.xlsx"})).unwrap();
+    let document = session.doc().unwrap();
+    assert_eq!(document.path.as_deref(), Some("copy.xlsx"));
+    assert!(document.opened_from.is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pdf_output_preserves_imported_and_encrypted_sources() {
+    const PASSWORD: &str = "synthetic-open-password";
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("export.pdf");
+
+    for (name, bytes) in [("imported.ods", ods_fixture()), ("encrypted.xlsx", encrypted_book(PASSWORD))] {
+        let source = dir.path().join(name);
+        std::fs::write(&source, &bytes).unwrap();
+
+        let mut disk = Session::new();
+        disk.execute("file.open", json!({"path": source, "password": PASSWORD})).unwrap();
+        assert!(disk.doc().unwrap().path.is_none());
+        for command in ["file.exportPdf", "file.print"] {
+            let error = disk.execute(command, json!({"path": source})).unwrap_err();
+            assert!(error.to_string().contains("source workbook"), "{error}");
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        }
+        disk.execute("file.exportPdf", json!({"path": destination})).unwrap();
+        assert!(std::fs::read(&destination).unwrap().starts_with(b"%PDF-"));
+
+        let mut upload = Session::new();
+        upload.execute("file.open", json!({"name": name, "path": source, "base64": crate::io::base64_encode(&bytes), "password": PASSWORD})).unwrap();
+        assert!(upload.doc().unwrap().opened_from.is_none());
+    }
+}
+
+#[test]
 fn a_password_to_modify_asks_for_it_or_a_read_only_open() {
     const PW: &str = "synthetic-modify-pw";
     let mut src = s();
@@ -7526,12 +7564,39 @@ fn a_read_only_open_never_saves_over_its_reserved_file() {
     let err = s.execute("file.save", json!({"path": path})).unwrap_err().to_string();
     assert!(err.contains("read-only"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    // Supplying bytes reserves the explicit path without making it a filesystem source.
+    let mut upload = Session::new();
+    upload.execute("file.open", json!({"base64": crate::io::base64_encode(&bytes), "path": path, "readOnly": true})).unwrap();
+    assert!(upload.doc().unwrap().opened_from.is_none());
+    assert_eq!(upload.doc().unwrap().wb.source_dir.as_deref(), Some(dir.as_path()));
+    assert_eq!(upload.doc().unwrap().wb.source_path.as_deref(), Some(std::path::Path::new(&path)));
+    for command in ["file.save", "file.print", "file.exportPdf"] {
+        let err = upload.execute(command, json!({"path": path})).unwrap_err().to_string();
+        let expected = if command == "file.save" { "read-only" } else { "source workbook" };
+        assert!(err.contains(expected), "{command}: {err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
     let dotted = dir.join(".").join("reserved.xlsx").to_string_lossy().into_owned();
     let err = s.execute("file.save", json!({"path": dotted})).unwrap_err().to_string();
     assert!(err.contains("read-only"), "the same file under another spelling: {err}");
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "the reserved file is untouched");
+    #[cfg(any(unix, windows))]
+    {
+        let moved = dir.join("moved.xlsx");
+        let link = dir.join("alias.xlsx");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::hard_link(&moved, &link).unwrap();
+        for dest in [&moved, &link] {
+            let err = s.execute("file.save", json!({"path": dest})).unwrap_err();
+            assert!(err.to_string().contains("read-only"), "{err}");
+            assert_eq!(std::fs::read(dest).unwrap(), bytes);
+        }
+    }
     s.execute("file.saveAs", json!({"path": copy})).unwrap();
     assert!(std::fs::metadata(&copy).is_ok());
+    #[cfg(any(target_os = "linux", target_vendor = "apple", windows))]
+    s.execute("file.save", json!({})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
 
