@@ -10,16 +10,22 @@ use serde_json::json;
 
 use crate::common::Harness;
 
-/// A two-series chart made with `insert.chart`'s `type` `t` and `subtype` `sub`, with Format Chart Area open.
-fn open_pane(t: &str, sub: &str) -> Harness {
-    let mut session = Session::new();
+/// Opens a new workbook holding a two-series chart and returns the chart's id.
+fn new_workbook_with_chart(session: &mut Session, t: &str, sub: &str) -> u32 {
     session.new_workbook();
     let rows = json!([["Month", "North", "South"], ["Jan", 10, 30], ["Feb", 14, 27], ["Mar", 21, 25], ["Apr", 24, 19]]);
     session.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
     session.execute("selection.set", json!({"range": "A1:C5"})).unwrap();
     let chart = session.execute("insert.chart", json!({"type": t, "subtype": sub, "at": "E3"})).unwrap();
+    chart["chart"].as_u64().unwrap() as u32
+}
+
+/// A two-series chart made with `insert.chart`'s `type` `t` and `subtype` `sub`, with Format Chart Area open.
+fn open_pane(t: &str, sub: &str) -> Harness {
+    let mut session = Session::new();
+    let chart = new_workbook_with_chart(&mut session, t, sub);
     let mut h = crate::support::harness(session, 4);
-    h.state_mut().select_object_id(chart["chart"].as_u64().map(|id| id as u32));
+    h.state_mut().select_object_id(Some(chart));
     h.state_mut().grid.pane = Some("formatChart".into());
     h.run_steps(2);
     let series = h.state().session.active().unwrap().wb.active().unwrap().charts[0].series.len();
@@ -139,6 +145,21 @@ fn the_same_trendline_is_not_added_twice() {
     assert_eq!(trendlines(&h, 0).len(), 1);
     click(&mut h, Role::CheckBox, "Show equation");
     assert!(!h.get_by_role_and_label(Role::Button, "Add Trendline").accesskit_node().is_disabled(), "a different one can be added");
+}
+
+/// Chart ids start over in every workbook.
+#[test]
+fn choices_stay_with_their_workbook() {
+    let mut h = open_trendline("scatter");
+    let first = h.state().session.active().unwrap().wb.active().unwrap().charts[0].id;
+    type_number(&mut h, "Forecast forward", "2");
+    let second = new_workbook_with_chart(&mut h.state_mut().session, "scatter", "");
+    assert_eq!(first, second, "the two charts share an id");
+    h.run_steps(2);
+    h.state_mut().select_object_id(Some(second));
+    h.state_mut().grid.pane = Some("formatChart".into());
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Forecast forward").value().as_deref(), Some("0"));
 }
 
 #[test]

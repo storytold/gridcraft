@@ -402,8 +402,9 @@ fn trendline_section(app: &mut SheetApp, ui: &mut Ui, chart: &gridcraft_engine::
         let name = |i: usize| {
             data.as_ref().and_then(|d| d.series.get(i)).map(|x| x.name.clone()).unwrap_or_else(|| format!("{} {}", lang.tr("Series"), i + 1))
         };
-        // The choices stay in the pane until Add Trendline sends them.
-        let draft = egui::Id::unique(("gridcraft.chart_trendline_draft", chart.id));
+        // The choices stay in the pane until Add Trendline sends them. Chart ids start over in every workbook.
+        let doc = app.session.active().map(|d| d.uid);
+        let draft = egui::Id::unique(("gridcraft.chart_trendline_draft", doc, chart.id));
         let (mut series, mut t) = ui.data_mut(|d| d.get_temp::<(usize, Trendline)>(draft)).unwrap_or((first, Trendline::default()));
         if !eligible.contains(&series) {
             series = first;
