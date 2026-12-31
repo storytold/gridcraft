@@ -952,6 +952,23 @@ fn choose_with_an_array_index() {
     assert_eq!(t.num("D7"), 30.0);
 }
 
+/// ROW and COLUMN number every row or column of a bounded range, whatever the sheet holds:
+/// `ROW($1:$3000)` is a common counter. The formulas stand in row 1, inside the counted rows.
+#[test]
+fn row_and_column_number_every_line_of_a_bounded_range() {
+    let mut t = T::new();
+    for (at, formula, want) in [
+        ("A1", "=ROWS(ROW($1:$3000))", 3000.0),
+        ("B1", "=SUMPRODUCT(ROW($1:$3000))", 3000.0 * 3001.0 / 2.0),
+        ("C1", "=INDEX(ROW($1:$3000),3000)", 3000.0),
+        ("D1", "=COLUMNS(COLUMN($A:$E))", 5.0),
+        ("E1", "=SUMPRODUCT(COLUMN(B:D))", 2.0 + 3.0 + 4.0),
+    ] {
+        t.set(at, formula);
+        assert_eq!(t.get(at), Value::Number(want), "{formula}");
+    }
+}
+
 #[test]
 fn references_functions() {
     let mut t = T::new();
