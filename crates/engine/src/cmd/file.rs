@@ -298,7 +298,7 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     // A named sheet is the one a single-sheet format (CSV/TSV) writes, even if another sheet
     // was activated after the download was chosen.
     let wb = if p.get("sheet").is_some() {
-        let mut wb = (*d.wb).clone();
+        let wb = (*d.wb).clone();
         wb.set_active_sheet(target_sheet(s, p)?);
         std::borrow::Cow::Owned(wb)
     } else {
