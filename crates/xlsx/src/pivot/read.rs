@@ -1,7 +1,8 @@
 use super::{
-    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_GC_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError,
+    MAX_FIELDS, MAX_ITEMS, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort,
+    PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, decode_xstring, encode_xstring, func_caption, func_from, number_to_text, quote_sheet,
+    serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -117,7 +118,7 @@ impl CachesIn {
 /// Most data connections read from `xl/connections.xml`.
 const MAX_CONNECTIONS: usize = 100_000;
 
-fn item_label_el(e: &El, sys: DateSystem) -> String {
+fn item_label_el(e: &El, sys: DateSystem, by_gridcraft: bool) -> String {
     let v = e.attr("v").unwrap_or("");
     match e.name.as_str() {
         "m" => "(blank)".into(),
@@ -127,7 +128,13 @@ fn item_label_el(e: &El, sys: DateSystem) -> String {
         "d" => crate::sheet_read::parse_iso_datetime_with(v, |y, m, d| serial_from_iso_ymd(sys, y, m, d))
             .map(number_to_text)
             .unwrap_or_else(|| v.to_string()),
-        _ => v.to_string(),
+        _ => {
+            let text = decode_xstring(v);
+            // GridCraft used to write this text unescaped. It escapes only control characters and the
+            // `_` of a literal escape, so any other escape in its caches (`_x0041_`) is literal text.
+            let literal = by_gridcraft && !text.contains(char::is_control) && !encode_xstring(&text).eq_ignore_ascii_case(v);
+            if literal { v.to_string() } else { text }
+        }
     }
 }
 
@@ -197,11 +204,13 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         }
     };
     let sys = cx.date_system;
+    let by_gridcraft = x.attr("refreshedBy") == Some("GridCraft");
     let mut fields = Vec::new();
     let mut truncated = false;
     if let Some(cf) = x.child("cacheFields") {
         for f in capped(cf.kids("cacheField"), &mut truncated) {
-            let items = f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+            let items =
+                f.child("sharedItems").map(|si| si.children.iter().map(|e| item_label_el(e, sys, by_gridcraft)).collect()).unwrap_or_default();
             let group = f.child("fieldGroup").map(|g| {
                 let base = g.attr_u32("base").map(|b| b as usize);
                 let by = match g.child("rangePr").map(|r| r.attr("groupBy").unwrap_or("range")) {
@@ -211,7 +220,8 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
                     Some("days") => Some(PivotDateGroup::Days),
                     _ => None,
                 };
-                let gi = g.child("groupItems").map(|gi| gi.children.iter().map(|e| item_label_el(e, sys)).collect()).unwrap_or_default();
+                let gi =
+                    g.child("groupItems").map(|gi| gi.children.iter().map(|e| item_label_el(e, sys, by_gridcraft)).collect()).unwrap_or_default();
                 (base, by, gi)
             });
             fields.push(FieldIn {
@@ -302,6 +312,36 @@ fn has_custom_subtotals(e: &El) -> bool {
 fn x14_ext<'a>(e: &'a El, uri: &str) -> Option<&'a El> {
     let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(uri)))?;
     ext.children.first()
+}
+
+/// A field's selection from its `<item h="1">` markers and GridCraft's extension. The extension wins
+/// only when it agrees with the markers: it then adds just the labels the field has no item for.
+/// Otherwise another app changed or cleared the filter after GridCraft wrote it, and the markers win.
+fn field_selected(e: &El, items: &[&El], labels: &[String]) -> Option<Vec<String>> {
+    let any_hidden = items.iter().any(|it| it.flag("h", false));
+    let lab = |it: &El| it.attr_u32("x").and_then(|k| labels.get(k as usize));
+    let agrees = |sel: &Vec<String>| {
+        let sel: std::collections::HashSet<String> = sel.iter().map(|l| l.to_lowercase()).collect();
+        let mut picked = items.iter().filter_map(|it| Some((sel.contains(&lab(it)?.to_lowercase()), it.flag("h", false))));
+        if any_hidden {
+            return picked.all(|(picked, hidden)| picked != hidden);
+        }
+        // GridCraft hides no item only when the selection holds every item or none of them.
+        let first = picked.next();
+        picked.all(|p| Some(p) == first)
+    };
+    let saved = gc_filter_selected(e).filter(agrees);
+    if !any_hidden {
+        return saved;
+    }
+    saved.or_else(|| Some(items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it).cloned()).collect()))
+}
+
+/// GridCraft's explicit filter selection from a `<pivotField>` extension (see [`field_selected`]).
+fn gc_filter_selected(e: &El) -> Option<Vec<String>> {
+    let ext = e.child("extLst")?.kids("ext").find(|x| x.attr("uri").is_some_and(|u| u.eq_ignore_ascii_case(EXT_GC_FIELD)))?;
+    let filter = ext.child("filter")?;
+    Some(filter.kids("item").take(MAX_ITEMS).filter_map(|it| it.attr("v").map(decode_xstring)).collect())
 }
 
 /// A pivot field's sort by value, from its `<autoSortScope>`: the data field (dataFields
@@ -482,8 +522,9 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
                 if f.sort == PivotSort::None && (group == PivotDateGroup::None || reordered) {
                     f.item_order = items.iter().filter_map(|it| lab(it)).collect();
                 }
-                if items.iter().any(|it| it.flag("h", false)) && axis_filtered.insert(name.to_lowercase()) {
-                    let shown: Vec<String> = items.iter().filter(|it| !it.flag("h", false)).filter_map(|it| lab(it)).collect();
+                if let Some(shown) = field_selected(e, &items, labels)
+                    && axis_filtered.insert(name.to_lowercase())
+                {
                     filters.push(PivotFilter { source_col: name.clone(), selected: Some(shown) });
                 }
             }
@@ -501,16 +542,7 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
         let selected = if let Some(k) = p.attr_u32("item") {
             labels.get(k as usize).map(|l| vec![l.clone()])
         } else {
-            pf(i).and_then(|e| {
-                let items = items_of(e);
-                items.iter().any(|it| it.flag("h", false)).then(|| {
-                    items
-                        .iter()
-                        .filter(|it| !it.flag("h", false))
-                        .filter_map(|it| it.attr_u32("x").and_then(|k| labels.get(k as usize)).cloned())
-                        .collect()
-                })
-            })
+            pf(i).and_then(|e| field_selected(e, &items_of(e), labels))
         };
         page_filters.push(PivotFilter { source_col: name, selected });
     }
