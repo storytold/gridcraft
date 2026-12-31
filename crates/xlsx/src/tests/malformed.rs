@@ -655,6 +655,17 @@ fn outline_symbols_flag_round_trips() {
     assert!(wb.sheet(0).unwrap().show_outline_symbols);
 }
 
+#[test]
+fn transition_evaluation_round_trips_without_other_sheet_properties() {
+    for (properties, enabled) in [(r#"<sheetPr transitionEvaluation="1"/>"#, true), (r#"<sheetPr transitionEvaluation="0"/>"#, false), ("", false)] {
+        let body = format!("{properties}<sheetData/>");
+        let (wb, _) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
+        assert_eq!(wb.sheet(0).unwrap().transition_evaluation, enabled);
+        let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+        assert_eq!(back.sheet(0).unwrap().transition_evaluation, enabled);
+    }
+}
+
 /// Outline Settings (`outlinePr summaryBelow="0" summaryRight="0"`) are read and written back,
 /// between the tab color and the page setup properties.
 #[test]

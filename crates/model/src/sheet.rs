@@ -169,6 +169,9 @@ pub struct Sheet {
     #[serde(skip)]
     pub split_pane: Option<SplitPane>,
     pub tab_color: Option<Color>,
+    /// XLSX `sheetPr transitionEvaluation`: arithmetic on this sheet counts text as zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transition_evaluation: bool,
     pub visibility: Visibility,
     pub show_gridlines: bool,
     pub show_headings: bool,
@@ -266,6 +269,7 @@ impl Sheet {
             freeze: None,
             split_pane: None,
             tab_color: None,
+            transition_evaluation: false,
             visibility: Visibility::Visible,
             show_gridlines: true,
             show_outline_symbols: true,

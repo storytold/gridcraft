@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::{binary_scalar_snapped, map_unary};
+use array::{binary_scalar_snapped, binary_values_in, map_unary};
 pub use array::{binary_values, zip2};
 pub use call::{CallGives, call_gives};
 pub use format::r1c1_to_a1;
@@ -477,6 +477,11 @@ impl<'h> Evaluator<'h> {
         self.deref(ev)
     }
 
+    /// The formula's sheet decides how arithmetic treats text, even for references to other sheets.
+    fn text_as_zero(&self) -> bool {
+        self.host.workbook().sheet(self.sheet).is_some_and(|s| s.transition_evaluation)
+    }
+
     /// Evaluates the root of a formula. Excel snaps a near-cancelling add or subtract to exactly 0
     /// only here (and in the last addition of a `SUM`), never inside parentheses, unary signs,
     /// `IF` branches or an inner step: `=A1-B1` is 0 over two numbers one ulp apart, `=(A1-B1)` is not.
@@ -492,7 +497,8 @@ impl<'h> Evaluator<'h> {
                 let y = self.value(b);
                 self.depth -= 1;
                 let sys = self.host.workbook().date_system;
-                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys))
+                let text_as_zero = self.text_as_zero();
+                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys, text_as_zero))
             }
             _ => self.value(e),
         }
@@ -838,6 +844,7 @@ impl<'h> Evaluator<'h> {
             },
             op == UnOp::Plus,
             sys,
+            self.text_as_zero(),
         ))
     }
 
@@ -936,9 +943,10 @@ impl<'h> Evaluator<'h> {
                     left = l.as_ref();
                 }
                 let mut acc = self.value(left);
+                let text_as_zero = self.text_as_zero();
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    acc = binary_values_in(o, &acc, &y, self.host.workbook().date_system, text_as_zero);
                 }
                 Ev::V(acc)
             }
