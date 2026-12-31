@@ -452,3 +452,127 @@ fn the_button_in_a_replaced_heading_opens_that_columns_filter_menu() {
     assert_eq!(h.state().grid.filter_menu, None);
     assert_eq!(h.state().session.active().unwrap().selection.current().a1(), "D:D");
 }
+
+#[test]
+fn table_corner_cursor_points_into_the_table() {
+    for rtl in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:E8", &["Region", "Units", "Price"]);
+        s.execute("view.rightToLeft", json!({"on": rtl})).unwrap();
+        let mut h = crate::support::stepped_harness(s);
+        let geo = h.state().grid.geo.clone().unwrap();
+        assert_eq!(geo.rtl, rtl);
+        let r = geo.cell_rect(&sheet(&h.state().session), CellRef::parse("C3").unwrap());
+        let tip = geo.mirror_pos(r.left_top() + vec2(geo.z, geo.z));
+        h.input_mut().events.push(Event::PointerMoved(tip));
+        h.run_steps(2);
+
+        let behind = |x: f32, y: f32| tip + vec2(if rtl { x } else { -x }, -y);
+        let shaft = [behind(12.0, 12.0), behind(5.0, 5.0)];
+        let head = [tip, behind(8.0, 4.0), behind(4.0, 8.0)];
+        let shapes = &h.output().shapes;
+        assert!(
+            shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment { points, .. } if *points == shaft)),
+            "missing corner shaft for rtl={rtl}"
+        );
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(path) if path.points == head)), "missing corner tip for rtl={rtl}");
+    }
+}
+
+#[test]
+fn table_corner_and_shift_edges_preserve_table_scope() {
+    for totals in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        table(&mut s, "C3:E8", &["Region", "Units", "Price"]);
+        table(&mut s, "G3:H8", &["Item", "Count"]);
+        if totals {
+            s.execute("table.totalRow", json!({"table": "Table1", "on": true})).unwrap();
+        }
+        let mut h = crate::support::stepped_harness(s);
+        let sh = sheet(&h.state().session);
+        let geo = h.state().grid.geo.clone().unwrap();
+        let edge = |at: &str| {
+            let r = geo.cell_rect(&sh, CellRef::parse(at).unwrap());
+            pos2(r.center().x, r.top() + geo.z)
+        };
+        let r = geo.cell_rect(&sh, CellRef::parse("C3").unwrap());
+        let corner = pos2(r.left() + geo.z, r.top() + geo.z);
+        let last = 8;
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("C3").unwrap()).center());
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "C3");
+        h.run_steps(30);
+        h.input_mut().events.push(Event::PointerMoved(corner));
+        h.run_steps(2);
+        assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::None);
+        click(&mut h, corner);
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("C4:E{last}"));
+        click(&mut h, corner);
+        let whole = if totals { "C3:E9" } else { "C3:E8" };
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), whole);
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("A1").unwrap()).center());
+        click(&mut h, edge("D3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D4:D8");
+        let shift_click = |h: &mut Harness, at: Pos2| {
+            let modifiers = Modifiers::SHIFT;
+            h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+            h.input_mut()
+                .events
+                .extend([Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers }]);
+            h.step();
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers });
+            h.run_steps(3);
+            h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(2);
+        };
+        shift_click(&mut h, edge("E3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:E{last}"));
+        h.input_mut().events.extend([
+            Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]);
+        h.run_steps(2);
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "E4");
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("E3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:E{last}"));
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "E4");
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("D3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:D{last}"));
+        assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "D4");
+        shift_click(&mut h, edge("E3"));
+        shift_click(&mut h, edge("C3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("C4:D{last}"));
+        shift_click(&mut h, edge("D3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), format!("D4:D{last}"));
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("A1").unwrap()).center());
+        click(&mut h, edge("E3"));
+        click(&mut h, edge("E3"));
+        shift_click(&mut h, edge("C3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), whole);
+        shift_click(&mut h, edge("D3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), if totals { "D3:E9" } else { "D3:E8" });
+        assert_eq!(h.state().session.active().unwrap().selection.active.col, 4, "the original column remains active");
+        h.state_mut().session.execute("selection.set", json!({"range": "B4:D8"})).unwrap();
+        shift_click(&mut h, edge("E3"));
+        assert_eq!(
+            h.state().session.active().unwrap().selection.a1(),
+            "B3:E4",
+            "ordinary Shift-click handles a selection spilling outside the table"
+        );
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("A1").unwrap()).center());
+        click(&mut h, edge("D3"));
+        shift_click(&mut h, edge("G3"));
+        assert_eq!(h.state().session.active().unwrap().selection.a1(), "D3:G4", "a different table uses ordinary Shift-click");
+        click(&mut h, geo.cell_rect(&sh, CellRef::parse("A1").unwrap()).center());
+        click(&mut h, edge("D3"));
+        shift_click(&mut h, edge("C3"));
+        assert_eq!(h.state().session.active().unwrap().selection.anchor.a1(), "D4");
+        shift_click(&mut h, edge("G3"));
+        let selection = &h.state().session.active().unwrap().selection;
+        assert_eq!(selection.a1(), "D3:G4", "ordinary Shift-click keeps the original table anchor");
+        assert_eq!(selection.anchor.a1(), "D4");
+    }
+}
