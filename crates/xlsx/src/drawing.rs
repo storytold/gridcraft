@@ -269,6 +269,14 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     if let Some(shape) = ink::read(obj, anchor) {
         return Some(shape);
     }
+    let xf = sp.child("xfrm");
+    let rotation = xf
+        .and_then(|x| x.attr("rot"))
+        .and_then(|r| r.parse::<f64>().ok())
+        .filter(|r| r.is_finite())
+        .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
+    let flip_h = xf.is_some_and(|x| x.flag("flipH", false));
+    let flip_v = xf.is_some_and(|x| x.flag("flipV", false));
     let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
     let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
     let ln = sp.child("ln");
@@ -322,7 +330,9 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
             line: ink,
             text,
             format: Default::default(),
-            rotation: 0.0,
+            rotation,
+            flip_h,
+            flip_v,
             math: Default::default(),
         });
     }
@@ -333,13 +343,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     format.no_fill = sp.child("noFill").is_some();
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;
-    let rotation = sp
-        .child("xfrm")
-        .and_then(|x| x.attr("rot"))
-        .and_then(|r| r.parse::<f64>().ok())
-        .filter(|r| r.is_finite())
-        .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default() })
+    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, flip_h, flip_v, math: Default::default() })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -626,15 +630,24 @@ fn parse_craft_fragment(xml: &str) -> Option<craft_xml::El> {
 }
 
 fn xfrm(a: &Anchor, tag: &str) -> String {
-    xfrm_rot(a, tag, 0.0)
+    xfrm_rot(a, tag, 0.0, false, false)
 }
 
 /// `deg` is written as `rot`, in 60000ths of a degree.
-fn xfrm_rot(a: &Anchor, tag: &str, deg: f32) -> String {
+fn xfrm_rot(a: &Anchor, tag: &str, deg: f32, flip_h: bool, flip_v: bool) -> String {
     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
     let rot = (f64::from(deg.rem_euclid(360.0)) * 60000.0).round() as i64;
-    let rot = if rot > 0 { format!(" rot=\"{rot}\"") } else { String::new() };
-    format!("<{tag}{rot}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", e(a.width), e(a.height))
+    let mut attrs = String::new();
+    if rot > 0 {
+        let _ = write!(attrs, " rot=\"{rot}\"");
+    }
+    if flip_h {
+        attrs.push_str(" flipH=\"1\"");
+    }
+    if flip_v {
+        attrs.push_str(" flipV=\"1\"");
+    }
+    format!("<{tag}{attrs}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", e(a.width), e(a.height))
 }
 
 pub fn srgb(c: &Color, theme: &Theme) -> Option<String> {
@@ -731,7 +744,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
-        xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
+        xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation, sh.flip_h, sh.flip_v)
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");

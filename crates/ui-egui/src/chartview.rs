@@ -286,6 +286,34 @@ pub(crate) fn anchor_rect(geo: &Geo, sh: &Sheet, a: &Anchor) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(a.width * geo.z, a.height.max(1.0) * geo.z))
 }
 
+/// The rendered line/arrow endpoints after `a:xfrm` flips (ECMA-376 Part 1 §20.1.7.6): the default
+/// runs from the top-left corner to the bottom-right (`\`); `flipV` makes it run from the
+/// bottom-left to the top-right (`/`), and `flipH` mirrors it left-to-right.
+fn shape_line_points(r: Rect, flip_h: bool, flip_v: bool) -> (Pos2, Pos2) {
+    let mut a = r.left_top();
+    let mut b = r.right_bottom();
+    if flip_h {
+        a.x = r.right();
+        b.x = r.left();
+    }
+    if flip_v {
+        a.y = r.bottom();
+        b.y = r.top();
+    }
+    (a, b)
+}
+
+/// The arrowhead's tip and unit direction for a line from `a` to `b` (the head sits at `b`).
+fn arrow_tip_dir(a: Pos2, b: Pos2) -> Option<(Pos2, egui::Vec2)> {
+    let v = b - a;
+    (v.length_sq() > 1e-6).then(|| (b, v.normalized()))
+}
+
+/// Mirrors a point within `r` about the vertical/horizontal centre lines.
+fn flip_point(r: Rect, p: Pos2, flip_h: bool, flip_v: bool) -> Pos2 {
+    pos2(if flip_h { r.left() + r.right() - p.x } else { p.x }, if flip_v { r.top() + r.bottom() - p.y } else { p.y })
+}
+
 /// The shapes one floating object painted (indices into the painter's layer) and its logical
 /// rectangle, so a right-to-left sheet can move it as a whole instead of mirroring it.
 pub(crate) struct PaintedObject {
@@ -365,7 +393,8 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 p.add(PathShape::convex_polygon(pts, fill, outline));
             }
             ShapeKind::Triangle => {
-                p.add(PathShape::convex_polygon(vec![pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()], fill, outline));
+                let pts = [pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()].map(|q| flip_point(r, q, sp.flip_h, sp.flip_v)).to_vec();
+                p.add(PathShape::convex_polygon(pts, fill, outline));
             }
             ShapeKind::Ink => {
                 let pt = gridcraft_engine::cmd::draw::ink_width(sp);
@@ -390,11 +419,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 label = false;
             }
             ShapeKind::Line | ShapeKind::Arrow => {
-                p.line_segment([r.left_top(), r.right_bottom()], Stroke::new(line_width.unwrap_or(2.0), line));
-                if sp.kind == ShapeKind::Arrow {
-                    let d = (r.right_bottom() - r.left_top()).normalized();
+                let (a, b) = shape_line_points(r, sp.flip_h, sp.flip_v);
+                p.line_segment([a, b], Stroke::new(line_width.unwrap_or(2.0), line));
+                if sp.kind == ShapeKind::Arrow
+                    && let Some((tip, d)) = arrow_tip_dir(a, b)
+                {
                     let n = vec2(-d.y, d.x);
-                    let tip = r.right_bottom();
                     p.add(PathShape::convex_polygon(vec![tip, tip - d * 10.0 + n * 5.0, tip - d * 10.0 - n * 5.0], line, Stroke::NONE));
                 }
             }
@@ -831,5 +861,30 @@ pub(crate) mod tests {
             out.textures_delta.clear();
         }
         assert!(checked);
+    }
+
+    #[test]
+    fn flip_v_mirrors_a_line_diagonal_and_its_arrow_direction() {
+        let r = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 70.0));
+        let (a, b) = shape_line_points(r, false, false);
+        assert!(a == r.left_top() && b == r.right_bottom(), "default line runs top-left to bottom-right: {a:?} -> {b:?}");
+        let (a, b) = shape_line_points(r, false, true);
+        assert!(a == r.left_bottom() && b == r.right_top(), "flipV runs bottom-left to top-right: {a:?} -> {b:?}");
+        let (tip, dir) = arrow_tip_dir(a, b).expect("a diagonal arrow has a direction");
+        assert!(tip == r.right_top(), "arrow tip is at the flipped end: {tip:?}");
+        assert!(dir.x > 0.0 && dir.y < 0.0, "arrow points up-right after flipV: {dir:?}");
+    }
+
+    #[test]
+    fn flip_h_and_both_flips_mirror_the_line_and_triangle() {
+        let r = Rect::from_min_max(pos2(10.0, 20.0), pos2(110.0, 70.0));
+        let (a, b) = shape_line_points(r, true, false);
+        assert!(a == r.right_top() && b == r.left_bottom());
+        let (a, b) = shape_line_points(r, true, true);
+        assert!(a == r.right_bottom() && b == r.left_top());
+        let triangle = [pos2(r.center().x, r.top()), r.right_bottom(), r.left_bottom()];
+        let flipped: Vec<Pos2> = triangle.iter().map(|&q| flip_point(r, q, true, false)).collect();
+        assert!((flipped[0].x - r.center().x).abs() < 1e-4 && flipped[0].y == r.top());
+        assert!(flipped[1] == r.left_bottom() && flipped[2] == r.right_bottom());
     }
 }

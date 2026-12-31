@@ -1024,6 +1024,8 @@ mod tests {
                 line: Color::default(),
                 text: String::new(),
                 rotation: 0.0,
+                flip_h: false,
+                flip_v: false,
                 format: ShapeFormat::default(),
                 math: EquationCache::default(),
             }),

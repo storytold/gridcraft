@@ -21,6 +21,8 @@ fn equation(id: u32, cell: &str, latex: &str, ink: Color) -> Shape {
         format: Default::default(),
         math: Default::default(),
         rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
     }
 }
 
@@ -237,6 +239,8 @@ fn a_text_box_stays_a_text_box_and_hostile_sources_survive() {
         format: Default::default(),
         math: Default::default(),
         rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
     });
     wb.sheets[0] = Arc::new(sh);
     let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();

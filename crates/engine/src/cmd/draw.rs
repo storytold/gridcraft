@@ -97,6 +97,8 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
         text,
         format: Default::default(),
         rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
     };
     edit(s, |cx| {
         cx.sheet_mut(si)?.shapes.push(shape);
