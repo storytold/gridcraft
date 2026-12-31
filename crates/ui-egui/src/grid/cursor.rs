@@ -113,6 +113,8 @@ fn hover_cursor(app: &SheetApp, ctx: &egui::Context, resp: &egui::Response, poin
         if app.grid.drag == Drag::None && !pointer.any_down() {
             resp.clone().on_hover_text_at_pointer("Drag to fill cells. Drag from inside a cell to select a range.");
         }
+    } else if !picking && app.editor.is_none() && validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p)) {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
     } else if in_cells && app.editor.is_none() && on_cur_border {
         ctx.set_cursor_icon(CursorIcon::Move);
     } else if column_selection_edge(app, ctx, geo, sh, p).is_some() && !validation_arrow(sh, geo, sel.active).is_some_and(|r| r.contains(p)) {

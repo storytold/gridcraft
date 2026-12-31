@@ -1,7 +1,8 @@
 use super::cell_paint::ink_on;
 use super::geo::Geo;
 use super::{
-    Align2, Arc, CellRef, Color32, FontId, PatternType, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, Workbook, json, pos2, theme, vec2,
+    Align2, Arc, CellRef, Color32, FontId, PatternType, RangeRef, Rect, Sheet, SheetApp, Stroke, StrokeKind, Tokens, Workbook, json, pos2, theme,
+    vec2,
 };
 use crate::controls::EditorUi as _;
 
@@ -99,6 +100,20 @@ pub(super) fn popup_dismissed(response: &egui::Response, was_open: bool) -> bool
     false
 }
 
+/// Hit extent of the fill handle, centred on the selection's bottom-right corner.
+pub(super) const FILL_HANDLE_EXTENT: f32 = 9.0;
+
+/// The fill handle's hit rect for a cell rect, as interaction tests it.
+pub(super) fn fill_handle_hit_rect(cell_rect: Rect) -> Rect {
+    Rect::from_center_size(cell_rect.right_bottom(), vec2(FILL_HANDLE_EXTENT, FILL_HANDLE_EXTENT))
+}
+
+/// The dropdown arrow outside the cell's bottom-right corner.
+fn prior_validation_arrow(r: Rect) -> Rect {
+    let s = r.height().clamp(14.0, 22.0);
+    Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s))
+}
+
 /// The dropdown arrow beside a cell with an in-cell list validation.
 pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(c)))?;
@@ -106,8 +121,61 @@ pub fn validation_arrow(sh: &Sheet, geo: &Geo, c: CellRef) -> Option<Rect> {
         return None;
     }
     let r = geo.cell_rect(sh, c);
-    let s = r.height().clamp(14.0, 22.0);
-    Some(Rect::from_min_size(pos2(r.right() + 1.0, r.bottom() - s), vec2(s, s)))
+    // Merged cells keep the prior rectangle exactly; #4306 owns their geometry.
+    if sh.merge_at(c).is_some() {
+        return Some(prior_validation_arrow(r));
+    }
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return None;
+    }
+    // The pane holding this cell, by value, and the part of the cell it
+    // leaves visible when the cell is partly scrolled under a frozen pane.
+    let pane = geo.range_panes(RangeRef::cell(c)).into_iter().next()?;
+    let visible = r.intersect(pane);
+    let fully_visible = visible.min == r.min && visible.max == r.max;
+    if !visible.is_positive() {
+        return None;
+    }
+    let s = r.height().clamp(14.0, 22.0).min(r.width()).min(r.height());
+    let legacy_within_pane =
+        |rect: Rect| rect.min.x >= pane.min.x && rect.min.y >= pane.min.y && rect.max.x <= pane.max.x && rect.max.y <= pane.max.y;
+    // Too small for the 3 px icon padding on both sides: keep the prior placement
+    // rather than shrinking the icon to nothing or inverting it. A partly
+    // hidden cell keeps it only where it stays inside its own pane.
+    if s <= 6.0 {
+        let prior = prior_validation_arrow(r);
+        return if fully_visible || legacy_within_pane(prior) { Some(prior) } else { None };
+    }
+    let candidate = Rect::from_min_size(pos2(r.right() - s, r.center().y - s / 2.0), vec2(s, s));
+    // One collision decision on the actual candidate: a real filter button
+    // or the in-cell quarter of the fill handle keeps the prior outside
+    // placement, which paint, cursor and hit-testing share.
+    let collides = |rect: Rect| {
+        (sh.has_filter_button(c) && rect.intersects(super::tables::filter_button_rect(geo, sh, c)))
+            || rect.intersects(fill_handle_hit_rect(r).intersect(r))
+    };
+    if fully_visible {
+        return if collides(candidate) { Some(prior_validation_arrow(r)) } else { Some(candidate) };
+    }
+    // Partly hidden: fit the candidate into the visible part, preserving
+    // its centre where it already fits. A visible part too small for the
+    // arrow suppresses it rather than painting or answering input over
+    // the frozen neighbour; a collision on the fitted candidate falls
+    // back only to a prior placement inside the same pane.
+    if visible.width() < s || visible.height() < s {
+        return None;
+    }
+    let fit = |value: f32, lo: f32, hi: f32| if hi < lo { lo } else { value.clamp(lo, hi) };
+    let centre = pos2(
+        fit(candidate.center().x, visible.left() + s / 2.0, visible.right() - s / 2.0),
+        fit(candidate.center().y, visible.top() + s / 2.0, visible.bottom() - s / 2.0),
+    );
+    let fitted = Rect::from_center_size(centre, vec2(s, s));
+    if collides(fitted) {
+        let prior = prior_validation_arrow(r);
+        return if legacy_within_pane(prior) { Some(prior) } else { None };
+    }
+    Some(fitted)
 }
 
 /// Rows the list-validation dropdown shows before it scrolls (Excel shows 8).
