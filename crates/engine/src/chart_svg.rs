@@ -161,12 +161,13 @@ fn opacity(attr: &str, c: Rgba) -> String {
     if c[3] == 255 { String::new() } else { format!(" {attr}-opacity=\"{:.2}\"", f32::from(c[3]) / 255.0) }
 }
 
-/// A coordinate with two decimals; a non-finite value is 0 so the SVG stays well-formed.
+/// A coordinate with two decimals, or six for one below 0.01, where two would make the bars of a dense chart 0 wide;
+/// a non-finite value is 0 so the SVG stays well-formed.
 fn num(v: f32) -> String {
     if !v.is_finite() {
         return "0".into();
     }
-    let s = format!("{v:.2}");
+    let s = if v.abs() < 0.01 { format!("{v:.6}") } else { format!("{v:.2}") };
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
@@ -237,6 +238,11 @@ mod tests {
         chart.anchor.width = 200.0;
         let svg = chart_svg(&doc.wb, 0, &chart, "", usize::MAX).unwrap().unwrap();
         assert!(svg.matches("<rect ").count() >= 1000, "{}", svg.matches("<rect ").count());
+    }
+
+    #[test]
+    fn a_very_thin_bar_keeps_its_size() {
+        assert_eq!([0.0, 0.0042, 0.005, 0.0149, 2.0].map(num), ["0", "0.0042", "0.005", "0.01", "2"]);
     }
 
     #[test]
