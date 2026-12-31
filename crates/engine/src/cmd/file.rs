@@ -158,7 +158,6 @@ fn same_file(a: &str, b: &str) -> bool {
         _ => a == b,
     }
 }
-
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
@@ -175,25 +174,35 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    let user = s.prefs.user_name.clone();
     let d = s.doc_mut()?;
-    // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
-    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
-    let wb = rebased.as_ref().unwrap_or(&d.wb);
+    let full_fidelity = matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json));
+    let wb = if full_fidelity {
+        let mut wb = (*d.wb).clone();
+        stamp_save(&mut wb.props, &user, d.calc.fixed_now.unwrap_or_else(gridcraft_calc::now_serial));
+        std::sync::Arc::new(wb)
+    } else {
+        d.wb.clone()
+    };
+    // Relative paths to linked workbooks are rewritten for the output folder only.
+    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&wb, &f));
+    let written = rebased.as_ref().unwrap_or(&wb);
     let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
-        None => crate::io::save_bytes(wb, &path)?,
+        Some(kind) => crate::io::save_bytes_as(written, &path, kind)?,
+        None => crate::io::save_bytes(written, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
     // since a Distinct Count added after an earlier save is still unreported.
-    let distinct = distinct_count_fields(wb);
+    let distinct = distinct_count_fields(written);
     let distinct_notice = kind == Some(crate::io::FileKind::Xlsx) && distinct.iter().any(|f| !d.distinct_disclosed.contains(f));
     if kind == Some(crate::io::FileKind::Xlsx) {
         d.distinct_disclosed = distinct;
     }
     // Only a full-fidelity format clears the dirty flag and becomes the document's file.
-    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+    if full_fidelity {
+        d.wb = wb;
         // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
         // before the `saved` snapshot, or the workbook would read as dirty the moment it was
         // saved; and only when it changes, so an ordinary Save does not clone the workbook.
@@ -233,6 +242,22 @@ fn distinct_count_fields(wb: &gridcraft_model::Workbook) -> Vec<(usize, usize, u
         }
     }
     fields
+}
+
+/// Record the save time (`modified`, and `created` the first time) and the configured GridCraft
+/// user name (`lastModifiedBy`). Signed-in Excel uses the Office account display name instead. `now` is
+/// a 1900-system serial in UTC; the dates are written as W3CDTF (`2026-10-12T14:05:09Z`).
+fn stamp_save(props: &mut gridcraft_model::DocProps, user: &str, now: f64) {
+    if let Some(t) = gridcraft_core::date::datetime_from_serial(gridcraft_core::DateSystem::D1900, now) {
+        let w3c = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", t.year, t.month, t.day, t.hour, t.minute, t.second);
+        if props.created.is_empty() {
+            props.created = w3c.clone();
+        }
+        props.modified = w3c;
+    }
+    if !user.is_empty() {
+        props.last_modified_by = user.to_string();
+    }
 }
 
 fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
