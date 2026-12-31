@@ -641,6 +641,9 @@ pub struct RefHost<'a> {
     /// scope sheet, where they are read), or [`NAME_HOST`] for a workbook-level defined name
     /// (read on whichever sheet uses it).
     pub name: &'a str,
+    /// The cell the formula is written for, whose table an unqualified `[Column]` is in: a cell
+    /// formula's own cell, the top-left cell of a conditional format or validation.
+    pub cell: Option<gridcraft_core::CellRef>,
 }
 
 /// [`RefHost::name`] for a workbook-level defined name: `[` and `]` can't be in a sheet's name, so
@@ -685,7 +688,7 @@ impl Workbook {
     /// the edit breaks is dropped; one already broken is kept), sparklines, PivotTable sources
     /// (not one that is a table's name alone, which reads the table first) and form controls'
     /// linked cells. The engine's reference-moving edits (renaming sheets and names, deleting sheets,
-    /// renaming tables, inserting and deleting lines and cells, cut-moves) go through it. Not
+    /// renaming tables and their columns, inserting and deleting lines and cells, cut-moves) go through it. Not
     /// visited: table calculated-column and totals formulas, a PivotChart's link to its
     /// PivotTable, a slicer's table, and Python cells' `xl()` references (the engine rewrites
     /// the last itself, and a PivotChart's link on a sheet rename). A legacy array's own range is the
@@ -696,7 +699,7 @@ impl Workbook {
         let sheet_names: Vec<String> = self.sheets.iter().map(|s| s.name.clone()).collect();
         for n in self.names_mut().iter_mut() {
             let name = n.scope.and_then(|i| sheet_names.get(i)).map_or(NAME_HOST, String::as_str);
-            let host = RefHost { sheet: n.scope, name };
+            let host = RefHost { sheet: n.scope, name, cell: None };
             rewrite_with(&mut n.formula, &|e| f(host, e), gridcraft_formula::parse_name);
         }
         // A series name is read by the chart as a reference when it starts with `=`, names a
@@ -721,8 +724,11 @@ impl Workbook {
             // Worked out on the shared sheet; a list is copied only when something in it
             // changes, and a sheet nothing changes on stays shared with undo snapshots.
             let sh: &Sheet = shared;
-            let host = RefHost { sheet: Some(si), name: &sh.name };
-            let f = |e: Expr| f(host, e);
+            let host = RefHost { sheet: Some(si), name: &sh.name, cell: None };
+            let in_cell = |cell: Option<gridcraft_core::CellRef>, e: Expr| f(RefHost { cell, ..host }, e);
+            let in_rule = |cell, t: &mut String| rewrite_text(t, &|e| in_cell(cell, e));
+            let rule_changes = |ranges: &[RangeRef], t: &str| in_rule(RangeRef::top_left(ranges), &mut t.to_string());
+            let f = |e: Expr| in_cell(None, e);
             let changes = |t: &str| rewrite_with(&mut t.to_string(), &f, gridcraft_formula::parse);
             let cells: Vec<(gridcraft_core::CellRef, Formula)> = sh
                 .cells
@@ -731,22 +737,28 @@ impl Workbook {
                     // Trees are compared, not printed text: a formula the edit leaves alone keeps
                     // its stored text, even text that isn't canonical, and isn't printed.
                     let old = cell.formula.as_ref()?;
-                    let new = old.with_expr(|e| Some(f(e.clone())).filter(|n| n != e))??;
+                    let new = old.with_expr(|e| Some(in_cell(Some(c), e.clone())).filter(|n| n != e))??;
                     Some((c, Formula { array: old.array, dynamic: old.dynamic, ..Formula::from_expr(new) }))
                 })
                 .collect();
-            let cond_formats = sh.cond_formats.iter().any(|cf| cf.rule.formulas().into_iter().any(|t| changes(t))).then(|| {
+            let cond_formats = sh.cond_formats.iter().any(|cf| cf.rule.formulas().into_iter().any(|t| rule_changes(&cf.ranges, t))).then(|| {
                 let mut v = sh.cond_formats.clone();
-                v.iter_mut().flat_map(|cf| cf.rule.formulas_mut()).for_each(|t| {
-                    rewrite_text(t, &f);
-                });
+                for cf in &mut v {
+                    let cell = RangeRef::top_left(&cf.ranges);
+                    cf.rule.formulas_mut().into_iter().for_each(|t| {
+                        in_rule(cell, t);
+                    });
+                }
                 v
             });
-            let validations = sh.validations.iter().any(|dv| dv.formulas().into_iter().any(|t| changes(t))).then(|| {
+            let validations = sh.validations.iter().any(|dv| dv.formulas().into_iter().any(|t| rule_changes(&dv.ranges, t))).then(|| {
                 let mut v = sh.validations.clone();
-                v.iter_mut().flat_map(|dv| dv.formulas_mut()).for_each(|t| {
-                    rewrite_text(t, &f);
-                });
+                for dv in &mut v {
+                    let cell = RangeRef::top_left(&dv.ranges);
+                    dv.formulas_mut().into_iter().for_each(|t| {
+                        in_rule(cell, t);
+                    });
+                }
                 v
             });
             // A chart's source block that no longer exists is dropped.

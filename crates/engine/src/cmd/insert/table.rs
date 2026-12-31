@@ -306,8 +306,13 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     }
     edit(s, |cx| {
         let old = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).map(|t| t.name.clone()).unwrap_or_default();
-        if let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
+        let sh = cx.sheet_mut(si)?;
+        if let Some(t) = sh.tables.get_mut(ti) {
             t.name = name.clone();
+        }
+        // A slicer is on its table's sheet.
+        for sl in sh.slicers.iter_mut().filter(|sl| sl.table.eq_ignore_ascii_case(&old)) {
+            sl.table = name.clone();
         }
         // Every reference to the table follows the rename. A bare name that is also a defined
         // name where it is held resolves to the defined name, so it is not the table; in a
