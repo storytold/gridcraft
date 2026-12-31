@@ -38,6 +38,7 @@ mod double_click_precedents;
 mod drag_cursor;
 mod equation_editor;
 mod error_checking_menu;
+mod eyedropper;
 mod file_menu;
 mod fill_handle_double_click;
 mod fill_handle_right_drag;

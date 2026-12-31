@@ -2,6 +2,7 @@ use super::{
     INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, NoticeKind, SaveRequest, SheetApp, UiRequest, backstage, clamp_interface_scale,
     clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
 };
+use crate::grid::eyedropper::PickedColor;
 
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
@@ -405,6 +406,14 @@ impl SheetApp {
                     None => {}
                 }
                 Ok(json!({"mode": self.grid.selection_mode.id()}))
+            }
+            "ui.eyedropper" => {
+                // The next click on a cell picks its color for the selection.
+                let Some(color) = p.get("color").and_then(Json::as_str).and_then(PickedColor::parse) else {
+                    return Some(Err("`color` must be \"fill\" or \"font\"".into()));
+                };
+                crate::grid::eyedropper::arm(self, color);
+                Ok(json!({"on": self.grid.eyedropper.is_some()}))
             }
             "ui.pythonMode" => {
                 // `{"on": true}` starts Python mode on the active cell (or switches the edit in

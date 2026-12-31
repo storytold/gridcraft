@@ -8,6 +8,7 @@ use super::{
     keytip_table, small_button, small_split_button, split_button, theme, toggle_button, vec2,
 };
 use crate::controls::EditorUi as _;
+use crate::grid::eyedropper::PickedColor;
 
 /// The Borders menu: label and the preset the item applies.
 const BORDER_MENU: [(&str, &str); 14] = [
@@ -242,6 +243,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                         act(app, "home.fillColor", json!({"color": c}));
                         ui.close();
                     }
+                    eyedropper_item(app, ui, PickedColor::Fill);
                 });
             let fc = app.grid.last_font_color.clone();
             let fc_c = gridcraft_engine::model::Color::from_hex(&fc).and_then(|c| c.resolve(&Default::default())).map(theme::color32);
@@ -262,6 +264,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                         act(app, "home.fontColor", json!({"color": if c == "none" { "auto".to_string() } else { c }}));
                         ui.close();
                     }
+                    eyedropper_item(app, ui, PickedColor::Font);
                 });
         });
     });
@@ -597,6 +600,14 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
             ],
         );
     });
+}
+
+/// The Eyedropper at the end of a color menu: the next click on a cell picks its color.
+fn eyedropper_item(app: &mut SheetApp, ui: &mut Ui, color: PickedColor) {
+    if ui.action("Eyedropper").on_hover_text("Pick the color of a cell").clicked() {
+        app.run_or_alert("ui.eyedropper", json!({"color": color.id()}));
+        ui.close();
+    }
 }
 
 fn font_combo(app: &mut SheetApp, ui: &mut Ui, st: &Style) {
