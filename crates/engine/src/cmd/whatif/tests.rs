@@ -371,6 +371,26 @@ fn consolidate_by_position_and_label() {
 }
 
 #[test]
+fn consolidate_keeps_label_spaces_and_whitespace_only_labels() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A3", "values": [["Alpha", 10], ["   ", 20]]})).unwrap();
+    let r =
+        s.execute("data.consolidate", json!({"sources": ["A3:B3", "A4:B4"], "destination": "D1", "function": "sum", "leftColumn": true})).unwrap();
+    assert_eq!(r["rows"], 2);
+    assert_eq!(v(&s, "D1"), Value::from("Alpha"));
+    assert_eq!(n(&s, "E1"), 10.0);
+    assert_eq!(v(&s, "D2"), Value::from("   "));
+    assert_eq!(n(&s, "E2"), 20.0);
+    // Labels that differ only in surrounding spaces stay separate.
+    s.execute("range.setValues", json!({"range": "A7", "values": [[" Alpha", 5]]})).unwrap();
+    let r =
+        s.execute("data.consolidate", json!({"sources": ["A3:B3", "A7:B7"], "destination": "G1", "function": "sum", "leftColumn": true})).unwrap();
+    assert_eq!(r["rows"], 2);
+    assert_eq!(v(&s, "G2"), Value::from(" Alpha"));
+    assert_eq!(n(&s, "H2"), 5.0);
+}
+
+#[test]
 fn advanced_filter_refuses_a_list_times_criteria_product_over_the_work_limit() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["A"]]})).unwrap();
