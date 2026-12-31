@@ -176,3 +176,34 @@ fn shape_font_typeface_is_attribute_escaped() {
     assert_eq!(after.format.font.as_deref(), Some(font));
     assert_eq!(after.text, "hi");
 }
+
+/// An icon is saved as a rectangle that shows its name, with an extension that says it is an icon.
+#[test]
+fn an_icon_reopens_as_an_icon_unless_it_was_changed_elsewhere() {
+    let mut wb = text_box("line chart", ShapeFormat::default());
+    let shapes = &mut wb.sheet_mut(0).unwrap().shapes;
+    shapes[0] = Shape { kind: ShapeKind::Icon, fill: Color::Rgb(0xC00000), rotation: 30.0, ..shapes[0].clone() };
+    // A rectangle that only shows an icon's name is no icon.
+    shapes.push(Shape { id: 2, kind: ShapeKind::Rectangle, ..shapes[0].clone() });
+    let reopen = |wb: &Workbook| read_xlsx(&write_xlsx(wb).unwrap()).unwrap().0;
+    let once = reopen(&wb);
+    assert_eq!(once.sheet(0).unwrap().shapes, wb.sheet(0).unwrap().shapes);
+    assert_eq!(reopen(&once).sheet(0).unwrap().shapes, wb.sheet(0).unwrap().shapes);
+
+    let saved = written_drawing(&wb);
+    let changed = |from: &str, to: &str| {
+        assert_eq!(saved.matches(from).count(), 2, "{saved}");
+        read_drawing(&saved.replace(from, to)).sheet(0).unwrap().shapes.iter().map(|s| (s.kind, s.text.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(changed("<a:t>line chart</a:t>", "<a:t>Sales</a:t>"), vec![(ShapeKind::Rectangle, "Sales".to_string()); 2]);
+    // The name may be split into runs, but not by a line break, and nothing may follow it.
+    let split = |between: &str| changed("<a:t>line chart</a:t>", &format!("<a:t>line </a:t></a:r>{between}<a:r><a:t>chart</a:t>"));
+    assert_eq!(split("").iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), [ShapeKind::Icon, ShapeKind::Rectangle]);
+    assert_eq!(split("<a:br/>")[0].0, ShapeKind::Rectangle);
+    let field = r#"<a:t>line chart</a:t></a:r><a:fld id="{0}" type="slidenum"><a:t>1</a:t></a:fld><a:r><a:t/>"#;
+    assert_eq!(changed("<a:t>line chart</a:t>", field)[0].0, ShapeKind::Rectangle);
+    assert_eq!(changed(r#"prst="rect""#, r#"prst="ellipse""#), vec![(ShapeKind::Ellipse, "line chart".to_string()); 2]);
+    let preset = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let freeform = "<a:custGeom><a:pathLst/></a:custGeom>";
+    assert_eq!(changed(preset, freeform), vec![(ShapeKind::Rectangle, "line chart".to_string()); 2]);
+}

@@ -182,8 +182,8 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   conversion; cloud storage requested (#86). **Estimate:** 35–55 h (co-authoring scope needs the owner).
 
 ### 17. Insert objects (F)
-- Ink strokes now survive XLSX save/reopen as editable polylines. Inserted icons still lose their
-  identity/artwork on save (#551); native Office InkML import is not implemented.
+- Ink strokes and inserted icons survive XLSX save/reopen. Other applications show an icon as a
+  rectangle with its name, since its artwork is not saved (#551); InkML import is not implemented.
 - SmartArt, signature line, objects, 3-D models, screenshot; 8 shape kinds vs ~170;
   pictures in cells (#61, PR #105). Equations exist (LaTeX source with a live preview, Office Math in xlsx); there is
   no structured (WYSIWYG) equation editing and no ink equations. **Estimate:** 25–40 h.
@@ -221,6 +221,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | §17: inserted icons reopen from XLSX as icons; saving their artwork for other applications remains (#551) |
 | 2026-12-10 | minor | §2: names as static precedents, names parsed when written; measured 2026-12-09 and 10 against main as of `eef35f26`: about 8× faster (~1,292 s → ~165 s) to open, edit three times and save a LAMBDA-heavy workbook of 51,014 formulas |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |

@@ -382,8 +382,12 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
                 if let Some(icon) = crate::icons::from_name(&sp.text) {
                     let t = Tokens::get(p.ctx());
                     crate::icons::paint_on_sheet(p, r, icon, if fill == Color32::TRANSPARENT { t.cell_text } else { fill });
+                    label = false;
+                } else {
+                    // No artwork for this name: the rectangle with the name that a file has for it.
+                    p.rect_filled(r, 0.0, fill);
+                    p.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
                 }
-                label = false;
             }
             ShapeKind::Equation => {
                 crate::equation::paint_shape(p, r, sp, wb, geo.z);

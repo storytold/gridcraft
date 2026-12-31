@@ -50,7 +50,9 @@ the existing file-too-large error; accepted overlaps retain their existing last-
 Ink created with Draw is written as standard, unfilled DrawingML polylines, without visible point
 captions or private metadata. Supported numeric polylines reopen as editable ink, retaining points,
 colour, integer width and anchor. Curves, filled paths, transforms and unsupported line styles are
-not interpreted as ink. This does not implement Office InkML or fix inserted icons (#551).
+not interpreted as ink. InkML is not implemented. An inserted icon is written as a rectangle that
+shows its name, with a GridCraft extension from which it reopens as the icon; its artwork is not
+saved (#551).
 Command and package tests cover repeated saves and unrelated cell edits; external Excel rendering
 and repair-free opening remain unverified.
 
