@@ -30,7 +30,6 @@ mod tr;
 mod uk;
 mod vi;
 mod zh;
-mod zh_hant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,8 +103,13 @@ impl Language {
         Self::Pa,
     ];
 
-    /// The languages of India. Their translations are in craft-i18n only (see `shared`).
+    /// The languages of India.
     pub const INDIAN: [Self; 10] = [Self::Hi, Self::Bn, Self::Mr, Self::Te, Self::Ta, Self::Gu, Self::Kn, Self::Ml, Self::Or, Self::Pa];
+
+    /// Whether this language is translated only in craft-i18n (see `shared`), not in a catalog here.
+    pub fn is_shared_only(self) -> bool {
+        self == Self::ZhHant || Self::INDIAN.contains(&self)
+    }
 
     /// The languages this build has translations for: all of them, except that one translated only
     /// in craft-i18n needs its catalog embedded.
@@ -114,7 +118,7 @@ impl Language {
     }
 
     fn is_offered(self) -> bool {
-        !Self::INDIAN.contains(&self) || shared::has(self)
+        !self.is_shared_only() || shared::has(self)
     }
 
     /// Every offered language in the order the switcher lists them: English first (the source language),
@@ -345,7 +349,7 @@ impl Language {
     /// that require a translation skip these; a row that is there gets every check.
     #[cfg(test)]
     pub(crate) fn may_lack(self, text: &str) -> bool {
-        Self::INDIAN.contains(&self) && self.translated(text).is_none()
+        self.is_shared_only() && self.translated(text).is_none()
     }
 
     /// The entry for `text` in GridCraft's own catalog, if this language has one.
@@ -356,12 +360,11 @@ impl Language {
         }
         match self {
             Self::En => None,
-            Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
+            Self::ZhHant | Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
             Self::Es => es::translate(text),
             Self::El => el::translate(text),
             Self::Ja => ja::translate(text),
             Self::Zh => zh::translate(text),
-            Self::ZhHant => zh_hant::translate(text),
             Self::Ko => ko::translate(text),
             Self::Ru => ru::translate(text),
             Self::PtBr => pt::translate(text),
@@ -835,9 +838,9 @@ mod tests {
     /// The Page Setup test covers GridCraft's own catalogs; a craft-i18n one may lack these labels,
     /// but a row that is there is not English.
     #[test]
-    fn indian_page_order_rows_are_translated() {
+    fn shared_page_order_rows_are_translated() {
         for label in ["Page order", "Down, then over", "Over, then down"] {
-            for language in Language::INDIAN.into_iter().filter(|l| !l.may_lack(label)) {
+            for language in Language::ALL.into_iter().filter(|l| l.is_shared_only() && !l.may_lack(label)) {
                 assert_ne!(language.tr(label), label, "{} leaves {label:?} in English", language.code());
             }
         }

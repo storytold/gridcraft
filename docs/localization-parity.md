@@ -28,7 +28,7 @@ Cell text now uses shared Unicode bidi layout while retaining logical source ind
   own catalogs only. CI and releases use the commit in `craft-i18n.rev` and set
   `CRAFT_I18N_REQUIRED=1`, which makes a missing checkout a build error. The ten Indian
   languages (Hindi, Bengali, Marathi, Telugu, Tamil, Gujarati, Kannada, Malayalam, Odia, Punjabi)
-  are translated only there, so a build offers one only when it embeds its catalog. New
+  and Traditional Chinese are translated only there, so a build offers one only when it embeds its catalog. New
   translations go to craft-i18n; moving the existing catalogs there is separate work.
 - **A first catalog exists, for the ribbon only.** `crates/ui-egui/src/i18n.rs` (merged 10-10 in
   #31, #104, #82; German added 10-11) adds an interface-language preference that defaults to the
