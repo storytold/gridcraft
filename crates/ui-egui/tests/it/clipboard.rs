@@ -778,3 +778,49 @@ fn paste_data_in_the_cell_menu_splits_the_clipboard_text_into_columns_at_the_cel
     assert_eq!(value_at(&h, "C4"), Some(Value::number(1.0)));
     assert_eq!(value_at(&h, "D4"), Some(Value::from("a; b")));
 }
+
+/// Shows each sheet in turn and names those where the dashes run along the edge of `range`.
+fn sheets_with_copy_outline(h: &mut Harness, range: &str) -> Vec<String> {
+    let range = gridcraft_engine::core::RangeRef::parse(range).unwrap();
+    let names: Vec<String> = h.state().session.active().unwrap().wb.sheets.iter().map(|sheet| sheet.name.clone()).collect();
+    names
+        .into_iter()
+        .filter(|name| {
+            h.state_mut().run("sheet.activate", json!({"sheet": name})).unwrap();
+            h.run_steps(2);
+            let app = h.state();
+            let sheet = app.session.active().unwrap().wb.active().unwrap();
+            let area = grid::Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).range_rect(sheet, range);
+            let (outer, inner) = (area.expand(2.0), area.shrink(2.0));
+            let color = gridcraft_ui_egui::theme::Tokens::get(&h.ctx).sel_border;
+            h.output().shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == color && points.iter().all(|p| outer.contains(*p) && !inner.contains(*p)))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_copy_outline_stays_on_the_copied_sheet_when_the_tabs_change() {
+    for (command, params, shown_on) in [
+        ("sheet.move", json!({"sheet": "Data", "to": 2}), vec!["Data"]),
+        ("home.insertSheet", json!({"name": "New", "before": 0}), vec!["Data"]),
+        ("home.deleteSheet", json!({"sheet": "Sheet1"}), vec!["Data"]),
+        // Nothing takes the outline over when the copied sheet itself is gone.
+        ("home.deleteSheet", json!({"sheet": "Data"}), vec![]),
+    ] {
+        for copy in ["edit.copy", "edit.cut"] {
+            let mut h = harness(Services::default());
+            h.state_mut().run("home.insertSheet", json!({"name": "Data", "before": 1})).unwrap();
+            h.state_mut().run("home.insertSheet", json!({"name": "Last", "before": 2})).unwrap();
+            assert_eq!(sheets_with_copy_outline(&mut h, "C4:D5"), Vec::<String>::new(), "nothing is copied yet");
+            h.state_mut().run("sheet.activate", json!({"sheet": "Data"})).unwrap();
+            h.state_mut().run(copy, json!({"range": "C4:D5"})).unwrap();
+            assert_eq!(sheets_with_copy_outline(&mut h, "C4:D5"), ["Data"], "{copy}");
+
+            h.state_mut().run(command, params.clone()).unwrap();
+            assert_eq!(sheets_with_copy_outline(&mut h, "C4:D5"), shown_on, "{copy}, then {command} {params}");
+        }
+    }
+}

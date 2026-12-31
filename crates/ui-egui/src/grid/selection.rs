@@ -162,7 +162,7 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
     }
     // Marching ants around the copied range.
     if let Some(clip) = &app.session.clipboard
-        && app.session.active().is_some_and(|d| d.uid == clip.doc_uid && d.wb.active_sheet() == clip.sheet)
+        && app.session.active().is_some_and(|d| d.uid == clip.doc_uid && clip.live_sheet(&d.wb) == Some(d.wb.active_sheet()))
         && range_in_pane(clip.range, rows, cols)
     {
         // A multi-area copy marks each area as selected.
