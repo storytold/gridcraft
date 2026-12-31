@@ -295,3 +295,111 @@ fn a_pie_legend_measures_only_the_entries_it_can_draw() {
         assert!(m.0.get() < 2_000, "{pos:?}: {} measurements for {entries} drawn entries", m.0.get());
     }
 }
+
+#[test]
+fn merged_waterfall_columns_keep_overlapping_rising_and_falling_bars_apart() {
+    let n = 10_000;
+    let cases: [(&str, Vec<f64>); 4] = [
+        ("alternating +10/-10", (0..n).map(|j| if j % 2 == 0 { 10.0 } else { -10.0 }).collect()),
+        ("alternating -10/+10", (0..n).map(|j| if j % 2 == 0 { -10.0 } else { 10.0 }).collect()),
+        ("rising with pullbacks", (0..n).map(|j| if j % 2 == 0 { 3.0 } else { -1.0 }).collect()),
+        ("falling with bounces", (0..n).map(|j| if j % 2 == 0 { -3.0 } else { 1.0 }).collect()),
+    ];
+    let rects_of = |prims: &[Prim], color: Rgba| -> Vec<(usize, f32, f32, f32, f32)> {
+        prims
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| match p {
+                Prim::Rect { x, y, w, h, fill: Some(f), .. } if *f == color => Some((idx, *x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect()
+    };
+    let overlaps = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| -> bool {
+        let eps = 1e-4;
+        a.0 + a.2 > b.0 + eps && b.0 + b.2 > a.0 + eps && a.1 + a.3 > b.1 + eps && b.1 + b.3 > a.1 + eps
+    };
+
+    for (name, steps) in &cases {
+        let c = plain(ChartKind::Waterfall);
+        let d = data(vec![series("W", steps, BLUE, ChartKind::Waterfall)]);
+        let merged = draw(&c, &d);
+        UNMERGED.with(|u| u.set(true));
+        let each = draw(&c, &d);
+        UNMERGED.with(|u| u.set(false));
+
+        assert!(merged.len() * 4 < each.len(), "{name}: {} shapes merged from {}", merged.len(), each.len());
+        let ups = rects_of(&merged, UP);
+        let downs = rects_of(&merged, DOWN);
+        let totals = rects_of(&merged, BLUE);
+        assert!(ups.len() > 200 && downs.len() > 200, "{name}: {} UP, {} DOWN rects", ups.len(), downs.len());
+        assert_eq!(totals.len(), 1, "{name}: expected one Total bar");
+
+        // No UP rectangle may overlap any DOWN rectangle in 2D, and neither may cover Total.
+        for &(_, ux, uy, uw, uh) in &ups {
+            for &(_, dx, dy, dw, dh) in &downs {
+                assert!(!overlaps((ux, uy, uw, uh), (dx, dy, dw, dh)), "{name}: UP ({ux},{uy},{uw},{uh}) overlaps DOWN ({dx},{dy},{dw},{dh})");
+            }
+            for &(_, tx, ty, tw, th) in &totals {
+                assert!(!overlaps((ux, uy, uw, uh), (tx, ty, tw, th)), "{name}: UP overlaps Total");
+            }
+        }
+        for &(_, dx, dy, dw, dh) in &downs {
+            for &(_, tx, ty, tw, th) in &totals {
+                assert!(!overlaps((dx, dy, dw, dh), (tx, ty, tw, th)), "{name}: DOWN overlaps Total");
+            }
+        }
+
+        // Across overlapping columns, drawing order follows bar order rather than always painting DOWN last.
+        let mut up_after_down = 0usize;
+        let mut down_after_up = 0usize;
+        let mut col_last: std::collections::BTreeMap<i32, (Option<usize>, Option<usize>)> = std::collections::BTreeMap::new();
+        for &(idx, x, _, w, _) in &ups {
+            let entry = col_last.entry((x + w * 0.5).floor() as i32).or_default();
+            entry.0 = Some(entry.0.map_or(idx, |p| p.max(idx)));
+        }
+        for &(idx, x, _, w, _) in &downs {
+            let entry = col_last.entry((x + w * 0.5).floor() as i32).or_default();
+            entry.1 = Some(entry.1.map_or(idx, |p| p.max(idx)));
+        }
+        for (u, d) in col_last.values() {
+            if let (Some(ui), Some(di)) = (u, d) {
+                if ui > di {
+                    up_after_down += 1;
+                } else {
+                    down_after_up += 1;
+                }
+            }
+        }
+        assert!(up_after_down > 0 && down_after_up > 0, "{name}: up_after_down={up_after_down}, down_after_up={down_after_up}");
+    }
+
+    // In a dense alternating series (+10/-10), rasterised pixels inside the bar band keep green
+    // contribution from UP rather than turning into solid DOWN.
+    let steps: Vec<f64> = (0..20_000).map(|j| if j % 2 == 0 { 10.0 } else { -10.0 }).collect();
+    let c = plain(ChartKind::Waterfall);
+    let d = data(vec![series("W", &steps, BLUE, ChartKind::Waterfall)]);
+    let merged = draw(&c, &d);
+    assert!(merged.len() < 2_000, "20,000 alternating bars merged to {} primitives", merged.len());
+    let img = rasterize(&merged, W, H, [255; 4]);
+    let mut painted_bar_pixels = 0usize;
+    let mut greener_than_down = 0usize;
+    for y in (H as usize / 4)..(3 * H as usize / 4) {
+        for x in (W as usize / 4)..(3 * W as usize / 4) {
+            let i = (y * W as usize + x) * 4;
+            let p = &img[i..i + 4];
+            if p[0] < 245 || p[1] < 245 || p[2] < 245 {
+                painted_bar_pixels += 1;
+                // Pure DOWN has G=79; mixing UP (G=155) raises green substantially above DOWN[1].
+                if p[1] > DOWN[1] + 25 {
+                    greener_than_down += 1;
+                }
+            }
+        }
+    }
+    assert!(painted_bar_pixels > 1_000, "expected bar pixels in plot interior, got {painted_bar_pixels}");
+    assert!(
+        greener_than_down * 2 > painted_bar_pixels,
+        "rising colour vanished: only {greener_than_down}/{painted_bar_pixels} bar pixels had green contribution"
+    );
+}
