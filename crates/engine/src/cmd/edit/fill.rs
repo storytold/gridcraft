@@ -57,6 +57,9 @@ pub(super) fn auto_fill(s: &mut Session, p: &Json) -> Result<Json> {
         "growthTrend" => crate::fill::FillMode::GrowthTrend,
         _ => crate::fill::FillMode::Series,
     };
+    if matches!(mode, crate::fill::FillMode::Formats) {
+        crate::cmd::refuse_unless_allowed(s, sheet, "Formatting cells", |p| p.format_cells)?;
+    }
     if target.count() > crate::fill::MAX_FILL_CELLS || src.count() > crate::fill::MAX_FILL_CELLS {
         return Err(bad("edit.autoFill", "range too large"));
     }
