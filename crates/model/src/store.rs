@@ -290,6 +290,22 @@ impl CellStore {
         let moved = self.take_rows(0..=u32::MAX, from..=u32::MAX);
         self.put_rows(moved.into_iter().map(|(row, cols)| (row, shift_keys(cols, delta))));
     }
+    /// Inserts the rows in `spans` (`(row, count)`, ascending, numbered as before the edit) in one
+    /// pass: each later cell moves down once by the number of rows inserted at or above it.
+    pub fn insert_rows(&mut self, spans: &[(u32, u32)]) {
+        let Some(&(first, _)) = spans.first() else { return };
+        let by = inserted_up_to(spans);
+        let moved = self.take_rows(first..=u32::MAX, 0..=u32::MAX);
+        self.put_rows(moved.into_iter().filter_map(|(row, cols)| Some((shifted(row, by(row), gridcraft_core::MAX_ROWS)?, cols))));
+    }
+    /// Column form of [`CellStore::insert_rows`].
+    pub fn insert_cols(&mut self, spans: &[(u32, u32)]) {
+        let Some(&(first, _)) = spans.first() else { return };
+        let by = inserted_up_to(spans);
+        let to = |(col, cell)| Some((shifted(col, by(col), gridcraft_core::MAX_COLS)?, cell));
+        let moved = self.take_rows(0..=u32::MAX, first..=u32::MAX);
+        self.put_rows(moved.into_iter().map(|(row, cols)| (row, cols.into_iter().filter_map(to).collect())));
+    }
     /// Deletes the rows in `spans` (`(first, count)`, ascending and disjoint) and closes the gaps
     /// in one pass: each later cell moves up once by the number of deleted rows above it.
     pub fn delete_rows(&mut self, spans: &[(u32, u32)]) {
@@ -470,6 +486,19 @@ impl CellStore {
 fn shifted(at: u32, delta: i64, limit: u32) -> Option<u32> {
     let to = (at as i64).checked_add(delta)?;
     if (0..limit as i64).contains(&to) { Some(to as u32) } else { None }
+}
+
+/// How many lines the `spans` of an insertion add up to and including a line.
+fn inserted_up_to(spans: &[(u32, u32)]) -> impl Fn(u32) -> i64 {
+    let mut total = 0;
+    let totals: Vec<(u32, i64)> = spans
+        .iter()
+        .map(|&(at, count)| {
+            total += i64::from(count);
+            (at, total)
+        })
+        .collect();
+    move |line| totals.partition_point(|&(at, _)| at <= line).checked_sub(1).and_then(|i| totals.get(i)).map_or(0, |&(_, total)| total)
 }
 
 /// The cells of one row with their columns moved by `delta`; cells that would leave the sheet are
@@ -691,7 +720,7 @@ mod tests {
                 let row = if rng.below(2) == 0 { rng.pick(&row_edges) } else { rng.below(max_r as u64 + 1) as u32 };
                 let col = if rng.below(2) == 0 { rng.pick(&col_edges) } else { rng.below(max_c as u64 + 1) as u32 };
                 let (row2, col2) = (rng.below(max_r as u64 + 1) as u32, rng.below(max_c as u64 + 1) as u32);
-                let op = rng.below(5);
+                let op = rng.below(7);
                 match op {
                     0 => {
                         new.shift_rows(row, delta);
@@ -708,6 +737,19 @@ mod tests {
                     3 => {
                         new.shift_rows_in_cols(col, col2, row, delta);
                         per_cell::shift_rows_in_cols(&mut old, col, col2, row, delta);
+                    }
+                    // Inserting at several places at once: as one after the other, from the last on.
+                    4 | 5 => {
+                        let mut at = if op == 4 { [row, row2, row2 / 2] } else { [col, col2, col2 / 2] };
+                        at.sort_unstable();
+                        let spans = at.map(|at| (at, rng.below(130) as u32));
+                        let one_by_one = if op == 4 { per_cell::shift_rows } else { per_cell::shift_cols };
+                        if op == 4 {
+                            new.insert_rows(&spans)
+                        } else {
+                            new.insert_cols(&spans)
+                        }
+                        spans.iter().rev().for_each(|&(at, count)| one_by_one(&mut old, at, i64::from(count)));
                     }
                     _ => {
                         let r = RangeRef::new(CellRef::new(row, col), CellRef::new(row2, col2));
