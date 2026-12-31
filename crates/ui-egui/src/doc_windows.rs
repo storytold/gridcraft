@@ -76,6 +76,19 @@ impl DocWindows {
         self.list.active().map(|w| self.viewports.viewport_id(w)).unwrap_or(egui::ViewportId::ROOT)
     }
 
+    /// Whether the root viewport is currently hidden (no window visible, app running windowless).
+    pub fn is_root_hidden(&self) -> bool {
+        self.root_hidden
+    }
+
+    /// Restore the root viewport after a macOS Dock reactivation (#5580). If no workbook is open,
+    /// creates a new blank one. The next frame's [`sync`] will show the root window.
+    pub fn restore_after_reactivation(&mut self, app: &mut SheetApp) {
+        if app.session.documents().is_empty() {
+            app.session.new_workbook();
+        }
+    }
+
     /// Call each frame after [`SheetApp::logic`], also while the root is hidden (eframe runs only
     /// the logic then): shows windows created or opened by menu commands, files and scripts.
     pub fn logic(&mut self, app: &mut SheetApp, ctx: &egui::Context) {

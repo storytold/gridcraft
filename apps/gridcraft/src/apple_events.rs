@@ -56,11 +56,18 @@ pub fn poll(inbox: &Inbox, app: &mut SheetApp, ctx: &egui::Context) {
     }
 }
 
+/// Whether the app is currently the active (frontmost) application, checked each frame for
+/// Dock reactivation (#5580).
+pub fn is_app_active() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).isActive()
+}
+
 /// A Dock quit reaches GridCraft behind other apps, hidden or minimized, and its question has to
 /// be seen. egui's Focus goes through winit, which skips a minimized window or a hidden app, and
 /// macOS may refuse an activation it didn't expect, so ask AppKit directly and bounce the Dock
 /// icon until the user switches over.
-fn bring_app_forward() {
+pub fn bring_app_forward() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let ns_app = NSApplication::sharedApplication(mtm);
     ns_app.unhide(None);

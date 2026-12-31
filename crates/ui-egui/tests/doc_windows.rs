@@ -291,6 +291,25 @@ fn without_quitting_on_the_last_window_the_app_hides_and_new_shows_it_again() {
     assert_eq!(desk.windows.root_window(), Some(desk.window_of(0)));
 }
 
+/// macOS Dock reactivation (#5580): after closing the last window the app is windowless;
+/// `restore_after_reactivation` creates a new workbook so the next frame's sync shows the root.
+#[test]
+fn restore_after_reactivation_creates_a_workbook_and_shows_the_root() {
+    let mut desk = Desk::new(false);
+    assert!(!desk.windows.is_root_hidden(), "the root is visible at start");
+    let w = desk.window_of(0);
+    desk.close(w);
+    assert!(desk.windows.is_root_hidden(), "the root is hidden after closing the last window");
+    assert!(desk.app.session.documents().is_empty());
+
+    desk.windows.restore_after_reactivation(&mut desk.app);
+    assert_eq!(desk.app.session.documents().len(), 1, "a new workbook was created");
+
+    let sent = desk.frames(2);
+    assert!(!desk.windows.is_root_hidden(), "the root is shown again");
+    assert!(sent_to(&sent, ViewportId::ROOT, &ViewportCommand::Visible(true)), "{sent:?}");
+}
+
 #[test]
 fn quit_asks_about_each_unsaved_workbook_in_its_window_and_cancel_stops() {
     let mut desk = Desk::new(true);
