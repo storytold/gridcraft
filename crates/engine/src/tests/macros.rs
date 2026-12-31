@@ -1678,7 +1678,8 @@ fn an_absolute_recording_keeps_its_references() {
             "selection.set {\"active\":\"A1\",\"range\":\"A1\"}",
             "cell.set {\"cell\":\"B2\",\"input\":\"x\"}",
             "sheet.activate {\"sheet\":\"Sheet1\"}",
-            "selection.set {\"active\":\"A1\",\"range\":\"A1\"}",
+            // Sheet1 comes back with the selection it was left with.
+            "selection.set {\"active\":\"B2\",\"range\":\"B2:C3\"}",
             "cell.set {\"cell\":\"C3\",\"input\":\"y\"}",
         ]
     );

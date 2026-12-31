@@ -92,7 +92,7 @@ pub struct Debugger {
 struct View {
     sheet: usize,
     selection: Selection,
-    sheet_selections: Vec<Selection>,
+    sheet_selections: std::collections::HashMap<u64, Selection>,
 }
 
 impl Debugger {

@@ -28,7 +28,6 @@ pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(at)
     })?;
-    d.sheet_selections.insert(idx.min(d.sheet_selections.len()), crate::Selection::default());
     Ok(json!({"index": idx, "name": name}))
 }
 
@@ -47,6 +46,7 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let name = d.wb.sheet(i).map(|s| s.name.clone()).unwrap_or_default();
     let order: Vec<String> = d.wb.sheets.iter().map(|s| s.name.clone()).collect();
+    let deleting_shown = i == d.wb.active_sheet();
     let d = s.doc_mut()?;
     edit_doc(d, |cx| {
         cx.wb.sheets.remove(i);
@@ -64,12 +64,12 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         if cx.wb.active_sheet() >= cx.wb.sheets.len() || cx.wb.active_sheet() > i {
             cx.wb.set_active_sheet(cx.wb.active_sheet().saturating_sub(1).min(cx.wb.sheets.len().saturating_sub(1)));
         }
-        *cx.sel = crate::Selection::default();
         cx.structural = true;
         Ok(())
     })?;
-    if i < d.sheet_selections.len() {
-        d.sheet_selections.remove(i);
+    // The sheet shown in a deleted one's place comes back as it was left.
+    if deleting_shown {
+        d.selection = d.remembered_sheet_selection(d.wb.active_sheet());
     }
     ok()
 }
@@ -115,6 +115,9 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_sheet(s, p)?;
     let copy = bool_param(p, "copy").unwrap_or(false);
     let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
+    // The sheet moved or copied is shown: with the selection it (or its source) was left with.
+    let d = s.doc()?;
+    let carried = (i != d.wb.active_sheet()).then(|| d.remembered_sheet_selection(i));
     edit(s, |cx| {
         let n = cx.wb.sheets.len();
         let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
@@ -215,6 +218,9 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     };
                 }
             }
+        }
+        if let Some(sel) = carried {
+            *cx.sel = sel;
         }
         cx.structural = true;
         Ok(Json::Null)

@@ -1047,7 +1047,7 @@ struct Saved {
     /// The document's revision: the rollback counts as a change, and front ends key their caches
     /// on it, so a check that changed nothing leaves it as it was.
     revision: Option<u64>,
-    sheet_selections: Vec<Selection>,
+    sheet_selections: std::collections::HashMap<u64, Selection>,
     unlocked_ranges: Vec<(String, String)>,
     trust: Trust,
     go_to_recent: Vec<String>,
