@@ -15,6 +15,7 @@ use crate::theme::{self, Syntax, Tokens};
 pub enum Lang {
     Python,
     Latex,
+    Vba,
     Plain,
 }
 
@@ -74,8 +75,186 @@ pub fn highlight(text: &str, lang: Lang) -> Vec<(Range<usize>, Token)> {
     match lang {
         Lang::Python => python(text),
         Lang::Latex => latex(text),
+        Lang::Vba => vba(text),
         Lang::Plain => Vec::new(),
     }
+}
+
+/// Lexical colours only: execution and validation remain the interpreter's responsibility.
+fn vba(text: &str) -> Vec<(Range<usize>, Token)> {
+    const WORDS: &[&str] = &[
+        "and",
+        "as",
+        "attribute",
+        "boolean",
+        "byref",
+        "byval",
+        "call",
+        "case",
+        "class",
+        "const",
+        "date",
+        "dim",
+        "do",
+        "double",
+        "each",
+        "else",
+        "elseif",
+        "empty",
+        "end",
+        "enum",
+        "eqv",
+        "erase",
+        "error",
+        "exit",
+        "explicit",
+        "false",
+        "for",
+        "friend",
+        "function",
+        "get",
+        "goto",
+        "gosub",
+        "if",
+        "imp",
+        "implements",
+        "in",
+        "integer",
+        "is",
+        "let",
+        "like",
+        "long",
+        "loop",
+        "mod",
+        "new",
+        "next",
+        "not",
+        "nothing",
+        "null",
+        "on",
+        "option",
+        "optional",
+        "or",
+        "paramarray",
+        "preserve",
+        "private",
+        "property",
+        "public",
+        "raiseevent",
+        "redim",
+        "resume",
+        "return",
+        "select",
+        "set",
+        "single",
+        "static",
+        "step",
+        "stop",
+        "string",
+        "sub",
+        "then",
+        "to",
+        "true",
+        "type",
+        "typeof",
+        "ptrsafe",
+        "until",
+        "variant",
+        "wend",
+        "while",
+        "with",
+        "withevents",
+        "xor",
+    ];
+    const BUILTINS: &[&str] = &[
+        "activesheet",
+        "application",
+        "cells",
+        "debug",
+        "err",
+        "inputbox",
+        "len",
+        "msgbox",
+        "print",
+        "range",
+        "sheets",
+        "thisworkbook",
+        "ubound",
+        "lbound",
+        "worksheets",
+    ];
+    let chars: Vec<_> = text.char_indices().collect();
+    let end = |i: usize| chars.get(i).map(|(byte, _)| *byte).unwrap_or(text.len());
+    let mut spans = Vec::new();
+    let mut i = 0;
+    let mut statement = true;
+    while let Some(&(start, ch)) = chars.get(i) {
+        if ch == '\n' || ch == ':' {
+            statement = true;
+            i += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch == '\'' {
+            let mut j = i + 1;
+            while chars.get(j).is_some_and(|(_, c)| *c != '\n') {
+                j += 1;
+            }
+            spans.push((start..end(j), Token::Comment));
+            i = j;
+        } else if ch == '"' {
+            let mut j = i + 1;
+            while let Some(&(_, c)) = chars.get(j) {
+                if c == '\n' {
+                    break;
+                }
+                j += 1;
+                if c == '"' {
+                    if chars.get(j).is_some_and(|(_, c)| *c == '"') {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            spans.push((start..end(j), Token::String));
+            i = j;
+            statement = false;
+        } else if ch.is_alphabetic() || ch == '_' {
+            let mut j = i + 1;
+            while chars.get(j).is_some_and(|(_, c)| c.is_alphanumeric() || *c == '_') {
+                j += 1;
+            }
+            let word = text.get(start..end(j)).unwrap_or_default().to_ascii_lowercase();
+            if word == "rem" && statement && chars.get(j).is_none_or(|(_, c)| c.is_whitespace()) {
+                while chars.get(j).is_some_and(|(_, c)| *c != '\n') {
+                    j += 1;
+                }
+                spans.push((start..end(j), Token::Comment));
+            } else if WORDS.contains(&word.as_str()) {
+                spans.push((start..end(j), Token::Keyword));
+            } else if BUILTINS.contains(&word.as_str()) {
+                spans.push((start..end(j), Token::Builtin));
+            }
+            i = j;
+            statement = false;
+        } else if ch.is_ascii_digit() || (ch == '&' && chars.get(i + 1).is_some_and(|(_, c)| matches!(*c, 'h' | 'H' | 'o' | 'O'))) {
+            let mut j = i + 1;
+            while chars.get(j).is_some_and(|(_, c)| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_')) {
+                j += 1;
+            }
+            spans.push((start..end(j), Token::Number));
+            i = j;
+            statement = false;
+        } else {
+            i += 1;
+            statement = false;
+        }
+    }
+    spans
 }
 
 /// End (exclusive, in chars) of the Python string literal opening with quote `c` at char `i`.
@@ -589,8 +768,18 @@ pub fn code_editor_marked(ui: &mut Ui, id: egui::Id, text: &mut String, lang: La
     response.unwrap_or_else(|| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()))
 }
 
+/// Source-line markers share the text's galley, so wrapping and scrolling stay aligned.
+pub struct Gutter<'a> {
+    pub breakpoints: &'a [u32],
+    pub executable: &'a [u32],
+    pub current: Option<u32>,
+    pub enabled: bool,
+    pub label: &'a str,
+}
+
 /// How a [`code_field`] is laid out, and the keys its caller takes.
 pub struct FieldOptions<'a> {
+    pub gutter: Option<Gutter<'a>>,
     pub lang: Lang,
     /// The field's width (`f32::INFINITY`: all there is).
     pub width: f32,
@@ -598,6 +787,8 @@ pub struct FieldOptions<'a> {
     pub max_height: f32,
     /// Whether it takes input. A dialog or message box over the field has the keyboard.
     pub interactive: bool,
+    /// Allows caret/selection while preventing source edits (a paused debugger).
+    pub read_only: bool,
     /// Keys the caller acts on itself, in input order (see [`apply_in_order_until`]).
     pub stop: &'a dyn Fn(&egui::Event) -> bool,
     /// Esc stays with the field (for a caller that stops at it) instead of releasing the focus.
@@ -615,10 +806,12 @@ pub struct FieldOptions<'a> {
 impl FieldOptions<'_> {
     pub fn new(lang: Lang) -> FieldOptions<'static> {
         FieldOptions {
+            gutter: None,
             lang,
             width: f32::INFINITY,
             max_height: 100.0,
             interactive: true,
+            read_only: false,
             stop: &|_| false,
             keep_escape: false,
             caret: None,
@@ -633,6 +826,7 @@ impl FieldOptions<'_> {
 
 /// What a [`code_field`] laid out and did.
 pub struct FieldOutput {
+    pub breakpoint: Option<u32>,
     pub response: Response,
     /// The caller's key the pass stopped at, if any.
     pub stop: Option<egui::Event>,
@@ -648,12 +842,15 @@ pub struct FieldOutput {
 /// keeps the indentation, Tab and Shift+Tab, applied in input order (see [`apply_in_order`]).
 pub fn code_field(ui: &mut Ui, id: egui::Id, text: &mut String, options: &FieldOptions<'_>) -> FieldOutput {
     let t = Tokens::get(ui.ctx());
-    let font = font();
+    let mut font = font();
     let lang = options.lang;
+    if lang == Lang::Vba {
+        font.size = 15.0;
+    }
     // The input the editor handles itself (Enter with indentation, Tab, Shift+Tab), applied in
     // input order with the typing around it, before the text field sees the rest; what had to
     // wait for the field in the previous pass comes first.
-    let focused = options.interactive && ui.memory(|m| m.has_focus(id));
+    let focused = options.interactive && !options.read_only && ui.memory(|m| m.has_focus(id));
     let held = take_held(ui, id, focused);
     let mut edited = None;
     let mut stop = None;
@@ -691,31 +888,109 @@ pub fn code_field(ui: &mut Ui, id: egui::Id, text: &mut String, options: &FieldO
     let plain = t.text;
     let danger = t.danger;
     let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-        let mut job = layout_job(buf.as_str(), lang, &self::font(), plain, &syntax, wrap_width);
+        let mut job = layout_job(buf.as_str(), lang, &font, plain, &syntax, wrap_width);
         if let Some(m) = options.mark.clone() {
             underline(&mut job, m, danger);
         }
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: options.keep_escape };
+    let mut breakpoint = None;
     let scrolled =
         egui::ScrollArea::vertical().id_salt(id.with("scroll")).max_height(options.max_height.max(1.0)).auto_shrink([false, true]).show(ui, |ui| {
-            let out = TextEdit::multiline(text)
-                .id(id)
-                .font(font.clone())
-                .code_editor()
-                .frame(egui::Frame::NONE)
-                .desired_width(options.width)
-                .desired_rows(1)
-                .interactive(options.interactive)
-                .event_filter(filter)
-                .layouter(&mut layouter)
-                .show(ui);
-            if let Some(e) = edited {
-                let caret = out.galley.pos_from_cursor(CCursor::new(e.caret)).translate(out.galley_pos.to_vec2());
-                ui.scroll_to_rect(caret, None);
-            }
-            out
+            ui.horizontal_top(|ui| {
+                let left = ui.cursor().min.x;
+                let gutter_width = if options.gutter.is_some() { 64.0 } else { 0.0 };
+                if gutter_width > 0.0 {
+                    ui.allocate_space(egui::vec2(gutter_width, 1.0));
+                }
+                let background = ui.painter().add(egui::Shape::Noop);
+                let mut readonly;
+                let buffer: &mut dyn egui::TextBuffer = if options.read_only {
+                    readonly = text.as_str();
+                    &mut readonly
+                } else {
+                    text
+                };
+                let out = TextEdit::multiline(buffer)
+                    .id(id)
+                    .font(font.clone())
+                    .code_editor()
+                    .char_limit(if lang == Lang::Vba { 1 << 20 } else { usize::MAX })
+                    .frame(egui::Frame::NONE)
+                    .desired_width(if gutter_width > 0.0 {
+                        (options.width - gutter_width - ui.spacing().item_spacing.x).max(1.0)
+                    } else {
+                        options.width
+                    })
+                    .desired_rows(1)
+                    .interactive(options.interactive)
+                    .event_filter(filter)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                if let Some(gutter) = &options.gutter {
+                    let mut line = 1u32;
+                    let mut first = true;
+                    let mut highlights = Vec::new();
+                    let cursor_y = out
+                        .cursor_range
+                        .filter(|_| lang == Lang::Vba && out.response.has_focus())
+                        .map(|c| out.galley.pos_from_cursor(c.primary).center().y + out.galley_pos.y);
+                    for row in &out.galley.rows {
+                        let rect = row.rect().translate(out.galley_pos.to_vec2());
+                        if rect.bottom() >= ui.clip_rect().top() && rect.top() <= ui.clip_rect().bottom() {
+                            let marker = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(out.galley_pos.x - 3.0, rect.bottom()));
+                            if gutter.current != Some(line) && cursor_y.is_some_and(|y| rect.y_range().contains(y)) {
+                                let active = egui::Rect::from_min_max(marker.min, egui::pos2(ui.max_rect().right(), rect.bottom()));
+                                highlights.push(egui::Shape::rect_filled(active, 0.0, t.text.gamma_multiply(0.055)));
+                            }
+                            if gutter.current == Some(line) {
+                                let area = egui::Rect::from_min_max(marker.min, egui::pos2(ui.max_rect().right(), rect.bottom()));
+                                highlights.push(egui::Shape::rect_filled(area, 0.0, t.accent_soft));
+                                if first {
+                                    let c = egui::pos2(left + 22.0, rect.center().y);
+                                    ui.painter().add(egui::Shape::convex_polygon(
+                                        vec![c + egui::vec2(-4.0, -5.0), c + egui::vec2(4.0, 0.0), c + egui::vec2(-4.0, 5.0)],
+                                        t.accent,
+                                        egui::Stroke::NONE,
+                                    ));
+                                }
+                            }
+                            if first {
+                                ui.painter().text(
+                                    egui::pos2(marker.right() - 4.0, rect.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    line.to_string(),
+                                    font.clone(),
+                                    t.text_dim,
+                                );
+                                if gutter.breakpoints.binary_search(&line).is_ok() {
+                                    ui.painter().circle_filled(egui::pos2(left + 8.0, rect.center().y), 4.0, t.breakpoint);
+                                }
+                                if gutter.enabled && gutter.executable.binary_search(&line).is_ok() {
+                                    let name = format!("{} {line}", gutter.label);
+                                    let response = ui.interact(marker, id.with(("breakpoint", line)), egui::Sense::click());
+                                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                                    if response.on_hover_text(name).clicked() {
+                                        breakpoint = Some(line);
+                                    }
+                                }
+                            }
+                        }
+                        first = row.ends_with_newline;
+                        if first {
+                            line = line.saturating_add(1);
+                        }
+                    }
+                    ui.painter().set(background, egui::Shape::Vec(highlights));
+                }
+                if let Some(e) = edited {
+                    let caret = out.galley.pos_from_cursor(CCursor::new(e.caret)).translate(out.galley_pos.to_vec2());
+                    ui.scroll_to_rect(caret, None);
+                }
+                out
+            })
+            .inner
         });
     let out = scrolled.inner;
     // The field has no visible label; name it for screen readers and the strict kittest
@@ -724,13 +999,17 @@ pub fn code_field(ui: &mut Ui, id: egui::Id, text: &mut String, options: &FieldO
     if edited.is_some() {
         response.mark_changed();
     }
-    let selection = out.cursor_range.map(|r| (r.primary.index.into(), r.secondary.index.into())).unwrap_or((count, count));
+    let selection = out
+        .cursor_range
+        .or_else(|| TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()))
+        .map(|r| (r.primary.index.into(), r.secondary.index.into()))
+        .unwrap_or((count, count));
     let caret = out
         .cursor_range
         .map(|r| out.galley.pos_from_cursor(r.primary).translate(out.galley_pos.to_vec2()))
         .filter(|_| response.has_focus())
         .map(|r| r.intersect(scrolled.inner_rect.expand(1.0)));
-    FieldOutput { response, stop, lines: out.galley.rows.len().max(1), caret, selection }
+    FieldOutput { breakpoint, response, stop, lines: out.galley.rows.len().max(1), caret, selection }
 }
 
 #[cfg(test)]

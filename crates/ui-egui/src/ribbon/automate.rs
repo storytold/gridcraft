@@ -11,6 +11,9 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
         app.open_dialog("macros", json!({}));
     }
     let recording = app.session.is_recording();
+    if small_button(ui, Icon::Script, "VBA", "VBA macros and UserForms", false).clicked() {
+        app.run_or_alert("ui.vba", json!({}));
+    }
     ui.vertical(|ui| {
         let (label, tip) =
             if recording { ("Stop Recording", "Stop recording and save the macro") } else { ("Record Macro", "Record your actions as a macro") };

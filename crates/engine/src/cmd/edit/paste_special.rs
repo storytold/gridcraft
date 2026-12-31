@@ -139,7 +139,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
             if same_doc {
                 return id;
             }
-            *style_map.entry(id).or_insert_with(|| wb.styles.intern(src_wb.styles.get(id).clone()))
+            *style_map.entry(id).or_insert_with(|| wb.styles.intern(super::external_style(&src_wb, id)))
         };
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();

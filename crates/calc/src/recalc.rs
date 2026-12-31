@@ -411,6 +411,16 @@ impl Calc {
         self.recalc_all_recording(wb, None);
     }
 
+    /// Explicitly calculates formula anchors in a sparse sheet/range selection.
+    /// Precedents outside the selection retain their cached values in manual mode.
+    /// A selected array anchor may update its entire spill, including outside `range`.
+    pub fn calculate_range(&mut self, wb: &mut Workbook, sheet: usize, range: RangeRef) {
+        self.rebuild(wb);
+        let selected = self.graph.nodes.keys().copied().filter(|(s, c)| *s == sheet && range.contains(*c)).collect();
+        self.run_selected(wb, selected, false, None, Some((sheet, range)));
+        self.resolve_indexed_readers(wb);
+    }
+
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
         self.rebuild(wb);
         // The layout the sheets hold now decides who keeps cells two arrays both want.
@@ -721,7 +731,18 @@ impl Calc {
     }
 
     /// Evaluates the dirty set and writes results (and spills) back.
-    fn run(&mut self, wb: &mut Workbook, mut dirty: Vec<Key>, full: bool, mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+    fn run(&mut self, wb: &mut Workbook, dirty: Vec<Key>, full: bool, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
+        self.run_selected(wb, dirty, full, retained, None);
+    }
+
+    fn run_selected(
+        &mut self,
+        wb: &mut Workbook,
+        mut dirty: Vec<Key>,
+        full: bool,
+        mut retained: Option<&mut HashMap<Key, SavedFormulaReason>>,
+        selection: Option<(usize, RangeRef)>,
+    ) {
         let mut dynamic_again = !self.graph.dynamic.is_empty();
         self.last_recalc_cells = 0;
         let mut seen: HashSet<Key> = HashSet::default();
@@ -729,6 +750,9 @@ impl Calc {
             self.standing = Standing::default();
         }
         for _round in 0..8 {
+            if let Some((sheet, range)) = selection {
+                dirty.retain(|(s, c)| *s == sheet && range.contains(*c));
+            }
             if dirty.is_empty() {
                 break;
             }
@@ -795,7 +819,11 @@ impl Calc {
             // The loops this round finds replace the ones listed for the formulas it evaluated.
             if !self.circular.is_empty() {
                 let evaluated: HashSet<Key> = dirty.iter().copied().collect();
-                self.circular.retain(|k| !evaluated.contains(k));
+                // A partial calculation may receive a cached error without traversing a cross-sheet loop.
+                let found: HashSet<Key> = cycles.iter().copied().collect();
+                self.circular.retain(|k| {
+                    !evaluated.contains(k) || (selection.is_some() && !found.contains(k) && results.get(k) == Some(&Value::Error(CellError::Circ)))
+                });
             }
             self.circular.extend(cycles);
             let mut spill_changes = self.write_back(wb, &dirty, results, &spills);
@@ -821,7 +849,11 @@ impl Calc {
         // Loops among formulas the run did not evaluate stay listed while they are still formulas.
         // Iterative calculation reports none.
         if wb.calc.iterative {
-            self.circular.clear();
+            if let Some((sheet, range)) = selection {
+                self.circular.retain(|(s, c)| *s != sheet || !range.contains(*c));
+            } else {
+                self.circular.clear();
+            }
         } else {
             self.circular.retain(|k| self.graph.nodes.contains_key(k));
         }
@@ -1487,6 +1519,24 @@ pub(crate) mod tests {
         let r = rows - 1;
         assert_eq!(last, Some(Value::Number(f64::from(1 + (5..10).map(|c| r % 97 + c).sum::<u32>()))));
         elapsed
+    }
+
+    #[test]
+    fn selected_pass_preserves_cross_sheet_cycle() {
+        let mut wb = Workbook::new();
+        wb.sheets.push(std::sync::Arc::new(gridcraft_model::Sheet::new("Data")));
+        let at = CellRef::new(0, 0);
+        for (i, f) in [(0, "=Data!A1"), (1, "=Sheet1!A1")] {
+            if let Some(sh) = wb.sheet_mut(i) {
+                sh.cells.set(at, Cell::formula(Formula::new(f)));
+            }
+        }
+        let mut calc = Calc::new();
+        calc.recalc_all(&mut wb);
+        assert_eq!(calc.circular.len(), 1);
+        let representative = calc.circular[0];
+        calc.calculate_range(&mut wb, representative.0, RangeRef::cell(at));
+        assert_eq!(calc.circular, vec![representative]);
     }
 
     #[test]

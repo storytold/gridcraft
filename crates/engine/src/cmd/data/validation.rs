@@ -92,6 +92,7 @@ fn subtract_ranges(r: RangeRef, cuts: &[RangeRef]) -> Vec<RangeRef> {
 /// A conditional format or validation: ranges, and formulas written for their top-left cell.
 pub(in super::super) trait Rule: Clone {
     fn parts(&mut self) -> (&mut Vec<RangeRef>, Vec<&mut String>);
+    fn renew_identity(&mut self) {}
 }
 
 impl Rule for Validation {
@@ -102,6 +103,9 @@ impl Rule for Validation {
 }
 
 impl Rule for gridcraft_model::CondFormat {
+    fn renew_identity(&mut self) {
+        self.uid = gridcraft_model::SheetUid::fresh();
+    }
     fn parts(&mut self) -> (&mut Vec<RangeRef>, Vec<&mut String>) {
         (&mut self.ranges, self.rule.relative_formulas_mut())
     }
@@ -138,6 +142,7 @@ pub(in super::super) fn moved_rule_parts<T: Rule>(rules: &[T], block: RangeRef, 
     let mut out = Vec::new();
     for rule in rules {
         let mut part = rule.clone();
+        part.renew_identity();
         let (ranges, formulas) = part.parts();
         let Some(first) = RangeRef::top_left(ranges) else { continue };
         let inside: Vec<RangeRef> = ranges.iter().filter_map(|r| r.intersection(&block)).collect();
@@ -222,11 +227,11 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         in_cell_dropdown: bool_param(p, "dropdown").unwrap_or(true),
         input_title: str_param(p, "inputTitle").unwrap_or("").into(),
         input_message: str_param(p, "inputMessage").unwrap_or("").into(),
-        show_input: true,
+        show_input: bool_param(p, "showInput").unwrap_or(true),
         error_title: str_param(p, "errorTitle").unwrap_or("").into(),
         error_message: str_param(p, "errorMessage").unwrap_or("").into(),
         error_style,
-        show_error: true,
+        show_error: bool_param(p, "showError").unwrap_or(true),
     };
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
@@ -529,11 +534,17 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"items": out, "truncated": truncated}))
 }
 
-/// Checks typed input against the validation of a cell. `Ok(None)` = valid.
+/// Returns an alert for typed input if the validation rule requests one.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    if !wb.sheet(sheet)?.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?.show_error {
+        return None;
+    }
+    validation_failure(wb, sheet, at, input)
+}
+fn validation_failure(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
-    if dv.kind == ValidationKind::Any || !dv.show_error {
+    if dv.kind == ValidationKind::Any {
         return None;
     }
     if input.is_empty() && dv.allow_blank {
@@ -634,7 +645,7 @@ pub(super) fn validate_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let at = cell_param(s, p, "cell")?.unwrap_or(d.selection.active);
     let input = str_param(p, "input").unwrap_or("");
-    match check_validation(&d.wb, d.wb.active_sheet(), at, input) {
+    match validation_failure(&d.wb, d.wb.active_sheet(), at, input) {
         None => Ok(json!({"ok": true})),
         Some((dv, msg)) => Ok(json!({"ok": false, "message": msg, "title": dv.error_title, "style": format!("{:?}", dv.error_style)})),
     }
@@ -657,7 +668,7 @@ pub(super) fn circle_invalid(s: &mut Session, _: &Json) -> Result<Json> {
             for c in r.iter().take(budget) {
                 budget -= 1;
                 let text = sh.input_text(c);
-                if !text.is_empty() && check_validation(&d.wb, sheet, c, &text).is_some() {
+                if !text.is_empty() && validation_failure(&d.wb, sheet, c, &text).is_some() {
                     bad_cells.push(c.a1());
                 }
             }

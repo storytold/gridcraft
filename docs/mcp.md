@@ -1,3 +1,5 @@
+> Local shared-VBA proposal: AI automation may inspect/edit source but must not execute VBA, drive its debugger/events or grant its capabilities. See vba-shared-migration.md.
+
 # GridCraft MCP server
 
 `gridcraft-cli mcp` exposes GridCraft to AI agents over the [Model Context Protocol](https://modelcontextprotocol.io):

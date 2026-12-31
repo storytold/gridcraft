@@ -105,7 +105,7 @@ pub(super) fn selection_pane(s: &mut Session, _: &Json) -> Result<Json> {
         v.push(json!({"kind": "image", "id": c.id, "name": format!("Picture {}", c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
     }
     for c in &sh.charts {
-        v.push(json!({"kind": "chart", "id": c.id, "name": format!("Chart {}", c.id), "title": c.title, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
+        v.push(json!({"kind": "chart", "id": c.id, "name": c.name.clone().unwrap_or_else(||format!("Chart {}", c.id)), "title": c.title, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
     }
     // Slicers paint above the other objects.
     for c in &sh.slicers {

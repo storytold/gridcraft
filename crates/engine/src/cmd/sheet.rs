@@ -60,11 +60,57 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("sheet.move", "Move or Copy Sheet…", ["Home", "Cells", "Format"], None, "{sheet?, to: index, copy?: bool}", has_doc, move_sheet),
         cmd!("sheet.tabColor", "Tab Color", ["Home", "Cells", "Format"], None, "{sheet?, color: \"#FF0000\"|\"none\"}", has_doc, tab_color),
         cmd!("sheet.hide", "Hide Sheet", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet?}", has_doc, hide_sheet),
+        cmd!(
+            "sheet.visibility",
+            "Set Sheet Visibility",
+            [],
+            None,
+            "{sheet?, state: -1|0|2} (-1 visible, 0 hidden, 2 very hidden)",
+            has_doc,
+            visibility
+        ),
         cmd!("sheet.unhide", "Unhide Sheet…", ["Home", "Cells", "Format", "Hide & Unhide"], None, "{sheet}", has_doc, unhide_sheet),
         cmd!(noundo "sheet.activate", "Activate Sheet", [], None, "{sheet: index | name}", has_doc, activate),
         cmd!(noundo "sheet.next", "Next Sheet", [], Some("Ctrl+PageDown"), "{}", has_doc, |s, _| step_sheet(s, 1)),
         cmd!(noundo "sheet.previous", "Previous Sheet", [], Some("Ctrl+PageUp"), "{}", has_doc, |s, _| step_sheet(s, -1)),
     ]
+}
+
+fn visibility(s: &mut Session, p: &Json) -> Result<Json> {
+    let i = target_sheet(s, p)?;
+    let state = match p.get("state").and_then(Json::as_i64) {
+        Some(-1) => gridcraft_model::Visibility::Visible,
+        Some(0) => gridcraft_model::Visibility::Hidden,
+        Some(2) => gridcraft_model::Visibility::VeryHidden,
+        _ => return Err(bad("sheet.visibility", "invalid visibility state")),
+    };
+    let wb = &s.doc()?.wb;
+    let current = wb.sheet(i).ok_or(EngineError::NoDocument)?.visibility;
+    if wb.protected_structure {
+        return Err(bad("sheet.visibility", "workbook structure is protected"));
+    }
+    if state == current {
+        return Ok(json!({}));
+    }
+    if state != gridcraft_model::Visibility::Visible
+        && current == gridcraft_model::Visibility::Visible
+        && wb.sheets.iter().filter(|s| s.visibility == gridcraft_model::Visibility::Visible).count() <= 1
+    {
+        return Err(bad("sheet.visibility", "a workbook must have one visible worksheet"));
+    }
+    let next = if state != gridcraft_model::Visibility::Visible && wb.active_sheet() == i {
+        wb.sheets.iter().enumerate().find(|(j, sh)| *j != i && sh.visibility == gridcraft_model::Visibility::Visible).map(|(j, _)| j)
+    } else {
+        None
+    };
+    let result = edit(s, |cx| {
+        cx.sheet_mut(i)?.visibility = state;
+        Ok(Json::Null)
+    })?;
+    if let Some(j) = next {
+        s.doc_mut()?.wb_switch_sheet(j);
+    }
+    Ok(result)
 }
 
 fn lines(s: &Session, p: &Json, axis: Axis) -> Result<(u32, u32)> {
@@ -572,8 +618,12 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let shift = str_param(p, "shift").unwrap_or("down");
     let r = target_range(s, p)?;
     match shift {
-        "row" | "entireRow" => return insert_lines(s, &json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows),
-        "column" | "entireColumn" => return insert_lines(s, &json!({"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols),
+        "row" | "entireRow" => {
+            return insert_lines(s, &json!({"sheet":target_sheet(s,p)?,"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows);
+        }
+        "column" | "entireColumn" => {
+            return insert_lines(s, &json!({"sheet":target_sheet(s,p)?,"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols);
+        }
         _ => {}
     }
     let e = Edit::InsertCells { axis: if shift == "right" { Axis::Cols } else { Axis::Rows }, range: r };
@@ -612,8 +662,12 @@ fn delete_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let shift = str_param(p, "shift").unwrap_or("up");
     let r = target_range(s, p)?;
     match shift {
-        "row" | "entireRow" => return delete_lines(s, &json!({"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows),
-        "column" | "entireColumn" => return delete_lines(s, &json!({"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols),
+        "row" | "entireRow" => {
+            return delete_lines(s, &json!({"sheet":target_sheet(s,p)?,"rows": format!("{}:{}", r.start.row + 1, r.end.row + 1)}), Axis::Rows);
+        }
+        "column" | "entireColumn" => {
+            return delete_lines(s, &json!({"sheet":target_sheet(s,p)?,"cols": RangeRef::cols(r.start.col, r.end.col).a1()}), Axis::Cols);
+        }
         _ => {}
     }
     let e = Edit::DeleteCells { axis: if shift == "left" { Axis::Cols } else { Axis::Rows }, range: r };

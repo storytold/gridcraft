@@ -56,6 +56,9 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
     let si = t.style.as_ref();
     let filter = t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))).map(|af| af.criteria).unwrap_or_default();
     Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: t.id.unwrap_or(0),
         name: t.display_name.as_deref().or(t.name.as_deref()).unwrap_or("Table").to_string(),
         range: super::to_range_ref(t.range),

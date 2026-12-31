@@ -12,6 +12,9 @@ fn rr(a: &str) -> RangeRef {
 
 fn table(range: &str, cols: &[&str]) -> Table {
     Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "T".into(),
         range: rr(range),

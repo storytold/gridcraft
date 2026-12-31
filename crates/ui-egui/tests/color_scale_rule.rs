@@ -202,28 +202,30 @@ fn switching_three_to_two_to_three_uses_the_default_midpoint() {
 }
 
 #[test]
-fn edit_keeps_an_unchanged_theme_colour() {
-    let mut h = harness();
-    h.state_mut()
-        .run(
-            "home.conditionalFormat",
-            json!({"rule": {"type": "colorScale", "stops": [
-                {"type": "min", "color": {"theme": 4, "tint": 0}},
-                {"type": "percentile", "value": 50, "color": {"theme": 2, "tint": 0}},
-                {"type": "max", "color": {"theme": 6, "tint": 0}},
-            ]}}),
-        )
-        .unwrap();
-    let rule = serde_json::to_value(&h.state().session.active().unwrap().wb.active().unwrap().cond_formats[0].rule).unwrap();
-    h.state_mut().open_dialog("newFormattingRule", json!({"edit": 0, "rule": rule}));
-    h.run_steps(6);
-    h.get_by_label("   OK   ").click();
-    h.run_steps(6);
-    assert!(h.state().dialog.is_none());
-    assert_eq!(
-        stops(&h),
-        vec![(CfValueKind::Min, Color::Theme(4, 0)), (CfValueKind::Percentile(50.0), Color::Theme(2, 0)), (CfValueKind::Max, Color::Theme(6, 0)),]
-    );
+fn edit_keeps_unchanged_theme_and_indexed_colours() {
+    for (colors, expected) in [
+        (json!([{"theme":4,"tint":0},{"theme":2,"tint":0},{"theme":6,"tint":0}]), [Color::Theme(4, 0), Color::Theme(2, 0), Color::Theme(6, 0)]),
+        (json!([{"indexed":12},{"indexed":20},{"indexed":32}]), [Color::Indexed(12), Color::Indexed(20), Color::Indexed(32)]),
+    ] {
+        let mut h = harness();
+        h.state_mut()
+            .run(
+                "home.conditionalFormat",
+                json!({"rule": {"type": "colorScale", "stops": [
+                    {"type": "min", "color": colors[0]},
+                    {"type": "percentile", "value": 50, "color": colors[1]},
+                    {"type": "max", "color": colors[2]},
+                ]}}),
+            )
+            .unwrap();
+        let rule = serde_json::to_value(&h.state().session.active().unwrap().wb.active().unwrap().cond_formats[0].rule).unwrap();
+        h.state_mut().open_dialog("newFormattingRule", json!({"edit": 0, "rule": rule}));
+        h.run_steps(6);
+        h.get_by_label("   OK   ").click();
+        h.run_steps(6);
+        assert!(h.state().dialog.is_none());
+        assert_eq!(stops(&h), vec![(CfValueKind::Min, expected[0]), (CfValueKind::Percentile(50.0), expected[1]), (CfValueKind::Max, expected[2])]);
+    }
 }
 
 #[test]

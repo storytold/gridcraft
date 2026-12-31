@@ -26,6 +26,8 @@ impl SheetApp {
     }
 
     pub(super) fn run_command(&mut self, id: &str, params: Json) -> Result<Json, String> {
+        self.session.vba.preview_available = true;
+        self.session.vba.print_available = self.services.print.is_some() || self.services.print_native.is_some() && self.printing.ready();
         let switches_window = id.starts_with("window.")
             || matches!(id, "view.newWindow" | "view.hideWindow" | "view.unhideWindow")
             || (id == "view.switchWindows" && ["window", "doc"].iter().any(|k| params.get(*k).is_some_and(|d| !d.is_null())));
@@ -58,6 +60,7 @@ impl SheetApp {
         if let Some(r) = self.run_ui_command(id, &params) {
             return r;
         }
+        crate::vba_ui::guard_close(self, id, &params)?;
         // The macro editor's unsaved draft is part of its workbook: closing the workbook asks
         // about it first, and goes on once the editor has closed. A close asked while it is
         // asking waits for the answer, or is refused when it asks for a different close.
@@ -200,7 +203,17 @@ impl SheetApp {
         if matches!(id, "file.save" | "file.saveAs") && self.hold_save(SaveRequest::Command { id: id.into(), params: params.clone() }) {
             return;
         }
-        match self.run(id, params) {
+        let result = self.run(id, params);
+        let may_continue = match &result {
+            Ok(value) => value.get("cancelled").and_then(Json::as_bool) != Some(true) && value.get("saved").and_then(Json::as_bool) != Some(false),
+            Err(_) => false,
+        };
+        if matches!(id, "file.save" | "file.saveAs") && !may_continue {
+            // A VBA veto can itself mark the workbook Saved. Only a completed save may
+            // continue a deferred close/quit.
+            self.after_save = None;
+        }
+        match result {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
@@ -263,6 +276,10 @@ impl SheetApp {
             "app.checkForUpdates" | "help.checkForUpdates" => {
                 self.check_for_updates();
                 Ok(Json::Null)
+            }
+            "ui.vba" => {
+                self.vba_ui.open = p.get("open").and_then(Json::as_bool).unwrap_or(true);
+                Ok(json!({"open":self.vba_ui.open}))
             }
             "data.fromClipboard" => self.import_clipboard_text(p),
             "ui.printSettings" => printing::settings(&mut self.printing, &mut self.print_pages, p, self.services.printers.as_ref()),
@@ -450,6 +467,7 @@ impl SheetApp {
         self.prune_views();
         for req in self.session.take_ui_requests() {
             match req {
+                UiRequest::VbaPrint(job) => self.accept_vba_print(*job),
                 UiRequest::Dialog(name, params) => self.open_dialog(&name, params),
                 UiRequest::Message(m) => self.message = Some(("GridCraft".into(), m)),
                 UiRequest::EditCell(text) => {
@@ -552,7 +570,7 @@ impl SheetApp {
                 if let Some(pick) = &self.services.pick_save {
                     if let Some(path) = pick(&suggested) {
                         let path = if std::path::Path::new(&path).extension().is_none() { format!("{path}.xlsx") } else { path };
-                        self.run_or_alert("file.save", json!({"path": path}));
+                        self.run_or_alert("file.save", json!({"path": path,"saveAsUI":true}));
                     }
                 } else if self.services.download.is_some() {
                     let save_as = params.get("saveAs").and_then(Json::as_bool).unwrap_or(true);

@@ -2,6 +2,11 @@
 
 > **Last reviewed:** 2026-10-11 · **Last updated:** 2026-12-20 · **Change:** minor (§14: page ranges in File › Print and Export › Create PDF; earlier: §2: defined names are static precedents; earlier: §14: page breaks in Normal view; earlier: `cargo xtask bench`: measured recalc baselines; earlier: File › Print › Settings: Print Selection; earlier: §5: Arabic PDF output preserves cell direction, joined glyphs and RTL sheet geometry; earlier: §17: equations; earlier: §13: Solver Sensitivity report; earlier: §4: chart resizing is no longer a gap; earlier: §13: Analysis ToolPak has all 19 tools; earlier: §4: chart data tables implemented with XLSX round-trip and print/PDF; earlier: §13: Solver Options; earlier: §13: Solver Load/Save Model and Reset All) · **Target:** Microsoft Excel (Microsoft 365)
 
+## VBA upstream synchronization — v49
+
+The native core is synchronized to main `894b418bf24f4366c83e35a964567c876cfe6df1` (0.20.0), retaining the supported VBA layer. See [contract and limitations](vba-upstream-v49.md).
+
+
 
 Every known shortfall against Excel, one entry each, ranked by user impact (what blocks someone
 using GridCraft for real work first). This is the work list: pick from the top, check the open
@@ -11,6 +16,26 @@ docs; the summary is in [target-app-parity.md](target-app-parity.md).
 
 Kinds: **F** feature · **U** UI/UX · **FF** file format · **H** hardware · **L** localization ·
 **P** performance · **S** stability.
+
+## VBA file byte-range locks — 2026-12-11
+
+V48 adds Lock/Unlock syntax and execution, inclusive byte/record ranges, exact ownership and release, bounded cross-process cooperative leases and native Windows byte locks. Runtime stays 22. See [contract, platform differences and limits](vba-file-locks-v48.md). Native Windows/Excel acceptance is pending; this does not close regional text conversion, nested-label flow, host DoEvents or Excel-object gaps.
+
+## VBA native chart objects — 2026-12-10
+
+V47 adds the embedded ChartObjects/Chart/SeriesCollection core over native charts, identity-safe stored references, DrawingML container names, workbook scope and runtime 22. See [contract and limits](vba-charts-v47.md). Chart sheets/Charts/ActiveChart, axes, richer formatting and exports remain open. PivotCaches/PivotTables VBA is the next object block. Existing native PivotTable support does not establish its VBA surface. Native Windows/Excel acceptance remains pending.
+
+## VBA dynamic calls — 2026-12-10
+
+V46 implements CallByName Method/Get/Let/Set, public/interface checks, indexed COM PUT/PUTREF and Nothing. GetObject now distinguishes active lookup, empty-path creation and explicitly authorized regular-file binding. Runtime stays 21. See [dynamic-call contract](vba-dynamic-v46.md). Native Windows/Excel acceptance remains pending; synthetic tests do not establish it. The COM codec still lacks Missing/ByRef/arrays and several Variant types.
+
+## VBA language follow-up — 2026-12-03
+
+V39 adds StrConv case/ANSI/Unicode and bounded locale mappings, Print # and Line Input # over explicitly authorized files, plus checkpoint 19 for packed BSTR bytes. Input #, Write #, Width #, full NLS and regional printing remain open. V38 LSet/RSet and computed branches remain implemented. General nested jumps, further UDT layouts, advanced dynamic-call/COM transport compatibility, DoEvents host integration, regional dates/vbUseSystem/Hijri, wider native calls, COM events and Variant/Error integration remain partial. See [v39 validation](vba-language-v39.md) and GridCraft-VBA-v39-auditoria.md in the source bundle. This targeted audit does not establish full VBA parity.
+
+## VBA objects follow-up — 2026-12-04
+
+V42 adds checked Worksheet.Copy/Move across/new workbooks, explicit and clipboard Range.Cut, relocation of stored native objects, cross-project Change/activation/lifecycle events, global EnableEvents and per-project file authority. Core v41 remains implemented. External dependencies, multiple-sheet transfer, full reentry/window events and foreign range helpers remain partial. The embedded chart core is covered by v47; the remaining chart surface and PivotCaches/PivotTables VBA are pending. See [v42 contract](vba-objects-v42.md). Native Windows/Excel/printer acceptance is pending.
 
 ## Beta blockers
 
@@ -203,8 +228,7 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   [hardware-parity.md](hardware-parity.md)
 
 ### 21. Automation and add-ins (F)
-- VBA out of scope (dropped on open, #6); no Office Scripts compatibility; no plugin or custom
-  function API. **Estimate:** 25–40 h plus an owner decision.
+- VBA projects are preserved. The [editor workbench](vba-editor.md) adds project navigation, source tabs, a [text form designer](vba-designer.md), native form inspection and a [live-stack debugger](vba-debugger.md); binary design writing and advanced debugger conformance remain open. An experimental opt-in native [runtime bridge](vba-runtime.md) runs a supported subset through craft-vba, with persistent module/Static state, cooperative modal/modeless UserForms and a flat native MS-OFORMS subset; full Excel object-model parity, complete class/interface conformance and complete MSForms/standalone .frx remain missing. This does not change the upstream owner decision on VBA scope. No Office Scripts compatibility or general plugin/custom-function API. **Estimate:** previous 25–40 h estimate does not cover full VBA/UserForm compatibility.
 
 ### 22. AI features (F)
 - No in-app assistant, natural-language formulas or Analyze Data; agent control via MCP is
@@ -222,6 +246,27 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-10 | minor | §2: names as static precedents, names parsed when written; measured 2026-12-09 and 10 against main as of `eef35f26`: about 8× faster (~1,292 s → ~165 s) to open, edit three times and save a LAMBDA-heavy workbook of 51,014 formulas |
+| 2026-12-10 | minor | VBA v47 native chart objects, identities/names and checkpoint 22 |
+| 2026-12-10 | minor | VBA v46 dynamic calls, file/class grants, indexed COM setters and documented SDK fork |
+| 2026-12-04 | minor | VBA v40: PageSetup core, deferred printing via the existing pipeline, indexed palette and relative Rows/Columns spans; workbook/chart/pivot VBA remains partial. |
+| 2026-12-03 | minor | VBA v39: StrConv subset, authorized Print #/Line Input # and checkpoint 19; 406 targeted tests; native Windows/Excel pending. |
+| 2026-12-02 | minor | VBA v28: bounded Range merge/formatting bridge, mixed-state reads, cache invalidation, protection and Undo; broader object model remains open. |
+| 2026-11-27 | minor | VBA v27: real Single/CSng, binary32 rounding, ByRef/arrays, Binary tag 4 and checkpoint 12; broader language/Excel/COM conformance remains open. |
+| 2026-11-27 | minor | VBA v26: Decimal/CDec Variant subtype, checked LongLong/LongPtr, arrays/ByRef and checkpoint 11; broader language/Excel/COM conformance still open. |
+| 2026-11-26 | minor | VBA v25: exact Currency, checkpoint 10 and explicit saved-workbook editor source recovery; full VBA/Excel/COM parity remains open. |
+| 2026-11-21 | minor | VBA v24 editor parameter help and typed chained/With completion; external libraries, semantic refactoring and full IntelliSense remain open. |
+| 2026-11-21 | minor | VBA v23: stored Mid/Mid$ assignment and bounded InStrRev/Replace/Split; exact Unicode/comparison/storage limits in vba-language-v23.md. Full language conformance remains open. |
+| 2026-11-20 | minor | VBA v14: project events/interfaces, fixed strings, six verified Win32 calls and checkpoint 6. Full scope: vba-language-v14.md. |
+| 2026-11-17 | minor | VBA v11: lossless text form design, eight-control toolbox, move/resize/property editing, conflict-safe persistence and real event/round-trip tests. |
+| 2026-11-17 | minor | VBA v10: compact original icon bars and full-client editor with restore/back actions; interpreter and designer scope unchanged. |
+| 2026-11-09 | minor | VBA v8: exact COM ProgID grants, isolated Windows STA broker, safe IDispatch scalar/object calls and persistent handles; platform/feature limits in docs/vba-com.md. |
+| 2026-11-09 | minor | VBA v7: native authorized SQLite-backed ADODB, input parameters, read-only snapshots, nested transactions and failure/cancel rollback; generic COM remains open. See docs/vba-ado.md. |
+| 2026-11-09 | minor | VBA v6: bounded RowSource/ControlSource, ColumnHeads, editable/list-only ComboBox, document events and Undo-safe binding refresh; full scope in docs/vba-mission.md. |
+| 2026-11-08 | minor | Experimental native UserForms: bounded flat MS-OFORMS f/o reader, automatic workbook discovery, diagnostics, BaseClass preservation and synthetic CFB event/round-trip tests. Standalone .frx and full MSForms remain open. |
+| 2026-11-08 | minor | VBA v5 classes/default properties, persisted document identity/events, Dictionary and runtime sheet references; full scope in vba-mission.md. |
+| 2026-11-09 | minor | VBA runtime v4: persistent module/Static checkpoints, cooperative modal scheduling, lifecycle events, eight text controls and supported cell formatting; full VBA remains open. |
+| 2026-11-08 | minor | Experimental VBA ListBox/ComboBox: 2-D List/Column arrays, indexed setters, row identity, binding columns, multi-selection and real interpreter integration tests; binary Excel UserForms and full VBA compatibility remain open. |
+| 2026-11-08 | minor | Experimental external VBA runtime and modeless text UserForms; exact supported subset in docs/vba-runtime.md |
 | 2026-11-03 | minor | §9: key-tip sequences cover permanent ribbon tabs; Table Design, Chart Design and Header & Footer remain unbound |
 | 2026-11-02 | minor | §17: equations (Insert › Equation, LaTeX source, gallery, editor) |
 | 2026-11-02 | minor | §13: Solver Sensitivity report: shadow prices, reduced costs and allowable ranges for Simplex LP; Lagrange multipliers and reduced gradients for GRG Nonlinear |
@@ -280,6 +325,45 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 | 2026-10-10 | minor | Noted that no gap blocks the alpha gate |
 | 2026-10-10 | major | Created: 24 ranked gaps with evidence, from the full re-measure and the 60 open issues |
 
+### VBA v12 checkpoint (2026-11-18)
+
+Basic live breakpoints, stepping, run-to-cursor, locals/call-stack inspection, a source
+gutter and parsed procedure selection are implemented; see [vba-debugger.md](vba-debugger.md).
+Pure expression Watches, paused-frame Immediate and conditional breakpoints/hit counts
+are implemented in v20. V21 adds cooperative CPU pause, live fault-frame inspection and
+bounded same-block Set Next Statement. V22 adds bounded stored inspection, contextual completion and a project symbol browser.
+External type libraries, cross-block relocation, full binary
+UserForm editing and broader VBA/Excel/COM acceptance remain open.
+
+### VBA v13 checkpoint (2026-11-18)
+
+Typed UDT records, copy/ByRef storage, checkpoint 5, typed enum names and structured
+GoSub/Return/Resume are implemented as documented in [vba-language.md](vba-language.md).
+The v14 project-class event/interface and verified native registry subsets are implemented. Host/COM WithEvents, external interfaces, arbitrary Declare ABI, binary record layout, full UDT/Variant
+interoperability and general jumps into nested blocks remain open.
+
+VBA v14 adds [bounded project-class events/interfaces, fixed strings and a verified native registry](vba-language-v14.md). Full VBA, host/COM connection-point events, arbitrary native ABI and target-platform acceptance remain open.
+
+V15 closes required ByRef UDT array binding; [binary I/O and broader UDT conformance remain open](vba-udt-arrays.md).
+
+V16 closes the Erase reset/deallocation subset; [remaining array/UDT gaps](vba-erase.md) include temporary locks, binary I/O and broader Variant conformance.
+
+V17 implements the [file I/O, Variant-record and scoped array-lock increment](vba-io-variant-arrays.md). The contract lists tested behavior and remaining numeric/COM/language limits.
+
+V18 adds [hierarchical text UserForms](vba-userform-containers.md) with Frame, MultiPage/Page, fixed collections, inherited interaction state and scoped option groups. Native binary containers/full MSForms remain open.
+
+## VBA custom integration — 2026-12-02 (v32)
+
+The paired craft-vba runtime now exposes worksheet ListObjects, rows, columns,
+table ranges, totals and table filtering through existing native commands.
+Runtime table identities prevent stale aliases binding to recreated tables.
+This does not close the general Excel object-model parity gap. External tables,
+multiple workbooks and full printing/chart/pivot VBA remain outside the contract.
+See ../../docs/vba-tables-v32.md for supported operations and limits.
+
+## VBA text I/O correction — 2026-12-05
+
+V44 makes Open failure atomic, adds cooperative cross-process sharing leases, preserves CR/LF during Width wrapping and rejects incomplete Input fields at EOF. Runtime stays 21. Next work focuses on VBA language (Lock/Unlock, NLS/BSTR, dynamic invocation and host events). See GridCraft-VBA-v44.md and VALIDATION-v44.md in the source bundle. Excel/native Windows acceptance remains a separate gate.
 
 ## Contribution #2739 — scoped notes
 

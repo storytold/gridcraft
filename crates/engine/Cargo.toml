@@ -17,7 +17,6 @@ gridcraft-model = { workspace = true }
 gridcraft-calc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-web-time = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
 gridcraft-xlsx = { workspace = true }
@@ -35,12 +34,30 @@ url = "2.5"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = "4.0.3"
+same-file = "=1.0.6"
 getrandom = "0.4"
 
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+rustix = { version = "1.1", features = ["process"] }
+
 [dev-dependencies]
+libtest-mimic = "=0.8.2"
 gridcraft-xlsx = { workspace = true, features = ["test-support"] }
 gridcraft-model = { workspace = true, features = ["test-support"] }
 zip = { workspace = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.27"
+
+# VBA integration uses the existing isolated host adapters.
+[dependencies.gridcraft-vba-bridge]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.rusqlite]
+version = "=0.41.1"
+features = ["bundled", "hooks", "limits", "extra_check"]
+
+[target.'cfg(windows)'.dependencies.winsafe]
+version = "=0.0.29"
+features = ["kernel"]
+
+[target.'cfg(windows)'.dependencies.craft-win32]
+path = "../../../craft-libs/crates/win32"

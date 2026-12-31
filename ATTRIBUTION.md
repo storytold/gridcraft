@@ -8,6 +8,7 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
+| `same-file` 1.0.6 (dependency) | Andrew Gallant and contributors | https://github.com/BurntSushi/same-file/tree/1.0.6 | `Unlicense OR MIT` (MIT alternative used; notice in `NOTICE`) | Already present in Cargo.lock transitively; used directly for safe directory-handle identity checks before and after queued VBA output. No source copied or modified. |
 | `epaint_default_fonts::EGUI_ICONS`, `epaint_default_fonts::EMOJI_ICON` (dependency font inputs) | John Slegers | [egui 6d518fc](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [emoji-icon-font](https://github.com/jslegers/emoji-icon-font) | MIT (Copyright (c) 2014 John Slegers; full upstream text in `NOTICE`) | egui-icons.ttf is the five-glyph subset; emoji-icon-font.ttf is the full monochrome fallback. Registered by the production default font definitions; dependency assets unmodified here, no font file copied into this repository. |
 | `epaint_default_fonts::HACK_REGULAR` (dependency font input) | Source Foundry Authors (Hack; DejaVu and Bitstream Vera foundations) | [egui 6d518fc](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Hack](https://github.com/source-foundry/Hack) | MIT + Bitstream Vera License (full upstream texts in `NOTICE`) | Hack-Regular.ttf is egui's bundled monospace face and GridCraft's last-resort symbol fallback. Dependency asset unmodified here, no font file copied into this repository. |
 | `epaint_default_fonts::NOTO_EMOJI_REGULAR` (dependency font input) | The Noto Project Authors | [egui 6d518fc](https://github.com/storytold/egui/tree/6d518fc799681571963842f95b55a6b68431b15a/crates/epaint_default_fonts/fonts), [Noto Emoji](https://fonts.google.com/noto/specimen/Noto+Emoji) | SIL Open Font License 1.1 (full upstream text in `NOTICE`) | NotoEmoji-Regular.ttf is enabled by egui's `monochrome_emoji_fonts` feature and used as the monochrome emoji fallback. Dependency asset unmodified here, no font file copied into this repository. |
@@ -60,3 +61,85 @@ Generated-in-code art is original and has no file to list: the UI icon set (`cra
 | Unicode values of the Symbol encoding in `crates/pdf/src/symbol.rs` (the code-to-character map; numbers only, no file copied) | Unicode, Inc. | `symbol.txt`, "Adobe Symbol Encoding to Unicode", table version 1.0 (2011-07-12), at unicode.org/Public/MAPPINGS/VENDORS/ADOBE/ | Unicode, Inc.'s notice in the file: "Unicode, Inc. hereby grants the right to freely use the information supplied in this file in the creation of products supporting the Unicode Standard, and to make copies of this file in any form for internal or external distribution as long as this notice remains attached." The file is provided as-is, without warranties | Separate from Adobe's Core 14 notice (previous row), which covers the character codes and widths; the Unicode values come from this table |
 
 Arabic PDF text uses Noto Sans Arabic from the optional [craft-fonts build input](https://github.com/storytold/craft-fonts), pinned by the release workflow. Author: The Noto Project Authors. Licence: SIL Open Font License 1.1. Native unbundled export uses an installed Noto Sans Arabic face. No new asset file is committed.
+
+## Native database adapter
+
+`rusqlite` 0.41.1 and `libsqlite3-sys` 0.39.1 are MIT licensed. The bundled SQLite source is public domain (`LicenseRef-Public-Domain`). They implement the native VBA ADO / SQLite subset. No Microsoft COM/OLE DB implementation or Office binary was used.
+
+## Windows COM adapter
+
+WinSafe 0.0.29 (Rodrigo Cesar de Freitas Dias, MIT) supplies safe COM initialization, activation and IDispatch wrappers inside the isolated Windows broker. Cargo.lock selects the unmodified crates.io release; no Office binary/code/assets were used.
+
+## VBA editor command bars
+
+The v10 editor reuses `crates/ui-egui/src/icons.rs`, the original code-drawn GridCraft icon set
+listed above. Toolbar geometry, theme-token colours and title chrome are original Rust/egui UI.
+No asset, dependency, vendor icon, screenshot or font was added for this change.
+
+
+VBA v17 uses `encoding_rs` 0.8.42 for host-defined Windows-1252 disk text, licensed `(Apache-2.0 OR MIT) AND BSD-3-Clause`. The source NOTICE includes its MIT, Apache and WHATWG texts. Packagers must retain these notices and check the final distribution.
+
+## VBA v39 synthetic example
+
+`examples/vba/text_v39/TextDemo.bas` and the generated `../samples/Text-v39-Demo.xlsm` / `.txt` are original synthetic test material created for this integration, under the repository MIT OR Apache-2.0 licence. No Office sample, artwork or template was used.
+
+## VBA v40 synthetic example
+
+`examples/vba/objects_v40/ObjectsDemo.bas`, generated `../samples/Objects-v40-Demo.xlsm` / `.pdf`, and the offscreen preview images are original synthetic material under the repository MIT OR Apache-2.0 licence. No Office sample, template or artwork was used.
+
+## VBA v41 synthetic example
+
+`examples/vba/books_v41/BooksDemo.bas` and generated `../samples/MultiWorkbook-v41-Demo.xlsm` / `MultiWorkbook-v41-Result.xlsx` are original synthetic material under the repository MIT OR Apache-2.0 licence. No Office sample, template, asset or artwork was used.
+
+## VBA v42 synthetic example
+
+`examples/vba/books_v42/TransfersDemo.bas` and generated `../samples/MultiWorkbook-v42-Demo.xlsm` / `MultiWorkbook-v42-Result.xlsm` are original synthetic material under MIT OR Apache-2.0. No Office template, sample, asset or artwork was used.
+
+## VBA v47 synthetic charts example
+
+`examples/vba/charts_v47/ChartsDemo.bas`, `../samples/Charts-v47-Demo.xlsm` and `../samples/Charts-v47-Demo.svg` are original synthetic material under MIT OR Apache-2.0. The workbook and SVG are generated by the native chart integration test, using GridCraft's own model and renderer. No Office-authored sample, artwork or template was used.
+
+
+## VBA v48 synthetic example
+
+| Asset | Author | Source | Licence |
+|---|---|---|---|
+| `examples/vba/file_locks_v48/RangeLocksDemo.bas` | GridCraft contributors | Original synthetic byte/record lock example | MIT OR Apache-2.0 |
+
+
+### VBA v58 original examples and regression inputs
+
+`validation/v58/Advanced58.bas` and the inline macro inputs in
+`crates/engine/src/cmd/vba/tests/advanced_v58.rs` are original GridCraft project
+work, generated for this change, under MIT OR Apache-2.0. Their sample numbers,
+text and colors are original; no external workbook, artwork or application output
+was used. API behavior references: public Microsoft Learn documentation for
+FormatConditions, ColorScaleCriterion, Databar, Top10, AboveAverage and Shapes.
+
+`crates/engine/examples/vba_audit_v58.rs`: original GridCraft compatibility probes,
+MIT OR Apache-2.0. Creates only a new in-memory workbook from its inline inputs;
+no proprietary application, third-party files or assets were used.
+
+### Community v63 overview demo
+
+`validation/community/Overview.bas` and its README: original synthetic macro and
+instructions by the GridCraft community contributors, MIT OR Apache-2.0, written
+from the public behavior contracts in docs/vba-v58.md through docs/vba-v63.md.
+All labels, quantities and colors are invented inputs. The resulting PR screenshots
+show our own app and original workbook only; no proprietary app or external artwork.
+Screenshots are hosted separately from the proposed upstream source changes.
+
+### Pinned WinSafe SDK dependency
+
+| Component | Author | Source | Licence | Local changes |
+| --- | --- | --- | --- | --- |
+| WinSafe 0.0.29 | Rodrigo Cesar de Freitas Dias | [crates.io](https://crates.io/crates/winsafe/0.0.29), SHA-256 `9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6` | MIT, full notice in `NOTICE` | Unmodified. Added APIs are proposed in [craft-win32](https://github.com/storytold/craft-libs/pull/12224). The [old patch](docs/history/winsafe-fork/winsafe-gridcraft.patch) and [audit](docs/winsafe-migration.md) are historical. |
+
+## VBA fixtures and original macro inputs
+
+| Paths | Author / source | Licence | How obtained |
+| --- | --- | --- | --- |
+| `validation/v33/fixtures/native.bin`, `unsupported.bin`, `containers/NativeContainer.frm`, `containers/NativeContainer.frx` | Original GridCraft/craft-vba community generators at craft-vba commit `0bfa6f218f86eec44493fc58599e47170f0bf73b`; [generator URLs, hashes, inputs and fixture SHA-256 values](validation/v33/fixtures/provenance.json) | MIT OR Apache-2.0 | Generated from original inline Rust inputs; no proprietary application or third-party fixture. Regeneration matches all streams after excluding generated ID/CMG/DPB/GC fields from PROJECT; CFB metadata may differ. |
+| `examples/vba/**/*.bas`, `examples/vba/**/*.cls`, `examples/vba/**/*.frm` | GridCraft/craft-vba community contributors; original source examples in this repository | MIT OR Apache-2.0 | Hand-written/generated synthetic macro source; inline input values; no external workbook. |
+| `validation/v55/Pivot55.bas`, `validation/v57/Conditions57.bas`, `validation/v58/Advanced58.bas`, `validation/v59/Easy59.bas`, `validation/v60/Excel60.bas`, `validation/v61/Calculation61.bas`, `validation/v62/Easy62.bas`, `validation/v63/Language63.bas`, `validation/community/Overview.bas` | GridCraft community contributors; original source files in this repository | MIT OR Apache-2.0 | Original regression/demo macros with invented data. No Office sample, asset or application output. |
+| `libtest-mimic` 0.8.2 (development dependency) | [Lukas Kalbertodt / upstream crate](https://crates.io/crates/libtest-mimic/0.8.2) | MIT OR Apache-2.0 | Used by the Windows acceptance harness and the native VBA host/UI test groups to report unavailable resources as actual runtime skips. |

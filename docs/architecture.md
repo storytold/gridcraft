@@ -22,6 +22,7 @@ including tests, 2026-10-10.
 | L2 | `xlsx` | ~10.7k | XLSX read/write (transitional and strict read), CSV/TSV, XLSB and ODS data import, PivotTable caches, DrawingML charts and drawings; byte slices only (WASM-safe); lenient reader that reports warnings |
 | L2 | `pdf` | ~1k | Small PDF 1.7 writer (14 standard fonts, vectors, images) for print and export |
 | L3 | `chart` | ~2.9k | Toolkit-free chart layout to drawing primitives, a rasterizer, sparklines |
+| L4 | `vba-bridge` | prototype | Bounded external craft-vba transport and portable text/native UserForm validation; no engine/UI dependency |
 | L5 | `engine` | ~17.7k | `Session`: open workbooks, selection, history (COW snapshots), clipboard, fill, sort, filter, PivotTables, what-if, print, file I/O (`io.rs`), and the command registry (`cmd/*`, 313 commands) with the Excel ribbon catalog (`catalog.rs`) |
 | L6 | `ui-egui` | ~11.6k | Excel-style UI (title bar, QAT, ribbon, formula bar, virtualised grid, editor, tabs, status bar, dialogs, task panes, chart view) and the control channel |
 | L6 | `mcp` | ~1.4k | MCP server over stdio (hand-written JSON-RPC), headless or bridged to a running app |
@@ -164,6 +165,18 @@ The macro engine (`engine/src/macros/`, commands in `cmd/macros.rs`, described i
 recording buffer, the policy asks before a macro in a `FromFile` workbook runs, and xlsx keeps
 macros as chunked hidden names (`_gc_macro_<n>_<k>`: macro `n`, chunk `k`).
 
+## Experimental VBA execution
+
+Native engine-owned ADO objects and SQLite capabilities survive short interpreter processes through typed handles. No raw Rust references or native COM interfaces cross the RPC boundary; see [ADO](vba-ado.md).
+
+
+An opt-in native prototype uses the separately installed craft-vba process through
+`vba-bridge`. `engine::cmd::vba` implements the checked workbook host; cell writes go through
+existing commands, with protection, recalc and grouped undo. `ui-egui::vba_ui` renders modeless
+text UserForms and a flat native MS-OFORMS subset, and dispatches events. Native decoding stays
+in craft-vba; descriptors are revalidated by the bridge and cached per project/override inventory.
+The cooperative runtime uses worker-owned pipes, main-thread host actions and typed per-document checkpoints; see [runtime state](vba-runtime-state.md). Complete MSForms, standalone .frx import and complete class/interface conformance remain open. See [vba-runtime.md](vba-runtime.md) for the exact surface and protocol.
+
 ## Python cells
 
 A Python cell is a `Cell` whose `py` holds a `model::PyCode`: the code, the return type (an Excel
@@ -279,6 +292,7 @@ rpm, tarball), FreeBSD, and web (WASM; WebGPU or WebGL2). Release workflows in
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-10 | minor | `numfmt` follows a `core::Region` (no longer en-US only) |
+| 2026-11-08 | minor | Experimental external VBA runtime and modeless text UserForms; exact supported subset in docs/vba-runtime.md |
 | 2026-11-13 | minor | Paper sizes: `model::paper` (`canonical`, `size_pt`, `for_size`) replaces the engine's `known_paper` and the XLSX alias list; an empty `PrintSettings::paper` means no paper is stated (no reader sets it yet); `for_size` picks the nearest paper; Statement, Envelope #10 and Envelope DL are accepted by Page Setup and Size |
 | 2026-11-13 | minor | Reference rewriting: `Workbook::rewrite_references` as the one walker for every reference-moving edit; rule formulas re-hosted by how their ranges moved and moved with a cut |
 | 2026-11-13 | minor | Formula printer dialects: a `Dialect` trait states how another syntax spells references, names, functions, booleans, separators and operators, and `print_with` prints through it (`print`/`print_r1c1` are the A1 and R1C1 dialects, output unchanged); `parse_tokens` builds an `Expr` from another tokenizer's tokens, with `Tok::Ref` for a reference it has already read (every accepted tree prints as text that parses back to it: refused off the grid, for a negative or non-finite number, a sheet name empty or holding `:`, a word or function name the A1 tokenizer would not read as one, a word before `(`, a trim operator, tokens after `Eof`, or any other tree whose printed text reads back differently (numbers compared as printed); spaces only intersect between operands; text and nesting bounded as formula text is; `Tok` is `#[non_exhaustive]`) |

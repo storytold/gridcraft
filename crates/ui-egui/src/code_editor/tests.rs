@@ -6,6 +6,22 @@ fn spans(text: &str, lang: Lang) -> Vec<(&str, Token)> {
 }
 
 #[test]
+fn vba_colours_case_insensitive_keywords_escaped_strings_and_both_comments() {
+    let text = "pUbLiC Sub Demo()\n Rem not code\n Range(\"A1\").Value = \"say \"\"hi\"\"\" ' fim\nEnd Sub";
+    let tokens = spans(text, Lang::Vba);
+    assert!(tokens.contains(&("pUbLiC", Token::Keyword)));
+    assert!(tokens.contains(&("Rem not code", Token::Comment)));
+    assert!(tokens.contains(&("Range", Token::Builtin)));
+    assert!(tokens.contains(&("\"say \"\"hi\"\"\"", Token::String)));
+    assert!(tokens.contains(&("' fim", Token::Comment)));
+    for text in ["' ç😀", "\"unterminated ç", "Rem", "x.Rem = 1", "&HFF", "\u{0}\"a\n' next"] {
+        for (range, _) in highlight(text, Lang::Vba) {
+            assert!(text.is_char_boundary(range.start) && text.is_char_boundary(range.end));
+        }
+    }
+}
+
+#[test]
 fn python_tokens() {
     let s = spans("def f(x):\n    return len(x) + 1.5  # done\nxl(\"A1:B2\")", Lang::Python);
     assert_eq!(

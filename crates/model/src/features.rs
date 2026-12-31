@@ -84,8 +84,28 @@ pub struct XmlColumnPr {
     pub denormalized: bool,
 }
 
+/// Runtime table identity. It is never serialized and is not workbook content.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TableUid(crate::SheetUid);
+impl TableUid {
+    pub fn fresh() -> Self {
+        Self(crate::SheetUid::fresh())
+    }
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
+    #[serde(skip)]
+    pub uid: TableUid,
+    /// Invalidates positional row/column handles after structure changes.
+    #[serde(skip)]
+    pub shape_uid: TableUid,
+    /// Column leases survive changes to the body row count and totals row.
+    #[serde(skip)]
+    pub columns_uid: TableUid,
     pub id: u32,
     pub name: String,
     /// Whole table including header and totals rows.
@@ -345,6 +365,9 @@ pub fn default_icon_thresholds(set: &str) -> Vec<CfValueKind> {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CondFormat {
+    /// Runtime identity for VBA references; not workbook content or an OOXML attribute.
+    #[serde(skip)]
+    pub uid: crate::SheetUid,
     pub ranges: Vec<RangeRef>,
     pub rule: CfRule,
     pub priority: u32,
@@ -606,6 +629,9 @@ pub enum QuartileMethod {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
+    /// Session identity, independent of its position in a chart.
+    #[serde(skip)]
+    pub uid: crate::SheetUid,
     /// Formula text for the series name (`Sheet1!$B$1`) or a literal.
     pub name: Option<String>,
     pub categories: Option<String>,
@@ -729,6 +755,11 @@ impl Default for ChartDataTable {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chart {
+    /// Session identity: retained by undo, renewed by file import.
+    #[serde(skip)]
+    pub uid: crate::SheetUid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub id: u32,
     pub kind: ChartKind,
     pub anchor: Anchor,
@@ -993,6 +1024,9 @@ pub enum ShapeKind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shape {
+    /// Runtime identity, excluded from workbook content.
+    #[serde(skip)]
+    pub uid: crate::SheetUid,
     pub id: u32,
     pub kind: ShapeKind,
     pub anchor: Anchor,
@@ -1501,6 +1535,8 @@ mod series_kind_tests {
 
     fn chart(kind: ChartKind, own: &[Option<ChartKind>]) -> Chart {
         Chart {
+            uid: Default::default(),
+            name: None,
             id: 1,
             kind,
             anchor: Default::default(),
@@ -1664,6 +1700,8 @@ mod tests {
     #[test]
     fn chart_without_hole_size_keeps_the_legacy_hole() {
         let chart = Chart {
+            uid: Default::default(),
+            name: None,
             id: 1,
             kind: ChartKind::Doughnut,
             anchor: Anchor::default(),

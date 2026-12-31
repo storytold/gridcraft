@@ -7113,6 +7113,7 @@ fn icon_set_thresholds_from_files_pick_the_icon() {
     assert_eq!([icon(&s, "A1"), icon(&s, "A4"), icon(&s, "A5")], [Some(0), Some(0), Some(2)]);
     let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
     sh.cond_formats = vec![CondFormat {
+        uid: Default::default(),
         ranges: vec![gridcraft_core::RangeRef::parse("A1:A5").unwrap()],
         rule: CfRule::IconSet {
             set: "3Arrows".into(),
@@ -8504,6 +8505,8 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         sh.set_value(CellRef::new(r, 2), Value::Number(i as f64 + 1.0));
     }
     sh.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 1,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: CellRef::new(0, 5), width: 480.0, height: 300.0, ..Anchor::default() },
@@ -11159,4 +11162,16 @@ fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let requests = s.take_ui_requests();
     let [crate::UiRequest::Dialog(name, p)] = requests.as_slice() else { panic!("expected one dialog request") };
     assert_eq!((name.as_str(), &p["delimiter"], &p["sheet"]), ("getData", &json!(";"), &json!("Sales")));
+}
+
+#[test]
+fn ai_dispatch_cannot_enable_or_run_vba_even_with_approval() {
+    let mut session = s();
+    for command in ["vba.enable", "vba.run", "vba.start", "vba.documentEvent", "vba.formEvent", "vba.com", "vba.files", "vba.database", "vba.debug"] {
+        let error = crate::file_access::agent_request(|| session.execute(command, json!({"approve":true,"enabled":true}))).unwrap_err();
+        assert!(error.to_string().contains("AI automation"), "{command}: {error}");
+    }
+    let status = crate::file_access::agent_request(|| session.execute("vba.status", json!({})));
+    assert!(status.is_ok(), "read-only source/project inspection stays available");
+    assert!(!crate::file_access::is_agent_request(), "request scope must be restored");
 }

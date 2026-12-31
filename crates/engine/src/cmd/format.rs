@@ -410,6 +410,9 @@ pub(crate) fn color_param(v: Option<&Json>) -> Option<Color> {
         }
         Json::String(s) => Color::from_hex(s),
         Json::Object(o) => {
+            if let Some(index) = o.get("indexed") {
+                return index.as_u64().filter(|i| *i < 64).map(|i| Color::Indexed(i as u8));
+            }
             let theme = o.get("theme")?.as_u64()? as u8;
             let tint = o.get("tint").and_then(Json::as_f64).unwrap_or(0.0);
             Some(Color::Theme(theme.min(11), (tint.clamp(-1.0, 1.0) * 1000.0) as i16))

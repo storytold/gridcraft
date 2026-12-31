@@ -1,4 +1,8 @@
 <p align="center">
+
+The WinSafe dependency move is prepared locally for review. Its pinned revision,
+complete source comparison and publication requirements are documented in
+[the migration audit](docs/winsafe-migration.md).
   <a href="https://getartcraft.com/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/brand/artcraft-logo-white.svg">
@@ -106,7 +110,14 @@
 - **Everywhere.** One Rust codebase for desktop and the web. No subscription, no licence server,
   no telemetry.
 
+For optional experimental VBA execution, cooperative modal/modeless UserForms, persistent module/Static variables and a supported flat binary MS-OFORMS subset, see [the VBA runtime guide](docs/vba-runtime.md) and [native form import](docs/vba-binary-forms.md). Complete MSForms, standalone .frx import, full class/interface conformance and the full Excel/COM ecosystem remain open.
+
 ## Quick start
+
+> **VBA review branch prerequisite.** Cargo needs the matching sibling
+> [craft-libs checkout](docs/vba-shared-migration.md#staged-build-reproduction)
+> even when macros are disabled. Prepare it before running any Cargo command.
+> This branch still depends on shared crates awaiting upstream integration.
 
 ```sh
 cargo run --release -p gridcraft                              # desktop app
@@ -208,6 +219,11 @@ egui frontend is a separate crate, so the UI can be swapped without touching the
 - **Releases:** signed macOS, Windows, Linux, BSD and web builds; see [`docs/releasing.md`](docs/releasing.md)
 
 ## Roadmap
+
+This mainline summary is inherited upstream context with dated estimates, not a
+fresh audit or a completion claim for this fork. See the current contribution
+inventory linked below. Where old summaries disagree with area contracts, check
+the current area contract/source revision before treating a heading as a missing feature.
 
 GridCraft is in **alpha**: the core workflow works end to end, but depth, fidelity and file
 compatibility are still rough. It covers 89% of standard ribbon commands in our catalog
@@ -399,3 +415,42 @@ Forks and modified versions must remove them.
   <a href="https://getartcraft.com/"><img alt="ArtCraft" src="docs/brand/artcraft-mark.svg" width="28"></a><br>
   <sub>Made by the <a href="https://getartcraft.com/">ArtCraft</a> team and community.</sub>
 </p>
+
+## Community VBA integration — current status
+
+The upstream GridCraft application is alpha. This fork's native VBA integration
+is beta: implemented language/host/editor subsets coexist with missing APIs and
+pending acceptance. It is not a finished Excel/VBE replacement.
+
+Start with [the current implementation/gap inventory](docs/vba-community-status.md),
+[shared staging/ownership](docs/vba-shared-migration.md),
+[recorded corrected-source verification](docs/vba-verification-2026-12-27.md) and
+[review follow-up](docs/vba-review-followup.md). Scope includes the runtime, workbook
+object bridge, editor/debugger/forms and external adapters, not only editing.
+
+- Upstream integration: [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892).
+- Split/source/test map: [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6).
+- Architecture: [RFC-0158](https://github.com/storytold/craft-contrib/pull/158).
+- Separate companions: [wrappers](https://github.com/storytold/craft-libs/pull/12224),
+  [bridge #12267](https://github.com/storytold/craft-libs/pull/12267),
+  [runtime #12268](https://github.com/storytold/craft-libs/pull/12268),
+  [CI](https://github.com/storytold/gridcraft/pull/6030),
+  [translations](https://github.com/storytold/craft-i18n/pull/1081) and
+  [standalone launcher](https://github.com/sirmmo/craft-vba/pull/4).
+
+Runtime/bridge ownership and release are proposed in craft-libs; GridCraft keeps
+workbook policy, commands, UI and broker. The standalone repository is a launcher
+proposal. Staging needs matching sibling checkouts; the former SDK fork is inactive
+and original crates.io WinSafe is retained. Published drafts are not merged releases;
+some dependent stages exist only in community forks.
+
+The subset includes v58–v63 and the subsequent recursion, Worksheet.Index and
+deleted-sheet identity corrections. Versioned documents retain milestone history;
+this inventory supersedes older planned-feature/publication statements. AI-origin
+requests may inspect/edit source but cannot enable/run VBA or grant file/database/
+COM capabilities. Normal user consent is separate.
+
+See [the contribution guide](docs/vba-contributing.md). Missing APIs, integrated
+remote CI, final dependency integration and native
+Windows/Excel/COM/ADO/printer plus corpus/UI/accessibility acceptance remain open.
+See the verification record for Linux results and the source revisions they cover.

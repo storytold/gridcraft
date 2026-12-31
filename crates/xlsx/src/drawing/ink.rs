@@ -180,6 +180,7 @@ pub(super) fn read(obj: &El, anchor: Anchor) -> Option<Shape> {
     let (width, line) = validate_line(sp)?;
     let text = parse_points(path, &anchor, w, h)?;
     Some(Shape {
+        uid: Default::default(),
         id: 0,
         kind: ShapeKind::Ink,
         anchor,

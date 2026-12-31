@@ -293,6 +293,19 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                 let Some(at) = start.offset(ri as i64, ci as i64) else { continue };
                 let input = json_to_input(v);
                 let cell = match v {
+                    Json::Object(o) if o.len() == 1 && o.get("error").and_then(Json::as_str).and_then(gridcraft_core::CellError::parse).is_some() => {
+                        let error = o
+                            .get("error")
+                            .and_then(Json::as_str)
+                            .and_then(gridcraft_core::CellError::parse)
+                            .ok_or_else(|| bad("range.setValues", "invalid cell error"))?;
+                        Some(Cell {
+                            value: Value::Error(error),
+                            formula: None,
+                            style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
+                            py: None,
+                        })
+                    }
                     Json::Number(n) => Some(Cell {
                         value: Value::number(n.as_f64().unwrap_or(0.0)),
                         formula: None,

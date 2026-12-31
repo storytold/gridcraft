@@ -233,6 +233,9 @@ fn dialog_cancel(app: &mut SheetApp) -> Outcome {
             app.dialog = Some(d);
             return err(e);
         }
+        if d.name == "saveChanges" {
+            app.cancel_close_attempt(d.values.get("quit").and_then(Json::as_bool).unwrap_or(false));
+        }
     }
     ok(if deleted { json!({"sheetDeleted": true}) } else { Json::Null })
 }
@@ -290,6 +293,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
             for (id, label, params) in [
                 ("ui.ribbonTab", "Ribbon Tab", ""),
+                ("ui.vba", "VBA macros and UserForms", "{open?: bool}"),
                 ("app.checkForUpdates", "Check for Updates…", ""),
                 (
                     "data.fromClipboard",
@@ -444,6 +448,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         },
         "ui.dialog.cancel" => dialog_cancel(app),
         "ui.object.select" => select_object(app, p),
+        "ui.vba" => wrap(app.run("ui.vba", p.clone())),
         "ui.message.dismiss" => {
             app.message = None;
             ok(Json::Null)

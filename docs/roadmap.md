@@ -1,10 +1,22 @@
 # Roadmap detail
 
+## VBA upstream synchronization — v49
+
+The native core is synchronized to main `894b418bf24f4366c83e35a964567c876cfe6df1` (0.20.0), retaining the supported VBA layer. See [contract and limitations](vba-upstream-v49.md).
+
 > **Last reviewed:** 2026-10-11 · **Last updated:** 2026-10-26 · **Change:** minor (`cargo xtask bench`: measured recalc baselines) · **Target:** Microsoft Excel (Microsoft 365)
 
 Forward-looking plan. The one-page summary is [`ROADMAP.md`](../ROADMAP.md); the ranked work
 list is [`gaps.md`](gaps.md); numbers and method are in
 [`target-app-parity.md`](target-app-parity.md). Estimates are Opus 5.5 agent-hours.
+
+## VBA native chart objects — 2026-12-10
+
+V47 adds the embedded ChartObjects/Chart/SeriesCollection core over native charts, identity-safe stored references, DrawingML container names, workbook scope and runtime 22. See [contract and limits](vba-charts-v47.md). Chart sheets/Charts/ActiveChart, axes, richer formatting and exports remain open. PivotCaches/PivotTables VBA is the next object block. Existing native PivotTable support does not establish its VBA surface. Native Windows/Excel acceptance remains pending.
+
+## VBA dynamic calls — 2026-12-10
+
+V46 implements CallByName Method/Get/Let/Set, public/interface checks, indexed COM PUT/PUTREF and Nothing. GetObject now distinguishes active lookup, empty-path creation and explicitly authorized regular-file binding. Runtime stays 21. See [dynamic-call contract](vba-dynamic-v46.md). Native Windows/Excel acceptance remains pending; synthetic tests do not establish it. The COM codec still lacks Missing/ByRef/arrays and several Variant types.
 
 ## Current focus
 
@@ -114,6 +126,8 @@ to check our files, and Windows machines with the reported GPU drivers.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-10 | minor | VBA v47 native chart objects, identities/names and checkpoint 22 |
+| 2026-12-10 | minor | VBA v46 dynamic calls, file/class grants, indexed COM setters and documented SDK fork |
 | 2026-10-26 | minor | Measuring: `cargo xtask bench` |
 | 2026-10-23 | minor | Measuring: tests run through `cargo xtask test` |
 | 2026-10-11 | minor | PivotTable calculated fields landed |

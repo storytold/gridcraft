@@ -153,14 +153,27 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// Applies, updates, or clears an AutoFilter criterion on a column.
 pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
-    let sheet = s.doc()?.wb.active_sheet();
+    let sheet = super::target_sheet(s, p)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
     let af = match &sh.autofilter {
-        Some(a) => a.clone(),
+        Some(a) => a,
         None => {
-            install_filter(s, &json!({}))?;
-            s.doc()?.wb.sheet(sheet).and_then(|sh| sh.autofilter.clone()).ok_or_else(|| EngineError::Other("no filter".into()))?
+            let mut target = json!({"sheet":sheet});
+            if let Some(range) = p.get("range") {
+                if range.as_str().is_none_or(|v| v.is_empty()) {
+                    return Err(bad("data.filterBy", "invalid filter range"));
+                }
+                target["range"] = range.clone();
+            } else if sheet != s.doc()?.wb.active_sheet() {
+                let data = sh.used_range().ok_or_else(|| bad("data.filterBy", "no data on requested sheet"))?;
+                target["range"] = json!(data.a1());
+            }
+            // Roll back the installation as well if the criterion fails validation.
+            return s.grouped("Filter by", |s| {
+                install_filter(s, &target)?;
+                filter_by(s, p)
+            });
         }
     };
     let col = match col_param(p.get("column"), af.range.start.col) {
@@ -891,6 +904,28 @@ pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collec
     hidden
 }
 
+/// Rows hidden by an old filter, now accepted by every current filter. Independent
+/// manual hiding is retained by considering only rows excluded in the old snapshot.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn released_filter_rows(before: &Workbook, after: &Workbook, sheet: usize) -> Vec<u32> {
+    let Some(old) = before.sheet(sheet) else { return Vec::new() };
+    let Some(current) = after.sheet(sheet) else { return Vec::new() };
+    let previous = collect_sheet_filters(old);
+    let next = collect_sheet_filters(current);
+    let previous: Vec<_> = previous.iter().map(|(range, criteria)| PreparedFilter::new(before, old, *range, criteria)).collect();
+    let next: Vec<_> = next.iter().map(|(range, criteria)| PreparedFilter::new(after, current, *range, criteria)).collect();
+    old.rows
+        .iter()
+        .filter(|(_, info)| info.hidden)
+        .map(|(&row, _)| row)
+        .filter(|&row| {
+            current.is_row_hidden(row)
+                && previous.iter().any(|filter| !filter.row_passes(before, old, row, false))
+                && next.iter().all(|filter| filter.row_passes(after, current, row, false))
+        })
+        .collect()
+}
+
 /// Reapply the filters a sort of `body` changed, once the sort's formulas have recalculated, so the
 /// criteria read are the post-sort results. A row stays hidden while any active filter on the sheet
 /// excludes it, so reapplying one table never reveals a row another table hides. `filter_hidden_before`
@@ -931,8 +966,8 @@ pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef
 }
 
 /// Clears all active AutoFilter criteria on the active worksheet.
-pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
-    let sheet = s.doc()?.wb.active_sheet();
+pub(super) fn clear_filter(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = super::target_sheet(s, p)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
@@ -945,9 +980,8 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     })
 }
 
-/// Re-evaluates existing AutoFilter criteria against current cell values.
-pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
-    let sheet = s.doc()?.wb.active_sheet();
+pub(super) fn reapply(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = super::target_sheet(s, p)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     edit(s, |cx| {
         apply_filter(&mut cx.wb, sheet);

@@ -185,7 +185,13 @@ fn sample() -> Workbook {
         },
     ];
     for (i, rule) in cfs.into_iter().enumerate() {
-        s.cond_formats.push(CondFormat { ranges: vec![rr("B2:B10"), rr("D2")], rule, priority: i as u32 + 1, stop_if_true: i == 0 });
+        s.cond_formats.push(CondFormat {
+            uid: Default::default(),
+            ranges: vec![rr("B2:B10"), rr("D2")],
+            rule,
+            priority: i as u32 + 1,
+            stop_if_true: i == 0,
+        });
     }
     s.validations.push(Validation {
         ranges: vec![rr("A2:A10")],
@@ -324,6 +330,7 @@ fn sample() -> Workbook {
         title_cols: Some((0, 0)),
         scale: 80,
         fit_to: Some((1, 0)),
+        inactive_fit_to: None,
         gridlines: true,
         headings: true,
         draft: false,
@@ -357,6 +364,9 @@ fn sample() -> Workbook {
         group: None,
     });
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "Sales Table".into(),
         range: rr("P1:R5"),
@@ -415,6 +425,7 @@ fn sample() -> Workbook {
         alt: "Logo \"x\"".into(),
     });
     s.shapes.push(Shape {
+        uid: Default::default(),
         math: Default::default(),
         id: 11,
         kind: ShapeKind::Ellipse,
@@ -426,6 +437,7 @@ fn sample() -> Workbook {
         rotation: 30.0,
     });
     s.shapes.push(Shape {
+        uid: Default::default(),
         math: Default::default(),
         id: 12,
         kind: ShapeKind::Arrow,
@@ -437,6 +449,7 @@ fn sample() -> Workbook {
         rotation: 0.0,
     });
     s.shapes.push(Shape {
+        uid: Default::default(),
         math: Default::default(),
         id: 13,
         kind: ShapeKind::TextBox,
@@ -461,11 +474,14 @@ fn sample() -> Workbook {
         rotation: 0.0,
     });
     let base_chart = Chart {
+        uid: Default::default(),
+        name: None,
         id: 20,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: at("J5"), dx: 0.0, dy: 0.0, width: 480.0, height: 288.0, ..Default::default() },
         title: Some("Sales".into()),
         series: vec![Series {
+            uid: Default::default(),
             name: Some("'Data & Stuff'!$B$1".into()),
             categories: Some("'Data & Stuff'!$A$2:$A$3".into()),
             values: "'Data & Stuff'!$B$2:$B$3".into(),
@@ -514,10 +530,11 @@ fn sample() -> Workbook {
         ChartKind::Bubble,
         ChartKind::Radar,
     ] {
-        s.charts.push(Chart { kind, ..base_chart.clone() });
+        s.charts.push(Chart { uid: Default::default(), name: None, kind, ..base_chart.clone() });
     }
-    let mut combo = Chart { kind: ChartKind::Combo, legend: LegendPos::Right, ..base_chart.clone() };
+    let mut combo = Chart { uid: Default::default(), name: None, kind: ChartKind::Combo, legend: LegendPos::Right, ..base_chart.clone() };
     combo.series.push(Series {
+        uid: Default::default(),
         name: Some("Literal".into()),
         kind: Some(ChartKind::Line),
         secondary: true,
@@ -1004,6 +1021,9 @@ fn writing_repairs_invalid_models() {
     // A table whose header cells disagree with its columns, with duplicate column names.
     s.set_value(at("A1"), Value::Number(1.0));
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "1bad name".into(),
         range: rr("A1:C3"),
@@ -1146,6 +1166,7 @@ fn icon_sets_always_write_one_cfvo_per_icon() {
     .enumerate()
     {
         s.cond_formats.push(CondFormat {
+            uid: Default::default(),
             ranges: vec![rr(&format!("A{}", i + 1))],
             rule: CfRule::IconSet { set: set.into(), thresholds, reverse: false, show_value: true },
             priority: i as u32 + 1,
@@ -1246,7 +1267,7 @@ fn cross_sheet_rules_are_written_in_the_x14_extension() {
         (CfRule::Expression { formula: "SUM('Sheet1:Vehicle Range'!$A$1)>0".into(), style: Box::new(grey) }, false),
     ];
     for (i, (rule, stop_if_true)) in rules.into_iter().enumerate() {
-        s.cond_formats.push(CondFormat { ranges: vec![rr("E1:E20")], rule, priority: i as u32 + 1, stop_if_true });
+        s.cond_formats.push(CondFormat { uid: Default::default(), ranges: vec![rr("E1:E20")], rule, priority: i as u32 + 1, stop_if_true });
     }
     s.sparklines.push(Sparkline {
         cell: at("J2"),
@@ -1301,7 +1322,7 @@ fn dxf_protection_is_written_in_schema_order() {
         CfRule::Expression { formula: "A1>5".into(), style: Box::new(st) },
     ];
     for (i, rule) in rules.into_iter().enumerate() {
-        s.cond_formats.push(CondFormat { ranges: vec![rr("A1:A5")], rule, priority: i as u32 + 1, stop_if_true: false });
+        s.cond_formats.push(CondFormat { uid: Default::default(), ranges: vec![rr("A1:A5")], rule, priority: i as u32 + 1, stop_if_true: false });
     }
     let bytes = write_xlsx(&wb).unwrap();
     let (xml, _) = sheet1_xml(&bytes);
@@ -1842,6 +1863,9 @@ fn table_newline_column_and_backslash_name_survive() {
         xml: None,
     };
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "\\_Prime.1".into(),
         range: rr("A1:B2"),
@@ -1885,6 +1909,9 @@ fn hidden_total_row_keeps_its_calculations() {
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "Table1".into(),
         range: rr("A1:C3"),
@@ -1948,6 +1975,9 @@ fn header_and_totals_table_without_data_row_survives() {
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "Table1".into(),
         range: rr("A1:B2"),
@@ -2163,7 +2193,13 @@ fn solid_data_bar_survives_with_sparklines_and_gradient_neighbours() {
         |gradient: bool, max: CfValueKind| CfRule::DataBar { min: CfValueKind::Min, max, color: Color::Rgb(0x638EC6), gradient, show_value: true };
     let rules = [(true, "A1", CfValueKind::Max), (false, "B1", CfValueKind::Formula("$C$1".into())), (false, "D1:D3", CfValueKind::Number(9.0))];
     for (i, (gradient, range, max)) in rules.into_iter().enumerate() {
-        s.cond_formats.push(CondFormat { ranges: vec![rr(range)], rule: bar(gradient, max), priority: i as u32 + 1, stop_if_true: false });
+        s.cond_formats.push(CondFormat {
+            uid: Default::default(),
+            ranges: vec![rr(range)],
+            rule: bar(gradient, max),
+            priority: i as u32 + 1,
+            stop_if_true: false,
+        });
     }
     s.sparklines.push(Sparkline {
         cell: at("F1"),
@@ -2271,6 +2307,9 @@ fn a_table_filter_criteria_survive_a_round_trip() {
         s.set_value(at(&format!("A{}", r + 1)), Value::text(v));
     }
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "Sales".into(),
         range: rr("A1:A4"),
@@ -2334,6 +2373,9 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
         xml: None,
     };
     s.tables.push(Table {
+        uid: Default::default(),
+        shape_uid: Default::default(),
+        columns_uid: Default::default(),
         id: 1,
         name: "Sales".into(),
         range: rr("A1:B3"),
@@ -2562,6 +2604,7 @@ fn generated_rule_formulas_use_the_top_left_cell_of_every_area() {
     let mut wb = Workbook::new();
     let red = Box::new(Style::default());
     wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+        uid: Default::default(),
         ranges: vec![rr("C5:C6"), rr("C2:C3")],
         rule: CfRule::ContainsText { text: "x".into(), style: red },
         priority: 1,
@@ -2757,6 +2800,7 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
         },
     );
     s.shapes.push(Shape {
+        uid: Default::default(),
         id: 1,
         kind: ShapeKind::Rectangle,
         anchor: Anchor { cell: at("D2"), dx: 4.0, dy: 4.0, width: 120.0, height: 60.0, mode: AnchorMode::MoveAndSize },
@@ -2768,6 +2812,8 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
         math: Default::default(),
     });
     s.charts.push(Chart {
+        uid: Default::default(),
+        name: None,
         id: 2,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: at("D6"), dx: 0.0, dy: 0.0, width: 320.0, height: 200.0, mode: AnchorMode::MoveAndSize },
@@ -2917,4 +2963,25 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     assert!(out_ext_rels.contains("file:///C:/never/opened/Book2.xlsx") && out_ext_rels.contains("TargetMode=\"External\""), "{out_ext_rels}");
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
+}
+
+#[test]
+fn indexed_font_colours_remain_live_after_save_and_reopen() {
+    let mut wb = Workbook::new();
+    let cell = at("A1");
+    let style = wb.styles.derive(StyleId::DEFAULT, |st| st.font.color = Color::Indexed(12));
+    wb.sheet_mut(0).unwrap().set_value(cell, Value::text("palette"));
+    wb.sheet_mut(0).unwrap().set_style(cell, style);
+    let (mut reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let font = reopened.styles.get(reopened.sheet(0).unwrap().style_id(cell)).font.color;
+    assert_eq!(font, Color::Indexed(12));
+    let before = font.resolve(&reopened.theme);
+    reopened.theme.indexed = gridcraft_core::color::INDEXED.to_vec();
+    reopened.theme.indexed[12] = 0x010203;
+    assert_ne!(font.resolve(&reopened.theme), before);
+    assert_eq!(font.resolve(&reopened.theme), Some([1, 2, 3]));
+    let (again, _) = read_xlsx(&write_xlsx(&reopened).unwrap()).unwrap();
+    let font = again.styles.get(again.sheet(0).unwrap().style_id(cell)).font.color;
+    assert_eq!(font, Color::Indexed(12));
+    assert_eq!(font.resolve(&again.theme), Some([1, 2, 3]));
 }

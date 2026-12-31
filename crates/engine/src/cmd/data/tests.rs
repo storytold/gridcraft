@@ -963,3 +963,31 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+#[test]
+fn hidden_validation_alert_still_reports_invalid_data() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("data.validation", json!({"range":"A1","type":"list","formula1":r#""a,b""#,"showError":false})).unwrap();
+    assert!(check_validation(&s.doc().unwrap().wb, 0, CellRef::new(0, 0), "z").is_none());
+    assert_eq!(s.execute("data.validate", json!({"cell":"A1","input":"z"})).unwrap()["ok"], false);
+    s.execute("cell.set", json!({"cell":"A1","input":"z"})).unwrap();
+    assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A1"]));
+}
+
+#[test]
+fn fallback_filter_installs_on_requested_inactive_sheet() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range":"B1","values":[["Tag"],["a"],["b"]]})).unwrap();
+    s.execute("home.insertSheet", json!({"name":"Other"})).unwrap();
+    let target = s.doc().unwrap().wb.sheet_index("Sheet1").unwrap();
+    assert_ne!(target, s.doc().unwrap().wb.active_sheet());
+    assert!(s.execute("data.filterBy", json!({"sheet":target,"column":"D","values":["a"]})).is_err());
+    assert!(s.doc().unwrap().wb.sheets.iter().all(|sh| sh.autofilter.is_none()));
+    let result = s.execute("data.filterBy", json!({"sheet":target,"column":"B","values":["a"]})).unwrap();
+    assert_eq!(result["hiddenRows"], 1);
+    let wb = &s.doc().unwrap().wb;
+    assert!(wb.active().unwrap().autofilter.is_none());
+    assert_eq!(wb.sheet(target).unwrap().autofilter.as_ref().unwrap().range.a1(), "B1:B3");
+}

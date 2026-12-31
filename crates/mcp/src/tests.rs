@@ -639,3 +639,15 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }
+
+#[test]
+fn mcp_refuses_vba_execution_and_grants_even_without_explicit_folder_roots() {
+    let mut server = server();
+    let before = ok(&mut server, "execute_command", json!({"command":"vba.status"}));
+    for command in ["vba.enable", "vba.run", "vba.start", "vba.documentEvent", "vba.com"] {
+        let message = fails(&mut server, "execute_command", json!({"command":command,"params":{"approve":true,"enabled":true}}));
+        assert!(message.contains("AI automation"), "{command}: {message}");
+    }
+    let status = ok(&mut server, "execute_command", json!({"command":"vba.status"}));
+    assert_eq!(status, before, "refused execution/grants must leave project status unchanged");
+}

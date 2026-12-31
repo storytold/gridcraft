@@ -610,6 +610,9 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             xml: None,
         };
         sh.tables.push(Table {
+            uid: Default::default(),
+            shape_uid: Default::default(),
+            columns_uid: Default::default(),
             id: 1,
             name: "LeftTable".into(),
             range: RangeRef::parse("A1:A4").unwrap(),
@@ -628,6 +631,9 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             query_table: None,
         });
         sh.tables.push(Table {
+            uid: Default::default(),
+            shape_uid: Default::default(),
+            columns_uid: Default::default(),
             id: 2,
             name: "RightTable".into(),
             range: RangeRef::parse("B1:B4").unwrap(),

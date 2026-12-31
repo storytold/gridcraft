@@ -156,7 +156,7 @@ fn attr(xml: &mut String, name: &str, value: Option<&str>) {
     }
 }
 
-pub(super) fn write(styles: &PreservedTableStyles, first_dxf: usize, xml: &mut String) {
+pub(super) fn write(styles: &PreservedTableStyles, first_dxf: usize, xml: &mut String, use_imported_palette: bool) {
     let _ = write!(xml, "<tableStyles count=\"{}\"", styles.styles.len());
     attr(xml, "defaultTableStyle", styles.default_table.as_deref());
     attr(xml, "defaultPivotStyle", styles.default_pivot.as_deref());
@@ -185,7 +185,7 @@ pub(super) fn write(styles: &PreservedTableStyles, first_dxf: usize, xml: &mut S
     // Kept differential formats may still refer to their source palette by index. The indices after
     // the palette are system colours: a longer source list would give automatic cell colours, written
     // as index 64, a fixed colour.
-    if !styles.indexed_colors.is_empty() {
+    if use_imported_palette && !styles.indexed_colors.is_empty() {
         xml.push_str("<colors><indexedColors>");
         for color in styles.indexed_colors.iter().take(INDEXED.len()) {
             let _ = write!(xml, "<rgbColor rgb=\"FF{color:06X}\"/>");

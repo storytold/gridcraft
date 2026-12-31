@@ -149,6 +149,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         Color::Theme(4, -250)
     });
     let shape = Shape {
+        uid: Default::default(),
         id,
         kind,
         anchor: Anchor {
