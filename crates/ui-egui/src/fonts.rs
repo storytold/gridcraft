@@ -420,14 +420,30 @@ fn is_synthetic(role: &str, style: &str) -> bool {
     is_bound(role) && synthetic().read().unwrap_or_else(|e| e.into_inner()).contains(&format!("{role}|{style}"))
 }
 
-/// Does italic text in this installed family have to be slanted when drawn (no italic face)?
-pub fn is_slanted(family: &str, bold: bool) -> bool {
-    is_synthetic(&role_key(family, bold, true), SLANT)
+/// Marks a family `role` as drawn without a face of its own for its bold and its slant, so cell
+/// text in it is thickened and slanted as an installed family missing those faces is.
+pub(crate) fn imitate_style(role: &str, bold: bool, slant: bool) {
+    set_synthetic(role, BOLD, bold);
+    set_synthetic(role, SLANT, slant);
 }
 
-/// Does bold text in this installed family have to be thickened when drawn (no face of its own)?
+/// The family a cell's text in `family` is drawn with: an installed family's own role when it is
+/// bound, else the built-in role [`crate::theme::cell_family`] buckets it to.
+fn drawn_role(family: &str, bold: bool, italic: bool) -> String {
+    match crate::theme::cell_family(family, bold, italic) {
+        egui::FontFamily::Name(name) => name.to_string(),
+        _ => role_key(family, bold, italic),
+    }
+}
+
+/// Does italic text in this family have to be slanted when drawn (no italic face)?
+pub fn is_slanted(family: &str, bold: bool) -> bool {
+    is_synthetic(&drawn_role(family, bold, true), SLANT)
+}
+
+/// Does bold text in this family have to be thickened when drawn (no face of its own)?
 pub fn is_emboldened(family: &str, italic: bool) -> bool {
-    is_synthetic(&role_key(family, true, italic), BOLD)
+    is_synthetic(&drawn_role(family, true, italic), BOLD)
 }
 
 /// Serializes tests that mutate the process-wide bound-family registry.
@@ -567,6 +583,26 @@ mod tests {
         set_bound([]);
         assert!(!is_slanted("One Face", false) && !is_emboldened("One Face", false), "nothing is imitated once unbound");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cell in a font this build has no face for is drawn in the built-in cell role; where that
+    /// role has no bold or italic face of its own (the web build reads no system face), its bold
+    /// and italic are imitated too: bold and italic cells drew regular on the web.
+    #[test]
+    fn a_cell_role_without_its_own_faces_is_imitated() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let roles = ["cell", "cell-bold", "cell-italic", "cell-bold-italic"].map(String::from);
+        set_bound(roles.clone());
+        imitate_style("cell-bold", true, false);
+        imitate_style("cell-italic", false, true);
+        imitate_style("cell-bold-italic", true, true);
+        assert!(is_emboldened("Calibri", false) && is_slanted("Calibri", false), "bold and italic Calibri, drawn in the cell roles");
+        assert!(is_emboldened("Calibri", true) && is_slanted("Calibri", true), "bold italic, both");
+        for role in &roles[1..] {
+            imitate_style(role, false, false);
+        }
+        assert!(!is_emboldened("Calibri", false) && !is_slanted("Calibri", false), "a role with its own faces draws them");
+        set_bound([]);
     }
 
     /// A font that is just a table directory and a `name` table holding `records` as
