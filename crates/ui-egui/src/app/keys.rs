@@ -38,7 +38,8 @@ impl SheetApp {
                 keytips::Action::Command(id) => self.run_or_alert(id, json!({})),
                 keytips::Action::CommandWith(id, params) => {
                     let params: Json = serde_json::from_str(params).unwrap_or_else(|_| json!({}));
-                    self.run_or_alert(id, params);
+                    // A Borders menu letter is a choice from that menu: the main button repeats it.
+                    if id == "home.borders" { self.choose_border(params) } else { self.run_or_alert(id, params) }
                 }
                 keytips::Action::Dialog(name) => self.open_dialog(name, json!({})),
                 keytips::Action::DialogWith(name, params) => self.open_dialog(name, serde_json::from_str(params).unwrap_or_else(|_| json!({}))),

@@ -6,16 +6,7 @@ use super::{
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
-        // All UI entry points share this boundary: remember a border preset only
-        // after the engine accepts it. Without a preset, the engine uses "bottom".
-        let border_preset =
-            if id == "home.borders" { Some(params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned()) } else { None };
         let r = self.run_command(id, params);
-        if r.is_ok()
-            && let Some(preset) = border_preset
-        {
-            self.grid.last_border = preset;
-        }
         // This copy leaves the system clipboard alone: note what it holds, so Paste can tell
         // that GridCraft's copy is newer while that text is still there.
         if matches!(id, "edit.copy" | "edit.cut") && r.is_ok() {
@@ -151,6 +142,18 @@ impl SheetApp {
             }
         }
         r
+    }
+
+    /// A preset chosen from the Borders menu (a click or its keytip): applies it and, once the
+    /// engine accepts it, makes it the one the Borders main button repeats. Keyboard shortcuts and
+    /// automation calls apply their border through `run` without changing that choice. Without a
+    /// preset, the engine uses "bottom".
+    pub fn choose_border(&mut self, params: Json) {
+        let preset = params.get("preset").and_then(Json::as_str).unwrap_or("bottom").to_owned();
+        match self.run("home.borders", params) {
+            Ok(_) => self.grid.last_border = preset,
+            Err(e) => self.alert(e),
+        }
     }
 
     pub fn run_or_alert(&mut self, id: &str, params: Json) {
