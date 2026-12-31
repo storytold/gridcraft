@@ -1566,16 +1566,20 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Brackets that grow" => "Растягиваемые скобки",
         "Cell" => "Ячейка",
         "Chart Type" => "Тип диаграммы",
+        "Chart types" => "Типы диаграмм",
+        "Click to copy" => "Щёлкните, чтобы скопировать",
         "Close the macro step editor first: it keeps its window until it closes itself, so its steps and debug run are not lost." => {
             "Сначала закройте редактор шагов макроса: его окно остаётся открытым, пока он не закроется сам, чтобы не потерять шаги и отладочный запуск."
         }
         "Colors & Layout" => "Цвета и макет",
+        "Column type" => "Тип столбца",
         "Constraint Cell Reference" => "Ссылка на ячейку ограничения",
         "Constraint Value" => "Значение ограничения",
         "Context" => "По контексту",
         "Convergence:" => "Сходимость:",
         "Copied as Markdown" => "Скопировано в формате Markdown",
         "Copy as Markdown Table" => "Копировать как таблицу Markdown",
+        "Copy full entry" => "Копировать запись целиком",
         "Couldn't decode the generated PDF." => "Не удалось декодировать созданный PDF.",
         "Count Numbers" => "Количество чисел",
         "Current array" => "Текущий массив",
@@ -1665,6 +1669,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Right column" => "Правый столбец",
         "Right to left" => "Справа налево",
         "Rp Indonesian" => "Rp индонезийский",
+        "Run" => "Выполнить",
         "Saving under another name needs a file picker, which this window doesn't have." => {
             "Чтобы сохранить под другим именем, нужно окно выбора файла, а в этом окне его нет."
         }
@@ -1680,10 +1685,14 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Show Legend Keys" => "Показывать ключи легенды",
         "Simplex LP" => "Симплекс-метод",
         "Solver Options" => "Настройки поиска решения",
+        "Split tabs" => "Разделитель вкладок",
         "Square root" => "Квадратный корень",
         "Start date:" => "Начальная дата:",
         "Start time:" => "Время начала:",
+        "Step Into" => "По шагам",
+        "Stop debugging" => "Остановить отладку",
         "Summation" => "Сумма",
+        "Switch Windows" => "Перейти в другое окно",
         "Tends to" => "Стремится к",
         "The cell or chart you're trying to change is on a protected sheet." => {
             "Ячейка или диаграмма, которую вы пытаетесь изменить, находится на защищённом листе."
@@ -1709,13 +1718,22 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Time:" => "Время:",
         "Times" => "Знак умножения",
         "Top row" => "Верхняя строка",
+        "Trust Scripts" => "Доверять сценариям",
         "Vertical Borders" => "Вертикальные границы",
         "Width " => "Ширина ",
         "alpha" => "альфа",
         "beta" => "бета",
         "pi" => "пи",
+        "sorted ascending" => "отсортировано по возрастанию",
+        "sorted descending" => "отсортировано по убыванию",
         "theta" => "тета",
         "{name}, Page 1" => "{name}, страница 1",
+        "Always this range:" => "Всегда этот диапазон:",
+        "Output to (optional):" => "Вывести в (необязательно):",
+        "Format style" => "Стиль формата",
+        "Type an equation in LaTeX, such as x^2 + y^2 = r^2" => "Введите формулу в LaTeX, например x^2 + y^2 = r^2",
+        "⌘/Ctrl+Enter to apply" => "⌘/Ctrl+Enter: применить",
+        "⌘/Ctrl+Enter to insert" => "⌘/Ctrl+Enter: вставить",
         _ => return None,
     })
 }
