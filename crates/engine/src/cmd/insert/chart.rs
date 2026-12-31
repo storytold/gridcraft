@@ -299,6 +299,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         first_slice_angle: 0,
         x_title: None,
         y_title: None,
+        date_axis: None,
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,

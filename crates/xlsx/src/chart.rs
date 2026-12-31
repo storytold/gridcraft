@@ -7,9 +7,9 @@ use std::fmt::Write as _;
 use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrendline, TrendlineType};
 use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
-use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
+use gridcraft_core::{CellRef, DateSystem, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, DateAxis, LegendPos, LineDash, Series, TimeUnit, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -481,6 +481,20 @@ fn axis_title(t: &El) -> String {
     rich_title(t).unwrap_or_else(|| "Axis Title".into())
 }
 
+/// The names of the time units in a file (`ST_TimeUnit`, ECMA-376 Part 1 §21.2.3.49).
+const TIME_UNITS: [(TimeUnit, &str); 3] = [(TimeUnit::Days, "days"), (TimeUnit::Months, "months"), (TimeUnit::Years, "years")];
+
+/// The settings of a date axis (`c:dateAx`, ECMA-376 Part 1 §21.2.2.39).
+fn date_axis(a: &El) -> DateAxis {
+    // `days` is the schema's default for a time unit element without a `val`.
+    let unit = |tag: &str| {
+        let val = a.child(tag)?.attr("val");
+        Some(TIME_UNITS.iter().find(|(_, name)| val == Some(*name)).map_or(TimeUnit::Days, |(u, _)| *u))
+    };
+    let major = a.child("majorUnit").and_then(|m| m.attr_f64("val")).filter(|v| *v > 0.0);
+    DateAxis { base: unit("baseTimeUnit"), major, major_unit: unit("majorTimeUnit") }
+}
+
 // Value axes looked at (and looked up) while finding a chart's primary axes, so a test can check
 // the work grows with the file, not with its square.
 #[cfg(test)]
@@ -681,6 +695,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         first_slice_angle: dc.first_slice_angle,
         x_title: axis_titles.0,
         y_title: axis_titles.1,
+        date_axis: x_ax.filter(|a| a.name == "dateAx").map(date_axis),
         source: None,
         by_rows: false,
         pivot,
@@ -971,8 +986,13 @@ pub(crate) fn literal_text(n: &str) -> std::borrow::Cow<'_, str> {
 /// category range has more columns than a column of values (or more rows than a row of values:
 /// year beside month). Its cache lists the innermost level first, then each outer level with
 /// only the cells that start a group, as Excel writes it.
-fn cat_data(f: &str, values: &str, wb: &Workbook, si: usize) -> String {
-    multi_level_cat(f.trim(), values, wb, si).unwrap_or_else(|| str_data("cat", f, wb, si))
+///
+/// The categories of a date axis (`dates`) are a number reference, unless one of them is text.
+fn cat_data(f: &str, values: &str, dates: bool, wb: &Workbook, si: usize) -> String {
+    // The text of an array constant stands in quotes.
+    let text = || f.contains('"') || ref_values(wb, si, f).is_some_and(|v| v.iter().any(Value::is_text));
+    multi_level_cat(f.trim(), values, wb, si)
+        .unwrap_or_else(|| if dates && !text() { num_data("cat", Some(f), None, wb, si) } else { str_data("cat", f, wb, si) })
 }
 
 fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<String> {
@@ -1009,8 +1029,8 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
 }
 
 /// Series `s` in group `g`, drawn as kind `own`: a line or scatter series keeps its own markers
-/// or lines within its group.
-fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize) -> String {
+/// or lines within its group. `dates`: its categories are on a date axis.
+fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, dates: bool, wb: &Workbook, si: usize) -> String {
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
@@ -1070,7 +1090,7 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         }
         _ => {
             if let Some(c) = &s.categories {
-                x.push_str(&cat_data(c, &s.values, wb, si));
+                x.push_str(&cat_data(c, &s.values, dates, wb, si));
             }
             x.push_str(&num_data("val", Some(&s.values), s.number_format.as_deref(), wb, si));
             if matches!(g, G::Line { .. }) {
@@ -1148,8 +1168,9 @@ fn dlbls(show: bool) -> String {
 
 /// Group `g` of `series`, each drawn as its kind in `kinds` (by series index).
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
+    let dates = ch.date_axis.is_some();
     let sers: String =
-        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
+        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), dates, wb, si)).collect();
     let dl = dlbls(ch.data_labels);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
@@ -1205,10 +1226,16 @@ struct Ax<'a> {
     crosses_max: bool,
 }
 
-fn axis_xml(a: &Ax<'_>) -> String {
+/// Axis `a`: a date axis when it is a category axis and `date` holds the settings of one.
+fn axis_xml(a: &Ax<'_>, date: Option<DateAxis>) -> String {
+    let date = date.filter(|_| a.cat);
     let mut s = format!(
         "<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"{2}\"/><c:axPos val=\"{3}\"/>",
-        if a.cat { "catAx" } else { "valAx" },
+        match date {
+            Some(_) => "dateAx",
+            None if a.cat => "catAx",
+            None => "valAx",
+        },
         a.id,
         a.delete as u8,
         a.pos
@@ -1225,7 +1252,15 @@ fn axis_xml(a: &Ax<'_>) -> String {
         a.cross,
         if a.crosses_max { "max" } else { "autoZero" }
     );
-    if a.cat {
+    if let Some(d) = date {
+        let unit = |tag: &str, unit: Option<TimeUnit>| {
+            TIME_UNITS.iter().find(|(u, _)| Some(*u) == unit).map_or_else(String::new, |(_, name)| format!("<c:{tag} val=\"{name}\"/>"))
+        };
+        let (base, major_unit) = (unit("baseTimeUnit", d.base), unit("majorTimeUnit", d.major_unit));
+        let major = d.major.map_or_else(String::new, |n| format!("<c:majorUnit val=\"{}\"/>", num(n)));
+        // `auto` 0: a date axis by choice, whatever the data (§21.2.2.6).
+        let _ = write!(s, "<c:auto val=\"0\"/><c:lblOffset val=\"100\"/>{base}{major}{major_unit}</c:dateAx>");
+    } else if a.cat {
         s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
     } else {
         s.push_str("<c:crossBetween val=\"between\"/></c:valAx>");
@@ -1241,8 +1276,13 @@ fn strip_book(link: &str) -> &str {
 /// Chart part XML for a model chart on sheet `si`.
 pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> String {
     let mut s = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><c:roundedCorners val=\"0\"/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
     );
+    // The dates of a date axis are numbers, counted from the workbook's base date (§21.2.2.38).
+    if ch.date_axis.is_some() && wb.date_system == DateSystem::D1904 {
+        s.push_str("<c:date1904 val=\"1\"/>");
+    }
+    s.push_str("<c:roundedCorners val=\"0\"/>");
     if (1..=48).contains(&ch.style) {
         let _ = write!(s, "<c:style val=\"{}\"/>", ch.style);
     }
@@ -1345,8 +1385,9 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Horizontal => (true, "l", "b"),
         Axes::Category => (true, "b", "l"),
     };
+    let axis_elem = |a: Ax<'_>| axis_xml(&a, ch.date_axis);
     if primary_axes != Axes::None {
-        s.push_str(&axis_xml(&Ax {
+        s.push_str(&axis_elem(Ax {
             cat,
             id: 1,
             cross: 2,
@@ -1356,7 +1397,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             title: ch.x_title.as_deref(),
             crosses_max: false,
         }));
-        s.push_str(&axis_xml(&Ax {
+        s.push_str(&axis_elem(Ax {
             cat: false,
             id: 2,
             cross: 1,
@@ -1375,8 +1416,8 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }));
-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true }));
+        s.push_str(&axis_elem(Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }));
+        s.push_str(&axis_elem(Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true }));
     }
     if let Some(t) = &ch.data_table {
         let _ = write!(

@@ -727,6 +727,27 @@ impl Default for ChartDataTable {
     }
 }
 
+/// A time unit of a date axis, shortest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum TimeUnit {
+    #[default]
+    Days,
+    Months,
+    Years,
+}
+
+/// A category axis that is a date axis (`c:dateAx`): each category stands at its date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DateAxis {
+    /// The smallest time unit on the axis (`c:baseTimeUnit`); `None` = not given, drawn as days.
+    pub base: Option<TimeUnit>,
+    /// Distance between labels (`c:majorUnit`), in `major_unit`s; `None` = automatic.
+    pub major: Option<f64>,
+    /// `c:majorTimeUnit`; `None` = the base unit.
+    pub major_unit: Option<TimeUnit>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chart {
     pub id: u32,
@@ -749,6 +770,9 @@ pub struct Chart {
     pub first_slice_angle: u16,
     pub x_title: Option<String>,
     pub y_title: Option<String>,
+    /// The settings of a date axis; `None` = a text axis, with one step per category.
+    #[serde(default)]
+    pub date_axis: Option<DateAxis>,
     /// Source range when created from a selection (for Switch Row/Column).
     pub source: Option<String>,
     pub by_rows: bool,
@@ -1515,6 +1539,7 @@ mod series_kind_tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            date_axis: None,
             source: None,
             by_rows: false,
             pivot: None,
@@ -1678,6 +1703,7 @@ mod tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            date_axis: None,
             source: None,
             by_rows: false,
             pivot: None,

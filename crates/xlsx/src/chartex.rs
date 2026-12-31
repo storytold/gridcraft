@@ -189,6 +189,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         first_slice_angle: 0,
         x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
         y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
+        date_axis: None,
         source: None,
         by_rows: false,
         pivot: None,

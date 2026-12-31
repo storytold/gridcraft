@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::dates::Dates;
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
 use super::lines::decimate;
@@ -846,7 +847,9 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     if ncat == 0 {
         return;
     }
-    let labels = Labels::cats(data, ncat);
+    let dates = Dates::new(chart, data);
+    let slots = dates.as_ref().map_or(ncat, |d| d.slots);
+    let labels = Labels::along(data, dates.as_ref(), ncat, slots);
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
     let ys = nice_scale(lo, hi, false);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
@@ -863,7 +866,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         _ => (ser(0), ser(1), ser(2), ser(3)),
     };
     let get = |s: Option<&SeriesData>, j: usize| s.and_then(|s| s.values.get(j).copied().flatten());
-    let cw = plot.w / ncat as f32;
+    let cw = plot.w / slots as f32;
     let tick = (cw * 0.25).max(1.0);
     let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
     let bw = (cw * 0.5).max(1.0);
@@ -898,7 +901,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         }
     };
     for j in 0..ncat {
-        let c = plot.x + (j as f32 + 0.5) * cw;
+        let c = plot.x + (labels.slot(j) as f32 + 0.5) * cw;
         runs.at(ctx, c, &draw);
         if let (Some(h), Some(l)) = (get(high, j), get(low, j)) {
             let (yh, yl) = (vy(h), vy(l));

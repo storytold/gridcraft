@@ -153,8 +153,11 @@ pub struct ChartData {
 pub struct SeriesData {
     pub name: String,
     pub values: Vec<Option<f64>>,
-    /// Numeric X values (scatter, bubble).
+    /// Numeric X values (scatter, bubble). On a date axis the date of each value, in ascending
+    /// order: a serial number of the 1900 date system, whichever the workbook uses.
     pub x: Option<Vec<Option<f64>>>,
+    /// Number format code of those dates; `None` = `x` holds no dates.
+    pub date_format: Option<String>,
     /// Bubble sizes.
     pub sizes: Option<Vec<Option<f64>>>,
     pub color: Rgba,
@@ -185,6 +188,7 @@ impl Default for SeriesData {
             name: String::new(),
             values: vec![],
             x: None,
+            date_format: None,
             sizes: None,
             color: [0x15, 0x60, 0x82, 0xFF],
             kind: ChartKind::ColumnClustered,

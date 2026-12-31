@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use super::dates::Dates;
 use super::legend::cat_label;
 use super::{AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
 
@@ -82,17 +83,30 @@ pub(super) enum Labels<'a> {
     /// `slots` slots: `data`'s category labels for the first `cats`, then `tail` (empty after a
     /// trendline forecast, "Total" for a waterfall's added total column).
     Cats { data: &'a ChartData, cats: usize, slots: usize, tail: &'a str },
+    /// `slots` slots of a date axis.
+    Dates { data: &'a ChartData, dates: &'a Dates, slots: usize },
 }
 
 impl<'a> Labels<'a> {
-    /// The first `n` category labels of `data`.
-    pub(super) fn cats(data: &'a ChartData, n: usize) -> Self {
-        Labels::Cats { data, cats: n, slots: n, tail: "" }
+    /// `slots` slots along the category axis: `dates` on a date axis, else the first `cats` category
+    /// labels of `data` and then empty ones.
+    pub(super) fn along(data: &'a ChartData, dates: Option<&'a Dates>, cats: usize, slots: usize) -> Self {
+        match dates {
+            Some(dates) => Labels::Dates { data, dates, slots },
+            None => Labels::Cats { data, cats, slots, tail: "" },
+        }
     }
     pub(super) fn len(&self) -> usize {
         match self {
             Labels::List(l) => l.len(),
-            Labels::Cats { slots, .. } => *slots,
+            Labels::Cats { slots, .. } | Labels::Dates { slots, .. } => *slots,
+        }
+    }
+    /// Slot of category `j`.
+    pub(super) fn slot(&self, j: usize) -> usize {
+        match self {
+            Labels::Dates { dates, .. } => dates.at.get(j).copied().unwrap_or(j),
+            _ => j,
         }
     }
     /// Label of slot `j`.
@@ -106,7 +120,20 @@ impl<'a> Labels<'a> {
                     Cow::Borrowed(tail)
                 }
             }
+            Labels::Dates { data, dates, .. } => dates.label(data, j),
         }
+    }
+    /// The slots whose label is drawn, when each label needs `need` units of an axis `len` units
+    /// long, and how many slots a label has to itself.
+    fn shown(&self, need: f32, len: f32) -> (Vec<usize>, usize) {
+        let n = self.len().max(1);
+        if let Labels::Dates { dates, slots, .. } = self {
+            let at = dates.labelled(*slots, need * n as f32 / len);
+            let room = at.get(1).copied().unwrap_or(n);
+            return (at, room);
+        }
+        let k = ((need / (len / n as f32).max(1e-3)).ceil() as usize).clamp(1, n);
+        ((0..self.len()).step_by(k).collect(), k)
     }
     /// Widest of the first 2,000 labels at `size`.
     fn widest(&self, ctx: &Ctx, size: f32) -> f32 {
@@ -149,6 +176,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
     let ylabels = y.labels();
     let stub = match &cat {
         CatAxis::Table(_, width) => *width,
+        // The first and the last date stand at the ends of the plot, with half of their label outside.
+        CatAxis::Labels(l @ Labels::Dates { .. }, _) => (l.widest(ctx, ls) / 2.0).min(area.w * 0.2),
         _ => 0.0,
     };
     let maxw = |ctx: &Ctx, l: &[(f64, String)]| l.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
@@ -158,6 +187,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let right = match (&y2labels, &cat) {
             (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
             (None, CatAxis::Numeric(s, f)) => (ctx.tw(&f.format(s.max, Some(s.step)), ls) / 2.0).min(area.w * 0.2),
+            (None, CatAxis::Labels(Labels::Dates { .. }, _)) => stub.max(4.0),
             _ => 4.0,
         };
         let levels = match &cat {
@@ -189,9 +219,8 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             CatAxis::Labels(l, outer) => {
                 let n = l.len().max(1);
                 let cw = plot.w / n as f32;
-                let lw = l.widest(ctx, ls);
-                let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
-                for j in (0..l.len()).step_by(k) {
+                let (shown, k) = l.shown(l.widest(ctx, ls) + 6.0, plot.w);
+                for j in shown {
                     let t = ctx.fit(&l.get(j), ls, cw * k as f32 - 2.0);
                     ctx.text(plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, ls, TEXT, (HAlign::Center, VAlign::Top));
                 }
@@ -263,8 +292,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         ctx.vline(x0, plot.y, plot.bottom(), AXIS, 0.75);
         let n = labels.len().max(1);
         let ch = plot.h / n as f32;
-        let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
-        for j in (0..labels.len()).step_by(k) {
+        for j in labels.shown(lh, plot.h).0 {
             let t = ctx.fit(&labels.get(j), ls, lw - 6.0);
             ctx.text(plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, ls, TEXT, (HAlign::Right, VAlign::Middle));
         }

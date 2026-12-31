@@ -11,6 +11,7 @@ use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
+mod dates;
 mod frame;
 mod kinds;
 mod legend;
@@ -147,6 +148,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 name: s.name.clone(),
                 values: sanitize_vals(&s.values),
                 x: s.x.as_deref().map(sanitize_vals),
+                date_format: s.date_format.clone(),
                 sizes: s.sizes.as_deref().map(sanitize_vals),
                 color: s.color,
                 // `resolve` gives each series the kind it is drawn as (`Chart::series_kind`); a
