@@ -374,8 +374,8 @@ fn merged_waterfall_columns_keep_overlapping_rising_and_falling_bars_apart() {
         assert!(up_after_down > 0 && down_after_up > 0, "{name}: up_after_down={up_after_down}, down_after_up={down_after_up}");
     }
 
-    // In a dense alternating series (+10/-10), rasterised pixels inside the bar band keep green
-    // contribution from UP rather than turning into solid DOWN.
+    // In a dense alternating series (+10/-10), rasterised pixels inside the bar band keep
+    // contribution from UP rather than turning into DOWN-over-white.
     let steps: Vec<f64> = (0..20_000).map(|j| if j % 2 == 0 { 10.0 } else { -10.0 }).collect();
     let c = plain(ChartKind::Waterfall);
     let d = data(vec![series("W", &steps, BLUE, ChartKind::Waterfall)]);
@@ -383,23 +383,23 @@ fn merged_waterfall_columns_keep_overlapping_rising_and_falling_bars_apart() {
     assert!(merged.len() < 2_000, "20,000 alternating bars merged to {} primitives", merged.len());
     let img = rasterize(&merged, W, H, [255; 4]);
     let mut painted_bar_pixels = 0usize;
-    let mut greener_than_down = 0usize;
+    let mut with_up_contribution = 0usize;
     for y in (H as usize / 4)..(3 * H as usize / 4) {
         for x in (W as usize / 4)..(3 * W as usize / 4) {
             let i = (y * W as usize + x) * 4;
             let p = &img[i..i + 4];
             if p[0] < 245 || p[1] < 245 || p[2] < 245 {
                 painted_bar_pixels += 1;
-                // Pure DOWN has G=79; mixing UP (G=155) raises green substantially above DOWN[1].
-                if p[1] > DOWN[1] + 25 {
-                    greener_than_down += 1;
+                // Any blend of DOWN (R=214) over white (R=255) keeps R >= DOWN[0]; only UP (R=62) pulls red below it.
+                if p[0] < DOWN[0] {
+                    with_up_contribution += 1;
                 }
             }
         }
     }
     assert!(painted_bar_pixels > 1_000, "expected bar pixels in plot interior, got {painted_bar_pixels}");
     assert!(
-        greener_than_down * 2 > painted_bar_pixels,
-        "rising colour vanished: only {greener_than_down}/{painted_bar_pixels} bar pixels had green contribution"
+        with_up_contribution * 2 > painted_bar_pixels,
+        "rising colour vanished: only {with_up_contribution}/{painted_bar_pixels} bar pixels had red below DOWN[0]"
     );
 }
