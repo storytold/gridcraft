@@ -279,7 +279,10 @@ fn bond(sys: DateSystem, settle: f64, mat: f64, freq: f64, basis: u32) -> R<Bond
     let c = coupons(sys, settle, mat, freq)?;
     let e = coup_days(&c, freq, basis);
     let a = coup_daybs(sys, &c, settle, basis)?;
-    let dsc = coup_daysnc(sys, &c, settle, freq, basis)?;
+    // The days left are the rest of the period, so A + DSC = E on every basis (#4053). Late in a
+    // period with more actual days than E none are left; the yield of the last period divides by
+    // them, so there the actual days are counted.
+    let dsc = if c.num == 1.0 && a >= e { coup_daysnc(sys, &c, settle, freq, basis)? } else { e - a };
     if e <= 0.0 {
         return Err(CellError::Num);
     }
