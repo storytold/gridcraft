@@ -301,6 +301,10 @@ pub struct Evaluator<'h> {
     pub sheet: usize,
     pub at: CellRef,
     env: Vec<(String, Ev)>,
+    /// The lines of references that the BYROW and BYCOL calls in progress hand to their LAMBDAs.
+    /// A line is passed as values, and AGGREGATE's reference form has to take it all the same: it
+    /// knows the line by the array itself, whatever name or function passes it on.
+    reference_lines: Vec<Arc<Array>>,
     depth: usize,
     /// Mark unavailable inputs before ordinary error handling so a formula can catch them.
     track_unavailable: bool,
@@ -377,6 +381,7 @@ impl Ctx for FnCtx<'_, '_> {
             sheet: area.sheet,
             at,
             env,
+            reference_lines: Vec::new(),
             depth: self.ev.depth,
             track_unavailable: false,
             calls: self.ev.calls,
@@ -422,6 +427,7 @@ impl<'h> Evaluator<'h> {
             sheet,
             at,
             env: Vec::new(),
+            reference_lines: Vec::new(),
             depth: 0,
             track_unavailable: false,
             calls: 0,

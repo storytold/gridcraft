@@ -227,7 +227,13 @@ impl<'h> Evaluator<'h> {
                 if args.len() != 2 {
                     return err(CellError::Value);
                 }
-                let arr = as_array(self.value(&args[0]));
+                let source = self.eval(&args[0]);
+                let of_reference = match &source {
+                    Ev::R(_) => true,
+                    Ev::V(v) => self.is_reference_line(v),
+                    Ev::L(_) => false,
+                };
+                let arr = as_array(self.deref(source));
                 let Some(l) = self.lambda_arg(args.get(1), 1) else { return err(CellError::Value) };
                 let Some(p) = l.params.first().cloned() else { return err(CellError::Value) };
                 if l.params.len() != 1 {
@@ -243,8 +249,16 @@ impl<'h> Evaluator<'h> {
                         (0..arr.rows).map(|r| arr.get(r, i).cloned().unwrap_or_default()).collect()
                     };
                     let a = if by_row { Array::row(slice) } else { Array::column(slice) };
-                    let r = self.call_lambda_values(&l, vec![(p.clone(), Ev::V(a.into()))]);
-                    let Some(one) = single(self.deref(r)) else { return err(CellError::Calc) };
+                    let line = Arc::new(a);
+                    if of_reference {
+                        self.reference_lines.push(line.clone());
+                    }
+                    let r = self.call_lambda_values(&l, vec![(p.clone(), Ev::V(Value::Array(line)))]);
+                    let one = single(self.deref(r));
+                    if of_reference {
+                        self.reference_lines.pop();
+                    }
+                    let Some(one) = one else { return err(CellError::Calc) };
                     out.push(one);
                 }
                 let a = if by_row { Array::column(out) } else { Array::row(out) };
