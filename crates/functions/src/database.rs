@@ -48,6 +48,18 @@ fn field_index(db: &Array, a: &[Arg]) -> R<Option<usize>> {
     }
 }
 
+/// Plain text as a "begins with" pattern. Text without `*` or `?` is no pattern yet, so its tildes
+/// stand for themselves; in a pattern a trailing `~` is dropped before it can escape the added `*`.
+fn begins_with(s: &str) -> String {
+    if !s.contains(['*', '?']) {
+        return format!("{}*", s.replace('~', "~~"));
+    }
+    // Whether the character after `s` is escaped: an odd number of tildes ends it.
+    let escapes = |s: &str| s.bytes().rev().take_while(|&b| b == b'~').count() % 2 == 1;
+    let s = if escapes(s) { s.strip_suffix('~').unwrap_or(s) } else { s };
+    if s.strip_suffix('*').is_some_and(|before| !escapes(before)) { s.to_string() } else { format!("{s}*") }
+}
+
 /// One criteria cell as a matcher. Plain text becomes a "begins with" pattern.
 fn cell_criterion(v: &Value) -> Option<Criterion> {
     match v {
@@ -60,7 +72,7 @@ fn cell_criterion(v: &Value) -> Option<Criterion> {
                 && !s.eq_ignore_ascii_case("TRUE")
                 && !s.eq_ignore_ascii_case("FALSE")
                 && CellError::parse(s).is_none();
-            if plain_text && !s.ends_with('*') { Some(Criterion::parse(&Value::from(format!("{s}*")))) } else { Some(Criterion::parse(v)) }
+            if plain_text { Some(Criterion::parse(&Value::from(begins_with(s)))) } else { Some(Criterion::parse(v)) }
         }
         other => Some(Criterion::parse(other)),
     }
@@ -444,6 +456,29 @@ mod tests {
         close(ev("DCOUNTA", vec![rf(db()), t("tree"), rf(arr(vec![vec![tv("Tree")]]))]), 6.0);
         // Unknown criteria label never matches.
         close(ev("DCOUNT", vec![rf(db()), t("Age"), rf(arr(vec![vec![tv("Color")], vec![tv("red")]]))]), 0.0);
+    }
+
+    /// #1455: plain text without `*` or `?` begins the value as it is, tildes included; in a
+    /// pattern a trailing `~` is dropped instead of escaping the "begins with" star, which is also
+    /// added after a star that is escaped itself.
+    #[test]
+    fn criteria_with_tildes() {
+        let db = arr(["Name", "ab", "a~b", "a~bc", "a*b"].iter().map(|s| vec![tv(s)]).collect());
+        for (criterion, want) in [
+            ("a~b", 2.0),
+            ("a~", 2.0),
+            ("=a~b", 1.0),
+            ("<>a~b", 3.0),
+            ("a~**", 1.0),
+            ("a?b", 3.0),
+            ("a?~", 4.0),
+            ("a~*", 1.0),
+            ("a~*~", 1.0),
+            ("a*", 4.0),
+        ] {
+            let crit = arr(vec![vec![tv("Name")], vec![tv(criterion)]]);
+            assert_eq!(ev("DCOUNTA", vec![rf(db.clone()), t("Name"), rf(crit)]), nv(want), "{criterion}");
+        }
     }
 
     #[test]

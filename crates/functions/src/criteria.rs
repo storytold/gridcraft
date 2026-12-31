@@ -24,8 +24,12 @@ enum Operand {
     Number(f64),
     Bool(bool),
     Error(CellError),
-    /// Text (lower-cased chars kept for wildcard matching).
-    Text(String),
+    /// Text, a pattern for `=` and `<>` when it holds `*` or `?`. Any other text is compared as
+    /// it is, tildes included.
+    Text {
+        text: String,
+        pattern: bool,
+    },
     /// A criterion cut to its first 255 UTF-16 units in the middle of a surrogate pair: the
     /// complete characters before the cut, followed (in Excel) by a lone high surrogate.
     ///
@@ -118,7 +122,7 @@ impl Criterion {
         } else if let Some(e) = CellError::parse(rest) {
             Operand::Error(e)
         } else {
-            Operand::Text(rest.to_string())
+            Operand::Text { text: rest.to_string(), pattern: rest.contains(['*', '?']) }
         };
         Criterion { op, operand, bare_empty: false }
     }
@@ -150,19 +154,19 @@ impl Criterion {
         }
     }
 
-    fn matches_text(&self, v: &Value, pat: &str) -> bool {
+    fn matches_text(&self, v: &Value, text: &str, pattern: bool) -> bool {
         match self.op {
             Op::Eq | Op::Ne => {
                 // Blank cells hold no text: `"*"` skips them and `"<>*"` counts them.
-                let cell_text = match v {
-                    Value::Text(t) => Some(t.to_string()),
-                    _ => None,
+                let m = match v {
+                    Value::Text(t) if pattern => wildcard_match(text, t),
+                    Value::Text(t) => same_text(text, t),
+                    _ => false,
                 };
-                let m = cell_text.is_some_and(|t| wildcard_match(pat, &t));
                 if self.op == Op::Eq { m } else { !m }
             }
             _ => match v {
-                Value::Text(t) => cmp_op(self.op, compare_text(t, pat)),
+                Value::Text(t) => cmp_op(self.op, compare_text(t, text)),
                 _ => false,
             },
         }
@@ -197,7 +201,7 @@ impl Criterion {
                 Value::Error(x) => cmp_op(self.op, x.code().cmp(&e.code())),
                 _ => self.op == Op::Ne,
             },
-            Operand::Text(pat) => self.matches_text(&v, pat),
+            Operand::Text { text, pattern } => self.matches_text(&v, text, *pattern),
             Operand::CutText(kept) => self.matches_cut_text(&v, kept),
         }
     }
@@ -240,15 +244,14 @@ enum Tok {
     Star,
 }
 
+/// `~` takes the next character literally, whatever it is; a trailing `~` has nothing to escape
+/// and is dropped.
 fn tokenize(pattern: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut it = pattern.chars();
     while let Some(c) = it.next() {
         match c {
-            '~' => match it.next() {
-                Some(n) => out.extend(std::iter::once(lower_char(n)).map(Tok::Char)),
-                None => out.push(Tok::Char('~')),
-            },
+            '~' => out.extend(it.next().map(lower_char).map(Tok::Char)),
             '*' => out.push(Tok::Star),
             '?' => out.push(Tok::Any),
             c => out.extend(std::iter::once(lower_char(c)).map(Tok::Char)),
@@ -257,17 +260,26 @@ fn tokenize(pattern: &str) -> Vec<Tok> {
     out
 }
 
-/// Lowercase one char to exactly one char, so positions in the lowered text match the original
-/// (U+0130 `İ` folds to `i`, like `fold` in text.rs).
+/// Lowercase one char to exactly one char, so positions in the lowered text match the original.
+/// A character whose lowercase is longer (U+0130 `İ`) stays as it is, so it matches only itself.
 fn lower_char(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
 }
 
 fn lower_chars(s: &str) -> Vec<char> {
     s.chars().map(lower_char).collect()
 }
 
-/// Whether the pattern contains an unescaped wildcard.
+/// Case-insensitive equality with the folding of the wildcard matcher.
+fn same_text(a: &str, b: &str) -> bool {
+    a.chars().map(lower_char).eq(b.chars().map(lower_char))
+}
+
+/// Whether a lookup or SEARCH text has to be read as a pattern: it holds `*`, `?` or `~`.
 pub(crate) fn has_wildcards(pattern: &str) -> bool {
     tokenize(pattern).iter().any(|t| !matches!(t, Tok::Char(_))) || pattern.contains('~')
 }
@@ -404,6 +416,39 @@ mod tests {
         assert!(!m("~*", Value::from("x")));
     }
 
+    /// #1455: a criterion is a pattern only when it holds `*` or `?`; other text is compared as it
+    /// is, tildes included. In a pattern a trailing `~` is dropped, and `İ` matches only itself.
+    #[test]
+    fn criteria_with_tildes_and_dotted_capital_i() {
+        let cells = ["x~", "y", "ab", "a~b", "a*b", "axb", "\u{130}", "i", "I", "\u{131}", "\u{df}", "~", "hello", "HELLO", "a?b", "~x", "xyz~"];
+        // The first seven are the issue's measured counts; the others follow from its rules.
+        for (criterion, want) in [
+            ("?~", 7),
+            ("a~b", 1),
+            ("~~", 0),
+            ("h~ello", 0),
+            ("i", 2),
+            ("i*", 2),
+            ("*~~", 3),
+            ("\u{130}", 1),
+            ("\u{130}*", 1),
+            ("~", 1),
+            ("~~*", 2),
+            ("~*", 0),
+            ("a~*b", 1),
+        ] {
+            let count = |c: &str| cells.iter().filter(|t| m(c, Value::from(**t))).count();
+            assert_eq!(count(criterion), want, "{criterion}");
+            assert_eq!(count(&format!("={criterion}")), want, "={criterion}");
+            assert_eq!(count(&format!("<>{criterion}")), cells.len() - want, "<>{criterion}");
+        }
+        assert!(!m("a~b", Value::from("ab")));
+        assert!(m("<>a~b", Value::from("ab")));
+        assert!(m("<>a~b", Value::Empty));
+        // Plain text keeps ignoring case, in letters whose lowercase is one character.
+        assert!(m("STRASSE\u{c4}", Value::from("strasse\u{e4}")));
+    }
+
     #[test]
     fn blank_criteria() {
         assert!(m("", Value::Empty));
@@ -450,7 +495,11 @@ mod tests {
         assert_eq!(wildcard_find("c*", "abcd", 0), Some(2));
         assert_eq!(wildcard_find("z", "abcd", 0), None);
         assert_eq!(wildcard_find("b", "a\u{130}bc", 0), Some(2));
-        assert!(wildcard_match("i*", "\u{130}stanbul"));
+        assert!(!wildcard_match("i*", "\u{130}stanbul"));
+        assert!(wildcard_match("?stanbul", "\u{130}stanbul"));
+        // A trailing `~` is dropped, so a lone one is an empty pattern.
+        assert!(wildcard_match("x~", "x") && !wildcard_match("x~", "x~"));
+        assert!(wildcard_match("~", "") && !wildcard_match("~", "~"));
         assert!(has_wildcards("a*"));
         assert!(!has_wildcards("abc"));
     }

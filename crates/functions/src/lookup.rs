@@ -769,6 +769,34 @@ mod tests {
         close(ev("XLOOKUP", vec![n(84200.0), rf(desc_incomes), rf(desc_rates), n(0.0), n(0.0), n(-2.0)]), 0.24);
     }
 
+    /// #1455: a lookup text is always read as a pattern: `~` takes the next character literally and
+    /// is dropped at the end, and `İ` matches only itself.
+    #[test]
+    fn lookups_read_tildes_as_escapes() {
+        let texts = ["x~", "y", "ab", "a~b", "a*b", "axb", "\u{130}", "i", "I", "\u{131}", "\u{df}", "~", "hello", "HELLO", "a?b", "~x", "xyz~"];
+        let list = || rf(arr(texts.iter().map(|s| vec![tv(s)]).collect()));
+        let rows = || rf(col(&(1..=17).map(f64::from).collect::<Vec<_>>()));
+        for (needle, want) in
+            [("a~b", Some(3.0)), ("x~", None), ("~", None), ("?~", Some(2.0)), ("~~", Some(12.0)), ("i*", Some(8.0)), ("\u{130}*", Some(7.0))]
+        {
+            let found = [
+                ev("MATCH", vec![t(needle), list(), n(0.0)]),
+                ev("XLOOKUP", vec![t(needle), list(), rows(), empty(), n(2.0)]),
+                ev("VLOOKUP", vec![t(needle), list(), n(1.0), b(false)]),
+            ];
+            for (i, r) in found.into_iter().enumerate() {
+                match want {
+                    None => is_err(r, CellError::NA),
+                    // VLOOKUP returns the text it found, the other two its position.
+                    Some(at) if i == 2 => is_text(r, texts[at as usize - 1]),
+                    Some(at) => close(r, at),
+                }
+            }
+        }
+        // A lone `~` is an empty pattern: it finds an empty text.
+        close(ev("MATCH", vec![t("~"), av(arr(vec![vec![tv("a"), tv("")]])), n(0.0)]), 2.0);
+    }
+
     fn table_rows3() -> Value {
         arr(vec![vec![nv(1.0), tv("one"), nv(10.0)], vec![nv(2.0), tv("two"), nv(20.0)], vec![nv(3.0), tv("three"), nv(30.0)]])
     }
