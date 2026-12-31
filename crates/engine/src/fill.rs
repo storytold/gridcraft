@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use gridcraft_core::date::{MONTHS, WEEKDAYS, datetime_from_serial, days_in_month, serial_from_ymd};
+use gridcraft_core::date::{MONTHS, WEEKDAYS, datetime_from_serial, days_in_month_in, serial_from_ymd};
 use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{Cell, Formula, Workbook};
 use gridcraft_numfmt::{FormatKind, NumberFormat};
@@ -692,7 +692,7 @@ fn add_months_clamped(sys: gridcraft_core::DateSystem, serial: f64, months: i64)
     let total = (d.year as i64).checked_mul(12)?.checked_add(d.month as i64 - 1)?.checked_add(months)?;
     let year = total.div_euclid(12);
     let month = total.rem_euclid(12) + 1;
-    let last = days_in_month(i32::try_from(year).ok()?, month as u32);
+    let last = days_in_month_in(sys, i32::try_from(year).ok()?, month as u32);
     serial_from_ymd(sys, year, month, (d.day as i64).min(last as i64)).map(|day| day + serial - serial.floor())
 }
 
@@ -762,6 +762,19 @@ pub struct SeriesOptions<'a> {
     pub unit: &'a str,
 }
 
+/// Next date in a Series lane. A month/year outside the calendar has no next value.
+fn series_date(sys: gridcraft_core::DateSystem, start: f64, v: f64, step: f64, unit: &str, i: u32) -> Result<Option<f64>> {
+    match (unit, datetime_from_serial(sys, v)) {
+        ("month", Some(_)) => Ok((step as i64).checked_mul(i64::from(i)).and_then(|m| add_months_clamped(sys, start, m))),
+        ("year", Some(_)) => Ok((step as i64).checked_mul(i64::from(i) * 12).and_then(|m| add_months_clamped(sys, start, m))),
+        // Whole weeks at a time: a huge step costs no more than a small one.
+        ("weekday", Some(_)) => add_weekdays(sys, v, step as i64)
+            .map(Some)
+            .ok_or_else(|| crate::EngineError::Other("The weekday series runs past the supported date range.".into())),
+        _ => Ok(Some(v + step)),
+    }
+}
+
 /// Home › Fill › Series.
 pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<()> {
     let SeriesOptions { range: r, rows, kind, step, stop, unit } = options;
@@ -807,17 +820,12 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
             let prev = v;
             v = match kind {
                 "growth" => v * step,
-                "date" => {
-                    let d = datetime_from_serial(sys, v);
-                    match (unit, d) {
-                        ("month", Some(_)) => (step as i64).checked_mul(i as i64).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
-                        ("year", Some(_)) => (step as i64).checked_mul(i as i64 * 12).and_then(|m| add_months_clamped(sys, start, m)).unwrap_or(v),
-                        // Whole weeks at a time: a huge step costs no more than a small one.
-                        ("weekday", Some(_)) => add_weekdays(sys, v, step as i64)
-                            .ok_or_else(|| crate::EngineError::Other("The weekday series runs past the supported date range.".into()))?,
-                        _ => v + step,
-                    }
-                }
+                "date" => match series_date(sys, start, v, step, unit, i)? {
+                    Some(next) => next,
+                    // A lone seed with a stop ends at the calendar limit instead of dropping its valid prefix.
+                    None if extend && !writes.is_empty() => break,
+                    None => v,
+                },
                 _ => v + step,
             };
             let value = round15(v);
@@ -828,8 +836,8 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
                 break;
             }
             // A single-cell fill has no selected endpoint. Do not fill to the sheet edge
-            // with a stationary sequence (zero step, growth by one, or exhausted date range).
-            if extend && (!v.is_finite() || v == prev) {
+            // with a stationary sequence, including steps too small for the stored precision.
+            if extend && (!v.is_finite() || value == round15(prev)) {
                 return Err(crate::EngineError::Other("The series cannot reach the stop value with this step.".into()));
             }
             let c = if rows { CellRef::new(lane, r.start.col + i) } else { CellRef::new(r.start.row + i, lane) };
@@ -1093,10 +1101,52 @@ mod tests {
         let mut s = crate::Session::new();
         s.new_workbook();
         s.execute("cell.set", serde_json::json!({"cell": "A1", "input": "2"})).unwrap();
-        assert!(s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "step": 0, "stop": 5})).is_err());
+        for step in [0.0, 1e-15] {
+            assert!(s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "direction": "rows", "step": step, "stop": 5})).is_err());
+        }
         s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "step": 2})).unwrap();
         let sh = s.doc().unwrap().wb.active().unwrap();
         assert_eq!(sh.value(CellRef::new(1, 0)), Value::Empty);
+        assert_eq!(sh.value(CellRef::new(0, 1)), Value::Empty);
+    }
+
+    #[test]
+    fn extended_calendar_series_preserves_the_valid_prefix_at_the_date_limit() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let sys = gridcraft_core::DateSystem::D1900;
+        let stop = serial_from_ymd(sys, 9999, 12, 31).unwrap();
+        let expected = serial_from_ymd(sys, 9999, 12, 1).unwrap();
+        for (unit, year, month) in [("month", 9999, 11), ("year", 9998, 12)] {
+            let start = serial_from_ymd(sys, year, month, 1).unwrap();
+            s.execute("cell.set", serde_json::json!({"cell": "A1", "input": start.to_string()})).unwrap();
+            // November 9999 -> December; December 9998 -> December 9999. Neither lands on the stop.
+            s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "type": "date", "dateUnit": unit, "stop": stop})).unwrap();
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(expected));
+            assert_eq!(sh.value(CellRef::new(2, 0)), Value::Empty);
+            s.execute("edit.undo", serde_json::json!({})).unwrap();
+            assert_eq!(s.doc().unwrap().wb.active().unwrap().value(CellRef::new(1, 0)), Value::Empty);
+        }
+    }
+
+    #[test]
+    fn month_series_uses_the_workbook_calendar() {
+        use gridcraft_core::DateSystem;
+        for (sys, year, expected_day) in [(DateSystem::D1900, 1900, 29), (DateSystem::D1904, 1905, 28)] {
+            let mut s = crate::Session::new();
+            s.new_workbook();
+            std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).date_system = sys;
+            let start = serial_from_ymd(sys, year, 1, 31).unwrap();
+            let stop = serial_from_ymd(sys, year, 3, 31).unwrap();
+            s.execute("cell.set", serde_json::json!({"cell": "A1", "input": start.to_string()})).unwrap();
+            s.execute("edit.fillSeries", serde_json::json!({"range": "A1", "type": "date", "dateUnit": "month", "stop": stop})).unwrap();
+            let sh = s.doc().unwrap().wb.active().unwrap();
+            let february = serial_from_ymd(sys, year, 2, expected_day).unwrap();
+            assert_eq!(sh.value(CellRef::new(1, 0)), Value::number(february));
+            assert_eq!(sh.value(CellRef::new(2, 0)), Value::number(stop));
+            assert_eq!(sh.value(CellRef::new(3, 0)), Value::Empty);
+        }
     }
 
     #[test]
