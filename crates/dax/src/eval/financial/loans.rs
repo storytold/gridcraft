@@ -1018,7 +1018,7 @@ fn validate_amor(name: &str, cost: f64, salvage: f64, period: i64, rate: f64, da
     if !matches!(basis, 0 | 1 | 3 | 4) {
         return Err(invalid(name, "basis must be 0, 1, 3 or 4"));
     }
-    if cost < 0.0 || salvage < 0.0 || period < 0 || rate < 0.0 || !purchased.is_finite() || !first_period.is_finite() {
+    if cost < 0.0 || salvage < 0.0 || salvage > cost || period < 0 || rate < 0.0 || !purchased.is_finite() || !first_period.is_finite() {
         return Err(invalid(name, "arguments are out of range"));
     }
     if purchased > first_period {

@@ -115,6 +115,12 @@ fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
     // and period 2 must be 0 rather than the half-cost 375.
     assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 750, 1, 0.1, 3)"), 250.0, "AMORDEGRC exact exhaustion period 1");
     assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 750, 2, 0.1, 3)"), 0.0, "AMORDEGRC exact exhaustion period 2");
+    // Salvage above cost has a negative depreciable basis and is rejected; salvage equal to cost
+    // remains valid and depreciates nothing.
+    assert_error("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 1100, 0, 0.1, 3)");
+    assert_error("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,12,31), 1100, 0, 0.1, 3)");
+    assert_close(number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,1,1), 1000, 1, 0.1, 3)"), 0.0, "AMORLINC salvage equals cost");
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 1000, 1, 0.1, 3)"), 0.0, "AMORDEGRC salvage equals cost");
     assert_error("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 100, 0, 0, 3)");
 }
 
