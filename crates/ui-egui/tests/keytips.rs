@@ -889,8 +889,13 @@ fn from_web_beside_get_data_has_its_own_letters_and_the_menu_item_keeps_its_lett
     assert_eq!(control_badge_under("H", "home.bold", "H"), control_badge("H", "home.bold"));
     assert_eq!(control_badge_under("H", "home.borders", "H"), control_badge("H", "home.borders"));
 
-    // The letters run: Alt, A, F, W opens From Web.
+    // After Alt, A the ribbon paints F W, and the letters run: F, W opens From Web.
     let mut h = harness(blank());
-    sequence(&mut h, &[Key::A, Key::F, Key::W], false);
+    sequence(&mut h, &[Key::A], false);
+    h.run_steps(2);
+    let painted = h.output().shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "FW")).count();
+    assert_eq!(painted, 1, "the button's badge");
+    letter(&mut h, Key::F, false);
+    letter(&mut h, Key::W, false);
     assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("fromWeb"));
 }
