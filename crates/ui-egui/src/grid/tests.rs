@@ -531,3 +531,24 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     assert!(!Arc::ptr_eq(&kept(&app).0, &ri));
     check_cf(&mut app);
 }
+
+/// A cell that reads like the translated empty cells choice stays apart from it.
+#[test]
+fn a_cells_own_text_never_reads_as_the_empty_cells_choice() {
+    use super::menus::filter_choice_label;
+    use crate::i18n::Language;
+    let choice = |label: &str, value: Option<&str>| gridcraft_engine::cmd::data::FilterChoice {
+        label: label.into(),
+        value: value.map(Into::into),
+        identity: None,
+        checked: true,
+    };
+    let (empty, literal) = (choice("(Blanks)", None), choice("(Пустые ячейки)", Some("(Пустые ячейки)")));
+    assert_eq!(filter_choice_label(&empty, Language::Ru), "(Пустые ячейки)");
+    assert_eq!(filter_choice_label(&literal, Language::Ru), "'(Пустые ячейки)'");
+    assert_eq!(filter_choice_label(&choice("'(пустые ячейки)'", Some("")), Language::Ru), "''(пустые ячейки)''");
+    // The engine has quoted the English one already, and other text is shown as it is.
+    assert_eq!(filter_choice_label(&choice("'(Blanks)'", Some("(Blanks)")), Language::Ru), "'(Blanks)'");
+    assert_eq!(filter_choice_label(&literal, Language::En), "(Пустые ячейки)");
+    assert_eq!(filter_choice_label(&empty, Language::En), "(Blanks)");
+}

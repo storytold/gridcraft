@@ -4,6 +4,21 @@ use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 use crate::controls::EditorUi as _;
 
+/// What a filter's checklist calls choice `c`. The group of empty cells is the one choice that isn't
+/// a cell's own text, so only it is translated; a cell that reads like the translation is quoted, as
+/// the engine quotes one that reads `(Blanks)`.
+pub(super) fn filter_choice_label(c: &gridcraft_engine::cmd::data::FilterChoice, lang: crate::i18n::Language) -> std::borrow::Cow<'_, str> {
+    const BLANKS: &str = "(Blanks)";
+    let blanks = lang.tr(BLANKS);
+    if c.value.is_none() {
+        return lang.tr(&c.label).into();
+    }
+    if blanks != BLANKS && c.label.trim_matches('\'').to_lowercase() == blanks.to_lowercase() {
+        return format!("'{}'", c.label).into();
+    }
+    c.label.as_str().into()
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -115,8 +130,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 // worked over the values themselves (#432).
                 egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                     for c in checks.iter_mut().filter(|c| matches(c)) {
-                        // The group of empty cells is the one choice that is not a cell's own text.
-                        let shown = if c.value.is_none() { lang.tr(&c.label) } else { c.label.as_str() };
+                        let shown = filter_choice_label(c, lang).into_owned();
                         if ui.checkbox(&mut c.checked, shown).changed() {
                             edited = true;
                         }
