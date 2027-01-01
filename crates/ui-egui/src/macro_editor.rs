@@ -2025,7 +2025,7 @@ fn step_tab(app: &mut SheetApp, ui: &mut Ui, d: &mut Dialog, ed: &mut Editor) {
             let mut max2 = max;
             ui.horizontal(|ui| {
                 ui.caption(lang.tr("At most"));
-                ui.add(crate::controls::number::Number::new(&mut max2).range(1..=100_000)).accessible_name("At most");
+                ui.add(crate::controls::number::Number::new(&mut max2).range(1..=100_000)).accessible_name(lang.tr("At most"));
                 ui.caption(lang.tr("At most|times"));
             });
             if (of2 != of || max2 != max)

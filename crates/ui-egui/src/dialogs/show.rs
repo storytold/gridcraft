@@ -579,7 +579,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     } else {
                         ui.caption(app.ui.language.tr("Picture file path (PNG or JPEG):"));
                         let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
-                        if ui.add(crate::controls::Input::new(&mut path)).accessible_name("Picture file path (PNG or JPEG):").changed() {
+                        if ui.add(crate::controls::Input::new(&mut path)).accessible_name(app.ui.language.tr("Picture file path (PNG or JPEG):")).changed() {
                             d.values.remove("base64");
                             d.values.insert("path".into(), json!(path));
                         }
@@ -600,7 +600,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                     }
                     ui.caption(app.ui.language.tr("Description (optional):"));
                     let mut alt = d.values.get("alt").and_then(Json::as_str).unwrap_or("").to_string();
-                    if ui.add(crate::controls::Input::new(&mut alt)).accessible_name("Description (optional):").changed() {
+                    if ui.add(crate::controls::Input::new(&mut alt)).accessible_name(app.ui.language.tr("Description (optional):")).changed() {
                         d.values.insert("alt".into(), json!(alt));
                     }
                     if d.values.get("placement").and_then(Json::as_str) == Some("cell") {
@@ -633,9 +633,10 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 }
                 "saveCopy" => {
                     let fmt = d.values.get("format").and_then(Json::as_str).unwrap_or("xlsx").to_string();
-                    ui.caption(app.ui.language.tr_fill("Save a copy as .{format}", &[("format", &fmt)]));
+                    let caption = app.ui.language.tr_fill("Save a copy as .{format}", &[("format", &fmt)]);
+                    ui.caption(caption.as_str());
                     let mut path = d.values.get("path").and_then(Json::as_str).unwrap_or("").to_string();
-                    ui.add(crate::controls::Input::new(&mut path)).accessible_name(format!("Save a copy as .{fmt}"));
+                    ui.add(crate::controls::Input::new(&mut path)).accessible_name(caption);
                     d.values.insert("path".into(), json!(path.clone()));
                     ok_cancel(ui, &mut confirm, &mut open);
                     if confirm {
