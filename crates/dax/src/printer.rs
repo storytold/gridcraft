@@ -7,7 +7,8 @@
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Axis, Call, Definition, Evaluate, Expr, ExprKind, FunctionParam, Literal, Name, NameRef, NameStyle, Query, StartValue, UnaryOp, VisualShape,
+    Axis, BinaryOp, Call, Definition, Evaluate, Expr, ExprKind, FunctionParam, Literal, Name, NameRef, NameStyle, Query, StartValue, UnaryOp,
+    VisualShape,
 };
 
 /// An expression-level `VAR ... RETURN ...` binds looser than every operator, so it needs
@@ -200,6 +201,21 @@ fn write_name_ref(out: &mut String, name: &NameRef) {
     write_name(out, &name.name);
 }
 
+/// Whether `expr` is a `VAR ... RETURN ...` block possibly nested under prefix `NOT` nodes.
+///
+/// Walks the prefix chain iteratively so printing a caller-built, deeply nested `NOT` chain stays
+/// stack-safe like the rest of the printer.
+fn not_var_chain(expr: &Expr) -> bool {
+    let mut current = expr;
+    loop {
+        match &current.kind {
+            ExprKind::VarReturn { .. } => return true,
+            ExprKind::Unary { op: UnaryOp::Not, expr } => current = expr,
+            _ => return false,
+        }
+    }
+}
+
 fn write_literal(out: &mut String, literal: &Literal) {
     match literal {
         Literal::Integer(n) => {
@@ -219,17 +235,86 @@ fn write_literal(out: &mut String, literal: &Literal) {
     }
 }
 
+/// A `NOT(...)` call on the left of `IN` must stay grouped: `NOT (a, b) IN {...}` is prefix `NOT`
+/// over tuple membership, so an ungrouped call would reparse to a different tree.
+fn is_not_call(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Call(call) if call.name.text.eq_ignore_ascii_case("NOT"))
+}
+
 fn write_call_head(out: &mut String, call: &Call) {
     write_name(out, &call.name);
     out.push('(');
+}
+
+/// Whether a `NOT` node is the lowered primary form the parser builds from `NOT(<logical>)`:
+/// its operand is a binary below `NOT`'s precedence, so the printed `NOT (a && b)` reparses as
+/// that primary through the function form, not as a prefix operator with precedence 30.
+fn is_lowered_not(bp: u8, expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Binary { op, .. } if op.precedence() < bp)
+}
+
+/// Whether printing `expr` at `min_bp` starts with a parenthesized subexpression, which would
+/// make the text right after a prefix `NOT ` look like the function form `NOT (...)`.
+pub(crate) fn printed_starts_with_paren(expr: &Expr, min_bp: u8) -> bool {
+    let mut current = expr;
+    let mut min_bp = min_bp;
+    loop {
+        match &current.kind {
+            ExprKind::Binary { op, left, .. } => {
+                let bp = op.precedence();
+                if bp < min_bp {
+                    return true;
+                }
+                let (left_min, _) = if op.is_right_associative() { (bp + 1, bp) } else { (bp, bp + 1) };
+                current = left;
+                min_bp = left_min;
+            }
+            ExprKind::Unary { op, expr } => {
+                let bp = op.precedence();
+                if matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr) {
+                    return false;
+                }
+                // A printed unary starts with its operator/sign, not with its operand's left edge.
+                return bp < min_bp;
+            }
+            ExprKind::VarReturn { .. } => return VAR_RETURN_BP < min_bp,
+            _ => return false,
+        }
+    }
 }
 
 /// One element of the printer's work stack. Expressions are expanded here rather than by
 /// recursion; text tasks cover operators and separators.
 enum Task<'a> {
     Expr(&'a Expr, u8),
+    /// The operand of a prefix `NOT` whose chain classification (whether the operand chain ends
+    /// in `VAR ... RETURN`) was already decided at the chain's start, so a long `NOT` chain is
+    /// classified once instead of once per node.
+    NotOperand(&'a Expr, u8, bool),
     Text(&'static str),
     Name(&'a Name),
+}
+
+fn write_not_operand<'a>(out: &mut String, stack: &mut Vec<Task<'a>>, expr: &'a Expr, min_bp: u8, var_not: bool) {
+    if let ExprKind::Unary { op: UnaryOp::Not, expr: inner } = &expr.kind {
+        let bp = UnaryOp::Not.precedence();
+        let parens = !is_lowered_not(bp, inner) && (bp < min_bp || (var_not && min_bp > 0 && min_bp != bp));
+        if parens {
+            out.push('(');
+            stack.push(Task::Text(")"));
+        }
+        let operand_bp = if var_not { 0 } else { bp };
+        stack.push(Task::NotOperand(inner, operand_bp, var_not));
+        stack.push(Task::Text("NOT "));
+    } else if printed_starts_with_paren(expr, min_bp) {
+        // Keep the whole operand inside parentheses so a prefix `NOT` over a binary whose left
+        // side starts with `(` does not reparse as the function form.
+        out.push('(');
+        stack.push(Task::Text(")"));
+        stack.push(Task::Expr(expr, 0));
+    } else {
+        stack.push(Task::Expr(expr, min_bp));
+    }
 }
 
 fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
@@ -239,17 +324,32 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
         match task {
             Task::Text(text) => out.push_str(text),
             Task::Name(name) => write_name(out, name),
+            // A nested prefix `NOT`: its chain classification was decided by the outer node.
+            Task::NotOperand(expr, min_bp, var_not) => write_not_operand(out, &mut stack, expr, min_bp, var_not),
             Task::Expr(expr, min_bp) => match &expr.kind {
                 ExprKind::Literal(literal) => write_literal(out, literal),
                 ExprKind::Name(name) => write_name_ref(out, name),
                 ExprKind::Unary { op, expr } => {
                     let bp = op.precedence();
-                    let parens = bp < min_bp;
+                    // `NOT (VAR ... RETURN ...)` would reparse as the function form `NOT(...)`; the
+                    // prefix form prints the `VAR` operand without parentheses, which reparses as
+                    // a unary NOT with the same operand. The parser reads the RETURN body at
+                    // binding power zero, so a NOT chain ending in VAR/RETURN must be delimited
+                    // as a whole when a following operator would otherwise join the RETURN body;
+                    // a nested prefix NOT operand (min_bp == bp) stays unparenthesized.
+                    let var_not = matches!(op, UnaryOp::Not) && not_var_chain(expr);
+                    let lowered_not = matches!(op, UnaryOp::Not) && is_lowered_not(bp, expr);
+                    let parens = (!lowered_not && bp < min_bp) || (var_not && min_bp > 0 && min_bp != bp);
                     if parens {
                         out.push('(');
                         stack.push(Task::Text(")"));
                     }
-                    stack.push(Task::Expr(expr, bp));
+                    let operand_bp = if var_not { 0 } else { bp };
+                    if matches!(op, UnaryOp::Not) {
+                        stack.push(Task::NotOperand(expr, operand_bp, var_not));
+                    } else {
+                        stack.push(Task::Expr(expr, operand_bp));
+                    }
                     if matches!(op, UnaryOp::Plus | UnaryOp::Neg) && matches!(expr.kind, ExprKind::Unary { op: UnaryOp::Plus | UnaryOp::Neg, .. }) {
                         // `--` would start a line comment; separate repeated signs.
                         stack.push(Task::Text(" "));
@@ -272,6 +372,12 @@ fn write_expr(out: &mut String, root: &Expr, root_min_bp: u8) {
                     stack.push(Task::Text(" "));
                     stack.push(Task::Text(op.symbol()));
                     stack.push(Task::Text(" "));
+                    // A `NOT(...)` call on the left of `IN` keeps its grouping: printed bare,
+                    // `NOT (a, b) IN {...}` reparses as prefix `NOT` over tuple membership.
+                    if matches!(op, BinaryOp::In) && is_not_call(left) {
+                        out.push('(');
+                        stack.push(Task::Text(")"));
+                    }
                     stack.push(Task::Expr(left, left_min));
                 }
                 ExprKind::Call(call) => {

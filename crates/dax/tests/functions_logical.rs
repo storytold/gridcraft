@@ -319,14 +319,18 @@ fn every_documented_finite_arity_boundary_is_enforced() {
 }
 
 #[test]
-fn not_is_an_operator_and_has_no_zero_argument_syntax() {
-    // The lexer classifies NOT as an operator, so `NOT ( )` is invalid syntax and longer
-    // argument lists parse as a tuple operand rather than a call.
-    assert!(parse_expression("NOT ( )").is_err());
+fn not_followed_by_parentheses_is_a_function_call() {
+    // `NOT` followed by `(` is the documented function form; its required argument is checked at
+    // binding, and the prefix form is kept for `NOT x ...`.
+    let empty = parse("NOT ( )");
+    assert!(matches!(&empty.kind, ExprKind::Call(_)), "{:?}", empty.kind);
+    assert!(!expression_errors("NOT ( )").is_empty(), "NOT needs one argument");
     assert_valid("NOT ( TRUE )");
-    let tuple_operand = parse("NOT ( TRUE, FALSE )");
-    assert!(matches!(&tuple_operand.kind, ExprKind::Unary { .. }), "{:?}", tuple_operand.kind);
-    assert!(expression_errors("NOT ( TRUE, FALSE )").is_empty());
+    let call = parse("NOT ( TRUE, FALSE )");
+    assert!(matches!(&call.kind, ExprKind::Call(_)), "{:?}", call.kind);
+    assert!(!expression_errors("NOT ( TRUE, FALSE )").is_empty(), "NOT takes one argument");
+    let prefix = parse("NOT TRUE IN { TRUE }");
+    assert!(matches!(&prefix.kind, ExprKind::Unary { .. }), "{:?}", prefix.kind);
 
     // The catalog record still documents the function form and rejects other arities when a
     // call node is built through the API.

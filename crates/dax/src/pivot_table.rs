@@ -47,12 +47,10 @@
 //!   rejected ([`PivotTableError::ForeignField`]).
 //! * A cell of a related field's group is evaluated with the group value as a filter on the
 //!   *related table*, so the evaluator's own relationship propagation (through the same indexes,
-//!   over any number of hops) restricts the source table. A group value the relationship cannot
-//!   resolve — an orphan key, shown as `(Blank)` — therefore selects no source rows and the
-//!   measure returns its empty-set value (BLANK for `SUM`), the model's inner-join semantics.
-//!   A BLANK foreign key is an orphan for the same reason and never joins a one-side row, even one
-//!   whose key is BLANK: the cell filter and the relationship join both drop it, which is the
-//!   VertiPaq rule the related-pivot suites pin.
+//!   over any number of hops) restricts the source table. Selecting the related BLANK member
+//!   (shown as `(Blank)`) keeps the unmatched fact rows with it: a BLANK foreign key or a key with
+//!   no row on the related side belongs to that virtual member in a regular many-to-one
+//!   relationship (the inner-join rule applies to limited relationships).
 //!   A related field whose one side repeats a key resolves to its lowest row id for the *label*,
 //!   while the cell's filter passes every related key, so a source row can be counted in more than
 //!   one leaf cell in such a model; `integrity` reports that duplicate one-side key.
@@ -346,6 +344,47 @@ struct Plan<'a> {
     row_fields: Vec<BoundField>,
     column_fields: Vec<BoundField>,
     filters: Vec<(BoundField, BTreeSet<ScalarKey>)>,
+    /// The pivot's slicer filters merged per column, the same intersection [`Self::filter_context`]
+    /// applies to every cell.
+    merged_slicers: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field, the folded labels that a physical BLANK-key dimension row
+    /// shares with keyed rows, mapped to the non-BLANK relationship keys of those keyed rows. Only
+    /// such an ambiguous label needs its cell narrowed to row identity (the key column), so an
+    /// ordinary label keeps the label-only filter and `ALL`/`REMOVEFILTERS` on the label still
+    /// reach the total. Built once per render.
+    related_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>>,
+    /// For a multi-hop related group field, the source-table keys (on its first hop column) whose
+    /// complete hop chain ends in each label that a BLANK-key row at any intermediate hop also
+    /// reaches. Narrowing the first source key set excludes orphan source rows that an
+    /// intermediate BLANK-key row would otherwise admit into a non-BLANK label cell.
+    related_source_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>>,
+    /// For each related group field with a slicer that lacks BLANK, what its BLANK leaf narrows to.
+    /// Built once per render.
+    blank_leaves: BTreeMap<(usize, usize), BlankLeaf>,
+    /// For each related group field with a BLANK leaf, the source-table key values whose hop chain
+    /// ends in the BLANK label: the BLANK cell restricts its source rows to these keys, so matched
+    /// facts joined to a non-BLANK label (through any hop) do not leak in. Built once per render.
+    blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field with a BLANK leaf, the dimension key values of the rows that
+    /// leaf holds: the rows whose key at the field's last hop is BLANK and whose label the leaf
+    /// admits. A one-way relationship cannot propagate the source-key restriction back to the
+    /// dimension, so a dimension measure needs this key membership to keep the keyed rows the
+    /// other leaf owns out of the BLANK cell. Built once per render.
+    blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>>,
+    /// For each related group field whose BLANK leaf holds no keyed dimension row of its own: the
+    /// keyed rows that share the leaf's label belong to their own leaf, so a measure over that
+    /// dimension must not count them. The restriction is installed on the measure's own context,
+    /// because a key-column filter on the shared cell context would propagate to the source rows
+    /// the cell must keep.
+    blank_leaf_virtual: BTreeSet<(usize, usize)>,
+}
+
+/// The narrowing of a related field's BLANK leaf under a slicer that lacks BLANK.
+struct BlankLeaf {
+    /// The slicer members that admit the orphan source rows: a surviving dimension row with a BLANK
+    /// key at some hop of the field's path reaches a row carrying the member. Other selected
+    /// members must not leak into the BLANK leaf.
+    members: BTreeSet<ScalarKey>,
 }
 
 impl<'a> Plan<'a> {
@@ -397,8 +436,152 @@ impl<'a> Plan<'a> {
             filters.push((bound, allowed));
         }
 
+        let mut merged_slicers: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        for (field, allowed) in &filters {
+            let key = (field.field.table, field.field.column);
+            match merged_slicers.get_mut(&key) {
+                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
+                None => {
+                    merged_slicers.insert(key, allowed.clone());
+                }
+            }
+        }
+        let mut related_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>> = BTreeMap::new();
+        for field in row_fields.iter().chain(&column_fields) {
+            let key = (field.field.table, field.field.column);
+            if !field.hops.is_empty() {
+                related_key_sets.entry(key).or_insert_with(|| field_key_sets(model, field));
+            }
+        }
+        let mut related_source_key_sets: BTreeMap<(usize, usize), BTreeMap<ScalarKey, BTreeSet<ScalarKey>>> = BTreeMap::new();
+        let hop_lookups = hop_key_lookups(model, row_fields.iter().chain(&column_fields));
+        for field in row_fields.iter().chain(&column_fields) {
+            let key = (field.field.table, field.field.column);
+            if field.hops.len() > 1 {
+                related_source_key_sets.entry(key).or_insert_with(|| field_source_key_sets(model, table, field, &hop_lookups));
+            }
+        }
         let evaluator = Evaluator::new(model).map_err(PivotError::from)?;
-        Ok(Plan { model, evaluator, pivot, table, measures, row_fields, column_fields, filters })
+        let blank = crate::value::folded_key(&ScalarKey::Blank);
+        let mut slicer_context = FilterContext::default();
+        for ((filter_table, column), allowed) in &merged_slicers {
+            slicer_context.set(*filter_table, *column, allowed.clone());
+        }
+        let mut blank_leaves: BTreeMap<(usize, usize), BlankLeaf> = BTreeMap::new();
+        let mut blank_source_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        let mut blank_leaf_keys: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
+        // The BLANK leaves that hold no keyed dimension row of their own.
+        let mut blank_leaf_virtual: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for field in row_fields.iter().chain(&column_fields) {
+            let key = (field.field.table, field.field.column);
+            if field.hops.is_empty() || blank_leaves.contains_key(&key) {
+                continue;
+            }
+            // The tables whose slicers can reach the field's table: every hop table plus every
+            // parent table whose filter propagates down the relationship chain (including the
+            // field's own table).
+            let propagated_tables = slicer_tables_reaching(model, field.field.table);
+            let mut path_tables: BTreeSet<usize> = field.hops.iter().map(|hop| hop.to_table).collect();
+            path_tables.insert(field.field.table);
+            path_tables.extend(propagated_tables.iter().copied());
+            // A slicer on the grouped column that already selects the BLANK member needs no
+            // derived leaf only when the virtual all-BLANK row survives the complete propagated
+            // context: another slicer (on this table or a parent propagating into it) can reject
+            // it.
+            let label_selects_blank =
+                merged_slicers.get(&key).is_some_and(|slicer| slicer.iter().any(|allowed| crate::value::folded_key(allowed) == blank));
+            let virtual_row_survives = evaluator.virtual_blank_row_survives(field.field.table, field.field.column, &slicer_context);
+            if label_selects_blank && virtual_row_survives {
+                continue;
+            }
+            // A slicer on the field's table or on a table along its hop path that lacks the BLANK
+            // member can also admit orphan facts through a physical BLANK-key row: the cell's own
+            // label filter would exclude that row, so the BLANK leaf must be prepared from the
+            // whole slicer context too.
+            let path_slicer_lacks_blank = merged_slicers.iter().any(|((filter_table, _), allowed)| {
+                path_tables.contains(filter_table) && !allowed.iter().any(|member| crate::value::folded_key(member) == blank)
+            });
+            if !merged_slicers.contains_key(&key) && !path_slicer_lacks_blank {
+                continue;
+            }
+            // The labels the complete slicer context leaves visible on the field's table that can
+            // admit orphans: a label whose dimension row has a BLANK key at some hop of the
+            // field's path (or is reached through one) qualifies. Every other selected member must
+            // stay out of the BLANK leaf.
+            let orphan_labels = orphan_admitting_labels(model, field);
+            // Only the label column is read: a dimension with many columns and many surviving rows
+            // would otherwise be materialized in full for every grouped field.
+            let mut members: BTreeSet<ScalarKey> = evaluator
+                .visible_column_values(field.field.table, field.field.column, &slicer_context, false)
+                .into_iter()
+                .map(|value| crate::value::folded_key(&ScalarKey::from(&value)))
+                // A row with a blank label is an orphan member of its own: the slicer context
+                // left it visible, so the leaf keeps it.
+                .filter(|label| *label == blank || orphan_labels.contains(label))
+                .collect();
+            // A slicer on an intermediate hop table lacks BLANK, but the field's own table has no
+            // slicer rejecting its virtual all-BLANK row: the orphans that reach the BLANK group
+            // through that hop are admitted by that virtual row, so the leaf must keep it next to
+            // any orphan-admitting labels.
+            if virtual_row_survives {
+                members.insert(blank.clone());
+            }
+            if !members.is_empty() {
+                let lookups = hop_key_lookups(model, std::iter::once(field));
+                blank_source_keys.insert(key, blank_source_keys_for(model, table, field, &lookups));
+            }
+            // The dimension keys of the rows this BLANK leaf holds: a row belongs to the leaf when
+            // its label is one of the members and its own key at the last hop is BLANK (or never
+            // joins). The keyed rows that share the label belong to their own leaf.
+            if let (Some(last), Some(dimension)) = (field.hops.last(), model.tables.get(field.field.table)) {
+                let mut keys: BTreeSet<ScalarKey> = BTreeSet::new();
+                for row in &dimension.rows {
+                    let member = row.get(field.field.column).unwrap_or(&Scalar::Blank);
+                    let label = crate::value::folded_key(&ScalarKey::from(member));
+                    if !members.contains(&label) {
+                        continue;
+                    }
+                    match row.get(last.to_column) {
+                        Some(value) => {
+                            let relationship = crate::value::relationship_key(value);
+                            // A row whose display label is physically BLANK belongs to the BLANK
+                            // leaf even when its relationship key is non-BLANK.
+                            if relationship == ScalarKey::Blank || crate::value::is_nan_key(&relationship) || label == blank {
+                                keys.insert(ScalarKey::from(value));
+                            }
+                        }
+                        None => {
+                            keys.insert(ScalarKey::Blank);
+                        }
+                    }
+                }
+                if !keys.is_empty() {
+                    blank_leaf_keys.insert(key, keys);
+                } else {
+                    // A leaf that holds no keyed dimension row of its own still shares its label
+                    // with keyed rows: a measure over that dimension must not count them.
+                    blank_leaf_virtual.insert(key);
+                }
+            }
+            blank_leaves.insert(key, BlankLeaf { members });
+        }
+        Ok(Plan {
+            model,
+            evaluator,
+            pivot,
+            table,
+            measures,
+            row_fields,
+            column_fields,
+            filters,
+            merged_slicers,
+            related_key_sets,
+            related_source_key_sets,
+            blank_leaves,
+            blank_source_keys,
+            blank_leaf_keys,
+            blank_leaf_virtual,
+        })
     }
 
     fn render(&self) -> Result<TableValue, PivotTableError> {
@@ -455,6 +638,7 @@ impl<'a> Plan<'a> {
 
         let mut out_rows = Vec::with_capacity(rows.len());
         let mut previous_leaf: Option<Vec<Scalar>> = None;
+        let mut scratch_retries = 0usize;
         for row_group in &rows {
             let mut out = self.row_header_cells(row_group, previous_leaf.as_deref());
             if row_group.kind == RowKind::Leaf {
@@ -462,8 +646,18 @@ impl<'a> Plan<'a> {
             }
             for group in &columns {
                 let context = self.filter_context(&row_group.values, &group.values);
+                let scope = self.grouping_scope(row_group, group);
                 for measure in &self.measures {
-                    let value = self.evaluator.evaluate_measure(measure, context.clone()).map_err(PivotError::from)?;
+                    let value = self
+                        .evaluator
+                        .evaluate_measure_with_scratch_retry(
+                            measure,
+                            context.clone(),
+                            scope.clone(),
+                            &mut scratch_retries,
+                            crate::eval::MAX_RENDER_SCRATCH_RETRIES,
+                        )
+                        .map_err(|error| PivotTableError::Pivot(PivotError::from(error)))?;
                     out.push(value);
                 }
             }
@@ -547,28 +741,120 @@ impl<'a> Plan<'a> {
         let mut context = FilterContext::default();
         // Several filters on one column intersect, the same way `passes` ANDs them for the groups:
         // the last one must not silently win in the cells while the groups use all of them.
-        let mut merged: BTreeMap<(usize, usize), BTreeSet<ScalarKey>> = BTreeMap::new();
-        for (field, allowed) in &self.filters {
-            let key = (field.field.table, field.field.column);
-            match merged.get_mut(&key) {
-                Some(existing) => *existing = crate::value::fold_intersect(existing, allowed),
-                None => {
-                    merged.insert(key, allowed.clone());
-                }
-            }
-        }
-        for ((table, column), allowed) in merged {
-            context.set(table, column, allowed);
+        for ((table, column), allowed) in &self.merged_slicers {
+            context.set(*table, *column, allowed.clone());
         }
         // The group values keep their own variant and case, so a date group stays a date for
-        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`.
+        // `SELECTEDVALUE`; matching folds both sides inside `narrow_to_key`. A related field on
+        // both axes narrows one column twice: the same group keeps one filter and any other pair
+        // leaves the cell empty.
+        let mut narrowed: BTreeMap<(usize, usize), ScalarKey> = BTreeMap::new();
         for (field, value) in self.row_fields.iter().zip(row_values) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
+            self.narrow_group_field(&mut context, field, value, &mut narrowed);
         }
         for (field, value) in self.column_fields.iter().zip(column_values) {
-            narrow_to_key(&mut context, field.field.table, field.field.column, &ScalarKey::from(value));
+            self.narrow_group_field(&mut context, field, value, &mut narrowed);
         }
         context
+    }
+
+    /// Narrows the cell context to one group field's displayed value.
+    ///
+    /// A source-table field narrows its own column and intersects with any earlier axis filter.
+    /// A related non-BLANK group narrows its label column only, so measures that remove the label
+    /// filter (`ALL`, `REMOVEFILTERS`) still reach the total. The exception is a label that a
+    /// physical BLANK-key row shares with keyed rows: that cell also narrows the relationship key
+    /// column to the keyed rows' keys, so the BLANK-key row cannot admit orphans into it. The
+    /// BLANK group is the dimension's virtual BLANK member: its orphan source rows are admitted by
+    /// relationship propagation only when a selected row has a BLANK key at some hop (the
+    /// documented physical-BLANK-key exception). Intersecting the slicer with `{BLANK}` would
+    /// match nothing, so while the column still carries the merged slicer (which lacks BLANK) the
+    /// BLANK leaf narrows the label to the slicer members that admit the orphans, so other
+    /// selected members do not leak in. When such a member's label is shared with a keyed row the
+    /// key column is also restricted to `{BLANK}`. The same group on the second axis keeps the
+    /// first axis's filter; a different value on the same related column intersects to an empty
+    /// cell.
+    fn narrow_group_field(
+        &self,
+        context: &mut FilterContext,
+        field: &BoundField,
+        value: &Scalar,
+        narrowed: &mut BTreeMap<(usize, usize), ScalarKey>,
+    ) {
+        let key = (field.field.table, field.field.column);
+        let folded = crate::value::folded_key(&ScalarKey::from(value));
+        // The source table's derived key membership depends on every relationship along the
+        // field's path still filtering one-to-many: a `CROSSFILTER(..., NONE)` on one of them must
+        // drop the derived part. The dimension's own key membership has no propagation step.
+        let source_relationships: BTreeSet<usize> = field.hops.iter().map(|hop| hop.relationship).collect();
+        if let Some(hop) = field.hops.last() {
+            match narrowed.get(&key) {
+                Some(existing) if *existing == folded => return,
+                Some(_) => {
+                    // Two group values on one related column cannot share a source row.
+                    context.set(key.0, key.1, std::iter::empty());
+                    return;
+                }
+                None => {
+                    narrowed.insert(key, folded.clone());
+                }
+            }
+            if value.is_blank() {
+                // This is the column's first narrowing, so its filter is still the merged slicer.
+                if let Some(leaf) = self.blank_leaves.get(&key) {
+                    context.set(key.0, key.1, leaf.members.iter().cloned());
+                    if let (Some(source_keys), Some(first)) = (self.blank_source_keys.get(&key), field.hops.first()) {
+                        context.set_membership(self.table, first.from_column, key, source_keys, &ScalarKey::Blank, &source_relationships);
+                    }
+                    // The dimension's own key column is restricted to the rows the BLANK leaf holds,
+                    // tied to the label origin so `REMOVEFILTERS(label)` still clears it: a one-way
+                    // relationship cannot propagate the source-key restriction back, so a
+                    // dimension measure would otherwise count keyed rows another leaf owns.
+                    if let Some(keys) = self.blank_leaf_keys.get(&key) {
+                        context.set_membership(field.field.table, hop.to_column, key, keys, &ScalarKey::Blank, &BTreeSet::new());
+                    } else if self.blank_leaf_virtual.contains(&key) {
+                        // A leaf that holds no keyed dimension row of its own still shares its
+                        // label with keyed rows: keep those rows out of the dimension table locally,
+                        // so related tables keep their facts whatever table a measure is homed in.
+                        context.set_local_membership(field.field.table, hop.to_column, key, &BTreeSet::new(), &ScalarKey::Blank);
+                    }
+                    return;
+                }
+            } else if field.hops.len() > 1 {
+                narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+                // A multi-hop label reached by a path with a BLANK key at any hop also narrows the
+                // first-hop source key to the complete chains that end in this label, so an
+                // intermediate BLANK-key row cannot admit orphan source rows into the cell.
+                if let (Some(keys), Some(first)) = (self.related_source_key_sets.get(&key).and_then(|sets| sets.get(&folded)), field.hops.first()) {
+                    context.set_membership(self.table, first.from_column, key, keys, &folded, &source_relationships);
+                }
+                // Keep the last-hop dimension restriction too: a source-table restriction cannot
+                // propagate backwards through a one-way relationship, so a measure over the
+                // dimension must still see only the label's keyed rows.
+                if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded, &BTreeSet::new());
+                }
+                return;
+            } else if hop.to_column != field.field.column {
+                narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+                // Only a label a BLANK-key row shares needs its row identity; an ordinary label
+                // keeps the label-only filter.
+                if let Some(keys) = self.related_key_sets.get(&key).and_then(|sets| sets.get(&folded)) {
+                    context.set_membership(field.field.table, hop.to_column, key, keys, &folded, &BTreeSet::new());
+                }
+                return;
+            }
+        }
+        narrow_to_key(context, field.field.table, field.field.column, &ScalarKey::from(value));
+    }
+
+    /// The group-by levels a cell keeps: the row fields up to the row's depth plus the column
+    /// fields up to the column group's depth. `ISINSCOPE` reports these as in scope.
+    fn grouping_scope(&self, row: &RowGroup, column: &ColumnGroup) -> Option<Vec<(usize, usize)>> {
+        let mut scope: Vec<(usize, usize)> =
+            self.row_fields.iter().take(row.values.len()).map(|field| (field.field.table, field.field.column)).collect();
+        scope.extend(self.column_fields.iter().take(column.values.len()).map(|field| (field.field.table, field.field.column)));
+        Some(scope)
     }
 
     /// Every rendered column group: leaf groups plus subtotal and grand-total groups.
@@ -1018,13 +1304,15 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
     let mut current_row = row;
     for hop in &field.hops {
         let key = storage.value(current_table, hop.from_column, current_row).unwrap_or(Scalar::Blank);
-        let key = ScalarKey::from(&key);
+        let key = crate::value::relationship_key(&key);
         // A BLANK key never joins, even when the related table has its own BLANK key row: DAX
         // treats it as an orphan, and `model_field_value` groups it as one too.
         if key == ScalarKey::Blank {
             return Scalar::Blank;
         }
-        let Some(next) = storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to(&key).first().copied()) else {
+        let Some(next) =
+            storage.relationships().get(hop.relationship).and_then(|relationship| relationship.rows_to_normalized(&key).first().copied())
+        else {
             return Scalar::Blank;
         };
         current_table = hop.to_table;
@@ -1041,7 +1329,9 @@ fn column_field_value(storage: &ModelStorage, table: usize, row: usize, field: &
 fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar], field: &BoundField) -> Scalar {
     let mut current = row;
     for hop in &field.hops {
-        let key = ScalarKey::from(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
+        // The same key identity as the storage-indexed path: text folds to the model collation
+        // and numeric variants share one key.
+        let key = crate::value::relationship_key(&current.get(hop.from_column).cloned().unwrap_or(Scalar::Blank));
         // A BLANK key is an orphan here too — a relationship never joins one, even when the
         // related table has a BLANK key row of its own — so both paths group the row the same way.
         if key == ScalarKey::Blank {
@@ -1052,7 +1342,7 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
         }
         let matched = lookups
             .get(&(hop.to_table, hop.to_column))
-            .and_then(|index| index.get(&crate::value::relationship_key_of(&key)).copied())
+            .and_then(|index| index.get(&key).copied())
             .and_then(|row_id| model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)));
         let Some(next) = matched else { return Scalar::Blank };
         current = next;
@@ -1063,6 +1353,206 @@ fn model_field_value(model: &DataModel, lookups: &HopKeyLookups, row: &[Scalar],
 /// Key indexes for the model-row grouping path, one per distinct hop: `(to_table, to_column)` to
 /// the lowest row id carrying each key.
 type HopKeyLookups = BTreeMap<(usize, usize), BTreeMap<ScalarKey, usize>>;
+
+/// For a multi-hop field, maps each ambiguous label (a label reached from a row whose key is BLANK
+/// or missing at some hop) to the source-table first-hop keys whose complete chain ends in that
+/// label. Source rows whose first key is BLANK, NaN, unmatched at any hop, or that end in another
+/// label are excluded.
+fn field_source_key_sets(model: &DataModel, source: usize, field: &BoundField, lookups: &HopKeyLookups) -> BTreeMap<ScalarKey, BTreeSet<ScalarKey>> {
+    let mut sets: BTreeMap<ScalarKey, BTreeSet<ScalarKey>> =
+        orphan_admitting_labels(model, field).into_iter().map(|label| (label, BTreeSet::new())).collect();
+    let (Some(first), Some(source_table)) = (field.hops.first(), model.tables.get(source)) else { return sets };
+    for row in &source_table.rows {
+        let Some(raw) = row.get(first.from_column) else { continue };
+        let first_key = crate::value::relationship_key(raw);
+        if first_key == ScalarKey::Blank || crate::value::is_nan_key(&first_key) {
+            continue;
+        }
+        let mut current_key = first_key;
+        let mut label = None;
+        let mut joined = true;
+        for (index, hop) in field.hops.iter().enumerate() {
+            let Some(row_id) = lookups.get(&(hop.to_table, hop.to_column)).and_then(|index_map| index_map.get(&current_key)).copied() else {
+                joined = false;
+                break;
+            };
+            let Some(found) = model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)) else {
+                joined = false;
+                break;
+            };
+            if index + 1 == field.hops.len() {
+                label = Some(crate::value::folded_key(&ScalarKey::from(found.get(field.field.column).unwrap_or(&Scalar::Blank))));
+            } else {
+                let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+                if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
+                    joined = false;
+                    break;
+                }
+                current_key = next_key;
+            }
+        }
+        if joined
+            && let Some(label) = label
+            && let Some(entry) = sets.get_mut(&label)
+        {
+            entry.insert(ScalarKey::from(raw));
+        }
+    }
+    sets
+}
+
+/// For `field`'s dimension table rows, maps each folded label that a physical BLANK-key row shares
+/// with keyed rows to the non-BLANK relationship keys of those keyed rows. A cell for such a label
+/// narrows the related key column to that set, so the BLANK-key row cannot admit orphans into it.
+/// Labels no BLANK-key row carries are left out: their cells keep the label-only filter.
+fn field_key_sets(model: &DataModel, field: &BoundField) -> BTreeMap<ScalarKey, BTreeSet<ScalarKey>> {
+    let mut sets: BTreeMap<ScalarKey, BTreeSet<ScalarKey>> = BTreeMap::new();
+    let mut blank_labels: BTreeSet<ScalarKey> = BTreeSet::new();
+    let Some(hop) = field.hops.last() else { return sets };
+    let Some(table) = model.tables.get(field.field.table) else { return sets };
+    for row in &table.rows {
+        let Some(member) = row.get(field.field.column) else { continue };
+        let label = crate::value::folded_key(&ScalarKey::from(member));
+        match row.get(hop.to_column) {
+            Some(key) => {
+                let relationship = crate::value::relationship_key(key);
+                if crate::value::is_nan_key(&relationship) {
+                    continue;
+                }
+                if relationship == ScalarKey::Blank {
+                    blank_labels.insert(label);
+                } else {
+                    sets.entry(label).or_default().insert(ScalarKey::from(key));
+                }
+            }
+            None => {
+                blank_labels.insert(label);
+            }
+        }
+    }
+    sets.retain(|label, _| blank_labels.contains(label));
+    sets
+}
+
+/// The folded labels that slicer members must carry to admit the virtual BLANK member's orphans.
+///
+/// The evaluator keeps a table's unmatched rows when a surviving row of the next table has a
+/// BLANK key, at any hop of the field's path. So a label qualifies when, for some hop, a row of
+/// that hop's target table with a BLANK key reaches, through the remaining hops, a row of the
+/// field's table that carries the label. A one-hop field reduces to the member's own row having a
+/// BLANK key. The set is built once per field, so the check costs O(hops) rows instead of a
+/// dimension scan per slicer member.
+fn orphan_admitting_labels(model: &DataModel, field: &BoundField) -> BTreeSet<ScalarKey> {
+    let mut labels = BTreeSet::new();
+    for (index, hop) in field.hops.iter().enumerate() {
+        let Some(start) = model.tables.get(hop.to_table) else { continue };
+        let mut current: Vec<&Vec<Scalar>> = start
+            .rows
+            .iter()
+            .filter(|row| row.get(hop.to_column).is_none_or(|key| crate::value::relationship_key(key) == ScalarKey::Blank))
+            .collect();
+        for next in &field.hops[index + 1..] {
+            if current.is_empty() {
+                break;
+            }
+            // A BLANK or NaN key never joins, exactly as in `model_field_value`.
+            let keys: BTreeSet<ScalarKey> = current
+                .iter()
+                .filter_map(|row| row.get(next.from_column))
+                .map(crate::value::relationship_key)
+                .filter(|key| *key != ScalarKey::Blank && !crate::value::is_nan_key(key))
+                .collect();
+            current = match model.tables.get(next.to_table) {
+                Some(table) => table
+                    .rows
+                    .iter()
+                    .filter(|row| row.get(next.to_column).is_some_and(|key| keys.contains(&crate::value::relationship_key(key))))
+                    .collect(),
+                None => Vec::new(),
+            };
+        }
+        labels.extend(current.iter().filter_map(|row| row.get(field.field.column)).map(|member| crate::value::folded_key(&ScalarKey::from(member))));
+    }
+    labels
+}
+
+/// The source-table key values (`field`'s first hop column) whose hop chain ends in a BLANK label
+/// (a blank or NaN key, an unmatched hop, or a blank field value). The BLANK cell filters its
+/// source rows to these keys, so facts joined to a non-BLANK label through any hop stay out.
+/// Hop resolution uses the prebuilt `hop_key_lookups` first-match indexes, and each distinct
+/// source key is classified once.
+fn blank_source_keys_for(model: &DataModel, source: usize, field: &BoundField, lookups: &HopKeyLookups) -> BTreeSet<ScalarKey> {
+    let mut keys = BTreeSet::new();
+    let (Some(first), Some(source_table)) = (field.hops.first(), model.tables.get(source)) else { return keys };
+    let mut classified: BTreeMap<ScalarKey, bool> = BTreeMap::new();
+    for row in &source_table.rows {
+        let raw = row.get(first.from_column);
+        let lookup_key = raw.map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+        let label_blank = match classified.get(&lookup_key) {
+            Some(blank) => *blank,
+            None => {
+                let blank = chain_ends_blank(model, field, &lookup_key, lookups);
+                classified.insert(lookup_key, blank);
+                blank
+            }
+        };
+        if label_blank {
+            keys.insert(raw.map(ScalarKey::from).unwrap_or(ScalarKey::Blank));
+        }
+    }
+    keys
+}
+
+/// Whether `field`'s hop chain from `key` ends in a BLANK label, using the indexed hop lookups.
+fn chain_ends_blank(model: &DataModel, field: &BoundField, key: &ScalarKey, lookups: &HopKeyLookups) -> bool {
+    if *key == ScalarKey::Blank || crate::value::is_nan_key(key) {
+        return true;
+    }
+    let mut current_key = key.clone();
+    for (index, hop) in field.hops.iter().enumerate() {
+        let Some(row_id) = lookups.get(&(hop.to_table, hop.to_column)).and_then(|index_map| index_map.get(&current_key)).copied() else {
+            return true;
+        };
+        let Some(found) = model.tables.get(hop.to_table).and_then(|table| table.rows.get(row_id)) else { return true };
+        if index + 1 == field.hops.len() {
+            return found.get(field.field.column).is_none_or(Scalar::is_blank);
+        }
+        let next_key = found.get(field.hops[index + 1].from_column).map(crate::value::relationship_key).unwrap_or(ScalarKey::Blank);
+        if next_key == ScalarKey::Blank || crate::value::is_nan_key(&next_key) {
+            return true;
+        }
+        current_key = next_key;
+    }
+    true
+}
+
+/// The tables whose slicers can reach `table` through active relationships, including `table`
+/// itself: a one-to-many relationship propagates from its one (`to`) side to its many (`from`)
+/// side, and a bidirectional one also propagates back.
+fn slicer_tables_reaching(model: &DataModel, table: usize) -> BTreeSet<usize> {
+    let mut reaching: BTreeSet<usize> = BTreeSet::from([table]);
+    loop {
+        let mut added = false;
+        for relationship in &model.relationships {
+            if relationship.inactive {
+                continue;
+            }
+            let (Some(from), Some(to)) = (model.table_index(&relationship.from_table), model.table_index(&relationship.to_table)) else {
+                continue;
+            };
+            if reaching.contains(&from) && reaching.insert(to) {
+                added = true;
+            }
+            if relationship.bidirectional && reaching.contains(&to) && reaching.insert(from) {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    reaching
+}
 
 /// Builds a [`HopKeyLookups`] entry for every hop of `fields`.
 ///
@@ -1080,7 +1570,7 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
             if let Some(table) = model.tables.get(hop.to_table) {
                 for (row_id, row) in table.rows.iter().enumerate() {
                     if let Some(value) = row.get(hop.to_column) {
-                        let key = crate::value::relationship_key_of_value(value);
+                        let key = crate::value::relationship_key(value);
                         // A NaN never joins, so it is not in the lookup.
                         if !crate::value::is_nan_key(&key) {
                             index.entry(key).or_insert(row_id);
@@ -1102,6 +1592,11 @@ fn hop_key_lookups<'a>(model: &DataModel, fields: impl IntoIterator<Item = &'a B
 /// off-diagonal combination leaves the column's filter empty, and an empty filter matches no row,
 /// so the cell is BLANK rather than the other axis's total.
 pub(crate) fn narrow_to_key(context: &mut FilterContext, table: usize, column: usize, key: &ScalarKey) {
+    // A membership-backed key column narrows its explicit choice, keeping the derived membership
+    // (and its provenance) separate.
+    if context.narrow_membership_column(table, column, key) {
+        return;
+    }
     // The stored keys keep their variants; the comparison folds both sides.
     let folded = crate::value::folded_key(key);
     match context.filters.get(&(table, column)) {

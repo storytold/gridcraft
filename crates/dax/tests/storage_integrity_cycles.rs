@@ -162,3 +162,18 @@ fn a_two_fact_model_with_shared_dimensions_has_no_cycle() {
     assert!(cycles(&report).is_empty(), "findings: {:?}", report.findings);
     assert!(!report.has_errors(), "findings: {:?}", report.findings);
 }
+
+#[test]
+fn a_large_ring_is_walked_without_rescanning_the_path_at_every_edge() {
+    // A 2,000-table ring makes the walk revisit long paths under the edge budget. The
+    // path-position map keeps each edge's cycle test logarithmic; correctness still reports the
+    // ring once and flags the exhausted search as incomplete rather than clean.
+    let count = 2_000;
+    let tables: Vec<ModelTable> = (0..count).map(|index| link_table(&format!("T{index}"), 1)).collect();
+    let relationships: Vec<Relationship> = (0..count).map(|index| link(&format!("T{index}"), &format!("T{}", (index + 1) % count))).collect();
+    let report = validate_model(&model(tables, relationships));
+    let found = cycles(&report);
+    assert_eq!(found.len(), 1, "the ring is one distinct cycle");
+    assert_eq!(found[0].cycle.len(), count + 1, "the reported chain closes on the start table");
+    assert!(report.findings.iter().any(|finding| finding.check == IntegrityCheck::IncompleteSearch));
+}

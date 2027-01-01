@@ -352,12 +352,6 @@ fn numeric_compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
     left.to_number()?.partial_cmp(&right.to_number()?)
 }
 
-/// [`relationship_key_of`] for a value: the key a relationship index stores for it under the
-/// numeric rule.
-pub(crate) fn relationship_key_of_value(value: &Scalar) -> ScalarKey {
-    relationship_key_of(&ScalarKey::from(value))
-}
-
 /// [`relationship_key`] for a key that is already normalized-except-for-variant.
 pub(crate) fn relationship_key_of(key: &ScalarKey) -> ScalarKey {
     match key {
@@ -413,6 +407,16 @@ pub(crate) fn distinct_key(value: &Scalar) -> ScalarKey {
     // `Decimal(2.0)` in the same cell family, and DAX counts that as one value. The relationship
     // rule keeps the conversions exact (and NaN distinct).
     folded_key(&ScalarKey::from(value))
+}
+
+/// The key a relationship match uses: numbers compare by value, so an `Integer(2)` key and a
+/// `Decimal(2.0)` key share one bucket, while integers beyond `f64`'s exact range keep their
+/// identity. Text folds to the model collation, exactly as [`distinct_key`] does.
+pub(crate) fn relationship_key(value: &Scalar) -> ScalarKey {
+    match exact_number(value) {
+        Some(number) => ScalarKey::Decimal(order_bits(if number == 0.0 { 0.0 } else { number })),
+        None => distinct_key(value),
+    }
 }
 
 /// The numeric value of a variant that an `f64` holds exactly.
@@ -518,11 +522,44 @@ pub struct TableValue {
     /// The model table this value came from, when known. It lets row-context evaluation avoid
     /// guessing from column names.
     pub lineage: Option<usize>,
+    /// The model column each output column came from, when known. A derived table that keeps its
+    /// source columns (`SUMMARIZECOLUMNS`, `SUMMARIZE`, `GROUPBY`) records their identity here, so
+    /// a later qualified reference resolves by identity rather than by name.
+    pub origins: Vec<Option<(usize, usize)>>,
+    /// For a table projected from a model axis in a different order, the model row index each
+    /// output row came from. `None` for ordinary tables.
+    pub row_positions: Option<Vec<usize>>,
+    /// The source axis fingerprint and row count for `row_positions`.
+    pub row_position_axis: Option<(u64, usize)>,
+    /// The model columns whose filter a table function removed when it built this value (`ALL`,
+    /// `ALLNOBLANKROW`, `ALLEXCEPT`). A context transition from these rows drops the label
+    /// membership derived from those columns instead of treating the row as the current
+    /// filtered selection.
+    pub cleared_filters: Vec<(usize, usize)>,
+    /// Per-row filter-removal provenance, parallel to `rows`, when rows produced by the same
+    /// table function carry different cleared columns (`GENERATE`'s right operand). `None` when
+    /// `cleared_filters` applies to every row.
+    pub row_cleared_filters: Option<Vec<Vec<(usize, usize)>>>,
+    /// Per-row unavailable computed columns, parallel to `rows`: positions whose cell holds a
+    /// placeholder because the source axis could not supply that computed value. A lookup of such a
+    /// column fails instead of reading an enclosing row's value.
+    pub row_unavailable: Vec<Vec<usize>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None }
+        let origins = vec![None; columns.len()];
+        TableValue {
+            columns,
+            rows,
+            lineage: None,
+            origins,
+            row_positions: None,
+            row_position_axis: None,
+            cleared_filters: Vec::new(),
+            row_cleared_filters: None,
+            row_unavailable: Vec::new(),
+        }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -538,7 +575,123 @@ impl TableValue {
 
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage }
+        let origins = vec![None; columns.len()];
+        TableValue {
+            columns,
+            rows,
+            lineage,
+            origins,
+            row_positions: None,
+            row_position_axis: None,
+            cleared_filters: Vec::new(),
+            row_cleared_filters: None,
+            row_unavailable: Vec::new(),
+        }
+    }
+
+    /// Records the model column each output column came from (parallel to `columns`).
+    pub fn with_column_origins(mut self, origins: Vec<Option<(usize, usize)>>) -> Self {
+        self.origins = origins;
+        self
+    }
+
+    /// Records the model columns whose filter the producing table function removed.
+    pub fn with_cleared_filters(mut self, columns: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        self.cleared_filters = columns.into_iter().collect();
+        self.row_cleared_filters = None;
+        self
+    }
+
+    /// Records the filter-removal provenance of each row when it differs per row.
+    pub fn with_row_cleared_filters(mut self, rows: Vec<Vec<(usize, usize)>>) -> Self {
+        self.row_cleared_filters = Some(rows);
+        self
+    }
+
+    pub fn with_row_positions(mut self, positions: Vec<usize>, axis_fingerprint: u64, axis_rows: usize) -> Self {
+        self.row_positions = Some(positions);
+        self.row_position_axis = Some((axis_fingerprint, axis_rows));
+        self
+    }
+
+    /// Records which column positions hold no available computed value per row (parallel to `rows`).
+    pub fn with_row_unavailable(mut self, rows: Vec<Vec<usize>>) -> Self {
+        self.row_unavailable = rows;
+        self
+    }
+
+    /// The column positions of `row` that hold no available computed value.
+    pub fn unavailable_in_row(&self, row: usize) -> &[usize] {
+        self.row_unavailable.get(row).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Carries the unavailable computed columns of the source rows into this table, keeping the
+    /// column positions: the result holds the same columns as the source.
+    pub fn with_projected_row_unavailable(self, source: &TableValue, indices: &[usize]) -> Self {
+        self.with_remapped_row_unavailable(source, indices, Some)
+    }
+
+    /// Carries the unavailable computed columns of the source rows into this table, mapping every
+    /// source column position to the position it takes here: a column this table does not carry
+    /// (`None`) drops its marker together with the column.
+    pub fn with_remapped_row_unavailable(mut self, source: &TableValue, indices: &[usize], map: impl Fn(usize) -> Option<usize>) -> Self {
+        if source.row_unavailable.is_empty() {
+            return self;
+        }
+        self.row_unavailable = project_row_unavailable(&source.row_unavailable, indices, map);
+        self
+    }
+
+    /// Projects the source table's RANGE row-position map through the selected row indexes, so a
+    /// filtered or reordered selection keeps its source-axis identity instead of losing it.
+    pub fn with_projected_row_positions(mut self, source: &TableValue, indices: &[usize]) -> Self {
+        if let (Some(positions), Some(axis)) = (source.row_positions.as_ref(), source.row_position_axis)
+            && let Some(projected) = indices.iter().map(|&index| positions.get(index).copied()).collect::<Option<Vec<_>>>()
+        {
+            self.row_positions = Some(projected);
+            self.row_position_axis = Some(axis);
+        }
+        self
+    }
+
+    /// The effective filter-removal set of row `index`: its own list when the table records
+    /// per-row provenance, otherwise the table-wide fallback.
+    pub fn row_removals(&self, index: usize) -> Vec<(usize, usize)> {
+        self.row_cleared_filters.as_ref().and_then(|rows| rows.get(index)).cloned().unwrap_or_else(|| self.cleared_filters.clone())
+    }
+
+    /// Records per-row removal provenance only when it varies, keeping a uniform list as the
+    /// table-wide fallback.
+    pub fn with_effective_row_cleared_filters(mut self, rows: Vec<Vec<(usize, usize)>>) -> Self {
+        if let Some(first) = rows.first()
+            && rows.iter().all(|list| list == first)
+        {
+            if self.cleared_filters != *first {
+                self.cleared_filters = first.clone();
+            }
+            self.row_cleared_filters = None;
+            return self;
+        }
+        self.row_cleared_filters = Some(rows);
+        self
+    }
+
+    /// Projects the source table's per-row removal provenance through the selected row indexes,
+    /// keeping the table-wide fallback already recorded on `self`, and leaving uniform removal
+    /// sets in table-wide form.
+    pub fn with_projected_row_cleared_filters(mut self, source: &TableValue, indices: &[usize]) -> Self {
+        let Some(rows) = source.row_cleared_filters.as_ref() else {
+            return self;
+        };
+        let projected: Vec<Vec<(usize, usize)>> =
+            indices.iter().map(|&index| rows.get(index).cloned().unwrap_or_else(|| source.cleared_filters.clone())).collect();
+        self = self.with_effective_row_cleared_filters(projected);
+        self
+    }
+
+    /// The model column at `index` came from, when the table kept its identity.
+    pub fn column_origin(&self, index: usize) -> Option<(usize, usize)> {
+        self.origins.get(index).copied().flatten()
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -552,14 +705,45 @@ impl TableValue {
     pub fn distinct_rows(&self) -> Self {
         let mut seen = BTreeSet::new();
         let mut rows = Vec::new();
-        for row in &self.rows {
+        let mut kept = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
             let key: Vec<ScalarKey> = row.iter().map(distinct_key).collect();
             if seen.insert(key) {
                 rows.push(row.clone());
+                kept.push(index);
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage }
+        let row_positions =
+            self.row_positions.as_ref().map(|positions| kept.iter().filter_map(|index| positions.get(*index).copied()).collect::<Vec<usize>>());
+        let row_position_axis = if row_positions.is_some() { self.row_position_axis } else { None };
+        let row_cleared_filters = self
+            .row_cleared_filters
+            .as_ref()
+            .map(|cleared| kept.iter().map(|&index| cleared.get(index).cloned().unwrap_or_default()).collect::<Vec<Vec<(usize, usize)>>>());
+        let row_unavailable =
+            if self.row_unavailable.is_empty() { Vec::new() } else { kept.iter().map(|&index| self.unavailable_in_row(index).to_vec()).collect() };
+        TableValue {
+            columns: self.columns.clone(),
+            rows,
+            lineage: self.lineage,
+            origins: self.origins.clone(),
+            row_positions,
+            row_position_axis,
+            cleared_filters: self.cleared_filters.clone(),
+            row_cleared_filters,
+            row_unavailable,
+        }
     }
+}
+
+/// The unavailable computed columns of the source's selected rows, with every source column
+/// position mapped to its position in the result: `map` gives the result position of a source
+/// column, or `None` when the result carries no column for it and the marker goes with the column.
+pub(crate) fn project_row_unavailable(source: &[Vec<usize>], indices: &[usize], map: impl Fn(usize) -> Option<usize>) -> Vec<Vec<usize>> {
+    if source.is_empty() {
+        return Vec::new();
+    }
+    indices.iter().map(|&index| source.get(index).map(|row| row.iter().filter_map(|&column| map(column)).collect()).unwrap_or_default()).collect()
 }
 
 /// A runtime evaluation error.

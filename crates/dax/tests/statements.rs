@@ -5,8 +5,8 @@
 //! `AXIS COLUMNS`, `GROUP`, `TOTAL` and `DENSIFY` (https://dax.guide/statements/).
 
 use gridcraft_dax::{
-    AxisKind, Definition, ExprKind, Literal, ParameterSubtype, ParameterType, PassingMode, Query, SortDirection, StartValue, parse_expression,
-    parse_query, print_expression, print_query,
+    AxisKind, Definition, Expr, ExprKind, Literal, ParameterSubtype, ParameterType, PassingMode, Query, SortDirection, Span, StartValue, UnaryOp,
+    parse_expression, parse_query, print_expression, print_query,
 };
 
 /// Parses `src`, prints it and reparses the printed text. Asserts the tree survives unchanged.
@@ -190,6 +190,20 @@ fn mparameter_accepts_scalar_and_table_values() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+fn deeply_nested_prefix_not_chain_prints_without_recursion() {
+    // Caller-built ASTs are not bounded by the parser's depth limit: printing must stay iterative.
+    let mut expr = Expr::literal(Literal::Integer(1), Span::new(0, 1));
+    for _ in 0..100_000 {
+        expr = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(expr) }, Span::new(0, 1));
+    }
+    let printed = print_expression(&expr);
+    assert_eq!(printed.matches("NOT ").count(), 100_000);
+    assert!(printed.ends_with('1'));
+    // Dropping the nested Box chain would itself recurse; leak it after the check.
+    std::mem::forget(expr);
+}
+
+#[test]
 fn expression_var_return_parses_and_prints() {
     let expr = parse_expression("VAR Sales = SUM(Sales[Amount]) VAR Target = 100 RETURN DIVIDE(Sales, Target)").unwrap();
     match &expr.kind {
@@ -219,6 +233,19 @@ fn expression_var_return_nests_and_accepts_parentheses() {
     let argument = parse_expression("FILTER(T, VAR x = 1 RETURN x)").unwrap();
     assert_eq!(print_expression(&argument), "FILTER(T, VAR x = 1 RETURN x)");
     assert_eq!(parse_expression(&print_expression(&argument)).unwrap(), argument);
+}
+
+#[test]
+fn expression_not_var_return_round_trips_as_an_operand() {
+    // Without parentheses the following operator would join the RETURN body on reparse; a nested
+    // prefix NOT chain stays unparenthesized while the complete chain is delimited as an operand.
+    let expr = parse_expression("(NOT VAR x = TRUE() RETURN x) && FALSE()").unwrap();
+    let printed = print_expression(&expr);
+    assert_eq!(printed, "(NOT VAR x = TRUE() RETURN x) && FALSE()");
+    assert_eq!(parse_expression(&printed).unwrap(), expr);
+    let chain = parse_expression("NOT NOT VAR x = 1 RETURN x").unwrap();
+    assert_eq!(print_expression(&chain), "NOT NOT VAR x = 1 RETURN x");
+    assert_eq!(parse_expression(&print_expression(&chain)).unwrap(), chain);
 }
 
 #[test]
@@ -474,4 +501,13 @@ fn variable_names_cannot_be_delimited_and_parameter_types_are_checked() {
     assert!(error_message("DEFINE FUNCTION F = (a : FOO) => a EVALUATE T").contains("unknown function parameter type"));
     assert!(error_message("DEFINE FUNCTION F = (a : TABLE INT64) => a EVALUATE T").contains("only SCALAR"));
     assert!(error_message("DEFINE MEASURE T = 1 EVALUATE T").contains("bracketed measure name"));
+}
+
+#[test]
+fn caller_built_unary_not_of_binary_round_trips() {
+    let operand = parse_expression("TRUE() && FALSE()").expect("operand");
+    let tree = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, Span::new(0, 1));
+    let printed = print_expression(&tree);
+    let reparsed = parse_expression(&printed).unwrap_or_else(|error| panic!("printed text failed to parse:\n{printed}\n{error}"));
+    assert_eq!(reparsed.kind, tree.kind, "round-trip changed the tree for:\n{printed}");
 }

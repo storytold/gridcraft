@@ -176,10 +176,11 @@ fn logical_operators_and_not_precedence() {
         ("TRUE && FALSE || TRUE", "TRUE && FALSE || TRUE"),
         ("TRUE || FALSE && TRUE", "TRUE || FALSE && TRUE"),
         ("NOT TRUE = FALSE", "NOT TRUE = FALSE"),
-        ("NOT (TRUE = FALSE)", "NOT TRUE = FALSE"),
+        ("NOT (TRUE = FALSE)", "NOT(TRUE = FALSE)"),
         ("NOT TRUE && FALSE", "NOT TRUE && FALSE"),
         ("NOT (TRUE && FALSE)", "NOT (TRUE && FALSE)"),
         ("NOT NOT TRUE", "NOT NOT TRUE"),
+        ("NOT NOT (TRUE || FALSE) IN {TRUE, FALSE}", "NOT NOT (TRUE || FALSE) IN { TRUE, FALSE }"),
     ] {
         assert_eq!(round_trip(src), canonical, "{src}");
     }
@@ -199,9 +200,100 @@ fn logical_operators_and_not_precedence() {
     assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
         if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::Eq, .. })));
 
+    // A parenthesized lower-precedence binary operand lowers to the prefix unary over that
+    // expression, so the printed unary tree (`NOT (a && b)`) round-trips to the same shape.
     let expr = expression("NOT (TRUE && FALSE)");
     assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
         if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::And, .. })));
+
+    // A lowered primary `NOT (a || b)` printed as the left operand of `IN` must not parenthesize
+    // itself into `NOT (...)`, which would reparse as the function form and move the `IN` out.
+    let expr = expression("NOT NOT (TRUE || FALSE) IN {TRUE, FALSE}");
+    assert!(matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+        if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::In, .. })));
+}
+
+#[test]
+fn caller_built_prefix_not_over_varreturn_in_round_trips() {
+    let true_value = expression("TRUE");
+    let span = true_value.span;
+    let var_return = Expr::new(
+        ExprKind::VarReturn {
+            vars: vec![VarDecl { name: Name::bare("x".to_string()), expr: true_value }],
+            body: Box::new(Expr::new(ExprKind::Name(NameRef::unqualified(Name::bare("x".to_string()))), span)),
+        },
+        span,
+    );
+    let set = Expr::new(ExprKind::Table(vec![expression("TRUE"), expression("FALSE")]), span);
+    let membership = Expr::new(ExprKind::Binary { op: BinaryOp::In, left: Box::new(var_return), right: Box::new(set) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(membership) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
+fn caller_built_prefix_not_over_unary_sign_round_trips() {
+    let inner = expression("TRUE || FALSE");
+    let span = inner.span;
+    let plus = Expr::new(ExprKind::Unary { op: UnaryOp::Plus, expr: Box::new(inner) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(plus) }, span);
+    let printed = print_expression(&ast);
+    assert_eq!(expression(&printed), ast, "printed {printed:?}");
+}
+
+#[test]
+fn printer_handles_a_deep_left_binary_tree_under_not_without_recursion() {
+    let mut expr = expression("TRUE");
+    let span = expr.span;
+    for _ in 0..100_000 {
+        expr = Expr::new(ExprKind::Binary { op: BinaryOp::And, left: Box::new(expr), right: Box::new(expression("TRUE")) }, span);
+    }
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(expr) }, span);
+    let printed = print_expression(&ast);
+    std::mem::forget(ast);
+    assert!(printed.starts_with("NOT "));
+}
+
+#[test]
+fn caller_built_prefix_not_over_parenthesized_comparison_round_trips() {
+    let left = expression("TRUE || FALSE");
+    let right = expression("TRUE");
+    let span = left.span;
+    let comparison = Expr::new(ExprKind::Binary { op: BinaryOp::Eq, left: Box::new(left), right: Box::new(right) }, span);
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(comparison) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
+fn caller_built_prefix_not_over_arithmetic_operand_round_trips() {
+    // The printer wraps an operand that would print starting with `(`: `NOT ((1 + 2) * 3)` must
+    // parse back to the unary node rather than the function form.
+    let operand = expression("(1 + 2) * 3");
+    let span = operand.span;
+    let ast = Expr::new(ExprKind::Unary { op: UnaryOp::Not, expr: Box::new(operand) }, span);
+    let printed = print_expression(&ast);
+    let reparsed = expression(&printed);
+    assert_eq!(reparsed, ast, "printed {printed:?}");
+}
+
+#[test]
+fn prefix_not_before_a_row_constructor_keeps_tuple_membership() {
+    // `NOT (a, b) IN {...}` is the prefix NOT over tuple membership, not the function form.
+    let expr = expression("NOT (T[A], T[B]) IN { (1, 2) }");
+    assert!(
+        matches!(&expr.kind, ExprKind::Unary { op: UnaryOp::Not, expr: inner }
+            if matches!(&inner.kind, ExprKind::Binary { op: BinaryOp::In, left, .. }
+                if matches!(&left.kind, ExprKind::Tuple(_)))),
+        "{expr:?}"
+    );
+    let printed = print_expression(&expr);
+    assert_eq!(expression(&printed), expr, "printed {printed:?}");
+    // The function form stays a call: `NOT(FALSE())` negates before the `IN` applies.
+    let call = expression("NOT(FALSE()) IN {TRUE(), FALSE()}");
+    assert!(matches!(&call.kind, ExprKind::Binary { op: BinaryOp::In, .. }), "{call:?}");
 }
 
 #[test]

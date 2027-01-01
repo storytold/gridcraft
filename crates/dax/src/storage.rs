@@ -303,6 +303,32 @@ impl ValueRef<'_> {
     }
 }
 
+/// One numeric observation with its exact integer payload kept.
+///
+/// Widening an `Integer` or `Currency` payload to `f64` merges adjacent values above 2^53; an
+/// aggregate that differences its observations (the variance and standard deviation family) needs
+/// the exact payload to keep them apart. `Decimal` and `DateTime` cells are already binary floats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NumericObservation {
+    Integer(i64),
+    /// Currency stored as an integer scaled by 10,000, matching [`Scalar::Currency`].
+    Currency(i64),
+    /// A `Decimal` or `DateTime` cell, already a binary float.
+    Double(f64),
+}
+
+impl NumericObservation {
+    /// The DAX numeric coercion: an `Integer` is itself, `Currency` is divided by 10,000 and a
+    /// `Decimal` or `DateTime` cell is already a number.
+    pub fn to_number(self) -> f64 {
+        match self {
+            NumericObservation::Integer(payload) => payload as f64,
+            NumericObservation::Currency(payload) => payload as f64 / 10_000.0,
+            NumericObservation::Double(number) => number,
+        }
+    }
+}
+
 /// The physical representation of a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColumnKind {
@@ -717,6 +743,77 @@ impl ColumnStorage {
         &self.name
     }
 
+    /// Checks that the buffers can decode every declared row. A blank row may keep a placeholder
+    /// dictionary code or run value; a nonblank row must decode within its buffers.
+    fn validate(&self) -> Result<(), String> {
+        let data = &self.data;
+        let len = data.len();
+        let check_bitmap = |nulls: &Bitmap| -> Result<(), String> {
+            if nulls.len() != len {
+                return Err(format!("null bitmap covers {} rows, expected {len}", nulls.len()));
+            }
+            if nulls.words.len() != len.div_ceil(64) {
+                return Err("null bitmap word count does not match its length".to_string());
+            }
+            Ok(())
+        };
+        let check_rle = |value_count: usize, offsets: &[usize]| -> Result<(), String> {
+            if offsets.first() != Some(&0) {
+                return Err("RLE offsets must start at 0".to_string());
+            }
+            if offsets.len() != value_count + 1 {
+                return Err(format!("RLE has {value_count} runs but {} offset boundaries", offsets.len()));
+            }
+            if offsets.windows(2).any(|pair| pair[0] > pair[1]) {
+                return Err("RLE offsets must be non-decreasing".to_string());
+            }
+            Ok(())
+        };
+        match data {
+            ColumnData::Integer { nulls, .. }
+            | ColumnData::Currency { nulls, .. }
+            | ColumnData::Decimal { nulls, .. }
+            | ColumnData::DateTime { nulls, .. }
+            | ColumnData::Boolean { nulls, .. }
+            | ColumnData::String { nulls, .. }
+            | ColumnData::RleInteger { nulls, .. }
+            | ColumnData::RleCurrency { nulls, .. }
+            | ColumnData::RleBoolean { nulls, .. }
+            | ColumnData::PackedString { nulls, .. } => check_bitmap(nulls)?,
+            ColumnData::Blank { .. } => {}
+        }
+        match data {
+            ColumnData::String { dictionary, codes, nulls } => {
+                for (row, code) in codes.iter().enumerate() {
+                    if !nulls.get(row) && (*code as usize) >= dictionary.len() {
+                        return Err(format!("row {row} uses dictionary code {code}, but the dictionary has {} labels", dictionary.len()));
+                    }
+                }
+            }
+            ColumnData::PackedString { dictionary, packed, nulls } => {
+                for row in 0..len {
+                    if nulls.get(row) {
+                        continue;
+                    }
+                    match packed.get(row) {
+                        Some(code) if (code as usize) < dictionary.len() => {}
+                        _ => return Err(format!("row {row} cannot decode a packed dictionary code")),
+                    }
+                }
+            }
+            ColumnData::RleInteger { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::RleCurrency { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::RleBoolean { values, offsets, .. } => check_rle(values.len(), offsets)?,
+            ColumnData::Integer { .. }
+            | ColumnData::Currency { .. }
+            | ColumnData::Decimal { .. }
+            | ColumnData::DateTime { .. }
+            | ColumnData::Boolean { .. }
+            | ColumnData::Blank { .. } => {}
+        }
+        Ok(())
+    }
+
     /// The compressed values.
     pub fn data(&self) -> &ColumnData {
         &self.data
@@ -778,6 +875,9 @@ impl TableStorage {
                     column_len: column.len(),
                     row_count,
                 });
+            }
+            if let Err(reason) = column.validate() {
+                return Err(StorageError::MalformedColumn { table: name, column: column.name().to_string(), reason });
             }
         }
         Ok(TableStorage { name, row_count, columns })
@@ -1042,6 +1142,28 @@ impl TableStorage {
             ValueRef::Integer(cell) => values.push(cell as f64),
             ValueRef::Currency(cell) => values.push(cell as f64 / 10_000.0),
             ValueRef::Decimal(cell) | ValueRef::DateTime(cell) => values.push(cell),
+            ValueRef::Blank | ValueRef::Boolean(_) | ValueRef::Text(_) => {}
+        });
+        Ok(values)
+    }
+
+    /// The numeric observations of `column` over `rows`, in row order, with integer and currency
+    /// payloads kept exact.
+    ///
+    /// The same observation list as [`Self::numeric_values`], for aggregates whose result depends
+    /// on the difference between two observations: a variance over `Integer` rows above 2^53 needs
+    /// the exact payloads, which `f64` cannot hold apart. Non-finite `Decimal` cells are kept;
+    /// callers that need finite observations filter them.
+    pub fn numeric_observations(&self, column: usize, rows: &[usize]) -> Result<Vec<NumericObservation>, StorageError> {
+        let storage = self.column_checked(column)?;
+        self.check_rows(storage, rows)?;
+        let mut values = Vec::with_capacity(rows.len());
+        // Every representation decodes through the borrowed view, so a run-length encoded column
+        // and a plain one take the same path and a text cell never clones its label here.
+        storage.data().visit_rows(rows, |_, value| match value {
+            ValueRef::Integer(cell) => values.push(NumericObservation::Integer(cell)),
+            ValueRef::Currency(cell) => values.push(NumericObservation::Currency(cell)),
+            ValueRef::Decimal(cell) | ValueRef::DateTime(cell) => values.push(NumericObservation::Double(cell)),
             // BLANK, logical and text values are not numeric observations in DAX.
             ValueRef::Blank | ValueRef::Boolean(_) | ValueRef::Text(_) => {}
         });
@@ -1159,7 +1281,16 @@ impl TableStorage {
             }
             let replace = match &best {
                 None => true,
-                Some(current) => value.compare(current).is_some_and(|ordering| ordering == want),
+                Some(current) => {
+                    // Integer and currency extrema compare their exact `i64` values: adjacent
+                    // integers beyond `f64`'s exact range must not tie through `compare`.
+                    let ordering = match (&value, current) {
+                        (Scalar::Integer(left), Scalar::Integer(right)) => Some(left.cmp(right)),
+                        (Scalar::Currency(left), Scalar::Currency(right)) => Some(left.cmp(right)),
+                        _ => value.compare(current),
+                    };
+                    ordering.is_some_and(|ordering| ordering == want)
+                }
             };
             if replace {
                 best = Some(value);
@@ -1399,8 +1530,9 @@ pub struct RelationshipIndex {
     pub from_rows: BTreeMap<ScalarKey, Vec<usize>>,
     /// Key value to row ids in the `to` table.
     pub to_rows: BTreeMap<ScalarKey, Vec<usize>>,
-    /// `from_rows` under the numeric key rule (`value::relationship_key_of`), so a probe with the
-    /// other variant still joins. Kept beside the exact map because integrity reporting needs the
+    /// `from_rows` under the relationship key rule (`value::relationship_key`): numeric variants
+    /// share a key and text folds to the model collation, so a probe with another variant or
+    /// spelling still joins. Kept beside the exact map because integrity reporting needs the
     /// model's own variant.
     from_rows_normalized: BTreeMap<ScalarKey, Vec<usize>>,
     /// `to_rows` under the same rule.
@@ -1410,35 +1542,55 @@ pub struct RelationshipIndex {
 impl RelationshipIndex {
     /// Row ids in the `from` table whose key equals `key`; empty when there is no match.
     ///
-    /// Keys are normalized the same way the index is built (`value::relationship_key_of`), so a
-    /// caller can probe with the plain `ScalarKey` of a value and still join an `Integer` key to a
-    /// `Decimal` or `Currency` one.
+    /// An exact stored key selects its own representation-specific bucket, matching the raw map
+    /// that [`Self::from_key_count`] counts. A numeric variant still falls back to the normalized
+    /// bucket (`Integer(2)` finds `Decimal(2.0)`); an unstored text spelling is a miss, so callers
+    /// requiring collation joins use [`Self::rows_from_normalized`] explicitly.
     pub fn rows_from(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        if let Some(rows) = self.from_rows.get(key) {
-            return rows;
-        }
-        // A numeric key still joins its other variants: `Integer (2)` finds a `Decimal (2.0)` row.
-        match self.from_rows_normalized.get(&crate::value::relationship_key_of(key)) {
+        match self.from_rows.get(key) {
             Some(rows) => rows.as_slice(),
+            None if !matches!(key, ScalarKey::String(_)) => {
+                self.from_rows_normalized.get(&crate::value::relationship_key_of(key)).map(Vec::as_slice).unwrap_or(&[])
+            }
             None => &[],
         }
     }
 
+    /// Row ids in the `from` table whose key folds to `key`'s normalized value; empty on no match.
+    pub fn rows_from_normalized(&self, key: &ScalarKey) -> &[usize] {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        self.from_rows_normalized.get(&crate::value::folded_key(key)).map(Vec::as_slice).unwrap_or(&[])
+    }
+
     /// Row ids in the `to` table whose key equals `key`; empty when there is no match.
+    ///
+    /// Exact stored keys select their own bucket; numeric variants fall back to the normalized
+    /// bucket, and an unstored text spelling is a miss. Use [`Self::rows_to_normalized`] for
+    /// model-collation joins with a folded probe.
     pub fn rows_to(&self, key: &ScalarKey) -> &[usize] {
         if crate::value::is_nan_key(key) {
             return &[];
         }
-        if let Some(rows) = self.to_rows.get(key) {
-            return rows;
-        }
-        match self.to_rows_normalized.get(&crate::value::relationship_key_of(key)) {
+        match self.to_rows.get(key) {
             Some(rows) => rows.as_slice(),
+            None if !matches!(key, ScalarKey::String(_)) => {
+                self.to_rows_normalized.get(&crate::value::relationship_key_of(key)).map(Vec::as_slice).unwrap_or(&[])
+            }
             None => &[],
         }
+    }
+
+    /// Row ids in the `to` table whose key folds to `key`'s normalized value; empty on no match.
+    pub fn rows_to_normalized(&self, key: &ScalarKey) -> &[usize] {
+        if crate::value::is_nan_key(key) {
+            return &[];
+        }
+        self.to_rows_normalized.get(&crate::value::folded_key(key)).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// The number of distinct key values on the `from` side.
@@ -1513,8 +1665,11 @@ impl ModelStorage {
                 inactive: relationship.inactive,
                 from_rows: build_key_index(from_storage, from_column, |value| ScalarKey::from(value)),
                 to_rows: build_key_index(to_storage, to_column, |value| ScalarKey::from(value)),
-                from_rows_normalized: build_key_index(from_storage, from_column, crate::value::relationship_key_of_value),
-                to_rows_normalized: build_key_index(to_storage, to_column, crate::value::relationship_key_of_value),
+                // The join indexes fold numerics to one variant and text to the model collation,
+                // exactly like the relationship scans: a probe with `Integer(2)` finds a
+                // `Decimal(2.0)` key and `"east"` finds `"East"`.
+                from_rows_normalized: build_key_index(from_storage, from_column, crate::value::relationship_key),
+                to_rows_normalized: build_key_index(to_storage, to_column, crate::value::relationship_key),
             });
         }
 
@@ -1633,6 +1788,8 @@ pub enum StorageError {
     DuplicateTable { table: String },
     #[error("column `{column}` of table `{table}` has {column_len} values but the table has {row_count} rows")]
     ColumnLengthMismatch { table: String, column: String, column_len: usize, row_count: usize },
+    #[error("column `{column}` of table `{table}` is malformed: {reason}")]
+    MalformedColumn { table: String, column: String, reason: String },
     #[error("table `{table}` does not exist")]
     UnknownTable { table: String },
     #[error("table `{table}` has no column named `{column}`")]
@@ -1923,18 +2080,24 @@ fn run_length_i64(values: &[i64]) -> Option<(Vec<i64>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<i64> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    // Count the runs before allocating: a high-entropy column has one run per value, and building
+    // the vectors first would allocate the whole encoding only to discard it.
+    let runs = 1 + values.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let encoded = runs.checked_mul(std::mem::size_of::<i64>())?.checked_add(runs.checked_add(1)?.checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
+    if encoded.saturating_add(MIN_ENCODING_SAVING) > plain {
+        return None;
+    }
+    let mut run_values: Vec<i64> = Vec::with_capacity(runs);
+    let mut offsets: Vec<usize> = Vec::with_capacity(runs + 1);
     for (row, value) in values.iter().enumerate() {
-        if runs.last() != Some(value) {
-            runs.push(*value);
+        if run_values.last() != Some(value) {
+            run_values.push(*value);
             offsets.push(row);
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_mul(std::mem::size_of::<i64>())?.checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len().checked_mul(std::mem::size_of::<i64>())?;
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((run_values, offsets))
 }
 
 /// Run-length encodes a boolean vector under the same size rule as [`run_length_i64`].
@@ -1942,16 +2105,22 @@ fn run_length_bool(values: &[bool]) -> Option<(Vec<bool>, Vec<usize>)> {
     if values.is_empty() {
         return None;
     }
-    let mut runs: Vec<bool> = Vec::new();
-    let mut offsets: Vec<usize> = Vec::new();
+    // As with `run_length_i64`, count first: alternating booleans have one run per value, so the
+    // size check can reject them before the two vectors are allocated.
+    let runs = 1 + values.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let encoded = runs.checked_add(runs.checked_add(1)?.checked_mul(std::mem::size_of::<usize>())?)?;
+    let plain = values.len();
+    if encoded.saturating_add(MIN_ENCODING_SAVING) > plain {
+        return None;
+    }
+    let mut run_values: Vec<bool> = Vec::with_capacity(runs);
+    let mut offsets: Vec<usize> = Vec::with_capacity(runs + 1);
     for (row, value) in values.iter().enumerate() {
-        if runs.last() != Some(value) {
-            runs.push(*value);
+        if run_values.last() != Some(value) {
+            run_values.push(*value);
             offsets.push(row);
         }
     }
     offsets.push(values.len());
-    let encoded = runs.len().checked_add(offsets.len().checked_mul(std::mem::size_of::<usize>())?)?;
-    let plain = values.len();
-    (encoded.saturating_add(MIN_ENCODING_SAVING) <= plain).then_some((runs, offsets))
+    Some((run_values, offsets))
 }

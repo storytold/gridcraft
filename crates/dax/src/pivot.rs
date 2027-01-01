@@ -4,7 +4,7 @@
 //! group. This is the integration point a workbook/PivotTable adapter can call; the full
 //! PivotTable layout engine remains outside this crate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::binder::{BindError, Binder, BoundExpr};
 use crate::eval::{Evaluator, FilterContext};
@@ -70,6 +70,22 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             DEFAULT_MAX_CELLS
         ))));
     }
+    // The joint tuples the source actually holds: a crossed cell with no source row must stay
+    // BLANK instead of evaluating the measure in an empty invented group. Build the index only
+    // after the cell budget admitted the layout, so a refused request never retains per-pair
+    // metadata for its rows.
+    let mut existing: BTreeSet<(Vec<ScalarKey>, Vec<ScalarKey>)> = BTreeSet::new();
+    for row in &source.rows {
+        let row_values = group_values(row, row_fields)?;
+        let row_key: Vec<ScalarKey> = row_values.iter().map(crate::value::distinct_key).collect();
+        let column_key = if column_fields.is_empty() {
+            Vec::new()
+        } else {
+            let column_values = group_values(row, column_fields)?;
+            column_values.iter().map(crate::value::distinct_key).collect()
+        };
+        existing.insert((row_key, column_key));
+    }
 
     let mut columns = row_fields.iter().map(|field| TableColumn { name: field.name.clone() }).collect::<Vec<_>>();
     let column_headers: Vec<(Vec<ScalarKey>, Vec<Scalar>)> = column_groups.into_iter().collect();
@@ -83,9 +99,14 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
     }
 
     let mut rows = Vec::with_capacity(row_groups.len());
+    let mut scratch_retries = 0usize;
     for (row_key, row_values) in row_groups {
         let mut out = row_values;
         for (column_key, _) in &column_headers {
+            if !existing.contains(&(row_key.clone(), column_key.clone())) {
+                out.push(Scalar::Blank);
+                continue;
+            }
             let mut filters = FilterContext::default();
             for (field, key) in row_fields.iter().zip(&row_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);
@@ -93,7 +114,17 @@ pub fn pivot_cross(model: &DataModel, measure: &str, row_fields: &[PivotField], 
             for (field, key) in column_fields.iter().zip(column_key) {
                 crate::pivot_table::narrow_to_key(&mut filters, field.table, field.column, key);
             }
-            out.push(evaluator.evaluate_measure(measure, filters)?);
+            // `pivot_cross` emits only leaf rows and leaf columns, so each cell's active grouping
+            // scope is every row field and every column field, matching `PivotTable::render`.
+            let scope: Vec<(usize, usize)> = row_fields.iter().chain(column_fields).map(|field| (field.table, field.column)).collect();
+            let value = evaluator.evaluate_measure_with_scratch_retry(
+                measure,
+                filters,
+                Some(scope),
+                &mut scratch_retries,
+                crate::eval::MAX_RENDER_SCRATCH_RETRIES,
+            )?;
+            out.push(value);
         }
         rows.push(out);
     }

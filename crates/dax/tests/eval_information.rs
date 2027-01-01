@@ -890,3 +890,202 @@ fn contains_row_needs_one_value_per_column() {
     assert!(eval("CONTAINSROW(Sales, \"East\", 10.0, 2, 1)").is_ok());
     assert!(!boolean("CONTAINSROW(Sales, \"East\", 20.0, 2, 1)"));
 }
+
+#[test]
+fn hasonefilter_recognizes_tuple_filters_and_folds_values() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "T".into(),
+                columns: vec![
+                    ModelColumn { name: "A".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "B".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![
+                    vec![Scalar::Integer(1), Scalar::Integer(10)],
+                    vec![Scalar::Integer(1), Scalar::Integer(20)],
+                    vec![Scalar::Integer(2), Scalar::Integer(20)],
+                ],
+            },
+            ModelTable {
+                name: "S".into(),
+                columns: vec![
+                    ModelColumn { name: "Name".into(), data_type: Some("String".into()) },
+                    ModelColumn { name: "Seq".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::String("Bikes".into()), Scalar::Integer(1)], vec![Scalar::String("bikes".into()), Scalar::Integer(2)]],
+            },
+        ],
+        relationships: Vec::new(),
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    let run = |src: &str| evaluate_with_model(&model, src, FilterContext::default()).expect(src);
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[A]), FILTER(T, T[A] = 1))"), Scalar::Boolean(true));
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[A]), FILTER(T, TRUE()))"), Scalar::Boolean(false));
+    // Both tuple rows spell the same folded name, so Name is directly filtered to one value.
+    assert_eq!(run("CALCULATE(HASONEFILTER(S[Name]), FILTER(S, S[Name] IN {\"bikes\"}))"), Scalar::Boolean(true));
+    // A column with no direct filter is not HASONEFILTER even when another table is filtered.
+    assert_eq!(run("CALCULATE(HASONEFILTER(T[B]), T[A] = 1)"), Scalar::Boolean(false));
+    // Sibling tuple filters are intersected row by row before projecting the column, so only
+    // `(2, 20)` satisfies both and `A` has one filtered value.
+    let sibling_tuples = "CALCULATE(HASONEFILTER(T[A]), \
+        FILTER(T, (T[A] = 1 && T[B] = 10) || (T[A] = 2 && T[B] = 20)), \
+        FILTER(T, (T[A] = 1 && T[B] = 20) || (T[A] = 2 && T[B] = 20)))";
+    assert_eq!(run(sibling_tuples), Scalar::Boolean(true));
+}
+
+#[test]
+fn virtual_blank_values_need_the_selected_column_and_unmatched_facts() {
+    let column = |name: &str, data_type: &str| ModelColumn { name: name.into(), data_type: Some(data_type.into()) };
+    let build = |unmatched: bool, ragged: bool| {
+        let mut tables = vec![
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![column("K", "Int64"), column("Category", "String"), column("Name", "String")],
+                rows: if unmatched {
+                    vec![vec![Scalar::Integer(1), Scalar::String("Tools".into()), Scalar::String("One".into())]]
+                } else {
+                    vec![
+                        vec![Scalar::Integer(1), Scalar::String("Tools".into()), Scalar::String("Widget".into())],
+                        vec![Scalar::Integer(2), Scalar::Blank, Scalar::String("Gizmo".into())],
+                    ]
+                },
+            },
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![column("K", "Int64"), column("Amount", "Double")],
+                rows: if unmatched {
+                    vec![vec![Scalar::Integer(1), Scalar::Integer(10)], vec![Scalar::Integer(99), Scalar::Integer(5)]]
+                } else {
+                    vec![vec![Scalar::Integer(1), Scalar::Integer(10)]]
+                },
+            },
+        ];
+        if ragged {
+            tables.push(ModelTable {
+                name: "Ragged".into(),
+                columns: vec![column("A", "Int64"), column("B", "Int64")],
+                rows: vec![vec![Scalar::Integer(1)]],
+            });
+        }
+        let mut model = DataModel {
+            tables,
+            relationships: vec![gridcraft_dax::model::Relationship {
+                from_table: "Fact".into(),
+                from_column: "K".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            }],
+            measures: Vec::new(),
+        };
+        model.parse_formulas().expect("model parses");
+        model
+    };
+    for row_scan in [false, true] {
+        // No unmatched fact row: even a blank-admitting filter does not create a BLANK value.
+        let model = build(false, row_scan);
+        let blank = filter(&model, "Dim", "Name", &[Scalar::Blank]);
+        assert_eq!(evaluate_with_model(&model, "COUNTROWS(VALUES(Dim[Name]))", blank.clone()).expect("VALUES"), Scalar::Blank, "row_scan={row_scan}");
+        // An unrelated blank-admitting column filter (Category=BLANK) leaves physical values
+        // alone: only Gizmo is visible, no synthetic BLANK row.
+        let model = build(false, row_scan);
+        let category_blank = filter(&model, "Dim", "Category", &[Scalar::Blank]);
+        assert_eq!(
+            evaluate_with_model(&model, "COUNTROWS(VALUES(Dim[Name]))", category_blank).expect("VALUES"),
+            Scalar::Integer(1),
+            "row_scan={row_scan}"
+        );
+
+        // Selected virtual member with an unmatched fact row: VALUES/SELECTEDVALUE/HASONEVALUE see
+        // BLANK, DISTINCT does not.
+        let model = build(true, row_scan);
+        let blank = filter(&model, "Dim", "Name", &[Scalar::Blank]);
+        assert_eq!(
+            evaluate_with_model(&model, "COUNTROWS(VALUES(Dim[Name]))", blank.clone()).expect("VALUES"),
+            Scalar::Integer(1),
+            "row_scan={row_scan}"
+        );
+        assert_eq!(
+            evaluate_with_model(&model, "COUNTROWS(DISTINCT(Dim[Name]))", blank.clone()).expect("DISTINCT"),
+            Scalar::Blank,
+            "row_scan={row_scan}"
+        );
+        assert_eq!(evaluate_with_model(&model, "SELECTEDVALUE(Dim[Name], -1)", blank.clone()).expect("SELECTEDVALUE"), Scalar::Blank);
+        assert_eq!(evaluate_with_model(&model, "HASONEVALUE(Dim[Name])", blank.clone()).expect("HASONEVALUE"), Scalar::Boolean(true));
+        // A tuple filter whose row is the virtual all-BLANK member selects it too.
+        let tuple_filter = "CALCULATE(COUNTROWS(VALUES(Dim[Name])), TREATAS(ROW(\"K\", BLANK(), \"Name\", BLANK()), Dim[K], Dim[Name]))";
+        assert_eq!(
+            evaluate_with_model(&model, tuple_filter, FilterContext::default()).expect("tuple filter"),
+            Scalar::Integer(1),
+            "row_scan={row_scan}"
+        );
+    }
+}
+
+#[test]
+fn direct_blank_filter_sees_the_dimension_virtual_blank_member() {
+    // Product is the one side of the active Sales -> Product relationship, so it has the virtual
+    // all-BLANK member: a direct {BLANK} filter selects that member even with no physical row.
+    let model = model();
+    let blank = filter(&model, "Product", "ProductKey", &[Scalar::Blank]);
+    assert_eq!(evaluate_with_model(&model, "HASONEFILTER(Product[ProductKey])", blank.clone()).expect("HASONEFILTER"), Scalar::Boolean(true));
+    assert_eq!(evaluate_with_model(&model, "COUNTROWS(FILTERS(Product[ProductKey]))", blank.clone()).expect("FILTERS"), Scalar::Integer(1));
+    let value = evaluate_with_model(&model, "ISBLANK(MAXX(FILTERS(Product[ProductKey]), Product[ProductKey]))", blank).expect("FILTERS value");
+    assert_eq!(value, Scalar::Boolean(true), "the single filtered value is BLANK");
+}
+
+#[test]
+fn userelationship_activates_the_virtual_blank_member_relationship() {
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "Fact".into(),
+                columns: vec![
+                    ModelColumn { name: "Key".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Alt".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(99)]],
+            },
+            ModelTable {
+                name: "Dim".into(),
+                columns: vec![
+                    ModelColumn { name: "K".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "Alt".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Key".into(),
+                to_table: "Dim".into(),
+                to_column: "K".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "Fact".into(),
+                from_column: "Alt".into(),
+                to_table: "Dim".into(),
+                to_column: "Alt".into(),
+                bidirectional: false,
+                inactive: true,
+            },
+        ],
+        measures: Vec::new(),
+    };
+    model.parse_formulas().expect("model parses");
+    assert_eq!(
+        evaluate_with_model(
+            &model,
+            "CALCULATE(COUNTROWS(VALUES(Dim[Alt])), USERELATIONSHIP(Fact[Alt], Dim[Alt]), TREATAS({BLANK()}, Dim[Alt]))",
+            FilterContext::default()
+        )
+        .expect("evaluates"),
+        Scalar::Integer(1)
+    );
+}
