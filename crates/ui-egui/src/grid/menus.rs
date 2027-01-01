@@ -81,10 +81,14 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     app.grid.filter_edited_search = None;
                 }
                 let lang = crate::i18n::current(ui.ctx());
-                let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
+                // The empty cells choice is found by the words shown too.
+                let matches = |c: &gridcraft_engine::cmd::data::FilterChoice| {
+                    let found = |text: &str| text.to_lowercase().contains(&needle);
+                    needle.is_empty() || found(&c.label) || (c.value.is_none() && found(lang.tr(&c.label)))
+                };
                 let mut edited = false;
                 let (mut checked_count, mut visible_count) = (0usize, 0usize);
-                for c in checks.iter().filter(|c| matches(&c.label)) {
+                for c in checks.iter().filter(|c| matches(c)) {
                     visible_count += 1;
                     if c.checked {
                         checked_count += 1;
@@ -100,7 +104,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 let label = if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" };
                 if ui.check_mixed(&mut all_state, label).changed() {
                     let all_new = all_state == craft_behavior::Mixed::Same(true);
-                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                    for c in checks.iter_mut().filter(|c| matches(c)) {
                         if c.checked != all_new {
                             c.checked = all_new;
                             edited = true;
@@ -110,7 +114,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 // Full width: shrunk to the longest value, the scroll bar sat mid-menu and the wheel only
                 // worked over the values themselves (#432).
                 egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                    for c in checks.iter_mut().filter(|c| matches(c)) {
                         // The group of empty cells is the one choice that is not a cell's own text.
                         let shown = if c.value.is_none() { lang.tr(&c.label) } else { c.label.as_str() };
                         if ui.checkbox(&mut c.checked, shown).changed() {
@@ -136,7 +140,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                         .iter()
                         .cloned()
                         .map(|mut c| {
-                            c.checked &= matches(&c.label);
+                            c.checked &= matches(&c);
                             c
                         })
                         .collect()
@@ -158,7 +162,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                         let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
                         if narrow {
                             for c in &mut merged {
-                                c.checked &= matches(&c.label);
+                                c.checked &= matches(c);
                             }
                         }
                         let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
