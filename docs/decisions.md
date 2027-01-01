@@ -91,6 +91,10 @@ them (`0.0`, `0.00`, `#.00`), as `1,234.50` already gets `#,##0.00`. It stays a 
 shows it as written; and since CSV export writes displayed values, the saved file has `720.0` again.
 It is one of the conversions "Enable all" sets, so unchecking that keeps everything as written. As
 with every automatic format, a cell that already has a format keeps it.
+Such a format only shows decimals, so the entry is still a bare number: `8.0` typed or pasted into a
+`0%` cell is 8%, as `8` is. Number formats round to 15 significant digits, so a number with more
+(`1000000000000001.0`) gets none and saves as it does without the option: a whole number in full,
+without its `.0`.
 
 Paste also reads the clipboard's HTML, where a spreadsheet records the number behind a cell
 (`x:num`, `sdval`; #257). That number doesn't override the options: a field they keep as text

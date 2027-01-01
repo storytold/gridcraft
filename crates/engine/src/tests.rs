@@ -8001,6 +8001,61 @@ fn cut_list_round_trips_exactly_with_conversions_off() {
     assert!(saved.starts_with("1;720.0;579.0;K1_led_1;HDF_BIJELI;3.0;"), "{saved}");
 }
 
+/// Percent entry goes by the cell and the number typed, whatever the trailing zeros do: `8.0` in a
+/// `0%` cell is 8%, typed or pasted.
+#[test]
+fn trailing_zeros_do_not_change_percent_entry() {
+    for remove in [true, false] {
+        let mut s = s();
+        s.execute("app.dataConversion", json!({"removeTrailingZeros": remove})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:A5", "code": "0%"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "8.0"})).unwrap();
+        s.execute("edit.paste", json!({"text": "8.0\n8\n0.50", "at": "A2"})).unwrap();
+        s.execute("range.fill", json!({"range": "A5", "input": "8.00"})).unwrap();
+        for (cell, n, text) in [("A1", 0.08, "8%"), ("A2", 0.08, "8%"), ("A3", 0.08, "8%"), ("A4", 0.5, "50%"), ("A5", 0.08, "8%")] {
+            assert_eq!(v(&s, cell), Value::Number(n), "{cell}, trailing zeros removed: {remove}");
+            let d = s.doc().unwrap();
+            assert_eq!(crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(cell).unwrap()), text, "{cell}");
+        }
+    }
+}
+
+/// Keeping trailing zeros never costs a digit: a whole number a format can't show in full saves
+/// through General, as it does with the zeros removed, so the number read back is the number saved.
+#[test]
+fn long_numbers_with_trailing_zeros_keep_their_value_in_csv() {
+    const CSV: &str = "1000000000000001.0;-1000000000000001.00;123456789012345.0;4.20\r\n";
+    let open = |s: &mut Session, bytes: &[u8]| s.execute("file.open", json!({"name": "n.csv", "base64": crate::io::base64_encode(bytes)})).unwrap();
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    open(&mut s, CSV.as_bytes());
+    let cells = ["A1", "B1", "C1", "D1"];
+    let read = cells.map(|c| v(&s, c));
+    assert_eq!(read, [1000000000000001.0, -1000000000000001.0, 123456789012345.0, 4.2].map(Value::Number));
+    let saved = crate::io::save_bytes(&s.doc().unwrap().wb, "n.csv").unwrap();
+    let text = String::from_utf8(saved.clone()).unwrap();
+    assert!(text.ends_with(";123456789012345.0;4.20\r\n"), "{text}");
+    open(&mut s, &saved);
+    assert_eq!(cells.map(|c| v(&s, c)), read, "{text}");
+}
+
+/// Get Data › From Text/CSV shows trailing zeros as opening the file does, in a new sheet and pasted
+/// at a cell.
+#[test]
+fn imported_text_keeps_its_trailing_zeros() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    let shown = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(a).unwrap())
+    };
+    s.execute("data.fromTextCsv", json!({"text": "Price,Code\n4.20,a\n4.200,b\n"})).unwrap();
+    assert_eq!((v(&s, "A2"), v(&s, "A3")), (Value::Number(4.2), Value::Number(4.2)));
+    assert_eq!((shown(&s, "A2"), shown(&s, "A3")), ("4.20".to_string(), "4.200".to_string()));
+    s.execute("data.fromTextCsv", json!({"text": "4.20,a\n4.200,b\n", "at": "D5"})).unwrap();
+    assert_eq!((shown(&s, "D5"), shown(&s, "D6")), ("4.20".to_string(), "4.200".to_string()));
+}
+
 #[test]
 fn typed_decimal_places_show_as_written() {
     let shown = |s: &Session, a: &str| {

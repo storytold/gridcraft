@@ -82,7 +82,9 @@ pub(crate) fn input_to_cell(
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
     // formatted as a percentage is a percent (3 -> 3%); smaller numbers are taken as fractions.
-    if parsed.format.is_none()
+    // That is so however the number is written: a format suggested for its decimals (`8.0`) says
+    // nothing about percent.
+    if parsed.is_bare_number()
         && !input.contains('%')
         && wb.styles.get(style).num_fmt.as_str().ends_with('%')
         && let Value::Number(n) = parsed.value

@@ -18,6 +18,16 @@ pub struct Parsed {
     pub format: Option<&'static str>,
 }
 
+impl Parsed {
+    /// Whether the entry was a bare number: nothing in it (currency, a percent sign, a date) says
+    /// how to read or show it. A format that only keeps its decimal places
+    /// ([`DataConversion::remove_trailing_zeros`]) doesn't count.
+    pub fn is_bare_number(&self) -> bool {
+        let keeps_decimals = |f: &str| DECIMALS.contains(&f) || DECIMALS_NO_INT.contains(&f);
+        matches!(self.value, Value::Number(_)) && self.format.is_none_or(keeps_decimals)
+    }
+}
+
 /// Excel's File › Options › Data › Automatic Data Conversion, for entering, pasting and loading
 /// text (CSV): which number-like text becomes a number. The default converts everything, like
 /// Excel and like GridCraft before the options existed; each switch only keeps more input as text.
@@ -152,7 +162,9 @@ impl DataConversion {
 
     /// With [`Self::remove_trailing_zeros`] off, the format that shows the plain number `plain` with
     /// the decimal places it was written with, when General would drop trailing zeros. `None` when
-    /// General already shows it as written, or past 15 decimals.
+    /// General already shows it as written, past 15 decimals, or with more than 15 significant
+    /// digits: a number format rounds to 15, so a file saved with the shown text would lose the last
+    /// digit of `1000000000000001.0`, where General saves a whole number in full.
     fn decimals_format(&self, plain: &str) -> Option<&'static str> {
         if self.remove_trailing_zeros {
             return None;
@@ -160,6 +172,10 @@ impl DataConversion {
         let body = plain.trim_start_matches(['-', '+']).trim_start();
         let (int, frac) = body.split_once('.')?;
         if !frac.ends_with('0') || !frac.bytes().all(|b| b.is_ascii_digit()) || !int.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let digits = [int, frac].concat();
+        if digits.trim_matches('0').len() > usize::from(MAX_LONG_NUMBER_DIGITS) {
             return None;
         }
         let table = if int.is_empty() { &DECIMALS_NO_INT } else { &DECIMALS };
@@ -1142,8 +1158,23 @@ mod tests {
             assert_eq!(with(input, &on), Parsed { value: Value::Number(n), format: Some(format) }, "{input}");
         }
         // Nothing to keep, or more decimals than a format can show: General, as before.
-        for (input, n) in [("720", 720.0), ("720.5", 720.5), ("720.", 720.0), ("0.0000000000000000", 0.0)] {
+        // Neither do more than 15 significant digits, which a number format would round.
+        for (input, n) in [
+            ("720", 720.0),
+            ("720.5", 720.5),
+            ("720.", 720.0),
+            ("0.0000000000000000", 0.0),
+            ("1000000000000001.0", 1000000000000001.0),
+            ("123456789012.34560", 123456789012.3456),
+        ] {
             assert_eq!(with(input, &on), Parsed { value: Value::Number(n), format: None }, "{input}");
+        }
+        assert_eq!(with("123456789012345.0", &on).format, Some("0.0"), "15 digits are shown in full");
+        assert_eq!(with("10000000000000000.0", &on).format, Some("0.0"), "zeros at the end aren't significant");
+        // The format doesn't make the entry anything but a bare number; a sign of its own does.
+        assert!(with("8.0", &on).is_bare_number() && with("8", &on).is_bare_number());
+        for own in ["$8.0", "8.0%", "1,008.0", "8:00", "text", ""] {
+            assert!(!with(own, &on).is_bare_number(), "{own}");
         }
         // Inputs with their own format keep it.
         assert_eq!(with("$1.50", &on).format, Some("\"$\"#,##0.00"));
