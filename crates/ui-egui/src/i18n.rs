@@ -314,7 +314,7 @@ impl Language {
     }
 
     /// The translation of `text` in GridCraft's own catalog or else the shared one, if there is one.
-    fn translated(self, text: &str) -> Option<&str> {
+    pub(crate) fn translated(self, text: &str) -> Option<&str> {
         self.own(text).or_else(|| {
             let (context, label) = text.rsplit_once('|').unwrap_or(("", text));
             shared::translate(self, context, label)

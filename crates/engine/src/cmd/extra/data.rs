@@ -192,6 +192,7 @@ pub(super) fn from_csv(s: &mut Session, p: &Json) -> Result<Json> {
     let opts = gridcraft_xlsx::CsvOptions {
         delimiter: delimiter.unwrap_or(0),
         date_system: s.doc()?.wb.date_system,
+        conversion: s.conversion(),
         max_used_cells: Some(MAX_IMPORT_CELLS),
         ..Default::default()
     };

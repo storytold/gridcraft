@@ -562,8 +562,34 @@ fn file_options_opens_the_options_page_and_pages_are_reachable_by_command() {
     assert!(h.state().backstage.is_none());
 }
 
+/// File › Options › Data: the date checkbox, in the place of Excel's greyed-out fourth option, is
+/// live. Unticked, typed date text stays text (#506).
+#[test]
+fn options_date_conversion_checkbox_keeps_dates_as_text() {
+    let mut h = harness(Services::default());
+    h.state_mut().run("file.options", serde_json::json!({})).unwrap();
+    h.run_steps(3);
+    let label = "Convert text that looks like a date or time to a date";
+    // The Options page is taller than the window: scroll the checkbox into view before clicking it.
+    let tick = |h: &mut egui_kittest::Harness<'static, SheetApp>| {
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    };
+    assert!(h.state().session.prefs.data_conversion.convert_dates);
+    tick(&mut h);
+    h.run_steps(3);
+    assert!(!h.state().session.prefs.data_conversion.convert_dates);
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "2.6.70"})).unwrap();
+    assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::text("2.6.70"));
+    tick(&mut h);
+    h.run_steps(3);
+    assert!(h.state().session.prefs.data_conversion.convert_dates);
+}
+
 /// Options › Show page breaks reflects and switches the active sheet's page breaks (Excel's
-/// "Display options for this worksheet").
+/// "Display options for this worksheet"). The checkbox is scrolled into view first: the Options page
+/// is taller than the window.
 #[test]
 fn options_show_page_breaks_switches_the_active_sheet() {
     let mut h = harness(Services::default());

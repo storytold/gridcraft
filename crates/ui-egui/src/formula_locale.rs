@@ -1,15 +1,20 @@
 //! UI formula syntax boundary. Engine commands, control/API callers and XLSX keep English.
 use crate::i18n::Language;
+use gridcraft_engine::core::parse::{DataConversion, keeps_as_text};
+use gridcraft_engine::core::region::EN_US;
 use gridcraft_engine::formula::{self, FormulaLocale, ParseError};
 use gridcraft_engine::model::Workbook;
 
+/// The engine's spelling of what was typed in the editor. `numbers` is the region whose marks the
+/// entry uses, if the editor follows one, and `conv` the Automatic Data Conversion options, under
+/// which a number-like entry can stay text, as typed.
 pub(crate) fn canonical(
     text: &str,
     locale: FormulaLocale,
     wb: &Workbook,
-    sheet: usize,
-    cell: gridcraft_engine::core::CellRef,
+    (sheet, cell): (usize, gridcraft_engine::core::CellRef),
     numbers: Option<&gridcraft_engine::core::Region>,
+    conv: &DataConversion,
 ) -> Result<String, ParseError> {
     // The editor hid the `_xludf.` prefixes of this cell's formula; confirming it unchanged keeps
     // the user-defined calls instead of binding them to the built-ins of the same name.
@@ -25,7 +30,9 @@ pub(crate) fn canonical(
     if let Some(region) = numbers
         && let Some(canonical) = gridcraft_engine::core::parse::canonical_typed_input(text, wb.date_system, region)
     {
-        return Ok(canonical);
+        let kept =
+            canonical != text && (keeps_as_text(text, wb.date_system, region, conv) || keeps_as_text(&canonical, wb.date_system, &EN_US, conv));
+        return Ok(if kept { as_typed(text) } else { canonical });
     }
     if locale == FormulaLocale::En {
         return Ok(text.to_string());
@@ -43,7 +50,7 @@ pub(crate) fn canonical(
     // in this locale (`-1,5`) is a number. The apostrophe keeps the engine from reading such text
     // again in English syntax.
     if !body.starts_with('=') && !locale_number && gridcraft_engine::core::parse::starts_formula(body) {
-        return Ok(canonical(&format!("={body}"), locale, wb, sheet, cell, numbers).unwrap_or_else(|_| format!("'{body}")));
+        return Ok(canonical(&format!("={body}"), locale, wb, (sheet, cell), numbers, conv).unwrap_or_else(|_| format!("'{body}")));
     }
     if body.starts_with('=') {
         let known = |name: &str| wb.name(name, sheet).is_some() || wb.table(name).is_some();
@@ -52,9 +59,16 @@ pub(crate) fn canonical(
         return Ok(format!("={}", formula::print(&expr?)));
     }
     if is_number {
-        return Ok(normalized);
+        let kept = normalized != body.trim() && keeps_as_text(&normalized, wb.date_system, &EN_US, conv);
+        return Ok(if kept { as_typed(text) } else { normalized });
     }
     Ok(text.to_string())
+}
+
+/// An entry the conversion options keep as text, for the engine: text exactly as typed, where
+/// respelling it (`007,50` as `007.50`) would change a code or an identifier.
+fn as_typed(text: &str) -> String {
+    format!("'{text}")
 }
 
 /// Presents a failed localized formula entry without exposing parser token internals.
@@ -218,7 +232,7 @@ mod tests {
         let formula = "=SUMA(1,2,3)";
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
-        let error = canonical(formula, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
+        let error = canonical(formula, FormulaLocale::Es, &workbook, (0, cell), None, &DataConversion::default()).unwrap_err();
         let spanish = entry_error(formula, &error, FormulaLocale::Es, Language::Es);
         assert!(spanish.starts_with("Hay un problema con esta fórmula:"), "{spanish}");
         assert!(spanish.contains("“=SUMA(1,2,3)”"), "{spanish}");
@@ -227,12 +241,12 @@ mod tests {
         assert!(!spanish.contains("Number("), "{spanish}");
 
         let spaced = "=SUMA(1,2,3 )";
-        let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
+        let spaced_error = canonical(spaced, FormulaLocale::Es, &workbook, (0, cell), None, &DataConversion::default()).unwrap_err();
         let spaced_message = entry_error(spaced, &spaced_error, FormulaLocale::Es, Language::Es);
         assert!(spaced_message.contains("“;” entre los argumentos de función"), "{spaced_message}");
         assert!(spaced_message.contains("carácter 10"), "whitespace before `)` does not move the hint: {spaced_message}");
 
-        let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, 0, cell, None).unwrap_err();
+        let polish_error = canonical(formula, FormulaLocale::Pl, &workbook, (0, cell), None, &DataConversion::default()).unwrap_err();
         let polish = entry_error(formula, &polish_error, FormulaLocale::Pl, Language::Pl);
         assert!(polish.starts_with("Wystąpił problem z tą formułą:"), "{polish}");
         assert!(polish.contains("“=SUMA(1,2,3)”"), "{polish}");
@@ -262,7 +276,7 @@ mod tests {
         let workbook = Workbook::new();
         let cell = CellRef::parse("A1").unwrap();
         let decimal = "=SUMA(1.5)";
-        let error = canonical(decimal, FormulaLocale::Es, &workbook, 0, cell, None).unwrap_err();
+        let error = canonical(decimal, FormulaLocale::Es, &workbook, (0, cell), None, &DataConversion::default()).unwrap_err();
         let message = entry_error(decimal, &error, FormulaLocale::Es, Language::Es);
         assert!(message.contains("“=SUMA(1.5)”"), "{message}");
         assert!(!message.contains("entre los argumentos"), "{message}");
@@ -308,13 +322,41 @@ mod tests {
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
     }
 
+    /// An entry the conversion options keep as text goes to the engine as typed; one that converts
+    /// is respelled as before.
+    #[test]
+    fn entries_kept_as_text_are_not_respelled() {
+        let wb = Workbook::new();
+        let at = CellRef::parse("A1").unwrap();
+        let zeros = DataConversion { remove_leading_zeros: false, ..Default::default() };
+        let es = |text: &str, conv: &DataConversion| canonical(text, FormulaLocale::Es, &wb, (0, at), None, conv).unwrap();
+        assert_eq!(es("007,50", &zeros), "'007,50");
+        assert_eq!(es("007,50%", &zeros), "'007,50%");
+        assert_eq!(es("7,50", &zeros), "7.50");
+        assert_eq!(es("007,50", &DataConversion::default()), "007.50");
+        // The same for an editor that follows a region's marks.
+        let de = gridcraft_engine::core::region::find("de-DE").unwrap();
+        let region = |text: &str, conv: &DataConversion| canonical(text, FormulaLocale::En, &wb, (0, at), Some(de), conv).unwrap();
+        assert_eq!(region("007,50", &zeros), "'007,50");
+        assert_eq!(region("007 €", &zeros), "'007 €");
+        assert_eq!(region("0,5", &zeros), "0.5");
+        assert_eq!(region("05.12.2026", &zeros), "12/5/2026");
+        let long = DataConversion { keep_first_15_digits: false, ..Default::default() };
+        assert_eq!(region("1.234.567.890,12", &long), "'1.234.567.890,12");
+        // A date or time kept as text isn't turned into the engine's month-day order.
+        let dates = DataConversion { convert_dates: false, ..Default::default() };
+        assert_eq!(region("05.12.2026", &dates), "'05.12.2026");
+        assert_eq!(region("05.12.2026", &DataConversion::default()), "12/5/2026");
+        assert_eq!(region("1.234,5", &dates), "1,234.5");
+    }
+
     #[test]
     fn a_leading_sign_starts_a_formula_in_spanish_too() {
         // #2023: `+5+4` is a formula in every formula language; in Spanish `-1,5` stays the
         // number -1.5 rather than becoming a formula.
         let wb = Workbook::new();
         let at = CellRef::parse("A1").unwrap();
-        let entry = |text: &str| canonical(text, FormulaLocale::Es, &wb, 0, at, None).ok();
+        let entry = |text: &str| canonical(text, FormulaLocale::Es, &wb, (0, at), None, &DataConversion::default()).ok();
         assert_eq!(entry("+5+4").as_deref(), Some("=+5+4"));
         assert_eq!(entry("-5+4").as_deref(), Some("=-5+4"));
         assert_eq!(entry("-SUMA(1;2)").as_deref(), Some("=-SUM(1,2)"));
