@@ -574,6 +574,38 @@ fn a_pristine_size_field_does_not_overwrite_an_external_resize_on_focus_loss() {
     assert_eq!(anchor.width, 400.0, "focus loss from an unedited field preserves the external model update");
 }
 
+/// An uncommitted width typed for a chart must not come back and overwrite the chart's newer
+/// model width when the chart is selected again: the draft belongs to the size it started from.
+#[test]
+fn a_stale_size_draft_does_not_override_a_newer_chart_width_on_reselection() {
+    use egui::Event;
+
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("5.91".into()));
+    h.run_steps(2);
+
+    h.state_mut().selected_object = None;
+    h.run_steps(2);
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 400.0})).unwrap();
+
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    let width = h.get_by_role_and_label(Role::SpinButton, "Width");
+    assert!(
+        width.value().as_deref().is_some_and(|v| v.contains("5.56")),
+        "the Width field shows the newer 400 point width, not the stale 5.91\" draft: {:?}",
+        width.value()
+    );
+}
+
 /// Selects a chart element in the ribbon's Current Selection combo.
 fn select_current_selection(h: &mut Harness, label: &str) {
     h.get_all_by_role(Role::ComboBox)

@@ -77,13 +77,17 @@ fn shared_pictures<'a>(prims: &'a [Prim]) -> (Vec<SharedPicture<'a>>, PictureInd
 }
 
 #[cfg(test)]
-static TIFF_CONVERSIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// How many TIFF payloads this thread converted. Each test runs on its own thread, so the
+    /// counter of one test cannot disturb another's.
+    static TIFF_CONVERSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Decode one TIFF picture within the chart picture limits and encode it as PNG for browsers
 /// that cannot render TIFF data URIs.
 fn tiff_to_png(data: &[u8]) -> Option<Vec<u8>> {
     #[cfg(test)]
-    TIFF_CONVERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    TIFF_CONVERSIONS.with(|count| count.set(count.get() + 1));
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Tiff);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
@@ -777,10 +781,10 @@ mod tests {
             decorative: false,
         };
         let prims = [prim(&tiffs[0]), prim(&tiffs[1])];
-        TIFF_CONVERSIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+        TIFF_CONVERSIONS.with(|count| count.set(0));
         assert!(prims_svg_within(&prims, 100.0, 100.0, "", "chart-", 64).is_none(), "the budget rejects the first picture");
         assert_eq!(
-            TIFF_CONVERSIONS.load(std::sync::atomic::Ordering::Relaxed),
+            TIFF_CONVERSIONS.with(|count| count.get()),
             1,
             "the over-budget first picture stops the loop before the later picture is converted"
         );

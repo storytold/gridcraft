@@ -39,6 +39,14 @@ struct SizeDraft {
     height_edited: bool,
 }
 
+impl SizeDraft {
+    /// Whether the model changed under an edited draft: the typed value belongs to the size the
+    /// chart had when the draft started, so it must not overwrite the newer one.
+    fn is_stale(&self, current: (f32, f32)) -> bool {
+        (self.width_edited && self.width_original != current.0) || (self.height_edited && self.height_original != current.1)
+    }
+}
+
 /// A 20 px dimension glyph: a double-headed arrow alongside the edge it measures.
 fn dimension_glyph(ui: &Ui, rect: Rect, horizontal: bool, color: Color32) {
     let c = rect.center();
@@ -216,7 +224,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let draft_key = ui.scope_id().with(("ribbon_chart_size", app.ui_window(), generation));
     let current = (chart.anchor.width, chart.anchor.height);
     let mut state = match ui.data_mut(|d| d.get_temp::<SizeDraft>(draft_key)) {
-        Some(mut draft) if draft.id == id && draft.generation == generation => {
+        Some(mut draft) if draft.id == id && draft.generation == generation && !draft.is_stale(current) => {
             if !draft.width_edited {
                 draft.width = current.0;
                 draft.width_original = current.0;
@@ -297,7 +305,6 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         app.grid.pane = Some("formatChart".into());
     }
 
-    let _ = (state.width_original, state.height_original);
     if height_edit.cancel || width_edit.cancel {
         ui.data_mut(|d| d.remove::<SizeDraft>(draft_key));
     } else if height_edit.commit || width_edit.commit {

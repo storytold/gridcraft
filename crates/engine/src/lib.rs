@@ -492,11 +492,7 @@ fn push_undo_entry(
 /// The fold needs the owned entry to still be the last one: an intervening command then keeps
 /// its own step, and the drag's next preview starts a step of its own. The entry is identified
 /// by its snapshot, not by a history length, which the history limit moves.
-fn folds_into_owned_entry(
-    owned: Option<&(u64, std::sync::Weak<Workbook>)>,
-    merge_token: Option<u64>,
-    last: Option<&Arc<Workbook>>,
-) -> bool {
+fn folds_into_owned_entry(owned: Option<&(u64, std::sync::Weak<Workbook>)>, merge_token: Option<u64>, last: Option<&Arc<Workbook>>) -> bool {
     let Some(token) = merge_token else { return false };
     let Some((owned_token, owned_wb)) = owned else { return false };
     if *owned_token != token {

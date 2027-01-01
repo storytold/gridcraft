@@ -1136,7 +1136,9 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
-            let galley = p.layout_no_wrap("AB".into(), egui::FontId::proportional(200.0), Color32::WHITE);
+            // The two glyphs are far apart, so each glyph's column window holds only its own
+            // coverage: the assertion below cannot be satisfied by the other glyph's ink.
+            let galley = p.layout_no_wrap("A        B".into(), egui::FontId::proportional(200.0), Color32::WHITE);
             if let Some((m, origin)) = glyph_mask(&p, &galley, Pos2::ZERO, MIN_SCALE) {
                 for placed in &galley.rows {
                     for glyph in &placed.row.glyphs {
@@ -1151,9 +1153,10 @@ mod tests {
         out.textures_delta.clear();
         let mask = mask.expect("a multi-glyph label keeps its mask at the coarsest density");
         assert_eq!(glyphs.len(), 2, "both glyphs of the run are laid out");
-        for (chr, x, advance) in glyphs {
-            let lo = (x * MIN_SCALE).floor() as i32 - 1;
-            let hi = ((x + advance) * MIN_SCALE).ceil() as i32 + 1;
+        let windows: Vec<(i32, i32)> =
+            glyphs.iter().map(|(_, x, advance)| ((x * MIN_SCALE).floor() as i32 - 1, ((x + advance) * MIN_SCALE).ceil() as i32 + 1)).collect();
+        assert!(windows[0].1 <= windows[1].0, "the glyphs' column windows do not overlap, so each check sees only its own ink: {windows:?}");
+        for ((chr, _, _), (lo, hi)) in glyphs.into_iter().zip(windows) {
             let covered = (lo.max(0)..hi.min(mask.w as i32)).any(|x| {
                 let x = x as usize;
                 (0..mask.h).any(|y| mask.alpha[y * mask.w + x] > 0.0)
