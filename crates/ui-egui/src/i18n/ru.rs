@@ -515,6 +515,7 @@ pub(super) fn translate(text: &str) -> Option<&'static str> {
         "Background Color:" => "Цвет фона:",
         "Before sheet (position, 0 = first):" => "Перед листом (позиция, 0 = первый):",
         "Bin Range (blank for automatic bins):" => "Диапазон интервалов (пусто — автоматически):",
+        "(Blanks)" => "(Пустые ячейки)",
         "Blanks" => "Пустые ячейки",
         "Border" => "Граница",
         "Bottom" => "Нижняя",

@@ -80,6 +80,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     app.grid.filter_narrow_search = false;
                     app.grid.filter_edited_search = None;
                 }
+                let lang = crate::i18n::current(ui.ctx());
                 let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
                 let mut edited = false;
                 let (mut checked_count, mut visible_count) = (0usize, 0usize);
@@ -110,7 +111,9 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 // worked over the values themselves (#432).
                 egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                     for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                        if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
+                        // The group of empty cells is the one choice that is not a cell's own text.
+                        let shown = if c.value.is_none() { lang.tr(&c.label) } else { c.label.as_str() };
+                        if ui.checkbox(&mut c.checked, shown).changed() {
                             edited = true;
                         }
                     }
