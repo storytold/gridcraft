@@ -128,12 +128,7 @@ fn iso_timestamps_in_csv_are_date_numbers() {
 fn invalid_and_forced_text_iso_timestamps_stay_text() {
     let src = "When\n2026-02-30T10:00:00Z\n2026-05-30T25:00:00Z\n2026-05-30T07:00:00+02:00Z\n'2026-05-30T07:00:00Z\n";
     let wb = read_csv(src.as_bytes(), &CsvOptions::default()).unwrap();
-    for (row, text) in [
-        (1, "2026-02-30T10:00:00Z"),
-        (2, "2026-05-30T25:00:00Z"),
-        (3, "2026-05-30T07:00:00+02:00Z"),
-        (4, "2026-05-30T07:00:00Z"),
-    ] {
+    for (row, text) in [(1, "2026-02-30T10:00:00Z"), (2, "2026-05-30T25:00:00Z"), (3, "2026-05-30T07:00:00+02:00Z"), (4, "2026-05-30T07:00:00Z")] {
         assert_eq!(v(&wb, row, 0), Value::text(text));
     }
 }
