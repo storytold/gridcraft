@@ -149,6 +149,76 @@ fn choosing_the_prefix_is_not_inheriting_the_body_font() {
     }
 }
 
+/// A1 gets a linked face that the reader shortens. The theme keeps the full name.
+fn open_body_font(s: &mut Session, name: &str) {
+    let mut wb = gridcraft_engine::model::Workbook::new();
+    wb.theme.minor_font = name.into();
+    let id = wb.styles.derive(StyleId::DEFAULT, |st| st.font.name = name.into());
+    wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), id);
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    s.execute("file.open", json!({"name": "Stock.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+}
+
+#[test]
+fn painting_between_equal_style_tables_checks_the_full_body_name() {
+    let prefix = "é".repeat(255);
+    for (suffix, linked) in [('x', true), ('y', false)] {
+        let mut s = Session::new();
+        open_body_font(&mut s, &format!("{prefix}x"));
+        let source = s.doc().unwrap().wb.clone();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        open_body_font(&mut s, &format!("{prefix}{suffix}"));
+        assert_eq!(source.styles, s.doc().unwrap().wb.styles);
+        s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+        let mut back = reopen(&s);
+        for (cell, follows) in [("A1", true), ("B1", linked)] {
+            let font = &back.execute("cell.get", json!({"cell": cell})).unwrap()["style"]["font"];
+            assert_eq!(font["name"], prefix);
+            assert_eq!(font["minor"], follows, "{cell}, suffix {suffix}");
+        }
+    }
+}
+
+#[test]
+fn a_copied_body_font_does_not_link_to_its_prefix_after_a_theme_change() {
+    let prefix = "é".repeat(255);
+    let mut s = Session::new();
+    open_body_font(&mut s, &format!("{prefix}x"));
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("pageLayout.theme", json!({"minorFont": prefix})).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    let font = &reopen(&s).execute("cell.get", json!({"cell": "B1"})).unwrap()["style"]["font"];
+    assert_eq!(font["name"], prefix);
+    assert_eq!(font["minor"], false);
+}
+
+#[test]
+fn painting_a_shortened_normal_does_not_give_absent_cells_a_format() {
+    use gridcraft_engine::core::Value;
+    use gridcraft_engine::model::{Style, StyleTable, Workbook};
+
+    let prefix = "é".repeat(255);
+    let mut wb = Workbook::new();
+    wb.theme.minor_font = format!("{prefix}x");
+    let mut normal = Style::default();
+    normal.font.name.clone_from(&wb.theme.minor_font);
+    wb.styles = StyleTable::with_default(normal);
+    wb.sheet_mut(0).unwrap().set_value(CellRef::new(0, 0), Value::Number(24.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "Stock.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    // A1 and B1 both show Normal, but only A1 holds a cell.
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("pageLayout.theme", json!({"minorFont": format!("{prefix}y")})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "A2"})).unwrap();
+    let back = reopen(&s);
+    let wb = &back.doc().unwrap().wb;
+    let sheet = wb.active().unwrap();
+    assert!(!wb.styles.get(sheet.style_id(CellRef::new(1, 0))).font.minor);
+    assert!(sheet.cell(CellRef::new(1, 1)).is_none());
+}
+
 #[test]
 fn derived_body_font_keeps_minor_scheme() {
     let mut session = Session::new();
