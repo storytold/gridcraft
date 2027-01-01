@@ -173,7 +173,7 @@ pub(super) fn scenario_show(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(EngineError::Other("Cannot show this scenario: a changing cell is in a merged range.".into()));
     }
-    let conv = s.prefs.data_conversion;
+    let conv = s.conversion();
     edit(s, |cx| {
         for (c, v) in cells.iter().zip(sc.values.iter()) {
             // Stored numbers are values, not typed text: entering them through the parser would

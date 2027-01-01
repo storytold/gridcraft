@@ -1035,10 +1035,11 @@ mod tests {
         }
         assert!(labels.len() >= 10, "found only {labels:?}");
         // Every language, so one added later fails here until it has these labels too. A catalog
-        // entry, not a text that differs from English: Czech "Data" is "Data".
+        // entry, not a text that differs from English: Czech "Data" is "Data". The Indian catalogs
+        // kept only in craft-i18n can be partial, as for every other label.
         for label in &labels {
             for lang in Language::ALL.into_iter().filter(|&l| l != Language::En) {
-                assert!(lang.translated(label).is_some(), "no {lang:?} translation for {label:?}");
+                assert!(lang.translated(label).is_some() || lang.may_lack(label), "no {lang:?} translation for {label:?}");
             }
         }
     }
