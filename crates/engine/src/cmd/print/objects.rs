@@ -55,8 +55,14 @@ pub(super) struct PicCache {
     fallback_bytes: u64,
     /// Raster layers in `fallbacks`.
     fallback_images: usize,
-    /// Charts whose fallback was rejected by the document allowance; never tried again.
+    /// Charts whose fallback could not be rasterised at all; never tried again.
     rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
+    /// Charts whose fallback did not fit the remaining document cache; retried after a
+    /// replacement releases image or byte allowance.
+    capacity_rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
+    /// Cached plans already built as the bounded single-layer plan, so a refused page does not
+    /// rebuild the same candidate again.
+    single_layer_fallbacks: std::collections::HashSet<(usize, usize)>,
     /// Encoded image payloads retained by `charts`, charged when a drawing is cached.
     pub(super) chart_image_bytes: u64,
     /// Payload allocations currently charged, with their length and how many cached charts hold
@@ -104,12 +110,16 @@ impl PicCache {
         mut make: impl FnMut(usize, u64, bool) -> Option<Vec<FallbackOp>>,
         admits: impl Fn(&[FallbackOp]) -> bool,
     ) -> Option<&[FallbackOp]> {
-        if self.rejected_fallbacks.contains(&key) {
+        if self.rejected_fallbacks.contains(&key) || self.capacity_rejected_fallbacks.contains(&key) {
             return None;
         }
         // A cached plan this page admits is used as it is.
         if self.fallbacks.get(&key).is_some_and(|ops| admits(ops)) {
             return self.fallbacks.get(&key).map(Vec::as_slice);
+        }
+        if self.single_layer_fallbacks.contains(&key) {
+            log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
+            return None;
         }
         let cached = self.fallbacks.get(&key).map(|ops| fallback_charge(ops));
         let (old_images, old_bytes) = cached.unwrap_or((0, 0));
@@ -117,9 +127,10 @@ impl PicCache {
         // room available to its replacement.
         let room_images = MAX_CHART_FALLBACKS.saturating_sub(self.fallback_images.saturating_sub(old_images));
         let room_bytes = MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes.saturating_sub(old_bytes));
-        if room_images == 0 {
+        let capacity_limited = room_images < MAX_CHART_FALLBACKS || room_bytes < MAX_FALLBACK_BYTES;
+        if room_images == 0 || room_bytes == 0 {
             if cached.is_none() {
-                self.rejected_fallbacks.insert(key);
+                self.capacity_rejected_fallbacks.insert(key);
             }
             return None;
         }
@@ -136,9 +147,14 @@ impl PicCache {
                 log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
                 return None;
             }
+            let freed = images < old_images || bytes < old_bytes;
             self.fallback_images = self.fallback_images.saturating_sub(old_images).saturating_add(images);
             self.fallback_bytes = self.fallback_bytes.saturating_sub(old_bytes).saturating_add(bytes);
             self.fallbacks.insert(key, ops);
+            self.single_layer_fallbacks.insert(key);
+            if freed {
+                self.capacity_rejected_fallbacks.clear();
+            }
             return self.fallbacks.get(&key).map(Vec::as_slice);
         }
         // An uncached chart tries the layered plan first and falls back to the bounded
@@ -149,26 +165,41 @@ impl PicCache {
         for single_layer in [false, true] {
             let Some(candidate) = valid(make(room_images, room_bytes, single_layer)) else { continue };
             if admits(&candidate.0) {
-                accepted = Some(candidate);
+                accepted = Some((candidate, single_layer));
                 break;
             }
-            refused = Some(candidate);
+            refused = Some((candidate, single_layer));
         }
-        if let Some((ops, images, bytes)) = accepted {
+        if let Some(((ops, images, bytes), single_layer)) = accepted {
             self.fallback_images += images;
             self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
             self.fallbacks.insert(key, ops);
+            if single_layer {
+                self.single_layer_fallbacks.insert(key);
+            } else {
+                self.single_layer_fallbacks.remove(&key);
+            }
             return self.fallbacks.get(&key).map(Vec::as_slice);
         }
-        if let Some((ops, images, bytes)) = refused {
+        if let Some(((ops, images, bytes), single_layer)) = refused {
             self.fallback_images += images;
             self.fallback_bytes = self.fallback_bytes.saturating_add(bytes);
             self.fallbacks.insert(key, ops);
+            if single_layer {
+                self.single_layer_fallbacks.insert(key);
+            } else {
+                self.single_layer_fallbacks.remove(&key);
+            }
             log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
             return None;
         }
-        // The chart cannot be rasterised at all: remember it and try no further page.
-        self.rejected_fallbacks.insert(key);
+        // Keep capacity-based rejections separate from permanent rasterisation failures: a chart
+        // that could not fit while other plans held the cache is retried after room is freed.
+        if capacity_limited {
+            self.capacity_rejected_fallbacks.insert(key);
+        } else {
+            self.rejected_fallbacks.insert(key);
+        }
         None
     }
 
@@ -1040,6 +1071,49 @@ mod tests {
         let ops = cache.chart_fallback(key, make, |ops| ops.len() == 1).expect("single-layer plan fits the page");
         assert_eq!(ops.len(), 1);
         assert_eq!(cache.fallback_images, 1);
+    }
+
+    #[test]
+    fn a_refused_cached_single_layer_plan_is_not_rebuilt() {
+        let layer = || FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100));
+        let mut cache = PicCache::default();
+        let key = (0usize, 0usize);
+        let make = |_: usize, _: u64, single: bool| Some((0..(if single { 1 } else { 2 })).map(|_| layer()).collect());
+        let ops = cache.chart_fallback(key, make, |ops| ops.len() == 1).expect("single-layer plan is cached");
+        assert_eq!(ops.len(), 1);
+        // Each refused page checks admission, but does not rebuild the already single-layer plan.
+        for _ in 0..3 {
+            assert!(cache.chart_fallback(key, |_, _, _| panic!("single-layer plan must not be rebuilt"), |_| false).is_none());
+            assert!(!cache.rejected_fallbacks.contains(&key));
+        }
+        let ops = cache.chart_fallback(key, |_, _, _| panic!("cached plan reused"), |_| true).expect("later page admits it");
+        assert_eq!(ops.len(), 1);
+    }
+
+    #[test]
+    fn a_capacity_rejection_is_retried_after_a_replacement_frees_room() {
+        let plan = |layers: usize| -> Vec<FallbackOp> { (0..layers).map(|_| FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100))).collect() };
+        let mut cache = PicCache::default();
+        let (first, second, third) = ((0usize, 0usize), (0usize, 1usize), (0usize, 2usize));
+        let eight = |_: usize, _: u64, _: bool| Some(plan(8));
+        assert_eq!(cache.chart_fallback(first, eight, |_| true).map(|ops| ops.len()), Some(8));
+        assert_eq!(cache.chart_fallback(second, eight, |_| true).map(|ops| ops.len()), Some(8));
+        assert_eq!(cache.fallback_images, MAX_CHART_FALLBACKS);
+        // A third chart cannot fit the full cache; it is capacity-rejected, not permanently failed.
+        assert!(cache.chart_fallback(third, |_, _, _| Some(plan(1)), |_| true).is_none());
+        assert!(cache.capacity_rejected_fallbacks.contains(&third));
+        assert!(!cache.rejected_fallbacks.contains(&third));
+        // A later page replaces the first eight-layer plan with a one-layer plan, freeing seven slots.
+        let ops = cache
+            .chart_fallback(first, |_, _, single| Some(plan(if single { 1 } else { 8 })), |ops| ops.len() == 1)
+            .expect("single-layer replacement");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(cache.fallback_images, 9);
+        assert!(!cache.capacity_rejected_fallbacks.contains(&third), "freeing allowance clears capacity rejections");
+        // The third chart is retried and now fits.
+        let ops = cache.chart_fallback(third, |_, _, _| Some(plan(3)), |_| true).expect("third chart now fits");
+        assert_eq!(ops.len(), 3);
+        assert_eq!(cache.fallback_images, 12);
     }
 
     #[test]
