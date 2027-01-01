@@ -3795,6 +3795,25 @@ fn aggregates_over_ranges_match_a_plain_fold_bit_for_bit() {
     }
 }
 
+#[test]
+fn full_recalc_propagates_a_parse_error_instead_of_reading_a_blank() {
+    let mut t = T::new();
+    let sh = t.wb.sheet_mut(0).unwrap();
+    sh.cells.set(c("A1"), Cell::formula(Formula::new("=SUM(")));
+    sh.cells.set(c("A2"), Cell::formula(Formula::new("=A1+1")));
+    sh.cells.set(c("B1"), Cell { value: Value::Number(42.0), ..Cell::formula(Formula::new("=SUM(")) });
+    sh.cells.set(c("B2"), Cell::formula(Formula::new("=B1+1")));
+
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.get("A1"), Value::Error(CellError::Name));
+    assert_eq!(t.get("A2"), Value::Error(CellError::Name));
+    // Keep a value the file did supply for a formula we cannot read.
+    assert_eq!(t.num("B2"), 43.0);
+
+    t.set("A1", "=2+3");
+    assert_eq!(t.num("A2"), 6.0);
+}
+
 /// `rebuild` and `cells_changed` read formulas through `Formula::with_expr`, which borrows the
 /// cached tree or parses on the fly. The dependency graph must come out the same for formulas that
 /// carry their tree and for formulas that only carry their text (as after loading a file).
