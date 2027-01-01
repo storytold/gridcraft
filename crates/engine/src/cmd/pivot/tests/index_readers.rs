@@ -41,8 +41,8 @@ fn getpivotdata_readers_of_a_reopened_report_turn_static_once_indexed() {
     counts.push(s.doc().unwrap().calc.last_recalc_cells);
     assert_eq!(counts, [0, 0, 0, 0], "formulas calculated by edits nothing reads");
     assert_eq!(values(&s), expected, "after the edits");
-    // The readers still read the report: a new value in the cell K4 shows, typed over it, reaches K4
-    // without K4 entered again.
+    // The readers still read the report: report cells themselves can't be typed over, so changing
+    // the West/Pears source row and refreshing updates the report cells and the readers follow.
     let report = pt(&s);
     let start = report.last_range.unwrap().start;
     let cells = report.data_index.cells().unwrap();
@@ -52,8 +52,13 @@ fn getpivotdata_readers_of_a_reopened_report_turn_static_once_indexed() {
         .unwrap();
     let shown = gridcraft_core::CellRef::new(start.row + west_pears.row, start.col + west_pears.col);
     assert_eq!(val(&s, &shown.a1()), expected[1], "the report cell K4 shows");
-    s.execute("cell.set", json!({"cell": shown.a1(), "input": "61"})).unwrap();
-    assert_eq!(values(&s), [415.0, 61.0, 835.0, 410.0].map(Value::Number), "after the report cell changed");
+    assert!(s.execute("cell.set", json!({"cell": shown.a1(), "input": "61"})).is_err(), "report cells stay protected");
+    s.execute("cell.set", json!({"sheet": "Sheet1", "cell": "E9", "input": "61"})).unwrap();
+    s.execute("pivot.refresh", json!({})).unwrap();
+    assert_eq!(val(&s, &shown.a1()), Value::Number(61.0), "after refreshing the source change");
+    assert_eq!(values(&s), [415.0, 61.0, 851.0, 394.0].map(Value::Number), "after the report changed");
+    s.execute("cell.set", json!({"cell": "Q40", "input": "9"})).unwrap();
+    assert_eq!(s.doc().unwrap().calc.last_recalc_cells, 0, "readers stay static after refresh");
 }
 
 /// A reopened report with no reader: the open's calculation has no lookup, so the index is not

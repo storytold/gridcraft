@@ -351,6 +351,28 @@ fn unmerging_lets_a_blocked_python_result_spill_again() {
 }
 
 #[test]
+fn clearing_a_blocking_merge_lets_a_python_result_spill_again() {
+    for cmd in ["edit.clearAll", "edit.clearFormats"] {
+        let mut s = s();
+        s.execute("python.set", json!({"cell": "A1", "code": "[5, 6]"})).unwrap();
+        {
+            let d = s.doc_mut().unwrap();
+            let wb = Arc::make_mut(&mut d.wb);
+            let cell = wb.sheet_mut(0).unwrap().cells.get_mut(CellRef::parse("A1").unwrap()).unwrap();
+            let value = Value::Array(Arc::new(gridcraft_core::Array::new(2, 1, vec![Value::Number(5.0), Value::Number(6.0)]).unwrap()));
+            Arc::make_mut(cell.py.as_mut().unwrap()).output =
+                Some(gridcraft_model::PyOutput { value, type_name: "list".into(), preview: String::new(), convertible: true });
+        }
+        s.execute("formulas.calculateNow", json!({})).unwrap();
+        assert_eq!(super::v(&s, "A2"), Value::Number(6.0), "{cmd}");
+        s.execute("home.mergeCells", json!({"range": "A2:B2"})).unwrap();
+        assert_eq!(super::v(&s, "A1"), Value::Error(gridcraft_core::CellError::Spill), "{cmd}: a merged cell blocks the spill");
+        s.execute(cmd, json!({"range": "A2:B2"})).unwrap();
+        assert_eq!((super::v(&s, "A1"), super::v(&s, "A2")), (Value::Number(5.0), Value::Number(6.0)), "{cmd}: it spills again");
+    }
+}
+
+#[test]
 fn save_model_asks_before_it_writes_over_a_python_cell_that_shows_nothing() {
     let mut s = s();
     for (cell, input) in [("B1", "=5*A1+4*A2"), ("B2", "=6*A1+4*A2")] {
