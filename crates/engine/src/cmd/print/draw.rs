@@ -18,6 +18,13 @@ fn blend(fg: [u8; 4]) -> Rgb {
     [mix(fg[0]), mix(fg[1]), mix(fg[2])]
 }
 
+/// Page Setup's Black and white (`pageSetup blackAndWhite`): cell text and borders print black,
+/// cell fills white and data bars in one light grey. The page itself is set to greys, which covers
+/// everything else that has a colour (sparklines, charts, pictures and shapes).
+pub(super) fn black_and_white(sh: &Sheet) -> bool {
+    sh.print.black_and_white == Some(true)
+}
+
 /// The effective look of a cell: own style, table style, conditional formats.
 pub(super) struct Look {
     pub(super) style: Style,
@@ -73,6 +80,10 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
     };
     if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) {
         fill = Some(rgb);
+    }
+    if black_and_white(sh) {
+        // White rather than none: a filled cell still covers the gridlines.
+        fill = fill.map(|_| [255, 255, 255]);
     }
     Look { style, fill, cf: cfl }
 }
@@ -228,13 +239,14 @@ fn border_dash(style: BorderStyle, k: f32) -> Vec<f32> {
     }
 }
 
-fn draw_border(pg: &mut Page, b: &BorderLine, wb: &Workbook, start: Point, end: Point, k: f32) {
-    if b.is_none() {
+fn draw_border(pg: &mut Page, line: &BorderLine, b: &Block, start: Point, end: Point) {
+    if line.is_none() {
         return;
     }
     let (x0, y0, x1, y1) = (start.x, start.y, end.x, end.y);
-    let color = rgb_of(b.color, wb).unwrap_or([0, 0, 0]);
-    if b.style == BorderStyle::Double {
+    let k = b.k;
+    let color = rgb_of(line.color, b.wb).filter(|_| !black_and_white(b.sh)).unwrap_or([0, 0, 0]);
+    if line.style == BorderStyle::Double {
         let off = 1.0 * k;
         let lw = (0.75 * k).max(0.2);
         let (dx, dy) = if (y0 - y1).abs() < 0.001 { (0.0, off) } else { (off, 0.0) };
@@ -242,8 +254,8 @@ fn draw_border(pg: &mut Page, b: &BorderLine, wb: &Workbook, start: Point, end: 
         pg.stroke_line(x0 + dx, y0 + dy, x1 + dx, y1 + dy, lw, color);
         return;
     }
-    let lw = (b.style.width() * k).clamp(0.25, 6.0);
-    pg.stroke_line_dashed(Point::new(x0, y0), Point::new(x1, y1), lw, color, &border_dash(b.style, k));
+    let lw = (line.style.width() * k).clamp(0.25, 6.0);
+    pg.stroke_line_dashed(Point::new(x0, y0), Point::new(x1, y1), lw, color, &border_dash(line.style, k));
 }
 
 /// Merged areas active at one row of a downward sweep, kept disjoint: by first column, their last
@@ -405,6 +417,8 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             pg.rect_stroke(b.text_x(x, w), y, w, h, (0.35 * b.scale).clamp(0.1, 0.5), [0xB0, 0xB0, 0xB0]);
         }
         if let Some((frac, rgb, _)) = l.cf.as_ref().and_then(|cf| cf.bar) {
+            // The text over the bar prints black, so a dark bar must not stay dark.
+            let rgb = if black_and_white(sh) { [0xD0, 0xD0, 0xD0] } else { rgb };
             let pad = 1.5 * b.k;
             let bwid = ((w - 2.0 * pad) * frac.clamp(0.0, 1.0)).max(0.0);
             pg.fill_rect(b.text_x(x + pad, bwid), y + pad, bwid, (h - 2.0 * pad).max(0.0), rgb);
@@ -424,12 +438,12 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             ),
             None => (bd.right, bd.bottom),
         };
-        draw_border(pg, &bd.top, b.wb, Point::new(b.point_x(x), y), Point::new(b.point_x(x + w), y), b.k);
-        draw_border(pg, &bottom, b.wb, Point::new(b.point_x(x), y + h), Point::new(b.point_x(x + w), y + h), b.k);
-        draw_border(pg, &bd.left, b.wb, Point::new(b.point_x(x), y), Point::new(b.point_x(x), y + h), b.k);
-        draw_border(pg, &right, b.wb, Point::new(b.point_x(x + w), y), Point::new(b.point_x(x + w), y + h), b.k);
-        draw_border(pg, &bd.diag_down, b.wb, Point::new(b.point_x(x), y), Point::new(b.point_x(x + w), y + h), b.k);
-        draw_border(pg, &bd.diag_up, b.wb, Point::new(b.point_x(x), y + h), Point::new(b.point_x(x + w), y), b.k);
+        draw_border(pg, &bd.top, b, Point::new(b.point_x(x), y), Point::new(b.point_x(x + w), y));
+        draw_border(pg, &bottom, b, Point::new(b.point_x(x), y + h), Point::new(b.point_x(x + w), y + h));
+        draw_border(pg, &bd.left, b, Point::new(b.point_x(x), y), Point::new(b.point_x(x), y + h));
+        draw_border(pg, &right, b, Point::new(b.point_x(x + w), y), Point::new(b.point_x(x + w), y + h));
+        draw_border(pg, &bd.diag_down, b, Point::new(b.point_x(x), y), Point::new(b.point_x(x + w), y + h));
+        draw_border(pg, &bd.diag_up, b, Point::new(b.point_x(x), y + h), Point::new(b.point_x(x + w), y));
     }
     // Text.
     for (c, l) in &looks {

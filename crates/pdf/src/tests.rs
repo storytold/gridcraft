@@ -1603,3 +1603,21 @@ fn indic_text_keeps_latin_in_the_standard_font_and_is_drawn_bold() {
     let bold = arabic::layout(Font::HelveticaBold, text, TextDirection::Auto).unwrap();
     assert!(bold.items.iter().any(|item| matches!(item, arabic::Item::Glyph { .. })), "bold Hindi is shaped too, emboldened if need be");
 }
+
+#[test]
+fn a_grayscale_page_writes_pictures_in_grey_and_keeps_their_contrast() {
+    let mut doc = PdfDoc::new();
+    let red_green_clear = [255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 128];
+    let mut pixels = |on: bool| {
+        let page = doc.add_page(100.0, 100.0);
+        page.set_grayscale(on);
+        page.image_rgba(Rect::new(0.0, 0.0, 30.0, 10.0), &red_green_clear, [3, 1]);
+        (page.images[0].rgb.clone(), page.images[0].alpha.clone())
+    };
+    let (colour, colour_alpha) = pixels(false);
+    let (grey, grey_alpha) = pixels(true);
+    assert_eq!(colour, [255, 0, 0, 0, 255, 0, 255, 255, 255]);
+    assert!(grey.chunks(3).all(|p| p[0] == p[1] && p[1] == p[2]), "{grey:?}");
+    assert!(grey[0] < grey[3] && grey[3] < grey[6], "red is darker than green, green than white: {grey:?}");
+    assert_eq!(grey_alpha, colour_alpha);
+}

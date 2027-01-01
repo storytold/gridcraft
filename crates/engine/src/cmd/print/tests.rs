@@ -2423,3 +2423,69 @@ fn text_no_font_can_draw_still_exports_and_warns_the_caller() {
     s.execute("cell.set", json!({"cell": "A1", "input": "Total"})).unwrap();
     assert!(s.execute("file.exportPdf", json!({})).unwrap().get("warning").is_none(), "no warning when everything draws");
 }
+
+/// The colours a PDF's page content sets (`r g b rg` fills and text, `r g b RG` strokes), as written.
+fn page_colours(pdf: &[u8], operator: &str) -> BTreeSet<String> {
+    String::from_utf8_lossy(pdf).lines().filter_map(|l| l.strip_suffix(operator)).map(|c| c.trim().to_string()).collect()
+}
+
+#[test]
+fn black_and_white_sheets_print_black_cells_and_grey_graphics() {
+    // #4446: Page Setup's Black and white was kept in the file but the PDF printed in colour.
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Red on blue"], [-5], [3], [9]]})).unwrap();
+    s.execute("home.fontColor", json!({"range": "A1", "color": "#FF0000"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A1", "color": "#0000FF"})).unwrap();
+    s.execute("home.borders", json!({"range": "A1", "preset": "outside", "style": "thick", "color": "#00FF00"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "0;[Red]-0"})).unwrap();
+    let set = |s: &mut Session, on: Option<bool>| {
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.black_and_white = on;
+    };
+    let black = BTreeSet::from(["0 0 0".to_string()]);
+    let black_on_white = BTreeSet::from(["0 0 0".to_string(), "1 1 1".to_string()]);
+
+    let (colour, _) = pdf_of(&mut s, json!({}));
+    assert!(page_colours(&colour, "rg").is_superset(&BTreeSet::from(["1 0 0".to_string(), "0 0 1".to_string()])));
+    assert!(page_colours(&colour, "RG").contains("0 1 0"));
+    set(&mut s, Some(false));
+    assert!(pdf_of(&mut s, json!({})).0 == colour, "an explicit off prints in colour");
+
+    set(&mut s, Some(true));
+    let (cells, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&cells, "(Red on blue) Tj") && contains(&cells, "(-5) Tj"));
+    // The white fill is drawn, so a filled cell hides the gridlines as it does in colour.
+    assert_eq!(page_colours(&cells, "rg"), black_on_white, "text is black and the fill white");
+    assert_eq!(page_colours(&cells, "RG"), black, "borders are black");
+
+    // A shape keeps its place and contrast: its fill prints grey, neither coloured nor dropped.
+    s.execute("insert.shape", json!({"kind": "rectangle", "at": "C2", "width": 75, "height": 50, "fill": "#EE3366"})).unwrap();
+    let (shape, _) = pdf_of(&mut s, json!({}));
+    let fills = page_colours(&shape, "rg");
+    let grey = |c: &String| c.split(' ').collect::<BTreeSet<_>>().len() == 1;
+    assert!(fills.iter().all(grey) && page_colours(&shape, "RG").iter().all(grey), "{fills:?}");
+    assert!(fills.len() > black_on_white.len(), "the shape's fill is missing: {fills:?}");
+
+    // The setting is the sheet's: another sheet in the same job prints in colour.
+    s.execute("home.insertSheet", json!({"name": "Colour"})).unwrap();
+    s.execute("cell.set", json!({"sheet": "Colour", "cell": "A1", "input": "Red"})).unwrap();
+    s.execute("home.fontColor", json!({"sheet": "Colour", "range": "A1", "color": "#FF0000"})).unwrap();
+    let (both, pages) = pdf_of(&mut s, json!({"sheets": "all"}));
+    assert_eq!(pages, 2);
+    assert!(page_colours(&both, "rg").contains("1 0 0"), "the second sheet lost its colour");
+}
+
+#[test]
+fn black_and_white_data_bars_stay_light_under_their_black_text() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [[3], [9]]})).unwrap();
+    s.execute("home.conditionalFormat", json!({"range": "A1:A2", "rule": {"type": "dataBar", "color": "#000080"}})).unwrap();
+    let (colour, _) = pdf_of(&mut s, json!({}));
+    assert!(page_colours(&colour, "rg").contains("0 0 0.502"), "the navy bar prints in colour: {:?}", page_colours(&colour, "rg"));
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().print.black_and_white = Some(true);
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let mut fills = page_colours(&pdf, "rg");
+    assert!(fills.remove("0 0 0"), "the numbers print black");
+    let bar = fills.pop_first().expect("the bar prints");
+    let level = |c: &str| c.split(' ').map(|v| v.parse::<f32>().unwrap()).collect::<Vec<_>>();
+    assert!(level(&bar).iter().all(|v| *v > 0.5 && *v < 1.0), "the bar is light but visible: {bar}");
+}

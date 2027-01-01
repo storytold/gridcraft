@@ -531,6 +531,12 @@ fn push_rgb(s: &mut String, c: Rgb, stroke: bool) {
     s.push_str(if stroke { "RG" } else { "rg" });
 }
 
+/// The grey as bright as `c` (ITU-R BT.601 luma weights).
+fn gray(c: Rgb) -> Rgb {
+    let [r, g, b] = c.map(u32::from);
+    [((299 * r + 587 * g + 114 * b + 500) / 1000) as u8; 3]
+}
+
 /// True when every value is finite (NaN and infinities are rejected).
 fn finite(v: &[f32]) -> bool {
     v.iter().all(|x| x.is_finite())
@@ -636,6 +642,8 @@ pub struct Page {
     error: Option<Error>,
     /// The scripts (an `arabic::Script` mask) some text on the page needed but had no face for.
     missing_scripts: u8,
+    /// Colours and pictures are written as greys ([`Page::set_grayscale`]).
+    grayscale: bool,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -665,6 +673,15 @@ impl Page {
     fn y(&self, y: f32) -> f32 {
         self.height - y
     }
+    /// Writes everything drawn on this page from now on in greys as bright as its colours,
+    /// pictures included.
+    pub fn set_grayscale(&mut self, on: bool) {
+        self.grayscale = on;
+    }
+    /// `c` as this page writes it.
+    fn ink(&self, c: Rgb) -> Rgb {
+        if self.grayscale { gray(c) } else { c }
+    }
     fn full(&self) -> bool {
         self.content.len() > MAX_PAGE_CONTENT
     }
@@ -693,6 +710,7 @@ impl Page {
 
     /// Appends a fill colour operator to `s` unless that colour is already in effect.
     fn set_fill(&mut self, s: &mut String, c: Rgb) {
+        let c = self.ink(c);
         if self.style.fill != Some(c) {
             push_rgb(s, c, false);
             s.push('\n');
@@ -703,6 +721,7 @@ impl Page {
     /// Appends the stroke colour, width, dash and join operators to `s` that differ from the
     /// style already in effect.
     fn set_stroke(&mut self, s: &mut String, c: Rgb, width: f32, dash: &str, join: u8) {
+        let c = self.ink(c);
         if self.style.stroke != Some(c) {
             push_rgb(s, c, true);
             s.push('\n');
@@ -989,6 +1008,7 @@ impl Page {
                 *f = true;
             }
         }
+        let color = self.ink(color);
         let mut s = format!("q\n{matrix} cm\n");
         push_rgb(&mut s, color, false);
         s.push(' ');
@@ -1078,7 +1098,7 @@ impl Page {
         // The alpha plane is only allocated once a non-opaque pixel shows up.
         let mut alpha: Option<Vec<u8>> = None;
         for (i, p) in rgba.as_chunks::<4>().0.iter().take(px).enumerate() {
-            rgb.extend_from_slice(&[p[0], p[1], p[2]]);
+            rgb.extend_from_slice(&self.ink([p[0], p[1], p[2]]));
             match &mut alpha {
                 Some(a) => a.push(p[3]),
                 None if p[3] != 255 => {
@@ -1202,6 +1222,7 @@ impl PdfDoc {
             arabic: arabic::Subset::default(),
             error: None,
             missing_scripts: 0,
+            grayscale: false,
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]

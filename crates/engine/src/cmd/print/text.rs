@@ -1,4 +1,4 @@
-use super::draw::{Block, Look, rgb_of};
+use super::draw::{Block, Look, black_and_white, rgb_of};
 use super::{
     Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
     VAlign, Value, Workbook,
@@ -331,6 +331,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
     if l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto) {
         color = rgb_of(st.font.color, wb).unwrap_or(color);
+    }
+    if black_and_white(sh) {
+        color = [0, 0, 0];
     }
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
