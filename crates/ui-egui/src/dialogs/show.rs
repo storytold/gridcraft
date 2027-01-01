@@ -657,6 +657,7 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                         }
                     }
                 }
+                "textEncoding" => text_encoding(app, ui, &mut d, &mut confirm, &mut open),
                 "saveChanges" => {
                     ui.caption(format!("Do you want to save the changes you made to {}?", d.values.get("title").and_then(Json::as_str).unwrap_or("this workbook")));
                     let lang = app.ui.language;
@@ -846,6 +847,41 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
         app.dialog = Some(d);
     } else if let Some(back) = d.back.take() {
         app.dialog = Some(*back);
+    }
+}
+
+/// Save in Another Encoding?: a text file's encoding can't hold some characters (`file.save` /
+/// `file.exportCsv` wrote nothing). Pick another, UTF-8 suggested, and save again.
+fn text_encoding(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
+    use gridcraft_engine::model::TextEncoding;
+    let get = |k: &str| d.values.get(k).and_then(Json::as_str).unwrap_or("").to_string();
+    let (suggested, command) = (get("suggested"), get("command"));
+    // What each encoding would lose, this file's and any other: picking another ANSI encoding can
+    // lose characters this one holds.
+    let list = |chars: &str| gridcraft_engine::io::char_list(&chars.chars().collect::<Vec<_>>());
+    let lost = |e: TextEncoding| d.values.get("losses").and_then(|l| l.get(e.id())).and_then(Json::as_str).filter(|l| !l.is_empty()).map(list);
+    ui.label(format!("This file is in {}, which can't hold {}.", get("encodingName"), list(&get("unencodable"))));
+    ui.label("Which encoding should it be saved in?");
+    ui.add_space(4.0);
+    let mut choice = d.values.get("choice").and_then(Json::as_str).map_or_else(|| suggested.clone(), str::to_string);
+    let labels = TextEncoding::ALL.map(|e| match lost(e) {
+        Some(lost) => format!("{}: {lost} become ?", e.name()),
+        None if e.id() == suggested => format!("{} (suggested: holds every character)", e.name()),
+        None => e.name().to_string(),
+    });
+    let mut entries = labels.iter();
+    ui.options("Encoding", &mut choice, TextEncoding::ALL.map(|e| (e.id().to_string(), entries.next().map_or("", String::as_str))));
+    d.values.insert("choice".into(), json!(choice));
+    ok_cancel(ui, confirm, open);
+    if *confirm {
+        let mut params = d.values.get("params").cloned().unwrap_or_else(|| json!({}));
+        if let Some(o) = params.as_object_mut() {
+            o.insert("encoding".into(), json!(choice));
+        }
+        match command.as_str() {
+            "file.exportCsv" => app.run_or_alert("file.exportCsv", params),
+            _ => app.run_or_alert("file.save", params),
+        }
     }
 }
 

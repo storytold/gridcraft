@@ -12,11 +12,11 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
         cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, encoding?: utf-8|utf-8-bom|utf-16le|utf-16be|windows-1252} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}. CSV/TSV keep the encoding and line ends of the text file the workbook was read from; when that encoding can't hold a character nothing is written and the answer is {saved: false, encoding, unencodable, losses: {encoding: characters it would lose}, suggested}: save again with an `encoding` (characters it can't hold become ?)", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, encoding?} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet; `encoding` as in file.save) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
-        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
+        cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool, encoding?} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV (`encoding` as in file.save); `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE), always as UTF-8, so not with `encoding`", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
         cmd!("file.properties", "Properties", ["File"], None, "{title?, subject?, author?, company?, keywords?, description?}", has_doc, properties),
         cmd!(
@@ -175,14 +175,19 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    let encoding = encoding_param("file.save", p)?;
     let d = s.doc_mut()?;
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
-    let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
-        None => crate::io::save_bytes(wb, &path)?,
+    let (bytes, chosen) = match kind {
+        Some(k @ (crate::io::FileKind::Csv | crate::io::FileKind::Tsv)) => match encode_text_file(wb, k, encoding)? {
+            Ok(done) => done,
+            Err(lost) => return Ok(ask_encoding(s, "file.save", json!({"path": path}), &lost)),
+        },
+        Some(kind) => (crate::io::save_bytes_as(wb, &path, kind)?, None),
+        None => (crate::io::save_bytes(wb, &path)?, None),
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
@@ -204,10 +209,95 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
     }
+    // The document's own text file saved in a chosen encoding that held every character is in that
+    // encoding from now on: the next save doesn't ask again.
+    if let Some(e) = chosen
+        && d.path.as_deref() == Some(path.as_str())
+    {
+        let format = gridcraft_model::TextFormat { encoding: e, ..d.wb.csv_format.unwrap_or_default() };
+        if d.wb.csv_format != Some(format) {
+            std::sync::Arc::make_mut(&mut d.wb).csv_format = Some(format);
+        }
+    }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
     Ok(json!({"path": path, "bytes": bytes.len()}))
+}
+
+/// The `encoding` parameter of a text save: `utf-8`, `utf-8-bom`, `utf-16le`, `utf-16be` or
+/// `windows-1252`.
+fn encoding_param(cmd: &str, p: &Json) -> Result<Option<gridcraft_model::TextEncoding>> {
+    use gridcraft_model::TextEncoding;
+    match str_param(p, "encoding") {
+        None => Ok(None),
+        Some(id) => TextEncoding::from_id(id)
+            .map(Some)
+            .ok_or_else(|| bad(cmd, format!("unknown `encoding` {id:?}: use {}", TextEncoding::ALL.map(TextEncoding::id).join(", ")))),
+    }
+}
+
+/// Encodes the active sheet as the text file `kind` ([`crate::io::text_file`]). With `encoding` (a
+/// choice: the person's in the dialog, or the caller's), in that encoding: characters it can't
+/// hold become `?`, and it comes back, to be remembered, only when it held every one. Without, in
+/// the file's own encoding; `Err` says what each encoding would lose ([`Unencodable`]).
+type Encoded = std::result::Result<(Vec<u8>, Option<gridcraft_model::TextEncoding>), Unencodable>;
+
+/// Text its file's own encoding can't hold: that encoding, and for every encoding that would lose
+/// characters, which ones. A person who picks another ANSI encoding than the file's sees what that
+/// one loses, which can be characters the file held so far.
+struct Unencodable {
+    own: gridcraft_model::TextEncoding,
+    losses: Vec<(gridcraft_model::TextEncoding, Vec<char>)>,
+}
+
+impl Unencodable {
+    fn of(text: &str, own: gridcraft_model::TextEncoding) -> Unencodable {
+        let losses =
+            gridcraft_model::TextEncoding::ALL.into_iter().map(|e| (e, gridcraft_xlsx::lost_chars(text, e))).filter(|(_, lost)| !lost.is_empty());
+        Unencodable { own, losses: losses.collect() }
+    }
+
+    /// The characters the file's own encoding can't hold.
+    fn own_loss(&self) -> &[char] {
+        self.losses.iter().find(|(e, _)| *e == self.own).map_or(&[], |(_, lost)| lost)
+    }
+}
+
+fn encode_text_file(wb: &gridcraft_model::Workbook, kind: crate::io::FileKind, encoding: Option<gridcraft_model::TextEncoding>) -> Result<Encoded> {
+    let (text, format) = crate::io::text_file(wb, kind)?;
+    Ok(match encoding {
+        Some(e) => match gridcraft_xlsx::encode_text(&text, e, false) {
+            Ok(bytes) => Ok((bytes, Some(e))),
+            Err(_) => Ok((gridcraft_xlsx::encode_text(&text, e, true).unwrap_or_default(), None)),
+        },
+        None => {
+            gridcraft_xlsx::encode_text(&text, format.encoding, false).map(|bytes| (bytes, None)).map_err(|_| Unencodable::of(&text, format.encoding))
+        }
+    })
+}
+
+/// The file's encoding can't hold some characters: nothing is written, and the person is asked
+/// which encoding to save in, UTF-8 (which holds every character) suggested, with what each other
+/// one would lose (`losses`). The command's answer says the same, for callers to choose an
+/// `encoding` and run `cmd` again with `params`.
+fn ask_encoding(s: &mut Session, cmd: &str, params: Json, lost: &Unencodable) -> Json {
+    let (own, chars) = (lost.own, lost.own_loss());
+    let losses: serde_json::Map<String, Json> =
+        lost.losses.iter().map(|(e, chars)| (e.id().to_string(), json!(chars.iter().collect::<String>()))).collect();
+    let info = json!({
+        "saved": false,
+        "command": cmd,
+        "params": params,
+        "encoding": own.id(),
+        "encodingName": own.name(),
+        "unencodable": chars.iter().collect::<String>(),
+        "losses": losses,
+        "message": crate::io::unencodable(own, chars).to_string(),
+        "suggested": gridcraft_model::TextEncoding::Utf8.id(),
+    });
+    s.ui_requests.push(crate::UiRequest::Dialog("textEncoding".into(), info.clone()));
+    info
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content
@@ -278,14 +368,30 @@ fn close(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn export(s: &mut Session, p: &Json, ext: &str) -> Result<Json> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.export", "missing `path`"))?.to_string();
+    let encoding = encoding_param("file.exportCsv", p)?;
     let d = s.doc()?;
     let wb = (*d.wb).clone();
     if p.get("sheet").is_some() {
         wb.set_active_sheet(target_sheet(s, p)?);
     }
     let target = if path.ends_with(&format!(".{ext}")) { path.clone() } else { format!("{path}.{ext}") };
-    let bytes = if ext == "csv" && bool_param(p, "values").unwrap_or(false) {
+    let values = ext == "csv" && bool_param(p, "values").unwrap_or(false);
+    if values && encoding.is_some() {
+        return Err(bad("file.exportCsv", "`encoding` applies to the displayed values; `values: true` always writes UTF-8"));
+    }
+    let bytes = if values {
         crate::io::csv_values_bytes(&wb)?
+    } else if ext == "csv" {
+        match encode_text_file(&wb, crate::io::FileKind::Csv, encoding)? {
+            Ok((bytes, _)) => bytes,
+            Err(lost) => {
+                let mut params = json!({"path": target});
+                if let Some(sheet) = p.get("sheet") {
+                    params["sheet"] = sheet.clone();
+                }
+                return Ok(ask_encoding(s, "file.exportCsv", params, &lost));
+            }
+        }
     } else {
         crate::io::save_bytes(&wb, &target)?
     };

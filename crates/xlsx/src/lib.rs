@@ -51,7 +51,10 @@ use gridcraft_core::{CellRef, DateSystem};
 use gridcraft_model::{CalcSettings, Sheet, Workbook};
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
-pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use csv::{
+    MAX_CSV_BYTES, decode_text, decode_text_as, encode_text, lost_chars, read_csv, read_csv_with_report, write_csv, write_csv_limited,
+    write_csv_text, write_csv_with_min_columns, write_tsv, write_tsv_text,
+};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::read_ods;
 pub use package::MAX_PART;
