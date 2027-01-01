@@ -747,12 +747,9 @@ struct ConversionScope {
     read_before: bool,
 }
 
-/// `params` with the conversion options they ran under, unless those are the defaults or `params`
-/// already say.
+/// `params` with the conversion options they ran under, the defaults too (a replay may run where
+/// they aren't the options), unless `params` already say.
 pub(crate) fn with_conversion(mut params: Json, options: &gridcraft_core::parse::DataConversion) -> Json {
-    if *options == Default::default() {
-        return params;
-    }
     if params.is_null() {
         params = Json::Object(Default::default());
     }
@@ -1082,8 +1079,8 @@ impl Session {
         Ok(ConversionScope { prefs, given, read_before: std::mem::take(&mut self.conversion_read) })
     }
 
-    /// After it ran: the preference is back, and `params` carry the options the command read when
-    /// they aren't the defaults, so a replay in any session gives the same cells.
+    /// After it ran: the preference is back, and `params` carry the options the command read, so a
+    /// replay in any session gives the same cells.
     fn leave_conversion(&mut self, scope: ConversionScope, params: Json) -> Json {
         // A step that changed the preference itself (`app.dataConversion` in a script) keeps it.
         if scope.given.is_some_and(|given| given == self.prefs.data_conversion) {
@@ -1117,17 +1114,12 @@ impl Session {
                 Ok(r) if params.is_object() => record::with_toggle_state(id, cmd::journal_params(params), r),
                 _ => cmd::journal_params(params),
             };
-            // A macro's steps as written don't say which options they ran under.
-            let options = params.get(DATA_CONVERSION).filter(|_| id == "macro.run").and_then(|v| Deserialize::deserialize(v).ok());
             let kept = rec.push(record::RecordedStep { doc, sheet, sheet_name, selection, id: id.to_string(), params });
             if let Some(ran) = self.script_ran.take()
                 && kept
                 && matches!(id, "automate.runScript" | "macro.run")
             {
-                rec.attach_ran(match options {
-                    Some(options) => ran.into_iter().map(|(id, p)| (id, with_conversion(p, &options))).collect(),
-                    None => ran,
-                });
+                rec.attach_ran(ran);
             }
         }
         if journals && self.journal_paused == 0 {

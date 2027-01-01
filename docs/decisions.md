@@ -65,11 +65,13 @@ continuous letters and numbers to a date, stops a conversion GridCraft never mak
 holds a broader date option, below). The options apply to typing, pasting and opening CSV/text
 files, as in Excel, and are an application preference (`Prefs::data_conversion`,
 `app.dataConversion`), not workbook state. `app.dataConversion` is journaled but not undoable: it
-changes what later typing gives, and Undo takes back edits, not settings. A preference saved before the session has no such entry, so a command
-that reads text under other options than the defaults also carries them in the journal, in Automate
-scripts and in recorded macros, as a `dataConversion` parameter that applies to that command only. A
-replay then gives the same cells in any session and doesn't change that session's options. Under the
-defaults nothing is added, so a recording made with them follows the options where it is replayed.
+changes what later typing gives, and Undo takes back edits, not settings. A preference saved before
+the session has no such entry, and a replay may run under other options, so a command that reads
+text also carries the ones it ran under, the defaults included, in the journal, in Automate scripts
+and in recorded macros, as a `dataConversion` parameter that applies to that command only. A replay
+then gives the same cells in any session and doesn't change that session's options. Recordings made
+before the parameter existed, and commands written by hand without it, follow the options where they
+run.
 An editor respells what is typed with a region's or a language's decimal mark for the engine, except
 what the options keep as text: that is stored as typed (`007,50`, not `007.50`). Accounting
 parentheses count as the minus sign they mean, so `(12345678901)` and `-12345678901` decide alike.

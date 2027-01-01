@@ -13,6 +13,17 @@ fn undo_labels(s: &Session) -> Vec<String> {
     s.doc().unwrap().undo.iter().map(|e| e.label.clone()).collect()
 }
 
+/// Recorded `params` without the conversion options a step that read text carries: the defaults in
+/// these tests, which are about the rest. (`recorded_steps_keep_the_defaults_they_ran_under` is
+/// about the options.)
+pub(super) fn without_conversion(params: &Json) -> Json {
+    let mut params = params.clone();
+    if let Some(options) = params.as_object_mut().and_then(|p| p.remove("dataConversion")) {
+        assert_eq!(options, json!(gridcraft_core::parse::DataConversion::default()));
+    }
+    params
+}
+
 fn set(s: &mut Session, cell: &str, input: &str) {
     s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
 }
@@ -1547,7 +1558,7 @@ fn macros_and_automate_scripts_live_side_by_side() {
     let r = s.execute("macro.record", json!({"stop": true, "name": "Recorded"})).unwrap();
     assert_eq!(r["skipped"], json!(["automate.recordActions", "automate.recordActions"]));
     let m = crate::macros::parse_macro(&s.execute("macro.get", json!({"name": "Recorded"})).unwrap()).unwrap();
-    let ids: Vec<String> = crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {p}")).collect();
+    let ids: Vec<String> = crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {}", without_conversion(p))).collect();
     assert_eq!(ids, ["cell.set {\"cell\":\"A1\",\"input\":\"typed\"}", "cell.set {\"cell\":\"B1\",\"input\":\"from script\"}"]);
     // Both lists keep their own entries, under the same name if need be.
     let scripts = s.execute("automate.allScripts", json!({})).unwrap();
@@ -1609,7 +1620,7 @@ fn a_relative_recording_plays_back_on_another_block() {
         .steps
         .iter()
         .map(|st| match &st.kind {
-            gridcraft_model::StepKind::Command { id, params } => (id.clone(), params.clone()),
+            gridcraft_model::StepKind::Command { id, params } => (id.clone(), without_conversion(params)),
             other => panic!("{other:?}"),
         })
         .collect();
@@ -1669,7 +1680,7 @@ fn an_absolute_recording_keeps_its_references() {
     assert_eq!(r["saved"], "Macro1");
     let m = crate::macros::parse_macro(&s.execute("macro.get", json!({"name": "Macro1"})).unwrap()).unwrap();
     assert!(m.inputs.is_empty());
-    let ids: Vec<String> = crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {p}")).collect();
+    let ids: Vec<String> = crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {}", without_conversion(p))).collect();
     assert_eq!(
         ids,
         [
@@ -1719,7 +1730,7 @@ fn only_the_workbooks_a_debugged_run_touched_wait() {
 /// The commands of saved macro `name`, as `id params`.
 fn recorded(s: &mut Session, name: &str) -> Vec<String> {
     let m = crate::macros::parse_macro(&s.execute("macro.get", json!({"name": name})).unwrap()).unwrap();
-    crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {p}")).collect()
+    crate::macros::command_steps(&m.steps).iter().map(|(_, id, p)| format!("{id} {}", without_conversion(p))).collect()
 }
 
 #[test]
