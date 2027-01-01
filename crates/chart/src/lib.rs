@@ -20,10 +20,10 @@ mod trend;
 #[cfg(test)]
 mod tests;
 
-pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline, TrendlineKind};
+pub use gridcraft_model::{Chart, ChartAxis, ChartKind, LegendPos, Marker, MarkerSymbol, SparklineKind, Trendline, TrendlineKind};
 use serde::{Deserialize, Serialize};
 
-pub use axis::{Scale, format_number, nice_scale};
+pub use axis::{Scale, format_number, nice_scale, nice_scale_with};
 pub use raster::rasterize;
 pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
 pub use resolve::{
@@ -166,6 +166,9 @@ pub struct SeriesData {
     pub secondary: bool,
     /// Draw line segments as a smoothed (spline) curve.
     pub smooth: bool,
+    /// Explicit data-point marker shape and size (`c:marker`).
+    #[serde(default, skip_serializing_if = "Marker::is_default")]
+    pub marker: Marker,
     /// Trendlines to fit and draw over this series.
     pub trendlines: Vec<TrendlineData>,
     /// Number format code of the source values ("General" by default).
@@ -190,6 +193,7 @@ impl Default for SeriesData {
             kind: ChartKind::ColumnClustered,
             secondary: false,
             smooth: false,
+            marker: Marker::default(),
             trendlines: vec![],
             number_format: "General".into(),
         }

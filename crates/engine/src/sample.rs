@@ -110,6 +110,7 @@ fn sales(s: &mut Session) -> bool {
                 kind: None,
                 quartiles: Default::default(),
                 smooth: false,
+                marker: Default::default(),
                 trendlines: Vec::new(),
                 number_format: None,
                 innermost_categories: false,

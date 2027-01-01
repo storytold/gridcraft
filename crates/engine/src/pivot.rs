@@ -23,8 +23,8 @@ mod compute;
 mod items;
 mod output;
 
-use charts::rebind_charts;
 pub use charts::{chart_link, chart_series, clear_output, links_to, parse_chart_link};
+use charts::{rebind_charts_with, snapshot_chart_markers};
 use compute::compute_from;
 pub use compute::{NOT_A_VALUE_CELL, detail_cells, detail_records};
 pub use items::{distinct_labels, func_caption, item_label};
@@ -379,6 +379,8 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         let e = widths.entry(c.col).or_insert(0.0);
         *e = e.max(wpt.min(320.0));
     }
+    let sheet_name = wb.sheet(sheet).ok_or("There's no such sheet.")?.name.clone();
+    let prev_markers = snapshot_chart_markers(wb, &sheet_name, &pt.name);
     let shm = wb.sheet_mut(sheet).ok_or("There's no such sheet.")?;
     if let Some(old) = pt.last_range {
         shm.take_cells(old);
@@ -396,8 +398,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         p.last_range = Some(area);
         p.cache_fields = header_texts;
     }
-    let sheet_name = shm.name.clone();
-    rebind_charts(wb, &sheet_name, &pt.name, origin, &out);
+    rebind_charts_with(wb, &sheet_name, &pt.name, origin, &out, &prev_markers);
     // The index of the new report; its lookup hash is built on the first GETPIVOTDATA.
     if let Some(p) = wb.sheet_mut(sheet).and_then(|s| s.pivots.get_mut(idx)) {
         let index = PivotLookup::default();

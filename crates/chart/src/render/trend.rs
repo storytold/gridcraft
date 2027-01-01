@@ -138,12 +138,16 @@ pub(super) fn draw_trendlines(
                 if spec.display_r_squared {
                     labels.push(fit.r_squared());
                 }
-                (0..=TREND_STEPS)
-                    .map(|i| {
-                        let x = lo + (hi - lo) * i as f64 / TREND_STEPS as f64;
-                        fit.eval(x).map(|y| frac(x, y))
-                    })
-                    .collect()
+                if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+                    Vec::new()
+                } else {
+                    (0..=TREND_STEPS)
+                        .map(|i| {
+                            let x = lo + (hi - lo) * i as f64 / TREND_STEPS as f64;
+                            fit.eval(x).map(|y| frac(x, y))
+                        })
+                        .collect()
+                }
             }
         };
         let width = spec.width.filter(|w| w.is_finite()).unwrap_or(1.5).clamp(0.25, 12.0);

@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
-use super::lines::decimate;
+use super::lines::{decimate, draw_markers, marker_radius};
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
-    QuartileMethod, Rgba, STOCK, Scale, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, MarkerSymbol,
+    Prim, QuartileMethod, Rgba, STOCK, Scale, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale, nice_scale_with,
 };
 
 // ---------------------------------------------------------------- per-pixel merging
@@ -723,8 +723,8 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     let (cx, cy) = (area.cx(), area.cy());
     let (lo, hi) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())).unwrap_or((0.0, 0.0));
-    let sc = nice_scale(lo, hi, true);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
+    let sc = nice_scale_with(lo, hi, true, &chart.y_axis);
+    let f = Fmt::new(chart.y_axis.num_fmt.as_deref().unwrap_or_else(|| data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General")));
     let ang = |j: usize| j as f32 / ncat as f32 * TAU;
     let pt = |a: f32, rr: f32| [cx + rr * a.sin(), cy - rr * a.cos()];
     let ticks = sc.ticks();
@@ -742,7 +742,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             ctx.line(ring, GRID, 0.75);
         }
         if ti % every == 0 {
-            ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), LABEL_SIZE * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
+            ctx.text(cx - 3.0, cy - rr, &f.format_tick(t, sc.step), LABEL_SIZE * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
         }
     }
     let step = ncat.div_ceil(72).max(1);
@@ -769,11 +769,27 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx.text(p[0], p[1], &t, LABEL_SIZE, TEXT, (align, valign));
     }
     for s in &data.series {
-        let mut pts: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)) * r)).collect();
+        let mut pts: Vec<[f32; 2]> =
+            (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)).clamp(0.0, 1.0) * r)).collect();
+        let marker_pts: Vec<[f32; 2]> = (0..ncat)
+            .filter_map(|j| {
+                let v = s.values.get(j).copied().flatten()?;
+                (v >= sc.min && v <= sc.max).then(|| pt(ang(j), sc.frac(v).clamp(0.0, 1.0) * r))
+            })
+            .collect();
         if let Some(p) = pts.first().copied() {
             pts.push(p);
         }
         ctx.line(pts, s.color, 2.0);
+        let sym = match s.marker.symbol {
+            Some(MarkerSymbol::None) => None,
+            Some(sym) => Some(sym),
+            None if s.marker.size.is_some() => Some(MarkerSymbol::Auto),
+            None => None,
+        };
+        if let Some(symbol) = sym {
+            draw_markers(ctx, marker_pts.into_iter(), marker_radius(s.marker), s.color, symbol);
+        }
     }
 }
 
@@ -799,8 +815,8 @@ fn quantile(sorted: &[f64], q: f64, method: QuartileMethod) -> f64 {
 pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let labels: Vec<String> = data.series.iter().map(|s| s.name.clone()).collect();
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
-    let ys = nice_scale(lo, hi, false);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
+    let ys = nice_scale_with(lo, hi, false, &chart.y_axis);
+    let f = Fmt::new(chart.y_axis.num_fmt.as_deref().unwrap_or_else(|| data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General")));
     let plot = frame(ctx, area, CatAxis::Labels(Labels::List(&labels), &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
     if !plot.ok() {
         return;
@@ -823,17 +839,36 @@ pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: 
         let whi = v.iter().rev().copied().find(|x| *x <= fhi).unwrap_or(q3);
         let mean = v.iter().sum::<f64>() / v.len() as f64;
         let c = plot.x + (i as f32 + 0.5) * cw;
-        ctx.vline(c, vy(whi), vy(q3), s.color, 1.25);
-        ctx.vline(c, vy(q1), vy(wlo), s.color, 1.25);
-        ctx.hline(c - bw / 4.0, c + bw / 4.0, vy(whi), s.color, 1.25);
-        ctx.hline(c - bw / 4.0, c + bw / 4.0, vy(wlo), s.color, 1.25);
-        let (yt, yb) = (vy(q3), vy(q1));
-        ctx.rect(c - bw / 2.0, yt, bw, (yb - yt).max(0.5), s.color, None);
-        ctx.hline(c - bw / 2.0, c + bw / 2.0, vy(med), WHITE, 1.5);
-        let (mx, my, d) = (c, vy(mean), 3.0);
-        ctx.line(vec![[mx - d, my - d], [mx + d, my + d]], WHITE, 1.25);
-        ctx.line(vec![[mx - d, my + d], [mx + d, my - d]], WHITE, 1.25);
-        for o in v.iter().filter(|x| **x < flo || **x > fhi).take(MAX_MARKERS) {
+        let in_y = |x: f64| x >= ys.min && x <= ys.max;
+        let clamp_span = |a: f64, b: f64| {
+            let (lo_v, hi_v) = (a.min(b), a.max(b));
+            (hi_v >= ys.min && lo_v <= ys.max).then(|| (lo_v.clamp(ys.min, ys.max), hi_v.clamp(ys.min, ys.max)))
+        };
+        if let Some((a, b)) = clamp_span(q3, whi) {
+            ctx.vline(c, vy(b), vy(a), s.color, 1.25);
+        }
+        if let Some((a, b)) = clamp_span(wlo, q1) {
+            ctx.vline(c, vy(b), vy(a), s.color, 1.25);
+        }
+        if in_y(whi) {
+            ctx.hline(c - bw / 4.0, c + bw / 4.0, vy(whi), s.color, 1.25);
+        }
+        if in_y(wlo) {
+            ctx.hline(c - bw / 4.0, c + bw / 4.0, vy(wlo), s.color, 1.25);
+        }
+        if let Some((a, b)) = clamp_span(q1, q3) {
+            let (yt, yb) = (vy(b), vy(a));
+            ctx.rect(c - bw / 2.0, yt, bw, (yb - yt).max(0.5), s.color, None);
+        }
+        if in_y(med) {
+            ctx.hline(c - bw / 2.0, c + bw / 2.0, vy(med), WHITE, 1.5);
+        }
+        if in_y(mean) {
+            let (mx, my, d) = (c, vy(mean), 3.0);
+            ctx.line(vec![[mx - d, my - d], [mx + d, my + d]], WHITE, 1.25);
+            ctx.line(vec![[mx - d, my + d], [mx + d, my - d]], WHITE, 1.25);
+        }
+        for o in v.iter().filter(|x| (**x < flo || **x > fhi) && in_y(**x)).take(MAX_MARKERS) {
             ctx.out.push(Prim::Circle { cx: c, cy: vy(*o), r: 2.5, fill: None, stroke: Some((s.color, 1.0)) });
         }
     }
@@ -848,8 +883,8 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     let labels = Labels::cats(data, ncat);
     let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
-    let ys = nice_scale(lo, hi, false);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"));
+    let ys = nice_scale_with(lo, hi, false, &chart.y_axis);
+    let f = Fmt::new(chart.y_axis.num_fmt.as_deref().unwrap_or_else(|| data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General")));
     let plot = frame(ctx, area, CatAxis::Labels(labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
     if !plot.ok() {
         return;
@@ -900,17 +935,20 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     for j in 0..ncat {
         let c = plot.x + (j as f32 + 0.5) * cw;
         runs.at(ctx, c, &draw);
-        if let (Some(h), Some(l)) = (get(high, j), get(low, j)) {
-            let (yh, yl) = (vy(h), vy(l));
+        if let (Some(h), Some(l)) = (get(high, j), get(low, j))
+            && h.max(l) >= ys.min
+            && h.min(l) <= ys.max
+        {
+            let (yh, yl) = (vy(h.clamp(ys.min, ys.max)), vy(l.clamp(ys.min, ys.max)));
             runs.add(ctx, HIGH_LOW, [c, yh, yl, 0.0], (c, yh.min(yl), yh.max(yl)), &draw);
         }
         match (get(open, j), get(close, j)) {
-            (Some(o), Some(cl)) => {
-                let (yo, yc) = (vy(o), vy(cl));
-                let (x, top, h) = (c - bw / 2.0, yo.min(yc), (yo - yc).abs().max(0.75));
+            (Some(o), Some(cl)) if o.max(cl) >= ys.min && o.min(cl) <= ys.max => {
+                let (yo, yc) = (vy(o.clamp(ys.min, ys.max)), vy(cl.clamp(ys.min, ys.max)));
+                let (x, top, h) = (c - bw / 2.0, yo.min(yc), (yo - yc).abs().max(0.75).min((plot.bottom() - yo.min(yc)).max(0.75)));
                 runs.add(ctx, if cl >= o { RISE } else { FALL }, [x, top, bw, h], (x, top, top + h), &draw);
             }
-            (None, Some(cl)) => {
+            (None, Some(cl)) if cl >= ys.min && cl <= ys.max => {
                 let y = vy(cl);
                 if high.is_some() {
                     runs.add(ctx, TICK, [c, c + tick, y, 0.0], (c, y - 0.625, y + 0.625), &draw);

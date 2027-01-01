@@ -219,6 +219,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         if let Some(cx_xml) = cx.optional_xml(&target)? {
                             let chartex = uri.contains("chartex");
                             let was_exceeded = cx.chart_budget.exceeded;
+                            let was_picture_markers = cx.chart_budget.picture_markers_dropped;
                             let read = if chartex {
                                 crate::chartex::read_chartex(&cx_xml).map(|c| (c, Vec::new()))
                             } else {
@@ -230,6 +231,9 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                     ch.anchor = anchor;
                                     if !was_exceeded && cx.chart_budget.exceeded {
                                         cx.warn("cached chart points were dropped after the workbook's chart import budget was exceeded");
+                                    }
+                                    if !was_picture_markers && cx.chart_budget.picture_markers_dropped {
+                                        cx.warn("picture chart markers are not supported and were replaced with default markers");
                                     }
                                     if !caches.is_empty() {
                                         cx.pivot_charts.push((ch.id, caches));

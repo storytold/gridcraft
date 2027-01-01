@@ -108,6 +108,7 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
                 kind: None,
                 quartiles: Default::default(),
                 smooth: false,
+                marker: Default::default(),
                 trendlines: Vec::new(),
                 number_format: None,
                 innermost_categories: false,
@@ -126,6 +127,7 @@ pub fn series_from_range(sh: &Sheet, r: RangeRef, by_rows: bool) -> Vec<Series> 
                 kind: None,
                 quartiles: Default::default(),
                 smooth: false,
+                marker: Default::default(),
                 trendlines: Vec::new(),
                 number_format: None,
                 innermost_categories: false,
@@ -299,6 +301,11 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         first_slice_angle: 0,
         x_title: None,
         y_title: None,
+        x_axis: Default::default(),
+        x2_axis: Default::default(),
+        show_x2_axis: false,
+        y_axis: Default::default(),
+        y2_axis: Default::default(),
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,
@@ -347,7 +354,14 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             if kind != c.kind && kind != ChartKind::Combo {
                 for series in &mut c.series {
                     series.kind = None;
+                    series.marker = Default::default();
                 }
+            }
+            let is_xy = |k: ChartKind| matches!(k, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+            if kind != c.kind && is_xy(kind) != is_xy(c.kind) {
+                c.x_axis = Default::default();
+                c.x2_axis = Default::default();
+                c.show_x2_axis = false;
             }
             c.kind = kind;
             if !c.supports_data_table() {
@@ -501,4 +515,70 @@ pub(super) fn chart_delete(s: &mut Session, p: &Json) -> Result<Json> {
         cx.sheet_mut(si)?.charts.remove(ci);
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gridcraft_model::{Marker, MarkerSymbol};
+    use serde_json::json;
+
+    #[test]
+    fn chart_set_type_change_clears_series_markers() {
+        let mut s = Session::new();
+        s.run("file.new", json!({})).unwrap();
+        s.run("range.setValues", json!({"range": "A1:B3", "values": [[1, 10], [2, 20], [3, 30]]})).unwrap();
+        let res = s.run("insert.chart", json!({"range": "A1:B3", "type": "scatter", "subtype": "lines"})).unwrap();
+        let id = res["chart"].as_u64().unwrap() as u32;
+        // Simulate imported scatterStyle="line" (which stores MarkerSymbol::None).
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0].series[0].marker =
+            Marker { symbol: Some(MarkerSymbol::None), size: None };
+        // Switching ScatterLines -> Scatter must reset series.marker so Scatter is not blank.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Scatter);
+        assert_eq!(ch.series[0].marker, Marker::default());
+
+        // Switching LineMarkers (with explicit Diamond) -> Line must not leak markers.
+        s.run("chart.set", json!({"chart": id, "type": "line", "subtype": "markers"})).unwrap();
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0].series[0].marker =
+            Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(10) };
+        s.run("chart.set", json!({"chart": id, "type": "line"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Line);
+        assert_eq!(ch.series[0].marker, Marker::default());
+
+        // N3: Switching Scatter (with fixed X/X2 limits) -> Column resets x_axis/x2_axis/show_x2_axis.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        {
+            let ch = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+            ch.x_axis = gridcraft_model::ChartAxis { min: Some(590.0), max: Some(760.0), ..Default::default() };
+            ch.x2_axis = gridcraft_model::ChartAxis { min: Some(100.0), max: Some(200.0), ..Default::default() };
+            ch.show_x2_axis = true;
+        }
+        s.run("chart.set", json!({"chart": id, "type": "column"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::ColumnClustered);
+        assert_eq!(ch.x_axis, gridcraft_model::ChartAxis::default());
+        assert_eq!(ch.x2_axis, gridcraft_model::ChartAxis::default());
+        assert!(!ch.show_x2_axis);
+
+        // Switching Scatter -> Combo also resets XY x_axis/x2_axis/show_x2_axis while keeping series markers.
+        s.run("chart.set", json!({"chart": id, "type": "scatter"})).unwrap();
+        let keep_marker = Marker { symbol: Some(MarkerSymbol::Diamond), size: Some(9) };
+        {
+            let ch = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().charts[0];
+            ch.x_axis = gridcraft_model::ChartAxis { min: Some(590.0), max: Some(760.0), ..Default::default() };
+            ch.x2_axis = gridcraft_model::ChartAxis { min: Some(100.0), max: Some(200.0), ..Default::default() };
+            ch.show_x2_axis = true;
+            ch.series[0].marker = keep_marker;
+        }
+        s.run("chart.set", json!({"chart": id, "type": "combo"})).unwrap();
+        let ch = &s.doc().unwrap().wb.sheet(0).unwrap().charts[0];
+        assert_eq!(ch.kind, ChartKind::Combo);
+        assert_eq!(ch.x_axis, gridcraft_model::ChartAxis::default());
+        assert_eq!(ch.x2_axis, gridcraft_model::ChartAxis::default());
+        assert!(!ch.show_x2_axis);
+        assert_eq!(ch.series[0].marker, keep_marker);
+    }
 }
