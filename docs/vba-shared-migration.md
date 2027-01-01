@@ -22,13 +22,17 @@ for the earlier cross-checks and their limits. The proposed bridge carries no
 clock allowance. SQLite now uses the engine's existing native macro stopwatch.
 All six allowances introduced by the original import have been removed from
 the current GridCraft and shared proposals.
-Remote CI, architecture approval, native Windows/Excel/COM and accessibility remain open.
+Architecture approval and the canonical integrated head remain open. Native
+Windows staging passed the runtime, registered-provider COM, required live engine,
+file and editor selections. The current combined validation, native Excel/OLE,
+physical printing and graphical accessibility still need their respective evidence.
+See [the readiness record](vba-readiness-2027-01-01.md) for exact revisions and limits.
 
 ## Staged build reproduction
 
 Use GridCraft branch community/vba-v63-integration with sibling craft-libs branch
-`review/vba-shared` in [the combined staging fork](https://github.com/Matheus-TestUser1/craft-libs/tree/625ff095563a4896a42746d875824cfe49703aab).
-Use commit `625ff095563a4896a42746d875824cfe49703aab`. This combines the Windows extension,
+`review/vba-shared` in [the combined staging fork](https://github.com/Matheus-TestUser1/craft-libs/tree/9fbf16d80ade49e760987e69e408f21f81afb9fd).
+Use commit `9fbf16d80ade49e760987e69e408f21f81afb9fd`. This combines the Windows extension,
 bridge and corrected interpreter for local builds. The upstream drafts are
 independent. Neither new crate branch alone supplies the whole staging tree.
 The runtime on Windows needs the wrapper APIs. Reconcile the two Cargo.lock
@@ -46,7 +50,7 @@ Start in the GridCraft checkout. If you already have a sibling named
 The following commands create a new sibling without updating an existing one.
 
 ```sh
-git clone --branch review/vba-shared --single-branch https://github.com/Matheus-TestUser1/craft-libs.git ../craft-libs && git -C ../craft-libs switch --detach 625ff095563a4896a42746d875824cfe49703aab
+git clone --branch review/vba-shared --single-branch https://github.com/Matheus-TestUser1/craft-libs.git ../craft-libs && git -C ../craft-libs switch --detach 9fbf16d80ade49e760987e69e408f21f81afb9fd
 ```
 
 Confirm that `git -C ../craft-libs rev-parse HEAD` prints the revision above.
