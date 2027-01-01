@@ -331,7 +331,7 @@ fn apply_passes_every_measure_in_the_values_area() {
 
 /// Sets the field search box's query through the pane's control-channel state.
 fn set_query(h: &Harness, query: &str) {
-    gridcraft_ui_egui::model_pivot_pane::set_search(&h.ctx, query);
+    gridcraft_ui_egui::model_pivot_pane::set_search(&h.ctx, h.state().ui_window(), query);
 }
 
 /// One area's drop zone, as the pane recorded it this frame.
@@ -505,7 +505,7 @@ fn the_pane_exposes_the_search_query_and_its_drop_zones() {
     with_pivot(&mut h, None);
     set_query(&h, "reg");
     h.run_steps(2);
-    assert_eq!(gridcraft_ui_egui::model_pivot_pane::search(&h.ctx), "reg", "the pane reports the query it renders");
+    assert_eq!(gridcraft_ui_egui::model_pivot_pane::search(&h.ctx, h.state().ui_window()), "reg", "the pane reports the query it renders");
     assert!(shown(&h, "Region") && !shown(&h, "Category"));
     for title in ["Filters", "Columns", "Rows", "Values"] {
         assert!(area(&h, title).is_positive(), "the `{title}` area reports its drop zone");
@@ -550,7 +550,7 @@ fn typing_in_the_search_box_filters_the_tree() {
     h.run_steps(2);
     h.input_mut().events.push(Event::Text("cat".into()));
     h.run_steps(2);
-    assert_eq!(gridcraft_ui_egui::model_pivot_pane::search(&h.ctx), "cat", "the box holds what was typed");
+    assert_eq!(gridcraft_ui_egui::model_pivot_pane::search(&h.ctx, h.state().ui_window()), "cat", "the box holds what was typed");
     assert!(shown(&h, "Category"), "the typed query filters the tree");
     assert!(!shown(&h, "Region") && !shown(&h, "Name"));
     // Clearing the box restores the whole tree.

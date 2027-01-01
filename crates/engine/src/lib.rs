@@ -585,6 +585,10 @@ pub struct Session {
     pub dax_model_revision: u64,
     /// Generation of the loaded model, incremented only when a different model replaces it.
     pub dax_model_generation: u64,
+    /// Generation whose model content a rollback restored under the current generation, when the
+    /// restore had to advance the generation number. Attribution keyed on that generation still
+    /// describes edits present in the restored model; `dataModel.load` clears it.
+    pub dax_model_restored_from: Option<u64>,
     /// The open workbook ([`DocState::uid`]) this session's model is bound to: set when its tables,
     /// columns, row data and measures are verified against the workbook's embedded model, cleared
     /// by `dataModel.load`. Only a bound model may rewrite `xl/model/item.data`'s measures; later

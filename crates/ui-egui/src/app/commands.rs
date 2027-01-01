@@ -26,8 +26,11 @@ impl SheetApp {
             let published_before = if matches!(id, "dataModel.createPivot" | "insert.modelPivotTable") {
                 self.session.active().and_then(|d| {
                     let uid = d.uid;
-                    let publication = self.agent_model_published.get(&uid)?;
-                    (crate::control::workbook_preserved_fingerprint(&d.wb) == publication.fingerprint).then_some(uid)
+                    let fingerprint = crate::control::workbook_preserved_fingerprint(&d.wb);
+                    self.agent_model_published
+                        .get(&uid)
+                        .is_some_and(|list| list.iter().any(|publication| publication.fingerprint == fingerprint))
+                        .then_some(uid)
                 })
             } else {
                 None
@@ -46,19 +49,24 @@ impl SheetApp {
                 if let Some(uid) = self.session.dax_model_binding
                     && self.session.documents().iter().any(|d| d.uid == uid)
                 {
-                    self.agent_model_roots.insert(uid, roots.clone());
+                    self.add_model_scope(uid, roots.clone());
                     self.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
                     self.agent_model_pending = None;
                 } else {
                     self.agent_model_pending = Some(crate::AgentModelPending { roots, generation, revision });
                 }
-                // The roots stay while the dialog still carries the model draft it was given:
-                // the load that follows is still the agent's, so it stays confined to the
-                // agent's folders.
+                // The roots stay while the dialog is still open: a draft the agent set (inline
+                // JSON or a model file path) can still be loaded later, and that load must stay
+                // confined to the agent's folders. A dialog being rendered has its values out of
+                // `self.dialog`, so it counts as open; closing the dialog drops its roots.
                 if let Some(dialog_id) = dialog_id {
-                    let keeps_draft = self.dialog.as_ref().is_some_and(|dialog| {
-                        dialog.id == dialog_id && dialog.values.get("modelJson").and_then(Json::as_str).is_some_and(|text| !text.trim().is_empty())
-                    });
+                    let keeps_draft = self.rendered_dialog == Some(dialog_id)
+                        || self.dialog.as_ref().is_some_and(|dialog| {
+                            dialog.id == dialog_id
+                                && ["modelJson", "path"]
+                                    .iter()
+                                    .any(|key| dialog.values.get(*key).and_then(Json::as_str).is_some_and(|text| !text.trim().is_empty()))
+                        });
                     if !keeps_draft {
                         self.agent_dialog_roots.remove(&dialog_id);
                     }
@@ -76,7 +84,7 @@ impl SheetApp {
                 let agent_owns = self.agent_model_changed.get(&uid).is_some_and(|edit| edit.generation == generation);
                 if agent_owns || published_before == Some(uid) {
                     let fingerprint = self.session.active().map(|d| crate::control::workbook_preserved_fingerprint(&d.wb)).unwrap_or(0);
-                    self.agent_model_published.insert(uid, crate::AgentModelPublication { fingerprint, revision });
+                    self.add_model_publication(uid, crate::AgentModelPublication { fingerprint, revision });
                 }
             }
             if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {

@@ -140,6 +140,7 @@ impl ModelSaved {
         // never changed the model keeps the saved generation exactly.
         if s.dax_model_generation != self.dax_model_generation {
             s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
+            s.dax_model_restored_from = Some(self.dax_model_generation);
         }
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;
@@ -1186,6 +1187,7 @@ impl Saved {
         // a fresh one so caches keyed on the consumed generation cannot match a later load.
         if s.dax_model_generation != self.dax_model_generation {
             s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
+            s.dax_model_restored_from = Some(self.dax_model_generation);
         }
         s.dax_model_binding = self.dax_model_binding;
         s.dax_view = self.dax_view;

@@ -2657,6 +2657,34 @@ fn a_debugger_rollback_that_changed_no_model_keeps_its_generation() {
 }
 
 #[test]
+fn a_rollback_records_the_generation_whose_model_came_back() {
+    let mut s = s();
+    let model = |name: &str| {
+        format!(
+            r#"{{"tables":[{{"name":"Sales","columns":[{{"name":"Amount","data_type":"Double"}}],"rows":[[1]]}}],"relationships":[],"measures":[{{"name":"{name}","formula":"SUM(Sales[Amount])","table":"Sales"}}]}}"#
+        )
+    };
+    s.execute("dataModel.load", json!({"json": model("A")})).unwrap();
+    let before = s.dax_model_generation();
+    assert_eq!(s.dax_model_restored_from, None, "a loaded model is not a restored one");
+    put(
+        &mut s,
+        json!({"name": "LoadB", "steps": [
+            {"command": "dataModel.load", "params": {"json": model("B")}},
+            {"command": "dataModel.status", "params": {}}
+        ]}),
+    );
+    s.execute("macro.debug", json!({"action": "start", "name": "LoadB"})).unwrap();
+    s.execute("macro.debug", json!({"action": "step"})).unwrap();
+    assert_eq!(s.dax_model_restored_from, None, "the intervening load is not a restore");
+    s.execute("macro.debug", json!({"action": "stop"})).unwrap();
+    assert_ne!(s.dax_model_generation(), before, "the rollback advanced the generation");
+    assert_eq!(s.dax_model_restored_from, Some(before), "the rollback names the generation whose model it restored");
+    s.execute("dataModel.load", json!({"json": model("C")})).unwrap();
+    assert_eq!(s.dax_model_restored_from, None, "a newly loaded model clears the restored generation");
+}
+
+#[test]
 fn actual_run_rollback_restores_data_model_edits() {
     let mut s = s();
     s.execute(

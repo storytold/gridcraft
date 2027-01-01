@@ -325,10 +325,10 @@ struct State {
     /// rewriting the last one, and another workbook's report of the same name never binds to it.
     written: Option<(u64, String)>,
     draft: Option<Draft>,
-    /// Agent folders that set placements in the current draft, until Apply commits them or the
-    /// draft is replaced.
+    /// Every agent folder grant that set placements in the current draft, until Apply commits
+    /// them or the draft is replaced. A later scope adds to the list instead of replacing it.
     #[cfg(not(target_arch = "wasm32"))]
-    draft_roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    draft_roots: Vec<crate::AgentRoots>,
     /// The last command error, shown in the pane (no toast).
     error: Option<String>,
     /// The user reopened the pane from its tab.
@@ -397,18 +397,21 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         return;
     }
     let Some(uid) = app.session.active().map(|doc| doc.uid) else { return };
+    // Each native window keeps its own pane state: another workbook's window must not rebind this
+    // window's draft or drop its attribution.
+    let window = app.ui_window();
     // Model edits are session state and do not bump the document revision, so the model is part
     // of the key by its contents, not by a revision number.
     let Some(model) = app.session.dax_model.as_ref().map(model_hash) else {
         // Without a model there is nothing to read, and no model PivotTable to describe.
-        let mut state = load(ui.ctx());
+        let mut state = load(ui.ctx(), window);
         state.all = None;
         state.one = None;
         state.members = None;
-        store(ui.ctx(), &state);
+        store(ui.ctx(), window, &state);
         return;
     };
-    let mut state = load(ui.ctx());
+    let mut state = load(ui.ctx(), window);
     // The field list reads the model's metadata and the package's kept pivot parts; it runs only
     // when it can tell the person something: the workbook carries model PivotTables (their parts
     // are in the package) or the pane was opened to build one. The part fingerprint is therefore
@@ -418,7 +421,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     if !state.opened && (state.closed || !kept) {
         // Nothing read: the closed pane's strip is all there is to paint.
         reopen_tab(ui, &mut state);
-        store(ui.ctx(), &state);
+        store(ui.ctx(), window, &state);
         return;
     }
     let key = field_list_key(app, &mut state, uid, model);
@@ -453,7 +456,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             state.draft = None;
             #[cfg(not(target_arch = "wasm32"))]
             {
-                state.draft_roots = None;
+                state.draft_roots.clear();
             }
             state.error = None;
             state.members = None;
@@ -482,7 +485,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         // Nothing read: the closed pane's strip is all there is to paint.
         reopen_tab(ui, &mut state);
     }
-    store(ui.ctx(), &state);
+    store(ui.ctx(), window, &state);
 }
 
 /// Whether the workbook's package carries PivotTable parts: the only place a model PivotTable lives.
@@ -736,12 +739,18 @@ fn is_column(reference: &str, fields: &[TableFields]) -> bool {
     fields.iter().flat_map(|table| &table.columns).any(|field| field.reference == reference)
 }
 
-fn load(ctx: &egui::Context) -> State {
-    ctx.data_mut(|data| data.get_temp::<State>(egui::Id::unique(PANE)).unwrap_or_default())
+/// The pane state's entry in the context: one per native window, so each workbook window keeps
+/// its own draft and attribution even though the windows share one egui context.
+fn state_id(window: Option<u64>) -> egui::Id {
+    egui::Id::unique(PANE).with(window)
 }
 
-fn store(ctx: &egui::Context, state: &State) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(PANE), state.clone()));
+fn load(ctx: &egui::Context, window: Option<u64>) -> State {
+    ctx.data_mut(|data| data.get_temp::<State>(state_id(window)).unwrap_or_default())
+}
+
+fn store(ctx: &egui::Context, window: Option<u64>, state: &State) {
+    ctx.data_mut(|data| data.insert_temp(state_id(window), state.clone()));
 }
 
 /// The pane draft's identity for agent attribution: changes when the bound report or its pending
@@ -775,19 +784,25 @@ fn draft_token_of(state: &State) -> u64 {
 
 /// The pane draft's identity, for `control::poll_agents` to see which queued agent input changed it.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn draft_token(ctx: &egui::Context) -> u64 {
-    draft_token_of(&load(ctx))
+pub(crate) fn draft_token(ctx: &egui::Context, window: Option<u64>) -> u64 {
+    draft_token_of(&load(ctx, window))
 }
 
-/// Records that agent input changed the pane draft: a later commit of those placements keeps the
-/// agent's write roots until Apply (or a rebind) replaces the draft.
+/// Records that agent input changed the pane draft: a later commit of those placements keeps every
+/// agent's write roots that contributed to it, until Apply (or a rebind) replaces the draft.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn mark_draft_agent_roots(ctx: &egui::Context, roots: std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>) {
-    let mut state = load(ctx);
+pub(crate) fn mark_draft_agent_roots(
+    ctx: &egui::Context,
+    window: Option<u64>,
+    roots: std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>,
+) {
+    let mut state = load(ctx, window);
     // A rebind that only changed the report leaves no placements behind: an empty draft
     // must not claim the agent's ownership.
-    state.draft_roots = state.draft.as_ref().map(|_| roots);
-    store(ctx, &state);
+    if state.draft.is_some() {
+        crate::merge_scope(&mut state.draft_roots, &roots);
+    }
+    store(ctx, window, &state);
 }
 
 /// The field search box's stable id, so a control request or a test can focus it.
@@ -797,15 +812,15 @@ pub fn search_id() -> egui::Id {
 
 /// Sets the field tree's search query from outside the frame — a control request or a test — so
 /// the next frame filters the tree without anyone typing into the box.
-pub fn set_search(ctx: &egui::Context, query: &str) {
-    let mut state = load(ctx);
+pub fn set_search(ctx: &egui::Context, window: Option<u64>, query: &str) {
+    let mut state = load(ctx, window);
     state.search = query.chars().take(MAX_SEARCH_CHARS).collect();
-    store(ctx, &state);
+    store(ctx, window, &state);
 }
 
 /// The query the field tree is filtered by; empty when the box is clear.
-pub fn search(ctx: &egui::Context) -> String {
-    load(ctx).search
+pub fn search(ctx: &egui::Context, window: Option<u64>) -> String {
+    load(ctx, window).search
 }
 
 /// One area's drop zone, for the control channel and tests (matching is case-insensitive).
@@ -891,7 +906,7 @@ fn reopen_tab(ui: &mut Ui, state: &mut State) {
             state.draft = None;
             #[cfg(not(target_arch = "wasm32"))]
             {
-                state.draft_roots = None;
+                state.draft_roots.clear();
             }
         }
     });
@@ -1023,17 +1038,19 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
     let mut written = false;
     if apply {
         // Placements an agent set keep its write roots through the commit: a later Apply by the
-        // person publishes them into the workbook under that agent's confinement.
+        // person publishes them into the workbook under every agent's confinement that set them.
         #[cfg(not(target_arch = "wasm32"))]
         let committed_roots = state.draft_roots.clone();
         #[cfg(not(target_arch = "wasm32"))]
-        let previous = committed_roots.as_ref().and_then(|roots| {
-            let uid = app.session.active().map(|doc| doc.uid)?;
+        let previous = app.session.active().map(|doc| doc.uid).filter(|_| !committed_roots.is_empty()).map(|uid| {
             let generation = app.session.dax_model_generation();
             let revision = app.session.dax_model_revision();
-            let old_roots = app.agent_model_roots.insert(uid, roots.clone());
+            let old_roots = app.agent_model_roots.get(&uid).cloned();
+            for roots in &committed_roots {
+                app.add_model_scope(uid, roots.clone());
+            }
             let old_edit = app.agent_model_changed.insert(uid, crate::AgentModelEdit { generation, revision });
-            Some((uid, old_roots, old_edit))
+            (uid, old_roots, old_edit)
         });
         let result = app.run("dataModel.createPivot", apply_params(view, &draft));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1082,7 +1099,7 @@ fn draw(app: &mut SheetApp, ui: &mut Ui, state: &mut State, draft: &Draft, view:
         state.draft = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            state.draft_roots = None;
+            state.draft_roots.clear();
         }
     } else if changed {
         state.draft = Some(draft);
@@ -1979,5 +1996,36 @@ mod tests {
         // A table whose name holds an apostrophe round-trips, and `]]` decodes to `]`.
         assert_eq!(parse_reference("'It''s'[Amount]]2]"), Some(("It's".to_string(), "Amount]2".to_string())));
         assert_eq!(values_formula("'It''s'[Amount]]2]"), "VALUES('It''s'[Amount]]2])");
+    }
+
+    fn scope(name: &str) -> crate::AgentRoots {
+        #[allow(clippy::disallowed_methods)] // native-only fixture
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("gridcraft-pane-scope-{name}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        gridcraft_engine::file_access::AutomationRoots::new(Some(&dir), Some(&dir)).unwrap().unwrap()
+    }
+
+    /// A draft several scopes changed keeps every one of them, so Apply commits it under all of
+    /// them (AutoSave holds while they differ); a binding-only change claims none, and each native
+    /// window keeps its own pane state.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_draft_keeps_every_scope_that_changed_it() {
+        let ctx = egui::Context::default();
+        let window = Some(7);
+        let first = scope("first");
+        let second = scope("second");
+        mark_draft_agent_roots(&ctx, window, first.clone());
+        assert!(load(&ctx, window).draft_roots.is_empty(), "a binding-only change claims no scope");
+        let mut state = State::default();
+        state.draft = Some(Draft::default());
+        store(&ctx, window, &state);
+        mark_draft_agent_roots(&ctx, window, first.clone());
+        mark_draft_agent_roots(&ctx, window, second.clone());
+        let kept = load(&ctx, window).draft_roots;
+        assert_eq!(kept.len(), 2, "the draft keeps every scope that changed it");
+        assert!(crate::same_scope(&kept[0], &first) && crate::same_scope(&kept[1], &second));
+        assert!(load(&ctx, Some(9)).draft_roots.is_empty(), "another window keeps its own pane state");
     }
 }

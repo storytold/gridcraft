@@ -248,6 +248,22 @@ pub struct Perf {
 /// The folders an agent's requests may use (`gridcraft_engine::file_access`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
+
+/// Whether two agent folder grants confine writes (and reads) identically.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn same_scope(a: &gridcraft_engine::file_access::AutomationRoots, b: &gridcraft_engine::file_access::AutomationRoots) -> bool {
+    a.read_root() == b.read_root() && a.write_root() == b.write_root()
+}
+
+/// Adds `roots` to the agent folder grants a list keeps, when no equal scope is kept already: a
+/// later edit adds its restriction instead of replacing the earlier ones, which stay until the
+/// model content they cover is saved or discarded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn merge_scope(scopes: &mut Vec<AgentRoots>, roots: &AgentRoots) {
+    if !scopes.iter().any(|kept| same_scope(kept, roots)) {
+        scopes.push(roots.clone());
+    }
+}
 /// Each open workbook by document uid, to tell later which ones changed.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
@@ -337,20 +353,22 @@ pub struct SheetApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_changed: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
     /// Documents whose data model an agent changed (including a model published into the
-    /// workbook), with that agent's folders, kept separately from direct workbook changes so
-    /// releasing unreachable model attribution does not remove direct workbook confinement.
+    /// workbook), with every agent folder grant that must confine that content, kept separately
+    /// from direct workbook changes so releasing unreachable model attribution does not remove
+    /// direct workbook confinement. A later writer merges its roots instead of replacing them.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_roots: std::collections::HashMap<u64, std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
+    pub(crate) agent_model_roots: std::collections::HashMap<u64, Vec<AgentRoots>>,
     /// Documents whose bound session data model an agent changed, by the model generation and
     /// revision that was edited. Their workbook may not be dirty yet, so `agent_model_roots`
     /// keeps the provenance until a later Apply publishes the model.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_model_changed: std::collections::HashMap<u64, AgentModelEdit>,
-    /// Documents whose agent model edits have been published into the workbook by Apply, with a
-    /// fingerprint of the kept parts that carry that published state and the model revision the
-    /// publication covered, until the person's Save saves that state cleanly.
+    /// Documents whose agent model edits have been published into the workbook by Apply, one
+    /// entry for every publication still reachable from the current state or its undo and redo
+    /// history: a fingerprint of the kept parts that carry that published state and the model
+    /// revision the publication covered, until the person's Save saves that state cleanly.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_model_published: std::collections::HashMap<u64, AgentModelPublication>,
+    pub(crate) agent_model_published: std::collections::HashMap<u64, Vec<AgentModelPublication>>,
     /// Agent folders pending for a model edit made before the model was bound to any workbook;
     /// transferred to the destination document when binding occurs.
     #[cfg(not(target_arch = "wasm32"))]

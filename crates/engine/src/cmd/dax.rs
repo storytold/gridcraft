@@ -829,6 +829,7 @@ fn load(s: &mut Session, p: &Json) -> Result<Json> {
     s.dax_model = Some(model);
     s.dax_model_revision = s.dax_model_revision.wrapping_add(1);
     s.dax_model_generation = s.dax_model_generation.wrapping_add(1);
+    s.dax_model_restored_from = None;
     // A new model starts with a fresh window: old sorts and filters name tables that may be gone.
     s.dax_view = ModelView::default();
     s.dax_metadata = metadata;
