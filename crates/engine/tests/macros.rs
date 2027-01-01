@@ -29,7 +29,7 @@ fn main() {
         // This suite has no ignored cases; an ignored-only run must not execute it.
         return;
     }
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 9] = [
         ("macros_run_as_one_undo_step_and_call_the_host", macros_run_as_one_undo_step_and_call_the_host),
         ("a_failing_macro_changes_nothing", a_failing_macro_changes_nothing),
         ("macro_security_gates_running", macro_security_gates_running),
@@ -37,6 +37,7 @@ fn main() {
         ("ribbon_buttons_run_their_macro_and_are_saved", ribbon_buttons_run_their_macro_and_are_saved),
         ("ribbon_buttons_keep_their_add_in_plugin", ribbon_buttons_keep_their_add_in_plugin),
         ("a_recording_saved_in_another_workbook_names_that_workbook", a_recording_saved_in_another_workbook_names_that_workbook),
+        ("a_default_stop_checks_the_recording_workbook", a_default_stop_checks_the_recording_workbook),
         ("a_failed_macro_rolls_back_host_sync_settings", a_failed_macro_rolls_back_host_sync_settings),
     ];
     for (name, t) in tests {
@@ -300,6 +301,22 @@ fn modules_live_in_the_workbooks_vba_project() {
     assert!(back.vba_project.is_some());
     let code = s.execute("developer.recordToCode", json!({"steps": [{"command": "cell.set", "params": {"cell": "A1", "input": "5"}}]})).unwrap();
     assert!(code["source"].as_str().unwrap().contains("1 steps"));
+    assert!(gridcraft_engine::plugin::unload(PLUGIN));
+}
+
+fn a_default_stop_checks_the_recording_workbook() {
+    let mut s = session();
+    let recording = s.active().unwrap().uid;
+    s.execute("developer.recordMacro", json!({})).unwrap();
+    // A second workbook, shared in a room where this person can only view: a stop with no
+    // `stop` flag still ends the recording, and it saves into the recording's workbook rather
+    // than being refused for the read-only one that happens to be active.
+    s.execute("file.new", json!({})).unwrap();
+    s.collab_serve_in_memory("transport-a");
+    s.execute("collab.share", json!({"plugin": "transport-a", "room": "r", "role": "view"})).unwrap();
+    let r = s.execute("developer.recordMacro", json!({})).expect("the default stop is allowed");
+    assert_eq!(r["doc"], json!(recording), "the recording saved into the workbook it started in");
+    assert_eq!(r["recording"], json!(false));
     assert!(gridcraft_engine::plugin::unload(PLUGIN));
 }
 

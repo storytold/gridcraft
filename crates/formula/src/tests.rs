@@ -1,5 +1,5 @@
 use super::*;
-use crate::adjust::{Axis, Edit, adjust, rename_sheet, rename_sheets, shift_relative, transpose_relative};
+use crate::adjust::{Axis, Edit, adjust, move_lines, rename_sheet, rename_sheets, shift_relative, transpose_relative};
 
 fn rt(src: &str) -> String {
     match parse(src) {
@@ -832,6 +832,18 @@ fn default_dialect_prints_excel_text_unchanged() -> Result<(), ParseError> {
         assert_eq!(print(&e), a1);
         assert_eq!(printer::print_r1c1(&e, at), r1c1, "{a1}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_moved_line_keeps_a_reversed_range_its_direction() -> Result<(), Box<dyn std::error::Error>> {
+    // A row move that doesn't touch the range must not turn `A$5:A1` into `A$1:A5`: the anchors
+    // belong to the endpoints, which keep their order.
+    assert_eq!(print(&move_lines(parse("SUM(A$5:A1)")?, "S", "S", Axis::Rows, 10, 1, 11)), "SUM(A$5:A1)");
+    // The same for a column range and for whole-row and whole-column references.
+    assert_eq!(print(&move_lines(parse("SUM($E1:$A5)")?, "S", "S", Axis::Cols, 10, 1, 11)), "SUM($E1:$A5)");
+    assert_eq!(print(&move_lines(parse("SUM(5:1)")?, "S", "S", Axis::Rows, 10, 1, 11)), "SUM(5:1)");
+    assert_eq!(print(&move_lines(parse("SUM(E:A)")?, "S", "S", Axis::Cols, 10, 1, 11)), "SUM(E:A)");
     Ok(())
 }
 

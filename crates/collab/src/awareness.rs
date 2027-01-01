@@ -6,7 +6,7 @@
 //! colId, rowId, colId]]}}` with schema-1 ids. A client that hasn't renewed its state for 30 s
 //! is gone (peers renew every 15 s).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::Value as Json;
 
@@ -16,6 +16,11 @@ use crate::CollabError;
 pub const TIMEOUT_MS: u64 = 30_000;
 /// The local state is sent again after this long, so others don't forget us.
 pub const RENEW_MS: u64 = 15_000;
+/// The most departure records kept. A room member can send an update for any client id, so
+/// the map cannot grow for the life of the room: past this many, the oldest departures are
+/// dropped. Dropping one loses its protection against a late update, so the cap is far above
+/// the number of peers a room holds.
+pub const MAX_DEPARTURES: usize = 1024;
 
 /// One client's entry.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +42,9 @@ pub struct Awareness {
     /// (clock, when seen) of peers that left: retained after they disappear from `peers` so a
     /// delayed older presence update cannot bring them back.
     pub departures: BTreeMap<u64, (u64, u64)>,
+    /// The departures in the order they were recorded, so the oldest can be dropped when the
+    /// map is full.
+    departure_order: VecDeque<(u64, u64)>,
 }
 
 fn write_varuint(out: &mut Vec<u8>, mut v: u64) {
@@ -142,7 +150,7 @@ impl Awareness {
                 continue;
             }
             if state.is_none() {
-                self.departures.insert(id, (clock, now));
+                self.record_departure(id, clock, now);
             }
             let newer = match self.peers.get(&id) {
                 Some(p) => clock > p.clock || (clock == p.clock && state.is_none() && p.state.is_some()),
@@ -164,15 +172,29 @@ impl Awareness {
     /// Forgets peers not heard of for [`TIMEOUT_MS`] and those that left. Returns whether any went.
     pub fn prune(&mut self, now: u64) -> bool {
         let before = self.peers.len();
-        for (id, p) in &self.peers {
-            if p.state.is_some() && now.saturating_sub(p.seen) >= TIMEOUT_MS {
-                self.departures.insert(*id, (p.clock, now));
-            }
+        let timed_out: Vec<(u64, u64)> =
+            self.peers.iter().filter(|(_, p)| p.state.is_some() && now.saturating_sub(p.seen) >= TIMEOUT_MS).map(|(id, p)| (*id, p.clock)).collect();
+        for (id, clock) in timed_out {
+            self.record_departure(id, clock, now);
         }
         self.peers.retain(|_, p| p.state.is_some() && now.saturating_sub(p.seen) < TIMEOUT_MS);
-        // A departure's clock is kept for good: a delayed older presence must never resurrect
-        // the peer. The map is bounded by the number of peers ever seen, not by time.
+        // A departure's clock is kept as long as the map holds it: a delayed older presence
+        // must never resurrect the peer. The map is bounded, so the oldest departures are
+        // dropped once there are more than `MAX_DEPARTURES` of them.
         before != self.peers.len()
+    }
+
+    /// Records that the peer `id` left at `clock`, keeping the departure map bounded.
+    fn record_departure(&mut self, id: u64, clock: u64, now: u64) {
+        self.departures.insert(id, (clock, now));
+        self.departure_order.push_back((id, clock));
+        while self.departures.len() > MAX_DEPARTURES {
+            let Some((old_id, old_clock)) = self.departure_order.pop_front() else { break };
+            // A peer that left again has a newer record; that one is dropped last.
+            if self.departures.get(&old_id).is_some_and(|&(c, _)| c == old_clock) {
+                self.departures.remove(&old_id);
+            }
+        }
     }
 
     /// The peers present now, with their state.
@@ -219,6 +241,24 @@ mod tests {
         assert!(decode(&[1, 1, 1, 9, b'{']).is_err());
         assert!(decode(&[0xff; 20]).is_err());
         assert_eq!(decode(&encode(&[(300, 70000, None)])).expect("decode"), vec![(300, 70000, None)]);
+    }
+
+    #[test]
+    fn the_departure_map_is_bounded() {
+        let mut a = Awareness::new(1);
+        // A room member can send an update for any client id, so the departure map cannot
+        // grow for the life of the room.
+        let last = MAX_DEPARTURES as u64 + 51;
+        for id in 2..=last {
+            a.apply(&encode(&[(id, 1, None)]), 0).expect("apply");
+        }
+        assert_eq!(a.departures.len(), MAX_DEPARTURES);
+        // The oldest departures are the ones dropped.
+        assert!(!a.departures.contains_key(&2));
+        // A departure still remembered keeps a late update from reviving the peer.
+        assert!(a.departures.contains_key(&last));
+        assert!(!a.apply(&encode(&[(last, 1, Some(&json!({"x": 1})))]), 1).expect("apply"));
+        assert!(!a.present().any(|(id, _)| id == last), "the departed peer stays gone");
     }
 
     #[test]

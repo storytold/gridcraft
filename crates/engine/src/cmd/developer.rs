@@ -548,9 +548,17 @@ fn record_to_code(s: &mut Session, p: &Json) -> Result<Json> {
     call(s, ID, &plugin, "macros/record", json!({"steps": steps}))
 }
 
+/// Whether `developer.recordMacro` ends the recording it is called for: an explicit `stop`
+/// says so, and without one a recording in progress is stopped. The dispatcher's writability
+/// check uses the same answer, so a stop never runs against a different workbook than the one
+/// it was checked for.
+pub(crate) fn record_macro_stops(recording: bool, p: &Json) -> bool {
+    p.get("stop").and_then(Json::as_bool).unwrap_or(recording)
+}
+
 fn record_macro(s: &mut Session, p: &Json) -> Result<Json> {
     const ID: &str = "developer.recordMacro";
-    let stop = p.get("stop").and_then(Json::as_bool).unwrap_or(s.recording.is_some());
+    let stop = record_macro_stops(s.recording.is_some(), p);
     if !stop {
         macro_plugin(ID, p)?;
         s.recording = Some(s.journal.len());

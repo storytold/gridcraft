@@ -2425,7 +2425,7 @@ impl Session {
             && let Some(why) = {
                 // Stopping a recording saves into its starting workbook, so check that
                 // workbook's room rather than whatever window is active now.
-                let stop_target = (id == "developer.recordMacro" && params.get("stop").and_then(Json::as_bool) == Some(true))
+                let stop_target = (id == "developer.recordMacro" && cmd::developer::record_macro_stops(self.recording.is_some(), &params))
                     .then_some(self.recording_doc)
                     .flatten();
                 match stop_target {

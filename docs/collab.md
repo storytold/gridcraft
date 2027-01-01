@@ -152,7 +152,9 @@ reconnecting in N s"), everyone in the room, and **Close** instead of Leave. The
 others' selections and edits, and the Chat pane work as in any live session. Nextcloud shows no
 close button, so the title bar gets one (**Close**, at the right end), and File › Close and
 Cmd/Ctrl+W close the document in Nextcloud too: with unsaved changes the room saves first
-(waiting up to 10 s), then the editor closes. **Save** (Cmd/Ctrl+S, the title bar's Save, Save
+(waiting up to 10 s), and the editor closes only once that save succeeded. A save that doesn't
+finish in time cancels the close: the workbook stays open and editable, and the person closes
+it again once saving works. **Save** (Cmd/Ctrl+S, the title bar's Save, Save
 As .xlsx) asks the room to save now; exports (PDF, CSV, web page) still download. A viewer
 (`role=view`) reads along and chats, can't edit or save. When the session expires the workbook
 becomes read-only and a message says to open the file again from Nextcloud.
@@ -168,7 +170,9 @@ becomes read-only and a message says to open the file again from Nextcloud.
   **Joining** (`seed=0`): `collab.join` semantics, read-only until the room's sync step 2.
 - **The room.** `new WebSocket(<ws>?token=<token>)`, binary frames in y-websocket's lib0 framing
   (protocol 2, Appendix B): `0/0` sync step 1, `0/1` sync step 2, `0/2` update, `1` awareness,
-  `2/0` permission denied, `3` query awareness (ignored), `100` craft-live control (JSON). It
+  `2/0` permission denied, `3` query awareness (the client answers with its cached awareness
+state when it has one, so a newcomer's first presence update isn't left unanswered),
+`100` craft-live control (JSON). It
   sends control `hello {clientId, can: ["upload"], client}` first, then its sync step 1; answers
   the room's sync step 1; sends one update per committed command and its awareness (selection,
   user, typing) at most 20 times a second. The engine's room is served in memory (transport id
@@ -178,9 +182,11 @@ becomes read-only and a message says to open the file again from Nextcloud.
   seeded twice; a joiner the room hands the lease to loads the file and seeds), `peers`,
   `modified`, `seeded` (the seeder can edit), `saved` / `saveFailed`, `notice` (status bar),
   `reseed` (`POST <api>/prepare`; with `{seed: true}` load the file, seed and reconnect),
-  `expired` (read-only, a message). `save {id, mode: "upload", url, name, format}`: the workbook
-  as a file in `format` (`xlsx`, `xlsm`, `xltx`, `xltm` as asked; anything else, `.ods` included,
-  as an `.xlsx`, which craft-live keeps as a copy beside the file), `PUT <url>` with the bearer
+  `expired` (read-only, a message). `save {id, mode: "upload", url, name, format}`: the workbook as a file in `format` (the Excel
+  package kinds `xlsx`, `xlsm`, `xltx`, `xltm` as asked; a workbook with a VBA project is written
+  as `.xlsm` for an `xlsx` request and as `.xltm` for an `xltx` one, and a format that cannot hold
+  the project, `.ods` included, is refused instead of being copied; any other format without
+  macros is written as an `.xlsx`, which craft-live keeps as a copy beside the file), `PUT <url>` with the bearer
   token, `X-Craft-File-Name` (percent-encoded) and the bytes; a failed upload is reported with
   `saveResult {id, ok: false, error}`. The token goes only to craft-live's own origin; `webdav`
   mode is refused (`saveResult`). Save sends `saveNow`; closing sends `bye`.
@@ -195,7 +201,9 @@ becomes read-only and a message says to open the file again from Nextcloud.
 **The desktop app** joins the same rooms through craft-live's nextcloud-live add-in (a protocol-2
 transport). craft-live asks it for the file with `collab/snapshot {room, file: true, format}`:
 GridCraft writes `format` when it can (`xlsx`, `xlsm`, `xltx`, `xltm`) and otherwise an `.xlsx`,
-and says which in the answer's `format`.
+and says which in the answer's `format`. A workbook with a VBA project is written as `.xlsm` for
+an `xlsx` request and as `.xltm` for an `xltx` one, and a format that cannot hold the project
+(`.ods` included) is refused rather than written as an `.xlsx`.
 
 Building the bundle craft-live serves: `packaging/web/package.sh` (the site in `dist/web/`),
 then point craft-live's `apps.gridcraft` at that folder ([packaging/web/README.md](../packaging/web/README.md#inside-nextcloud-craft-live)).
@@ -387,8 +395,9 @@ new, empty sheet reach the other session), undo, leaving.
   until the room has the seed, reseeding after the seeder left, a seeder whose lease was taken
   joining instead (the room's document untouched), close codes, backoff and offline edits
   merging, `expired`, saving in the file's format (`.xltx`, `.xlsm`; `.ods` as `.xlsx`), a refused
-  upload, a foreign upload address and WebDAV mode refused, viewers, closing after the save (or
-  10 s), File › Close, files that can't be had, hostile messages, and the desktop's
+  upload, a foreign upload address and WebDAV mode refused, viewers, closing after the save (or the
+  close being cancelled when the save doesn't finish within 10 s), File › Close, files that can't
+  be had, hostile messages, and the desktop's
   `collab/snapshot {format}`. `crates/engine/tests/live_wasm.rs` runs the client compiled to
   wasm (wasm-bindgen-test-runner; random client ids from the browser's crypto, seeding, the
   upload). `crates/ui-egui/tests/host_session.rs`: the title bar's Close, File › Close through
