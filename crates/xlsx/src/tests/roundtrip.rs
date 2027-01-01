@@ -2189,6 +2189,35 @@ fn a_long_theme_body_font_is_shortened_only_in_cell_fonts() {
 }
 
 #[test]
+fn a_font_that_opts_out_stays_unlinked_when_the_theme_changes_to_its_face() {
+    let styles = r#"<styleSheet><fonts><font><sz val="10"/><name val="Arial"/></font><font><scheme val="none"/></font></fonts>
+        <cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs></styleSheet>"#;
+    let row = r#"<c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c>"#;
+    let wb = open_with_body_font("Calibri", styles, row);
+    // An intervening save while the faces still differ must not forget the opt-out either.
+    let reopened = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    for mut wb in [wb, reopened] {
+        wb.theme.minor_font = "Arial".into();
+        save_with_body_links(&wb, &[("A1", true), ("B1", false)]);
+    }
+}
+
+#[test]
+fn a_shortened_body_link_requires_the_whole_stated_name_to_match() {
+    let prefix = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
+    let styles = format!(
+        r#"<styleSheet><fonts><font><name val="{prefix}x"/><scheme val="minor"/></font>
+        <font><name val="{prefix}y"/><scheme val="minor"/></font></fonts>
+        <cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs></styleSheet>"#
+    );
+    let row = r#"<c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c>"#;
+    let wb = open_with_body_font(&format!("{prefix}x"), &styles, row);
+    let links = [("A1", true), ("B1", false)];
+    let back = save_with_body_links(&wb, &links);
+    save_with_body_links(&back, &links);
+}
+
+#[test]
 fn only_the_exact_theme_body_font_keeps_its_link_after_an_edit() {
     let prefix = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
     let mut wb = Workbook::new();

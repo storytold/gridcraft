@@ -1,7 +1,6 @@
 use super::clipboard::{What, update_pasted_hyperlink};
 use super::{
-    Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
-    target_sheet,
+    Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, Value, bad, bool_param, cell_param_on, edit, json, str_param, target_sheet,
 };
 
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
@@ -132,15 +131,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
         let writes_content = !(matches!(what, What::Comments | What::ColumnWidths) || (!link && matches!(what, What::Formats | What::Validation)));
         cx.entry = writes_content;
-        // Styles from another workbook must be re-interned.
         let dest_name = cx.wb.sheet(dest_sheet).map(|sh| sh.name.clone()).unwrap_or_default();
-        let mut style_map = std::collections::HashMap::new();
-        let mut map_style = |id: StyleId, wb: &mut gridcraft_model::Workbook| -> StyleId {
-            if same_doc {
-                return id;
-            }
-            *style_map.entry(id).or_insert_with(|| wb.styles.intern(src_wb.styles.get(id).clone()))
-        };
+        let mut map_style = super::style_mapper(&src_wb.styles, same_doc);
         let mut moved_formulas = std::collections::BTreeMap::new();
         let mut moved_pictures = std::collections::BTreeMap::new();
         // A cut moves the rules its cells hold now, not the clipboard's: rules cleared or added
@@ -319,7 +311,8 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 let st = map_style(sc_cell.style, &mut cx.wb);
                                 new.style = if what == What::AllExceptBorders {
                                     let borders = cx.wb.styles.get(old.style).borders;
-                                    cx.wb.styles.derive(st, |s| s.borders = borders)
+                                    let adjusted = cx.wb.styles.derive(st, |s| s.borders = borders);
+                                    crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, st, adjusted)
                                 } else {
                                     st
                                 };
@@ -329,23 +322,20 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 new.formula = shift(&sc_cell);
                                 new.value = if new.formula.is_some() { Value::Empty } else { sc_cell.value.clone() };
                                 new.py = moved_py(&sc_cell)?;
-                                if what == What::FormulasAndNumberFormats {
-                                    let nf = src_wb.styles.get(sc_cell.style).num_fmt.clone();
-                                    new.style = cx.wb.styles.derive(old.style, |s| s.num_fmt = nf);
-                                }
                             }
                             What::Values | What::ValuesAndNumberFormats => {
                                 new_picture = src_picture.clone();
                                 new.formula = None;
                                 new.py = None;
                                 new.value = src_val.clone();
-                                if what == What::ValuesAndNumberFormats {
-                                    let nf = src_wb.styles.get(sc_cell.style).num_fmt.clone();
-                                    new.style = cx.wb.styles.derive(old.style, |s| s.num_fmt = nf);
-                                }
                             }
                             What::Formats => new.style = map_style(sc_cell.style, &mut cx.wb),
                             What::Comments | What::Validation | What::ColumnWidths => {}
+                        }
+                        if matches!(what, What::FormulasAndNumberFormats | What::ValuesAndNumberFormats) {
+                            let nf = src_wb.styles.get(sc_cell.style).num_fmt.clone();
+                            let adjusted = cx.wb.styles.derive(old.style, |s| s.num_fmt = nf);
+                            new.style = crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, sc_cell.style, adjusted);
                         }
                         // Operations combine numbers with what is already there.
                         if op != "none"

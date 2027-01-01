@@ -3,6 +3,9 @@
 use std::io::Read;
 
 use gridcraft_engine::Session;
+use gridcraft_engine::core::CellRef;
+use gridcraft_engine::io::base64_encode;
+use gridcraft_engine::model::StyleId;
 use serde_json::json;
 
 fn styles_xml(session: &Session) -> String {
@@ -21,22 +24,27 @@ fn reopen(s: &Session) -> Session {
     opened
 }
 
+fn text_row(fonts: &str) -> Session {
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <fonts count="2">{fonts}</fonts>
+        <cellXfs count="3"><xf fontId="0"/><xf fontId="1"/><xf fontId="0" numFmtId="49" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+    );
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData><row r="1" s="2" customFormat="1"><c r="A1" s="1"/></row></sheetData></worksheet>"#;
+    let bytes = super::wrap_row_height::package(&styles, sheet);
+    let mut s = Session::new();
+    s.execute("file.open", json!({"name": "override.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    s
+}
+
 /// Both General formats resolve to the same body font. The second still overrides the Text row.
 #[test]
 fn a_blank_cell_keeps_explicit_general_when_the_body_fonts_merge() {
-    use gridcraft_engine::core::CellRef;
-    use gridcraft_engine::io::base64_encode;
-    use gridcraft_engine::model::StyleId;
-
-    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-        <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>
-        <font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font></fonts>
-        <cellXfs count="3"><xf fontId="0"/><xf fontId="1"/><xf fontId="0" numFmtId="49" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
-    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-        <sheetData><row r="1" s="2" customFormat="1"><c r="A1" s="1"/></row></sheetData></worksheet>"#;
-    let bytes = super::wrap_row_height::package(styles, sheet);
-    let mut s = Session::new();
-    s.execute("file.open", json!({"name": "override.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+    let s = text_row(
+        r#"<font><sz val="11"/><name val="Calibri"/></font>
+        <font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font>"#,
+    );
     // Save while A1 is still blank: a value would keep the cell in the sheet by itself.
     let once = reopen(&s);
     let twice = reopen(&once);
@@ -58,6 +66,51 @@ fn a_blank_cell_keeps_explicit_general_when_the_body_fonts_merge() {
         assert!(b["formula"].is_null());
         assert_eq!(b["value"], "=1+1");
     }
+}
+
+const OMITTED_SIZE: &str = r#"<font><sz val="10"/><name val="Arial"/></font><font><name val="Arial"/></font>"#;
+
+#[test]
+fn removing_bold_keeps_general_only_where_it_overrides_the_row() {
+    let mut s = text_row(OMITTED_SIZE);
+    // Both cells go through the same bold style. Only A1 needs a stored format afterwards.
+    for on in [true, false] {
+        s.execute("home.bold", json!({"range": "A1:A2", "on": on})).unwrap();
+    }
+    let mut back = reopen(&s);
+    let wb = &back.doc().unwrap().wb;
+    let sheet = wb.active().unwrap();
+    let a1 = sheet.cell(CellRef::new(0, 0)).unwrap();
+    assert_eq!(wb.styles.get(a1.style), wb.styles.get(StyleId::DEFAULT));
+    assert!(sheet.cell(CellRef::new(1, 0)).is_none());
+    back.execute("edit.clearFormats", json!({"range": "A1"})).unwrap();
+    assert_eq!(back.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["num_fmt"], "@");
+}
+
+#[test]
+fn painting_after_a_style_change_keeps_an_explicit_general_cell() {
+    let mut s = text_row(OMITTED_SIZE);
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("home.italic", json!({"range": "C2", "on": true})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+    let mut back = reopen(&reopen(&s));
+    let sheet = back.doc().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.style_id(CellRef::new(0, 0)), sheet.style_id(CellRef::new(0, 1)));
+    back.execute("cell.set", json!({"cell": "B1", "input": "=1+1"})).unwrap();
+    assert_eq!(back.execute("cell.get", json!({"cell": "B1"})).unwrap()["value"], 2.0);
+}
+
+#[test]
+fn pasting_without_borders_keeps_the_underlying_general_format() {
+    let mut s = text_row(OMITTED_SIZE);
+    s.execute("home.borders", json!({"range": "A1", "preset": "all"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "allExceptBorders", "at": "B1"})).unwrap();
+    let back = reopen(&s);
+    let wb = &back.doc().unwrap().wb;
+    let id = wb.active().unwrap().style_id(CellRef::new(0, 1));
+    assert_eq!(wb.styles.get(id), wb.styles.get(StyleId::DEFAULT));
 }
 
 #[test]

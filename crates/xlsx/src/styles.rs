@@ -123,6 +123,7 @@ fn normal_font(root: &El) -> Option<&El> {
 pub fn read_cell_font(e: &El, palette: &[u32], normal: Option<&Font>, minor_font: &str) -> Font {
     let stated = craft_xlsx::Font::read(&crate::chart::to_craft_el(e));
     let mut f = model_font(&stated, palette);
+    let body_name = cell_font_name(minor_font);
     if stated.size.is_none()
         && let Some(normal) = normal
     {
@@ -131,21 +132,32 @@ pub fn read_cell_font(e: &El, palette: &[u32], normal: Option<&Font>, minor_font
     if stated.name.is_none() {
         if f.minor {
             // It states only that it follows the theme's body font.
-            f.name = minor_font.to_string();
+            f.name = body_name.to_owned();
         } else if let Some(normal) = normal {
             f.name.clone_from(&normal.name);
             // Check presence before conversion: the model has no value for a stated family 2, nor for
             // a stated scheme other than the body font's.
-            if stated.scheme.is_none() {
-                f.minor = normal.minor;
-            }
             if stated.family.is_none() {
                 f.family = normal.family;
             }
             if stated.charset.is_none() {
                 f.charset = normal.charset;
             }
+            if stated.scheme.is_none() {
+                f.minor = normal.minor;
+                f.shortened_minor = normal.shortened_minor;
+                return f;
+            }
         }
+    }
+    if f.name == body_name {
+        // The shared reader already limits the name. The XML must name the full face or
+        // the shortened spelling that we save, not a different face with the same prefix.
+        f.minor &= e.child_val("name").is_none_or(|name| name == body_name || name == minor_font);
+        f.shortened_minor = f.minor && body_name.len() < minor_font.len();
+    } else {
+        // Other faces normally have the flag of a new font, unless the file opted out.
+        f.minor = stated.scheme != Some(craft_xlsx::FontScheme::None);
     }
     f
 }
@@ -411,15 +423,8 @@ pub fn read_styles(root: &El, checkboxes: &[bool], minor_font: &str) -> StylesIn
         );
     }
     let shared_fmts: HashMap<u32, NumFmt> = fmts.iter().filter(|(id, _)| used.contains(id)).map(|(&id, code)| (id, NumFmt::new(code))).collect();
-    let body_name = cell_font_name(minor_font);
-    let normal = normal_font(root).map_or_else(Font::default, |e| read_cell_font(e, &palette, None, body_name));
-    let body_font = |e: &El| {
-        let mut f = read_cell_font(e, &palette, Some(&normal), body_name);
-        // Record a shortened link before giving other faces the same flag as a new font.
-        f.shortened_minor = f.minor && body_name.len() < minor_font.len() && f.name == body_name;
-        f.minor |= f.name != body_name;
-        f
-    };
+    let normal = normal_font(root).map_or_else(Font::default, |e| read_cell_font(e, &palette, None, minor_font));
+    let body_font = |e: &El| read_cell_font(e, &palette, Some(&normal), minor_font);
     let mut fonts: Vec<Font> = root.child("fonts").map(|f| f.kids("font").map(body_font).collect()).unwrap_or_default();
     // The default follows the full body name (#805). Set its link before interning styles:
     // a second font that explicitly opts out can otherwise become identical to the default.
@@ -529,9 +534,8 @@ pub fn color_attrs(c: &Color) -> String {
     }
 }
 
-/// `minor`: the font follows the theme's body font (`<scheme val="minor"/>`). `dxf`: a
-/// differential format's font, which writes only what it states.
-fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
+/// A differential format's font writes only what it states, including its own scheme.
+fn font_xml(f: &Font, dxf: Option<&DxfStated>, cell_scheme: Option<craft_xlsx::FontScheme>) -> String {
     let stated = dxf.cloned().unwrap_or_default();
     let flag = |on: bool, off: bool| if on { Some(true) } else { off.then_some(false) };
     let def = Font::default();
@@ -542,7 +546,7 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
         Color::Theme(i, tint) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(u32::from(i)), tint: f64::from(tint) / 1000.0 }),
     };
     let scheme = if dxf.is_none() {
-        minor.then_some(craft_xlsx::FontScheme::Minor)
+        cell_scheme
     } else {
         match stated.scheme.as_deref() {
             Some("major") => Some(craft_xlsx::FontScheme::Major),
@@ -867,7 +871,13 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         // does every other body-face font that kept the scheme link (#2517).
         let follows = (i == 0 || f.minor) && f.name == wb.theme.minor_font;
         let shortened = f.minor && f.shortened_minor && f.name == imported_name;
-        s.push_str(&font_xml(f, None, follows || shortened));
+        let scheme = if follows || shortened {
+            Some(craft_xlsx::FontScheme::Minor)
+        } else {
+            // Outside the body face an omitted scheme would restore the flag on reopen.
+            (!f.minor && f.name != imported_name).then_some(craft_xlsx::FontScheme::None)
+        };
+        s.push_str(&font_xml(f, None, scheme));
     }
     let _ = write!(s, "</fonts><fills count=\"{}\">", fills.len());
     for f in &fills {
@@ -927,7 +937,7 @@ pub fn dxf_xml(tag: &str, d: &Style, nf: &mut NumFmts) -> String {
         || d.dxf_stated.name
         || d.dxf_stated.scheme.is_some()
     {
-        dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), false));
+        dx.push_str(&font_xml(&d.font, Some(&d.dxf_stated), None));
     }
     if d.num_fmt.as_str() != def.num_fmt.as_str() {
         let id = nf.id(d.num_fmt.as_str());

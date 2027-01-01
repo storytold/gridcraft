@@ -1,7 +1,7 @@
 //! Cell entry, selection, undo/redo, clipboard, clear, fill, find & replace.
 
 use gridcraft_core::{CellRef, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, Formula, StyleId};
+use gridcraft_model::{Cell, Formula, StyleId, StyleTable, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -398,6 +398,21 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
     })
 }
 
+/// Map each copied format once. A nonzero source ID is an explicit format, even when
+/// it matches the destination's Normal. Only the implicit default may map back to zero.
+fn style_mapper(source: &StyleTable, same: bool) -> impl FnMut(StyleId, &mut Workbook) -> StyleId {
+    let mut mapped = std::collections::HashMap::new();
+    move |id, wb| {
+        if same {
+            return id;
+        }
+        *mapped.entry(id).or_insert_with(|| {
+            let style = source.get(id).clone();
+            if id == StyleId::DEFAULT { wb.styles.intern(style) } else { wb.styles.intern_explicit(style) }
+        })
+    }
+}
+
 // ---------------------------------------------------------------- format painter
 
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
@@ -406,6 +421,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
         let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
+        let mut map_style = style_mapper(&wb.styles, same);
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());
@@ -430,7 +446,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     } else {
                         Some(src_sheet.style_id(at(0)))
                     };
-                    let line_style = line_style.map(|st| if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) });
+                    let line_style = line_style.map(|st| map_style(st, &mut cx.wb));
                     let (dest_line, src_line) = if rows {
                         (RangeRef::rows(line, line), RangeRef::rows(sl, sl))
                     } else {
@@ -460,7 +476,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     (if rows { &mut sh.rows } else { &mut sh.cols }).entry(line).or_default().style = line_style;
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
-                        let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                        let st = map_style(st, &mut cx.wb);
                         cx.sheet_mut(dest_sheet)?.set_style(c, st);
                         cx.touch(dest_sheet, c);
                     }
@@ -471,7 +487,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             for c in dest.iter().take(2_000_000) {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
-                let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let st = map_style(st, &mut cx.wb);
                 cx.sheet_mut(dest_sheet)?.set_style(c, st);
                 cx.touch(dest_sheet, c);
             }
