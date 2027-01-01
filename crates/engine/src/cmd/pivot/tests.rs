@@ -2884,3 +2884,35 @@ fn getpivotdata_numeric_items_rank_a_source_field_above_a_spaced_caption() {
     s.execute("cell.set", json!({"cell": "K1", "input": format!(r#"=GETPIVOTDATA("Sales",{at},"Key",1)"#)})).unwrap();
     assert_eq!(val(&s, "K1"), Value::Number(10.0));
 }
+
+/// Value-field captions compare with GETPIVOTDATA's Unicode lowercase rule while keeping spaces
+/// significant on both rename and add, so `COÛT` can't shadow source `Coût` while `Coût ` and a
+/// lone space remain distinct captions.
+#[test]
+fn value_field_names_compare_unicode_case_and_keep_spaces() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Coût", "Units"], ["A", 100, 11]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["Item"], "values": ["Coût", "Units"]})).unwrap();
+
+    let taken = s.execute("pivot.valueSettings", json!({"index": 1, "name": "COÛT"})).unwrap_err().to_string();
+    assert!(taken.contains("already exists"), "{taken}");
+    s.execute("pivot.valueSettings", json!({"index": 1, "name": "Coût "})).unwrap();
+    let taken_caption = s.execute("pivot.valueSettings", json!({"index": 0, "name": "COÛT "})).unwrap_err().to_string();
+    assert!(taken_caption.contains("already exists"), "{taken_caption}");
+
+    let at = pt(&s).last_range.unwrap().start.a1();
+    s.execute("cell.set", json!({"cell": "K1", "input": format!(r#"=GETPIVOTDATA("Coût",{at},"Item","A")"#)})).unwrap();
+    s.execute("cell.set", json!({"cell": "K2", "input": format!(r#"=GETPIVOTDATA("Coût ",{at},"Item","A")"#)})).unwrap();
+    assert_eq!((val(&s, "K1"), val(&s, "K2")), (Value::Number(100.0), Value::Number(11.0)));
+
+    let add_taken = s.execute("pivot.addField", json!({"field": "Units", "area": "values", "name": "COÛT"})).unwrap_err().to_string();
+    assert!(add_taken.contains("already exists"), "{add_taken}");
+    s.execute("pivot.addField", json!({"field": "Units", "area": "values", "name": " "})).unwrap();
+    assert_eq!(pt(&s).values[2].name, " ");
+    s.execute("pivot.addField", json!({"field": "Units", "area": "values", "name": "Units "})).unwrap();
+    assert_eq!(pt(&s).values[3].name, "Units ");
+    s.execute("pivot.addField", json!({"field": "Units", "area": "values", "name": "COÛT "})).unwrap();
+    assert_eq!(pt(&s).values[4].name, "COÛT 2");
+}

@@ -129,8 +129,14 @@ fn canonical_any(cmd: &str, pt: &PivotTable, src: &pv::Source, field: &str) -> R
     }
 }
 
+/// Case-insensitive match using the same Unicode lowercase rule as `GETPIVOTDATA` while keeping
+/// leading and trailing spaces significant.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
 fn unique_value_name(pt: &PivotTable, base: &str, except: Option<usize>) -> String {
-    let taken = |n: &str| pt.values.iter().enumerate().any(|(i, v)| Some(i) != except && v.name.eq_ignore_ascii_case(n));
+    let taken = |n: &str| pt.values.iter().enumerate().any(|(i, v)| Some(i) != except && same_name(&v.name, n));
     if !taken(base) {
         return base.to_string();
     }
@@ -183,8 +189,8 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
                 return Err(other(NO_CALC_DISTINCT));
             }
             let base = match name {
-                Some(n) if !n.trim().is_empty() => {
-                    if src.col(n).is_some() {
+                Some(n) if !n.is_empty() => {
+                    if src.headers.iter().any(|h| same_name(h, n)) {
                         return Err(other("PivotTable field name already exists."));
                     }
                     n.to_string()
@@ -589,11 +595,13 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
             if n.is_empty() {
                 return Err(other("The name isn't valid."));
             }
-            // Exact header match: `Source::col` trims, which would reject "Sales " beside "Sales".
-            if src.headers.iter().any(|h| h.eq_ignore_ascii_case(n)) {
+            // Exact match using GETPIVOTDATA's Unicode lowercase rule: `Source::col` trims (which
+            // would reject "Sales " beside "Sales"), and `eq_ignore_ascii_case` misses pairs like
+            // `Û`/`û`.
+            if src.headers.iter().any(|h| same_name(h, n)) {
                 return Err(other("PivotTable field name already exists."));
             }
-            if pt.values.iter().enumerate().any(|(j, x)| j != i && x.name.eq_ignore_ascii_case(n)) {
+            if pt.values.iter().enumerate().any(|(j, x)| j != i && same_name(&x.name, n)) {
                 return Err(other("PivotTable field name already exists."));
             }
             v.name = n.to_string();
