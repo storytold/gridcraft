@@ -7,7 +7,9 @@
 //! drawn into a PDF with `gridcraft-pdf`: fills, gridlines, borders, formatted text (fonts mapped
 //! to the standard 14 PDF fonts), merged cells, wrapping, overflow into empty neighbours,
 //! conditional formats, table styles, charts, images, shapes and sparklines. Headers and footers
-//! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes.
+//! support `&L`/`&C`/`&R` sections and the `&P &N &D &T &A &F &Z` codes. A page range
+//! (`from`/`to`, File › Print's Pages … to …) prints some of the job's pages, each still numbered
+//! as in the whole job.
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 #[cfg(test)]
@@ -85,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Export as PDF",
             ["File", "Export"],
             None,
-            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup.",
+            "{path?, sheets?: active|all, range?: \"A1:F40\" or several areas \"A1:B5,D1:E5\", one run of pages each (active sheet), fitToPage?: bool, from?: page (1-based, counted over the whole job in sheet order), to?: page} → {pages, bytes, path} or {pages, bytes, base64} when no path. Honours each sheet's Page Setup. A page range prints only its pages, and their headers and footers keep the whole job's &P and &N; `from` after the last page is an error, `to` past it stops at the last page, and `from` greater than `to` prints the pages between them.",
             has_doc,
             export_pdf
         ),
@@ -94,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print…",
             ["File"],
             Some("Cmd+P"),
-            "{path?, sheets?: active|all, range?, fitToPage?: bool} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog",
+            "{path?, sheets?: active|all, range?, fitToPage?: bool, from?: page (1-based, over the whole job), to?: page} → {pages, bytes, base64} — the PDF the UI hands to the system print dialog; a page range works as in file.exportPdf",
             has_doc,
             print
         ),
@@ -103,7 +105,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Print Preview",
             ["File"],
             None,
-            "{page? (1-based), sheets?: active|all, range?, fitToPage?} → {pages, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order",
+            "{page? (1-based), sheets?: active|all, range?, fitToPage?, from?: page, to?: page} → {pages, total, pageList: [{page, sheet, range, rows, columns, scale, paper, orientation, pageOrder, width, height}]} in print order; with a page range, pageList holds only the pages that print, under their numbers in the whole job of `total` pages",
             has_doc,
             print_preview
         ),
@@ -119,23 +121,48 @@ pub(crate) const PX_TO_PT: f32 = 0.75;
 /// Most pages one export produces.
 pub const MAX_PAGES: usize = 2000;
 
-/// A rendered PDF and whether some of its Arabic text was set without an Arabic face.
+/// A rendered PDF, and whether some of its Arabic, Devanagari or Gujarati text was set without a
+/// face for its script.
 pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    pub missing_indic_font: bool,
 }
 
-const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
+// No usable face was found, or the face found lacks a character or a readable outline.
+const MISSING_ARABIC_FONT: &str = "Some Arabic text in this PDF shows as missing characters because no available font could draw it.";
+const MISSING_INDIC_FONT: &str = "Some Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
+const MISSING_SCRIPT_FONTS: &str =
+    "Some Arabic, Devanagari or Gujarati text in this PDF shows as missing characters because no available font could draw it.";
+
+/// The warning for text a PDF could not draw, if any. One message, because the window shows one.
+fn missing_font_warning(pdf: &RenderedPdf) -> Option<&'static str> {
+    match (pdf.missing_arabic_font, pdf.missing_indic_font) {
+        (true, true) => Some(MISSING_SCRIPT_FONTS),
+        (true, false) => Some(MISSING_ARABIC_FONT),
+        (false, true) => Some(MISSING_INDIC_FONT),
+        (false, false) => None,
+    }
+}
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 1..=usize::MAX)
 }
 
 /// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
-/// to exercise the cap without building gigabytes of pictures).
-fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+/// to exercise the cap without building gigabytes of pictures), for the pages numbered `pages`
+/// (1-based, over the whole job). Pages outside it are skipped, and `&P` and `&N` keep the
+/// numbers of the whole job.
+fn render_pdf_with_image_budget(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    pages: std::ops::RangeInclusive<usize>,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -158,6 +185,9 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
         let (aw, ah) = lay.avail();
         for (pi, (ri, ci)) in lay.pages.iter().enumerate() {
             page_no += 1;
+            if !pages.contains(&page_no) {
+                continue;
+            }
             let (Some(rband), Some(cband)) = (lay.row_bands.get(*ri).copied(), lay.col_bands.get(*ci).copied()) else { continue };
             let rsegs = segments(lay.title_rows, rband);
             let csegs = segments(lay.title_cols, cband);
@@ -228,38 +258,50 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     }
     let pages = doc.page_count();
     let missing_arabic_font = doc.missing_arabic_font();
+    let missing_indic_font = doc.missing_indic_font();
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, missing_indic_font })
 }
 
 // ---------------------------------------------------------------- commands
 
-fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
+/// The PDF's bytes and page count, and the warning (also shown in the window) for text it could
+/// not draw, which headless callers get in the command's result.
+fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize, Option<&'static str>)> {
     let opts = PrintOptions::from_params(p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
+    let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
     let path = d.path.clone().unwrap_or_default();
-    let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
-    if pdf.missing_arabic_font {
-        s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+    let pdf = render_pdf_with_image_budget(&d.wb, &lays, &d.display_title(), &path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, first..=last)?;
+    let warning = missing_font_warning(&pdf);
+    if let Some(warning) = warning {
+        s.ui_requests.push(crate::UiRequest::Message(warning.into()));
     }
-    Ok((pdf.bytes, pdf.pages))
+    Ok((pdf.bytes, pdf.pages, warning))
 }
 
 pub(crate) fn export_pdf(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.exportPdf")?;
-    match str_param(p, "path").filter(|x| !x.is_empty()) {
+    let (bytes, pages, warning) = build_pdf(s, p, "file.exportPdf")?;
+    let mut out = match str_param(p, "path").filter(|x| !x.is_empty()) {
         Some(path) => {
             crate::io::write_file(path, &bytes)?;
-            Ok(json!({"pages": pages, "bytes": bytes.len(), "path": path}))
+            json!({"pages": pages, "bytes": bytes.len(), "path": path})
         }
-        None => Ok(json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)})),
+        None => json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)}),
+    };
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
     }
+    Ok(out)
 }
 
 fn print(s: &mut Session, p: &Json) -> Result<Json> {
-    let (bytes, pages) = build_pdf(s, p, "file.print")?;
+    let (bytes, pages, warning) = build_pdf(s, p, "file.print")?;
     let mut out = json!({"pages": pages, "bytes": bytes.len(), "base64": crate::io::base64_encode(&bytes)});
+    if let Some(warning) = warning {
+        out["warning"] = json!(warning);
+    }
     if let Some(path) = str_param(p, "path").filter(|x| !x.is_empty()) {
         crate::io::write_file(path, &bytes)?;
         out["path"] = json!(path);
@@ -267,16 +309,24 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(out)
 }
 
+/// The pages a print would print, each with its number in the whole job: a page range lists only
+/// the pages in it, under their own numbers.
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
-    let opts = PrintOptions::from_params(p, "file.printPreview")?;
+    const CMD: &str = "file.printPreview";
+    let opts = PrintOptions::from_params(p, CMD)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
+    let total: usize = lays.iter().map(|l| l.pages.len()).sum();
+    let (first, last) = opts.page_span(total, CMD)?;
     let mut list = Vec::new();
     let mut n = 0usize;
     for lay in &lays {
         let name = d.wb.sheet(lay.sheet).map(|s| s.name.clone()).unwrap_or_default();
         for (ri, ci) in &lay.pages {
             n += 1;
+            if !(first..=last).contains(&n) {
+                continue;
+            }
             let (Some(rb), Some(cb)) = (lay.row_bands.get(*ri), lay.col_bands.get(*ci)) else { continue };
             let r = RangeRef::new(CellRef::new(rb.0, cb.0), CellRef::new(rb.1, cb.1));
             list.push(json!({
@@ -295,11 +345,18 @@ fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     if let Some(page) = u32_param(p, "page") {
-        let one =
-            list.get((page as usize).saturating_sub(1)).cloned().ok_or_else(|| bad("file.printPreview", format!("there are only {n} pages")))?;
-        return Ok(json!({"pages": n, "page": one}));
+        let page = (page as usize).max(1);
+        if page > total {
+            return Err(bad(CMD, format!("there are only {total} pages")));
+        }
+        let one = list
+            .iter()
+            .find(|pg| pg["page"].as_u64() == Some(page as u64))
+            .cloned()
+            .ok_or_else(|| bad(CMD, format!("page {page} is outside the pages to print ({first} to {last})")))?;
+        return Ok(json!({"pages": list.len(), "total": total, "page": one}));
     }
-    Ok(json!({"pages": n, "pageList": list}))
+    Ok(json!({"pages": list.len(), "total": total, "pageList": list}))
 }
 
 fn page_setup(s: &mut Session, p: &Json) -> Result<Json> {
