@@ -1,12 +1,8 @@
 //! macOS: the native menu bar (File, Edit, View, Insert, Format, Tools, Data, Window, Help), as
 //! a desktop spreadsheet has on the Mac. Items run the same commands as the ribbon.
 
-use std::str::FromStr;
-use std::sync::mpsc::{Receiver, channel};
-
-use gridcraft_ui_egui::{OpenWindow, SheetApp};
-use muda::accelerator::Accelerator;
-use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use craft_menu::{Chord, CommandRef, Gate, Item, ItemRole, Layout, LayoutOptions, Menu, MenuBar, MenuRole, ModalRules, Node};
+use gridcraft_ui_egui::{SheetApp, i18n::Language};
 use serde_json::{Value, json};
 
 type Entry = (&'static str, &'static str, Option<&'static str>);
@@ -168,16 +164,8 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
                 ("Calculate Now", "formulas.calculateNow", None),
             ],
         ),
-        // The open workbooks follow the separator (`NativeMenu::sync_windows`).
-        (
-            "Window",
-            vec![
-                ("New Window", "view.newWindow", None),
-                ("Next Sheet", "sheet.next", None),
-                ("Previous Sheet", "sheet.previous", None),
-                ("-", "", None),
-            ],
-        ),
+        // AppKit lists workbook windows itself (NSApp windowsMenu).
+        ("Window", vec![("New Window", "view.newWindow", None), ("Next Sheet", "sheet.next", None), ("Previous Sheet", "sheet.previous", None)]),
         (
             "Help",
             vec![
@@ -192,17 +180,8 @@ fn tree() -> Vec<(&'static str, Vec<Entry>)> {
 }
 
 pub struct NativeMenu {
-    _menu: Menu,
-    events: Receiver<MenuEvent>,
-    theme_items: Vec<(&'static str, CheckMenuItem)>,
-    window_menu: Option<Submenu>,
-    /// The Window menu's window items and what they last showed.
-    window_items: Vec<CheckMenuItem>,
-    windows: Vec<OpenWindow>,
+    driver: Option<craft_menu::NativeMenu>,
 }
-
-/// Menu id of the Window menu item that brings workbook `doc` forward.
-const WINDOW_ITEM: &str = "window:id:";
 
 /// The Quit item: asks about each unsaved workbook in its window first
 /// (`SheetApp::request_quit`), which AppKit's own Quit (terminate:) would skip.
@@ -219,110 +198,106 @@ fn select_theme(app: &mut SheetApp, id: &str) -> bool {
     true
 }
 
-impl NativeMenu {
-    pub fn install(ctx: &egui::Context) -> NativeMenu {
-        let menu = Menu::new();
-        let app_menu = Submenu::new("GridCraft", true);
-        let about = MenuItem::with_id("dialog:about", "About GridCraft", true, None);
-        let _ = app_menu.append_items(&[
-            &about,
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::services(None),
-            &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(None),
-            &PredefinedMenuItem::hide_others(None),
-            &PredefinedMenuItem::show_all(None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "Quit GridCraft", true, Accelerator::from_str("CMD+Q").ok()),
-        ]);
-        let _ = menu.append(&app_menu);
-        let mut theme_items = Vec::new();
-        let mut window_menu = None;
-        for (title, entries) in tree() {
-            let sub = Submenu::new(title, true);
-            for (label, id, acc) in entries {
+fn menu_role(title: &str) -> MenuRole {
+    match title {
+        "File" => MenuRole::File,
+        "Edit" => MenuRole::Edit,
+        "View" => MenuRole::View,
+        "Window" => MenuRole::Window,
+        "Help" => MenuRole::Help,
+        _ => MenuRole::Other,
+    }
+}
+
+fn layout(app: Option<&SheetApp>, ctx: &egui::Context) -> Layout {
+    let language = app.map_or(Language::En, |app| app.ui.language);
+    let draft_history = app.and_then(|app| app.text_box_history_available(ctx));
+    let tr = |label: &str| language.tr(label).to_owned();
+    let app_menu = Menu::new(
+        "GridCraft",
+        vec![
+            Item::new(CommandRef::new("dialog:about"), tr("About GridCraft")).role(ItemRole::About).into(),
+            Item::new(CommandRef::new("file.options"), tr("Settings…")).role(ItemRole::Settings).into(),
+            Item::new(CommandRef::new(QUIT), tr("Quit GridCraft")).role(ItemRole::Quit).into(),
+        ],
+    )
+    .role(MenuRole::App);
+    let mut menus = vec![app_menu];
+    for (title, rows) in tree() {
+        let children = rows
+            .into_iter()
+            .map(|(label, id, accelerator)| {
                 if label == "-" {
-                    let _ = sub.append(&PredefinedMenuItem::separator());
-                    continue;
+                    return Node::Separator;
                 }
                 if id == "view.theme" {
-                    let themes = Submenu::new(label, true);
-                    for (mode, label) in [("system", "System"), ("light", "Light"), ("dark", "Dark")] {
-                        let item = CheckMenuItem::with_id(format!("theme:{mode}"), label, true, false, None);
-                        let _ = themes.append(&item);
-                        theme_items.push((mode, item));
+                    let choices = [("system", "System"), ("light", "Light"), ("dark", "Dark")]
+                        .into_iter()
+                        .map(|(mode, label)| {
+                            Item::new(CommandRef::new(format!("theme:{mode}")), tr(label))
+                                .radio(app.is_some_and(|app| app.ui.theme_mode() == mode))
+                                .into()
+                        })
+                        .collect();
+                    return Node::submenu(tr(label), choices);
+                }
+                let enabled = app.is_none_or(|app| {
+                    if let Some((undo, redo)) = draft_history {
+                        match id {
+                            "edit.undo" => return undo,
+                            "edit.redo" => return redo,
+                            _ => {}
+                        }
                     }
-                    let _ = sub.append(&themes);
-                    continue;
+                    gridcraft_engine::find_command(id).is_none_or(|command| (command.enabled)(&app.session).is_ok())
+                });
+                let mut item = Item::new(CommandRef::new(id), tr(label)).enabled(enabled);
+                if let Some(chord) = accelerator.and_then(|text| Chord::parse(text).ok()) {
+                    item = item.shortcut(chord);
+                    // These are established GridCraft menu bindings, including dialog-only actions.
+                    // Let the shared backend dispatch them to the same existing app action.
+                    item.layout_shortcut = true;
                 }
-                let accel = acc.and_then(|a| Accelerator::from_str(a).ok());
-                let item = MenuItem::with_id(id, label, true, accel);
-                let _ = sub.append(&item);
-            }
-            let _ = menu.append(&sub);
-            if title == "Window" {
-                window_menu = Some(sub);
-            }
-        }
-        menu.init_for_nsapp();
-        // NSApp's windowsMenu is where macOS adds Move & Resize, Fill and Center, the targets of the
-        // system tiling shortcuts (Fn+Ctrl+arrows, Fn+F). Only once the menu is NSApp's: muda looks
-        // the submenu up in the installed main menu.
-        if let Some(window) = &window_menu {
-            window.set_as_windows_menu_for_nsapp();
-        }
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            let _ = tx.send(e);
-            ctx.request_repaint();
-        }));
-        NativeMenu { _menu: menu, events: rx, theme_items, window_menu, window_items: Vec::new(), windows: Vec::new() }
+                item.into()
+            })
+            .collect();
+        menus.push(Menu::new(tr(title), children).role(menu_role(title)));
     }
+    let menu = MenuBar::new(menus);
+    let label = |english: &'static str| tr(english);
+    craft_menu::mac_layout(&menu, &LayoutOptions::new("GridCraft").label(&label))
+}
 
-    /// Keeps the Window menu's list of open windows (title, unsaved bullet, active check) in
-    /// step with the session.
-    fn sync_windows(&mut self, app: &SheetApp) {
-        let windows = app.open_windows();
-        if windows != self.windows
-            && let Some(menu) = &self.window_menu
-        {
-            let same_windows = windows.len() == self.windows.len() && windows.iter().zip(&self.windows).all(|(a, b)| a.window == b.window);
-            if same_windows {
-                for (item, w) in self.window_items.iter().zip(&windows) {
-                    item.set_text(w.label());
-                }
-            } else {
-                for item in self.window_items.drain(..) {
-                    let _ = menu.remove(&item);
-                }
-                for w in &windows {
-                    let item = CheckMenuItem::with_id(format!("{WINDOW_ITEM}{}", w.window), w.label(), true, w.active, None);
-                    let _ = menu.append(&item);
-                    self.window_items.push(item);
-                }
-            }
-            self.windows = windows;
+impl NativeMenu {
+    pub fn install(ctx: &egui::Context) -> Self {
+        // AppKit owns its native window list. Do not append duplicate workbook entries.
+        let mut driver = craft_menu::mac::install(ctx, &layout(None, ctx).bar);
+        if let Some(driver) = &mut driver {
+            driver.set_modal_rules(ModalRules::default().in_dialogs([QUIT]));
+        } else {
+            log::warn!("could not install GridCraft's macOS menu bar");
         }
-        // AppKit flips a check item when it is chosen, so the active check is put back every poll.
-        for (item, w) in self.window_items.iter().zip(&self.windows) {
-            if item.is_checked() != w.active {
-                item.set_checked(w.active);
-            }
-        }
+        Self { driver }
     }
 
     /// Runs the chosen menu items. Commands go to the active window, the most recently focused;
     /// `viewport` is its egui viewport, for the items that act on its input.
     pub fn poll(&mut self, app: &mut SheetApp, ctx: &egui::Context, viewport: egui::ViewportId) {
-        while let Ok(ev) = self.events.try_recv() {
-            let id = ev.id.as_ref().to_string();
+        let Some(driver) = &mut self.driver else { return };
+        driver.poll(ctx);
+        driver.set_gate(
+            Gate::default()
+                .modal(app.dialog.is_some() || app.framework_dialogs.shows_modal())
+                .text_editing(craft_ui::runtime::windows::WindowHost::of(ctx).typing()),
+        );
+        for command in driver.take_clicks(ctx) {
+            let id = command.id;
             if id == QUIT {
                 app.request_quit(ctx);
                 continue;
             }
-            if let Some(window) = id.strip_prefix(WINDOW_ITEM).and_then(|w| w.parse::<u64>().ok()) {
-                app.run_or_alert("view.switchWindows", json!({"window": window}));
+            // An earlier queued click may have opened a dialog in this same poll.
+            if app.dialog.is_some() || app.framework_dialogs.shows_modal() {
                 continue;
             }
             // Text selection belongs to the inline editor, not the worksheet clipboard/undo.
@@ -378,13 +353,11 @@ impl NativeMenu {
                 app.run_or_alert(&id, json!({}));
             }
         }
-        for (mode, item) in &self.theme_items {
-            let checked = app.ui.theme_mode() == *mode;
-            if item.is_checked() != checked {
-                item.set_checked(checked);
-            }
+        let layout = layout(Some(app), ctx);
+        let key = layout.bar.clone();
+        for clash in driver.sync_with(&key, || layout) {
+            log::warn!("GridCraft native menu: {clash:?}");
         }
-        self.sync_windows(app);
     }
 }
 

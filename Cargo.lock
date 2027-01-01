@@ -1430,6 +1430,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-menu"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-quit",
+ "craft-theme",
+ "craft-ui",
+ "craft-window",
+ "egui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-nightly"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
@@ -1615,6 +1633,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
 dependencies = [
  "dispatch2",
+ "egui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "wasm-bindgen",
@@ -3159,6 +3178,7 @@ dependencies = [
  "craft-automation",
  "craft-control",
  "craft-i18n",
+ "craft-menu",
  "craft-nightly",
  "craft-print",
  "craft-ui",
@@ -3172,7 +3192,6 @@ dependencies = [
  "gridcraft-ui-egui",
  "image",
  "log",
- "muda",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "pollster 1.0.1",

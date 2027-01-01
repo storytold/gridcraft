@@ -23,6 +23,24 @@ pub(crate) fn editor_id() -> egui::Id {
 }
 
 impl SheetApp {
+    /// Native Edit menu uses draft undo/redo history while the text box owns the editing
+    /// session. None means both commands belong to the worksheet instead.
+    pub fn text_box_history_available(&self, ctx: &egui::Context) -> Option<(bool, bool)> {
+        let ed = self.text_box_editor.as_ref()?;
+        if ed.request_focus {
+            return Some((false, false));
+        }
+        let Some(state) = egui::text_edit::TextEditState::load(ctx, editor_id()) else {
+            return Some((false, false));
+        };
+        let Some(cursor) = state.cursor.char_range() else {
+            return Some((false, false));
+        };
+        let current = (cursor, ed.text.clone());
+        let undoer = state.undoer();
+        Some((undoer.has_undo(&current), undoer.has_redo(&current)))
+    }
+
     pub fn begin_text_box_edit(&mut self, id: u32) -> bool {
         if !self.commit_edit(0, 0, false, false) {
             return false;
@@ -181,5 +199,34 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, sh: &gridcr
     app.text_box_editor = Some(ed);
     if let Some(command) = save {
         app.run_or_alert(command, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod native_history_tests {
+    use super::*;
+
+    #[test]
+    fn text_box_history_is_independent_of_the_workbook() {
+        let ctx = egui::Context::default();
+        let mut app = SheetApp::new(gridcraft_engine::Session::new(), Default::default());
+        assert_eq!(app.text_box_history_available(&ctx), None);
+        app.text_box_editor =
+            Some(EditState { id: 1, text: "after".into(), uid: 0, sheet: 0, original: "before".into(), request_focus: false, rect: None });
+        let mut state = egui::text_edit::TextEditState::default();
+        let cursor = egui::text::CCursorRange::one(egui::text::CCursor::new(0));
+        state.cursor.set_char_range(Some(cursor));
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(cursor, "before".into()));
+        state.set_undoer(undoer);
+        state.clone().store(&ctx, editor_id());
+        assert_eq!(app.text_box_history_available(&ctx), Some((true, false)));
+        let mut undoer = state.undoer();
+        let previous = undoer.undo(&(cursor, "after".into())).expect("draft undo").clone();
+        app.text_box_editor.as_mut().unwrap().text = previous.1;
+        state.cursor.set_char_range(Some(previous.0));
+        state.set_undoer(undoer);
+        state.store(&ctx, editor_id());
+        assert_eq!(app.text_box_history_available(&ctx), Some((false, true)));
     }
 }
