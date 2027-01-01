@@ -119,3 +119,29 @@ fn vertical_alignment_does_not_change_row_height() {
     s.execute("home.fontSize", json!({"range": "A5", "size": 20})).unwrap();
     assert_ne!(s.doc().unwrap().wb.active().unwrap().row_height(4), 60.0, "font size change still re-fits a non-custom row");
 }
+
+#[test]
+fn vertical_alignment_with_precision_as_displayed_keeps_formula_row_height() {
+    let mut s = gridcraft_engine::Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["=1/3"]]})).unwrap();
+    s.execute("home.alignBottom", json!({"range": "A1"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
+        wb.calc.precision_as_displayed = true;
+        let sh = wb.sheet_mut(0).unwrap();
+        sh.default_row_height = 23.0;
+        let e = sh.rows.entry(0).or_default();
+        e.size = Some(57.0);
+        e.custom = false;
+    }
+
+    s.execute("home.alignTop", json!({"range": "A1"})).unwrap();
+
+    let wb = &s.doc().unwrap().wb;
+    let sh = wb.active().unwrap();
+    let style = wb.styles.get(sh.style_id(gridcraft_engine::core::CellRef::new(0, 0)));
+    assert_eq!(style.align.v, gridcraft_engine::model::VAlign::Top, "vertical alignment must update to Top");
+    assert_eq!(sh.rows.get(&0).and_then(|r| r.size), Some(57.0), "stored row height must remain 57px");
+    assert_eq!(sh.row_height(0), 57.0, "effective row height must remain 57px");
+}

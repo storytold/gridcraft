@@ -445,7 +445,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         filter_resorts: Vec::new(),
     };
     let r = f(&mut ctx)?;
-    let Ctx { mut wb, mut changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, filter_resorts, .. } = ctx;
+    let Ctx { mut wb, changed, structural, recalc_all, mut fit_rows, protection_checked, edits, rebuild_deps, grown, filter_resorts, .. } = ctx;
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
@@ -455,11 +455,12 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if !structural {
         check_arrays(&d.wb, &wb)?;
     }
+    let mut precision_recalc = Vec::new();
     if wb.calc.precision_as_displayed {
-        round_edited_as_displayed(&d.wb, &mut wb, &mut changed, structural);
+        round_edited_as_displayed(&d.wb, &mut wb, &mut precision_recalc, structural);
     }
     if let Some(log) = d.touched.as_mut() {
-        for (si, c) in changed.iter().take(TOUCH_LOG_LIMIT.saturating_sub(log.len())) {
+        for (si, c) in changed.iter().chain(precision_recalc.iter()).take(TOUCH_LOG_LIMIT.saturating_sub(log.len())) {
             if let Some(sh) = wb.sheet(*si) {
                 log.push((sh.name.clone(), *c));
             }
@@ -468,6 +469,9 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(log) = d.edits.as_mut() {
         log.extend(edits);
     }
+    // Only cells edited by the command trigger automatic row fitting; formula recalculation
+    // seeds added by `round_edited_as_displayed` stay separate so alignment-only style edits
+    // on formula rows do not re-fit the row.
     if changed.len() <= 200_000 {
         fit_rows.extend(changed.iter().map(|(s, c)| (*s, c.row)));
     }
@@ -478,6 +482,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         d.calc.recalc_all(&mut wb);
     } else {
         let mut seeds = changed;
+        seeds.extend(precision_recalc);
         if rebuild_deps {
             d.calc.rebuild(&wb);
             // See `Ctx::grown`: in manual mode only the edited cells are calculated.
