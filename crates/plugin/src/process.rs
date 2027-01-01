@@ -4,7 +4,8 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
 use serde_json::Value as Json;
@@ -43,10 +44,51 @@ impl RequestError {
     }
 }
 
+/// Why a line could not be queued for a plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueueFull {
+    /// The queue is full, or its byte budget is used up: the plugin isn't reading.
+    Busy,
+    /// The plugin's input is gone.
+    Disconnected,
+}
+
+/// A plugin's input queue, bounded by message count and by bytes: a slow transport can otherwise
+/// hold the serialized lines of a whole resync (base64 chunks of up to 16 MiB each) in memory.
+/// Every admitted line adds its length; the writer subtracts it as it takes the line out.
+#[derive(Clone)]
+struct Queue {
+    tx: SyncSender<Vec<u8>>,
+    bytes: Arc<AtomicUsize>,
+    budget: usize,
+}
+
+impl Queue {
+    fn send(&self, bytes: Vec<u8>) -> Result<(), QueueFull> {
+        let len = bytes.len();
+        let before = self.bytes.fetch_add(len, Ordering::SeqCst);
+        if before.saturating_add(len) > self.budget {
+            self.bytes.fetch_sub(len, Ordering::SeqCst);
+            return Err(QueueFull::Busy);
+        }
+        match self.tx.try_send(bytes) {
+            Ok(()) => Ok(()),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                self.bytes.fetch_sub(len, Ordering::SeqCst);
+                Err(QueueFull::Busy)
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                self.bytes.fetch_sub(len, Ordering::SeqCst);
+                Err(QueueFull::Disconnected)
+            }
+        }
+    }
+}
+
 /// Sends lines to a running plugin without waiting for anything (protocol 2: notifications and
 /// answers to the plugin's own requests, interleaved with the app's requests).
 #[derive(Clone)]
-pub struct Notifier(std::sync::mpsc::SyncSender<Vec<u8>>);
+pub struct Notifier(Queue);
 
 impl Notifier {
     /// Sends one JSON-RPC message. Never blocks: a plugin that stopped reading gets an explicit
@@ -54,10 +96,10 @@ impl Notifier {
     pub fn send(&self, msg: &Json) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(msg).map_err(|e| format!("encoding a message: {e}"))?;
         bytes.push(b'\n');
-        match self.0.try_send(bytes) {
+        match self.0.send(bytes) {
             Ok(()) => Ok(()),
-            Err(std::sync::mpsc::TrySendError::Full(_)) => Err("the plugin isn't reading: its input queue is full".to_string()),
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err("the plugin stopped reading".to_string()),
+            Err(QueueFull::Busy) => Err("the plugin isn't reading: its input queue is full".to_string()),
+            Err(QueueFull::Disconnected) => Err("the plugin stopped reading".to_string()),
         }
     }
 }
@@ -112,7 +154,7 @@ mod native {
 
     use serde_json::json;
 
-    use super::{Arc, AtomicBool, Duration, HostError, HostHandler, Json, Manifest, Notifier, Path, RequestError};
+    use super::{Arc, AtomicBool, Duration, HostError, HostHandler, Json, Manifest, Notifier, Path, Queue, QueueFull, RequestError};
 
     /// Longest line read from a plugin (a large array result fits).
     const MAX_LINE: u64 = 64 << 20;
@@ -121,6 +163,10 @@ mod native {
     /// Messages a plugin may have queued unread before a send reports it: 64 KiB covers the
     /// largest host answer; past it, the writer would block while `notify` keeps succeeding.
     const WRITE_QUEUE: usize = 64;
+    /// The writer queue's byte budget: `WRITE_QUEUE` slots of 16 MiB resync chunks would hold
+    /// about a gibibyte of serialized lines while a transport stopped reading. A budget matching
+    /// the active-request inbox's caps the queue at a few chunks.
+    const WRITE_MAX_BYTES: usize = 64 << 20;
 
     /// Host requests waiting while one request is being answered. A caller that never drains
     /// them (a plugin that keeps asking) must not grow the app's memory without bound.
@@ -163,7 +209,7 @@ mod native {
         /// The plugin's last lines of standard error, for the message when it exits.
         stderr_tail: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         child: Child,
-        to_plugin: SyncSender<Vec<u8>>,
+        to_plugin: Queue,
         from_plugin: Receiver<(usize, Result<Json, String>)>,
         inbox_bytes: Arc<AtomicUsize>,
         next_id: u64,
@@ -204,9 +250,12 @@ mod native {
             let id = m.id.clone();
 
             let (to_plugin, outbox) = sync_channel::<Vec<u8>>(WRITE_QUEUE);
+            let write_bytes: Arc<AtomicUsize> = Default::default();
+            let queue = Queue { tx: to_plugin, bytes: write_bytes.clone(), budget: WRITE_MAX_BYTES };
             let writer = std::thread::Builder::new().name(format!("plugin-{id}-in")).spawn(move || {
                 let mut stdin = stdin;
                 while let Ok(bytes) = outbox.recv() {
+                    write_bytes.fetch_sub(bytes.len(), Ordering::SeqCst);
                     if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
                         break;
                     }
@@ -220,7 +269,7 @@ mod native {
             let in_request: std::sync::Arc<AtomicBool> = Default::default();
             let busy = in_request.clone();
             let reader_cancel = cancel.clone();
-            let reply_tx = to_plugin.clone();
+            let reply_tx = queue.clone();
             let reader = std::thread::Builder::new().name(format!("plugin-{id}-out")).spawn(move || {
                 let mut out = BufReader::new(stdout);
                 let mut line = Vec::new();
@@ -259,7 +308,7 @@ mod native {
                                         serde_json::json!({"jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Json::Null), "result": {}});
                                     if let Ok(mut bytes) = serde_json::to_vec(&answer) {
                                         bytes.push(b'\n');
-                                        let _ = reply_tx.try_send(bytes);
+                                        let _ = reply_tx.send(bytes);
                                     }
                                     continue;
                                 }
@@ -285,7 +334,7 @@ mod native {
                                         };
                                         if let Ok(mut bytes) = serde_json::to_vec(&reply) {
                                             bytes.push(b'\n');
-                                            let _ = reply_tx.try_send(bytes);
+                                            let _ = reply_tx.send(bytes);
                                         }
                                     }
                                     continue;
@@ -372,7 +421,7 @@ mod native {
                 let _ = child.wait();
                 return Err("can't start the plugin's I/O threads".into());
             }
-            Ok(Connection { id, generation, stderr_tail, child, to_plugin, from_plugin, inbox_bytes, next_id: 1, in_request, cancel })
+            Ok(Connection { id, generation, stderr_tail, child, to_plugin: queue, from_plugin, inbox_bytes, next_id: 1, in_request, cancel })
         }
 
         pub fn request(&mut self, method: &str, params: Json, timeout: Duration) -> Result<Json, RequestError> {
@@ -397,10 +446,10 @@ mod native {
         /// One line to the plugin, without waiting for it to read: a full queue is an explicit
         /// error, not a blocked app thread.
         fn send_to_plugin(&self, bytes: Vec<u8>) -> Result<(), RequestError> {
-            match self.to_plugin.try_send(bytes) {
+            match self.to_plugin.send(bytes) {
                 Ok(()) => Ok(()),
-                Err(std::sync::mpsc::TrySendError::Full(_)) => Err(RequestError::fatal("the plugin isn't reading: its input queue is full")),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Err(RequestError::fatal("the plugin stopped reading")),
+                Err(QueueFull::Busy) => Err(RequestError::fatal("the plugin isn't reading: its input queue is full")),
+                Err(QueueFull::Disconnected) => Err(RequestError::fatal("the plugin stopped reading")),
             }
         }
 
@@ -501,7 +550,7 @@ mod native {
 
         /// Asks the plugin to exit, then makes sure it has.
         pub fn shutdown(&mut self) {
-            let _ = self.to_plugin.try_send(b"{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_vec());
+            let _ = self.to_plugin.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"shutdown\"}\n".to_vec());
             let deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < deadline {
                 if matches!(self.child.try_wait(), Ok(Some(_))) {
@@ -540,6 +589,24 @@ mod native {
             let (len, _) = rx.try_recv().unwrap();
             bytes.fetch_sub(len, Ordering::SeqCst);
             assert!(inbox.send(60, Ok(Json::Null)), "the freed bytes take the next message");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60);
+        }
+
+        /// The writer queue holds lines by count and by bytes: a transport that stopped reading
+        /// cannot make the app hold the serialized lines of a whole resync.
+        #[test]
+        fn the_writer_queue_is_bounded_by_bytes() {
+            let (tx, rx) = sync_channel::<Vec<u8>>(16);
+            let bytes: Arc<AtomicUsize> = Default::default();
+            let queue = Queue { tx, bytes: bytes.clone(), budget: 100 };
+            assert!(queue.send(vec![0u8; 60]).is_ok(), "a line within the budget is queued");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60, "the queued bytes are counted");
+            assert_eq!(queue.send(vec![0u8; 60]), Err(QueueFull::Busy), "a line past the byte budget is refused");
+            assert_eq!(bytes.load(Ordering::SeqCst), 60, "a refused line leaves no bytes behind");
+            // The writer taking a line out releases its bytes.
+            let line = rx.try_recv().unwrap();
+            bytes.fetch_sub(line.len(), Ordering::SeqCst);
+            assert!(queue.send(vec![0u8; 60]).is_ok(), "the freed bytes take the next line");
             assert_eq!(bytes.load(Ordering::SeqCst), 60);
         }
     }

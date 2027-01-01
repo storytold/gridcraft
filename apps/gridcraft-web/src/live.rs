@@ -195,6 +195,7 @@ impl Live {
     /// runs the room, and its actions are carried out.
     pub fn frame(&mut self, app: &mut SheetApp) {
         let t = now();
+        let ms = t.max(0.0) as u64;
         let events: Vec<Event> = self.events.borrow_mut().drain(..).collect();
         for e in events {
             if let Event::Shell(m) = &e
@@ -216,6 +217,9 @@ impl Live {
                 continue;
             }
             let Some(client) = self.client.as_mut() else { continue };
+            // The frame's time reaches the client before its events do: a callback that starts
+            // a timed operation starts it from this frame, not from the previous one.
+            client.set_now(ms);
             let s = &mut app.session;
             match e {
                 Event::Open(conn) => client.on_open(conn),
@@ -243,7 +247,6 @@ impl Live {
             }
             return;
         };
-        let ms = t.max(0.0) as u64;
         if client.phase() == Phase::Starting {
             client.start(&mut app.session, ms);
         }

@@ -159,6 +159,38 @@ fn turned_off_plugins_lose_their_functions_and_commands() {
 }
 
 #[test]
+fn a_failed_plugin_does_not_answer_from_its_cache() {
+    let m = Manifest::parse(
+        &json!({"id": "t.failcache", "name": "T", "run": {"command": "./never-started"},
+            "functions": [{"name": "FAILCACHE.HELLO"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let p = crate::install(m, std::env::temp_dir()).unwrap();
+    let decl = crate::FunctionDecl {
+        name: "FAILCACHE.HELLO".into(),
+        description: String::new(),
+        signature: String::new(),
+        min_args: 0,
+        max_args: 1,
+        volatile: false,
+        timeout_ms: None,
+    };
+    let args = [Value::Text("again".into())];
+    let args_json: Vec<serde_json::Value> = args.iter().map(to_json).collect();
+    // A result remembered before the plugin failed.
+    {
+        let mut cache = crate::lock(&p.cache);
+        assert!(cache.insert(crate::cache_key(&decl, &serde_json::Value::Null, &args_json), &Value::Text("hello".into()), false));
+    }
+    p.fail("flooded the app");
+    assert!(p.failed());
+    // The cached greeting is not served: the call is an error, as for any other argument.
+    assert_eq!(p.call_function(&decl, &args), Value::Error(CellError::Value));
+    assert!(crate::unload("t.failcache"));
+}
+
+#[test]
 fn built_in_function_names_are_refused() {
     let m = Manifest::parse(&manifest(json!([{"name": "SUM"}]))).unwrap();
     let e = crate::install(m, std::env::temp_dir()).err().unwrap();

@@ -1168,6 +1168,21 @@ fn atomic_write(
     metadata: std::io::Result<cap_std::fs::Metadata>,
     replace: bool,
 ) -> std::io::Result<()> {
+    atomic_write_with(dir, name, bytes, metadata, replace, remove_temporary)
+}
+
+/// [`atomic_write`], with the removal of the temporary file as a step of its own: the
+/// destination holds the workbook once it is published, so a cleanup that fails afterwards is
+/// logged and the save still succeeded.
+#[cfg(not(target_arch = "wasm32"))]
+fn atomic_write_with(
+    dir: &cap_std::fs::Dir,
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+    metadata: std::io::Result<cap_std::fs::Metadata>,
+    replace: bool,
+    remove: impl Fn(&cap_std::fs::Dir, &str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let prior_meta = match metadata {
         Ok(meta) => Some(meta),
@@ -1252,14 +1267,21 @@ fn atomic_write(
             // destination is never claimed or written in place, so a file another writer
             // publishes meanwhile is never replaced or deleted by this save.
             match dir.hard_link(&tmp, dir, name) {
-                Ok(()) => dir.remove_file(&tmp),
+                // The destination holds the workbook now: removing the temporary link is
+                // best-effort cleanup, and its failure must not fail a save that succeeded.
+                Ok(()) => {
+                    if let Err(e) = remove(dir, &tmp) {
+                        log::warn!("gridcraft: the temporary save file {tmp} could not be removed: {e}");
+                    }
+                    Ok(())
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
                 Err(_) => publish_new(dir, std::ffi::OsStr::new(&tmp), name),
             }
         }
     });
     if result.is_err() {
-        let _ = dir.remove_file(&tmp);
+        let _ = remove(dir, &tmp);
     }
     // The held directory remains the authority for the best-effort directory flush.
     #[cfg(unix)]
@@ -1269,6 +1291,13 @@ fn atomic_write(
         let _ = directory.sync_all();
     }
     result
+}
+
+/// Removes a save's temporary file. The caller already published its contents (or is
+/// discarding them), so a failure is logged rather than reported as a failed save.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_temporary(dir: &cap_std::fs::Dir, tmp: &str) -> std::io::Result<()> {
+    dir.remove_file(tmp)
 }
 
 /// Publishes the completed temporary file `tmp` at `name` on a file system without hard links:

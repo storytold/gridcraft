@@ -788,6 +788,25 @@ fn closing_saves_first_then_tells_the_shell() {
 }
 
 #[test]
+fn a_callback_runs_at_the_frames_time() {
+    let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
+    let ada = w.add(config("ada", "edit", true));
+    w.settle();
+    w.set(ada, "A9", "unsaved");
+    w.settle();
+    w.c(ada).hold_http = true;
+    // A frame gap: the caller hands the client the frame's time before its events, or a close
+    // that starts a 10 s save deadline would be cancelled by the poll that follows it at once.
+    w.now += 60_000;
+    let now = w.now;
+    let c = w.c(ada);
+    c.live.set_now(now);
+    c.live.on_shell(&mut c.s, &json!({"type": "craft-live:close"}));
+    w.step(ada);
+    assert_eq!(w.c(ada).live.phase(), Phase::Closing, "the save deadline runs from the frame's time");
+}
+
+#[test]
 fn closing_saves_an_edit_that_has_not_been_polled_yet() {
     let mut w = World::new(Room::new(budget_file("Budget.xlsx"), Some("tok-ada")));
     let ada = w.add(config("ada", "edit", true));

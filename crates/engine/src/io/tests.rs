@@ -100,6 +100,21 @@ fn atomic_save_uses_the_pinned_parent_after_a_directory_swap() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_publication_survives_a_failed_temporary_file_cleanup() {
+    let fixture = save_fixture("cleanup-failure");
+    let dir = cap_std::fs::Dir::open_ambient_dir(fixture.path(), cap_std::ambient_authority()).unwrap();
+    let name = std::ffi::OsStr::new("book.xlsx");
+    // The directory holds the finished workbook, but removing the temporary link fails: the
+    // save has already succeeded and must be reported as such.
+    let r = atomic_write_with(&dir, name, b"finished bytes", dir.metadata(name), false, |_, _| {
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the directory lost delete permission"))
+    });
+    r.expect("a cleanup failure after publication is not a failed save");
+    assert_eq!(std::fs::read(fixture.path().join("book.xlsx")).unwrap(), b"finished bytes");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn simultaneous_atomic_saves_do_not_share_temporary_names() {
     let fixture = save_fixture("parallel");
     let dir = fixture.path();

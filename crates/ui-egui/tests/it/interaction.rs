@@ -2078,15 +2078,16 @@ fn office_add_ins_open_a_task_pane_and_sync_through_the_web_view() {
     assert_eq!(reply["results"][1]["address"], "Sheet1!A1");
     let a1 = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0));
     assert_eq!(a1, Value::Number(42.0));
-    // The File tab hides the page (a native web view would cover it); turning the add-in off closes it.
+    // The File tab hides the page (a native web view would cover it). Turning the add-in off
+    // closes it even while the File tab is open and the pane is not painted.
     h.state_mut().run_or_alert("ui.backstage", json!({"page": "info"}));
     h.run_steps(2);
     assert!(web.borrow().hidden.contains(&key));
-    h.state_mut().backstage = None;
     gridcraft_engine::plugin::set_enabled(&id, false).unwrap();
     h.run_steps(2);
-    assert!(web.borrow().closed.contains(&key));
+    assert!(web.borrow().closed.contains(&key), "the pane closes while the File tab covers it");
     assert!(h.state().office.open.is_empty());
+    h.state_mut().backstage = None;
     gridcraft_engine::plugin::unload(&id);
 }
 

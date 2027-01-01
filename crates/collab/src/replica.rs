@@ -963,6 +963,20 @@ impl Replica {
     /// Shares `wb`: builds the shared document from it (one transaction, origin `seed`). Returns
     /// the update (the whole document).
     pub fn seed(&mut self, wb: Arc<Workbook>, title: &str) -> Result<Vec<u8>, CollabError> {
+        // A cell's input is its text on the wire and an array is only ever a formula's result:
+        // a cell holding an array without a formula would be narrowed to its first element by
+        // every peer, so the workbook is refused instead of shared as a scalar.
+        for sh in &wb.sheets {
+            for (at, cell) in sh.cells.iter() {
+                if cell.formula.is_none() && matches!(cell.value, gridcraft_core::Value::Array(_)) {
+                    return Err(CollabError::Other(format!(
+                        "{}!{} holds an array of values without a formula, which a shared session can't carry; copy the values first",
+                        sh.name,
+                        at.a1()
+                    )));
+                }
+            }
+        }
         let doc = self.doc.clone();
         let mut proj = Vec::new();
         {

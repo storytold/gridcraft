@@ -583,6 +583,14 @@ impl LiveClient {
         std::mem::take(&mut self.actions)
     }
 
+    /// Sets the clock the next callback runs at (milliseconds). A caller that hands this client
+    /// an event before its frame's `poll` sets the frame's time first, so an event that starts a
+    /// timed operation (a close's save, a seed's GET) starts it from the frame's time rather than
+    /// from the previous frame's.
+    pub fn set_now(&mut self, now: u64) {
+        self.now = now;
+    }
+
     /// Starts: seeds the room from the file (`seed=1`) or joins it.
     pub fn start(&mut self, s: &mut Session, now: u64) {
         if self.phase != Phase::Starting {

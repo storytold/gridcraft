@@ -336,6 +336,19 @@ fn share_then_join_gives_the_same_workbook() {
 }
 
 #[test]
+fn a_cell_holding_an_array_without_a_formula_is_refused_at_seed() {
+    // An array is a formula's result: the shared input text only carries a scalar, so a cell
+    // holding one without a formula is refused rather than narrowed for every peer.
+    let mut wb = sample();
+    let array = gridcraft_core::Array::row(vec![Value::Text("a".into()), Value::Text("b".into())]);
+    Arc::make_mut(&mut wb.sheets[0]).set_value(CellRef::new(2, 2), Value::Array(Arc::new(array)));
+    let mut rep = Replica::new(9);
+    let err = rep.seed(Arc::new(wb), "Budget").unwrap_err();
+    assert!(matches!(err, CollabError::Other(_)), "{err}");
+    assert!(err.to_string().contains("Sheet1!C3"), "{err}");
+}
+
+#[test]
 fn edits_and_row_inserts_travel() {
     let mut peers = room(2, 2);
     let u = peers[0]

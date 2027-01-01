@@ -562,9 +562,46 @@ pub fn pump(app: &mut SheetApp) {
             host.reply(&k, &answer.to_string());
         }
     }
+    close_inactive(app);
     selection_events(app);
     if !app.office.calls.is_empty() {
         expire_calls(app, crate::monotonic_ms());
+    }
+}
+
+/// Plugins that were unloaded or turned off take their panes and hidden function pages with
+/// them. Runs from [`pump`], which every frame calls, rather than from the pane's own paint:
+/// the Backstage covers the pane without painting it, and a deactivation in Options must still
+/// close the page before the add-in can be turned back on.
+fn close_inactive(app: &mut SheetApp) {
+    let gone: Vec<usize> = app
+        .office
+        .open
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !gridcraft_engine::plugin::get(&p.plugin).is_some_and(|q| q.active()))
+        .map(|(i, _)| i)
+        .collect();
+    for i in gone.into_iter().rev() {
+        close(app, i);
+    }
+    let gone_keys: Vec<String> = app
+        .office
+        .function_pages
+        .iter()
+        .filter(|(_, plugin, _, doc)| {
+            !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active())
+                || doc.is_some_and(|uid| !app.session.documents().iter().any(|d| d.uid == uid))
+        })
+        .map(|(k, _, _, _)| k.clone())
+        .collect();
+    for k in gone_keys {
+        if let Some(host) = app.services.office.as_mut() {
+            host.close(&k);
+        }
+        app.office.ready.remove(&k);
+        app.office.calls.retain(|c| c.key != k);
+        app.office.function_pages.retain(|(fk, _, _, _)| *fk != k);
     }
 }
 
@@ -603,37 +640,6 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     // must not hide or move the root pane's native view.
     if ui.ctx().viewport_id() != egui::ViewportId::ROOT {
         return;
-    }
-    // Plugins that were unloaded or turned off take their panes with them.
-    let gone: Vec<usize> = app
-        .office
-        .open
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| !gridcraft_engine::plugin::get(&p.plugin).is_some_and(|q| q.active()))
-        .map(|(i, _)| i)
-        .collect();
-    for i in gone.into_iter().rev() {
-        close(app, i);
-    }
-    // Hidden function pages of inactive add-ins: close their host views and drop their calls/readiness.
-    let gone_keys: Vec<String> = app
-        .office
-        .function_pages
-        .iter()
-        .filter(|(_, plugin, _, doc)| {
-            !gridcraft_engine::plugin::get(plugin).is_some_and(|q| q.active())
-                || doc.is_some_and(|uid| !app.session.documents().iter().any(|d| d.uid == uid))
-        })
-        .map(|(k, _, _, _)| k.clone())
-        .collect();
-    for k in gone_keys {
-        if let Some(host) = app.services.office.as_mut() {
-            host.close(&k);
-        }
-        app.office.ready.remove(&k);
-        app.office.calls.retain(|c| c.key != k);
-        app.office.function_pages.retain(|(fk, _, _, _)| *fk != k);
     }
     if !app.office.open.is_empty()
         && let Some(msg) = app.services.office.as_ref().and_then(|h| h.unavailable())

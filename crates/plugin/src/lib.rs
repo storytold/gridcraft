@@ -653,6 +653,12 @@ impl Drop for StartingCancel<'_> {
     }
 }
 
+/// The key a call's result is remembered under: the function, the workbook it ran in and the
+/// arguments it was given.
+fn cache_key(decl: &FunctionDecl, document: &Json, args_json: &[Json]) -> String {
+    format!("{}\u{0}{}\u{0}{}\u{0}{}", decl.name, document["id"], document["path"], Json::Array(args_json.to_vec()))
+}
+
 impl Plugin {
     fn new(manifest: Manifest, dir: PathBuf) -> Plugin {
         Plugin {
@@ -1127,12 +1133,16 @@ impl Plugin {
         if values::cell_count(args) > values::MAX_CELLS || !values::within_arg_limit(args) {
             return Value::Error(CellError::Value);
         }
+        // A plugin that failed too often answers with an error, even for arguments whose result
+        // is still cached: the cache outlives the failure, and the call must not succeed.
+        if self.failed() {
+            return Value::Error(CellError::Value);
+        }
         let args_json: Vec<Json> = args.iter().map(values::to_json).collect();
         // Protocol 2.2: the workbook whose formula calls it. A result is kept per workbook (and
         // per file: saving under a new name asks again), since it may depend on which one it is.
         let document = gridcraft_calc::external::document().map(|d| json!({"path": d.path, "name": d.name, "id": d.id})).unwrap_or(Json::Null);
-        let key =
-            (!decl.volatile).then(|| format!("{}\u{0}{}\u{0}{}\u{0}{}", decl.name, document["id"], document["path"], Json::Array(args_json.clone())));
+        let key = (!decl.volatile).then(|| cache_key(&decl, &document, &args_json));
         if let Some(k) = &key
             && let Some((v, blanks)) = lock(&self.cache).get(k)
         {
