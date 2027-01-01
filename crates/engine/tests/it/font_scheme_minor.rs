@@ -114,6 +114,73 @@ fn pasting_without_borders_keeps_the_underlying_general_format() {
 }
 
 #[test]
+fn pasting_a_number_format_keeps_an_override_from_either_cell() {
+    let styles = format!(
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <fonts count="2">{OMITTED_SIZE}</fonts>
+        <cellXfs count="4"><xf fontId="0"/><xf fontId="1"/>
+        <xf fontId="0" numFmtId="49" applyNumberFormat="1"/>
+        <xf fontId="1" numFmtId="9" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+    );
+    // E3 and G3 are absent. F3 supplies an explicit General to an absent B1.
+    // The same Percent format must leave a record at A1 and C2 but not at A2.
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <cols><col min="3" max="3" style="2"/></cols><sheetData>
+        <row r="1" s="2" customFormat="1"><c r="A1" s="3"/></row>
+        <row r="2"><c r="A2" s="3"/><c r="C2" s="3"/></row>
+        <row r="3"><c r="F3" s="1"/></row></sheetData></worksheet>"#;
+    let bytes = super::wrap_row_height::package(&styles, sheet);
+    for what in ["valuesAndNumberFormats", "formulasAndNumberFormats"] {
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name": "formats.xlsx", "base64": base64_encode(&bytes)})).unwrap();
+        s.execute("edit.copy", json!({"range": "E3:G3"})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:C2"})).unwrap();
+        s.execute("edit.pasteSpecial", json!({"what": what})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["num_fmt"], "0%");
+        s.execute("edit.redo", json!({})).unwrap();
+        let mut back = reopen(&reopen(&s));
+        let sheet = back.doc().unwrap().wb.active().unwrap();
+        assert!(sheet.cell(CellRef::new(1, 0)).is_none());
+        assert!(sheet.cell(CellRef::new(1, 1)).is_none());
+        for cell in ["B1", "A1", "C2", "C1"] {
+            back.execute("cell.set", json!({"cell": cell, "input": "=1+1"})).unwrap();
+            let result = back.execute("cell.get", json!({"cell": cell})).unwrap();
+            if cell == "C1" {
+                assert_eq!(result["value"], "=1+1");
+            } else {
+                assert_eq!(result["value"], 2.0, "{what} at {cell}");
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_an_automatic_link_during_paste_keeps_the_cells_number_format() {
+    let mut s = text_row(OMITTED_SIZE);
+    s.execute("edit.paste", json!({"at": "A1", "text": "https://example.org/"})).unwrap();
+    assert!(!s.execute("cell.get", json!({"cell": "A1"})).unwrap()["hyperlink"].is_null());
+    s.execute("edit.copy", json!({"range": "A2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "A1"})).unwrap();
+    let result = reopen(&s).execute("cell.get", json!({"cell": "A1"})).unwrap();
+    assert!(result["hyperlink"].is_null());
+    assert_eq!(result["style"]["num_fmt"], "General");
+}
+
+#[test]
+fn clearing_a_checkbox_back_to_general_keeps_the_row_override() {
+    let mut s = text_row(OMITTED_SIZE);
+    s.execute("insert.checkbox", json!({"range": "A1"})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"h": "General"}}})).unwrap();
+    let mut s = reopen(&s);
+    assert_eq!(s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"]["num_fmt"], "checkbox");
+    s.execute("edit.clearContents", json!({"range": "A1"})).unwrap();
+    let result = reopen(&s).execute("cell.get", json!({"cell": "A1"})).unwrap();
+    assert!(result["value"].is_null());
+    assert_eq!(result["style"]["num_fmt"], "General");
+}
+
+#[test]
 fn choosing_the_prefix_is_not_inheriting_the_body_font() {
     let prefix = "é".repeat(255);
     let full = format!("{prefix}x");

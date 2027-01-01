@@ -1,4 +1,4 @@
-use gridcraft_model::Hyperlink;
+use gridcraft_model::{Hyperlink, StyleId};
 
 use super::cell::input_to_cell;
 use super::paste_special::paste_special;
@@ -400,7 +400,8 @@ pub(super) fn update_pasted_hyperlink(
         cx.require_cell_editable(sheet, at)?;
         if inherits_style && let Some(next) = cell {
             let inherited = sh.inherited_style_id(at);
-            next.style = crate::links::remove_hyperlink_style(&mut cx.wb, next.style, inherited);
+            let adjusted = crate::links::remove_hyperlink_style(&mut cx.wb, next.style, inherited);
+            next.style = crate::cmd::format::cell_format(&mut cx.wb, sheet, at, next.style != StyleId::DEFAULT, adjusted);
         }
         cx.sheet_mut(sheet)?.hyperlinks.remove(&at);
     }

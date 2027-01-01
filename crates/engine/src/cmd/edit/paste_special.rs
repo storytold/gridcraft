@@ -1,6 +1,7 @@
 use super::clipboard::{What, update_pasted_hyperlink};
 use super::{
-    Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, Value, bad, bool_param, cell_param_on, edit, json, str_param, target_sheet,
+    Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
+    target_sheet,
 };
 
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
@@ -316,7 +317,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                                 new.style = if what == What::AllExceptBorders {
                                     let borders = cx.wb.styles.get(old.style).borders;
                                     let adjusted = cx.wb.styles.derive(st, |s| s.borders = borders);
-                                    crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, st, adjusted)
+                                    crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, st != StyleId::DEFAULT, adjusted)
                                 } else {
                                     st
                                 };
@@ -339,7 +340,10 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                         if matches!(what, What::FormulasAndNumberFormats | What::ValuesAndNumberFormats) {
                             let nf = src_wb.styles.get(sc_cell.style).num_fmt.clone();
                             let adjusted = cx.wb.styles.derive(old.style, |s| s.num_fmt = nf);
-                            new.style = crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, sc_cell.style, adjusted);
+                            // The source supplies the number format and the destination supplies the rest.
+                            // Either can give a blank its own format instead of the row or column default.
+                            let explicit = old.style != StyleId::DEFAULT || sc_cell.style != StyleId::DEFAULT;
+                            new.style = crate::cmd::format::cell_format(&mut cx.wb, dest_sheet, dest, explicit, adjusted);
                         }
                         // Operations combine numbers with what is already there.
                         if op != "none"

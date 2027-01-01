@@ -274,10 +274,10 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
 }
 
 /// A derived Normal can be shared by cells with different line formats. Keep it explicit
-/// where dropping the cell would expose a different format. An implicit source stays implicit.
-pub(super) fn cell_format(wb: &mut gridcraft_model::Workbook, sheet: usize, c: CellRef, source: StyleId, new: StyleId) -> StyleId {
+/// where dropping the cell would expose a different format, but only if an input was explicit.
+pub(super) fn cell_format(wb: &mut gridcraft_model::Workbook, sheet: usize, c: CellRef, explicit: bool, new: StyleId) -> StyleId {
     if new == StyleId::DEFAULT
-        && source != StyleId::DEFAULT
+        && explicit
         && let Some(sh) = wb.sheet(sheet)
     {
         let inherited = sh.inherited_style_id(c);
@@ -333,7 +333,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                     cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
-                    let new = cell_format(&mut cx.wb, sheet, *c, *st, new);
+                    let new = cell_format(&mut cx.wb, sheet, *c, *st != StyleId::DEFAULT, new);
                     guard_flags!(*st, new);
                     cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
@@ -351,7 +351,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
                 let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
                 if new != st {
-                    let new = cell_format(&mut cx.wb, sheet, c, st, new);
+                    let new = cell_format(&mut cx.wb, sheet, c, st != StyleId::DEFAULT, new);
                     guard_flags!(st, new);
                     cx.sheet_mut(sheet)?.set_style(c, new);
                 }
@@ -591,7 +591,7 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                         _ => {}
                     }
                 });
-                let new = cell_format(&mut cx.wb, sheet, c, st, new);
+                let new = cell_format(&mut cx.wb, sheet, c, st != StyleId::DEFAULT, new);
                 cx.sheet_mut(sheet)?.set_style(c, new);
                 if preset == "none" {
                     // A shared line can be stored on either cell. Selected cells are handled
@@ -612,7 +612,7 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                             *edge = BorderLine::default();
                         });
                         if new != st {
-                            let new = cell_format(&mut cx.wb, sheet, neighbor, st, new);
+                            let new = cell_format(&mut cx.wb, sheet, neighbor, st != StyleId::DEFAULT, new);
                             cx.sheet_mut(sheet)?.set_style(neighbor, new);
                         }
                     }

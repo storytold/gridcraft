@@ -323,7 +323,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             cx.changed.extend(cells.iter().map(|(c, _)| (sheet, *c)));
             let mut cells = cells;
             if what == "contents" {
-                for (_, cell) in cells.iter_mut() {
+                for (c, cell) in &mut cells {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
                     cell.formula = None;
                     cell.py = None;
@@ -332,7 +332,8 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     } else {
                         cell.value = Value::Empty;
                         if checkbox {
-                            cell.style = cx.wb.styles.derive(cell.style, |st| st.num_fmt = gridcraft_model::NumFmt::new("General"));
+                            let adjusted = cx.wb.styles.derive(cell.style, |st| st.num_fmt = gridcraft_model::NumFmt::new("General"));
+                            cell.style = super::format::cell_format(&mut cx.wb, sheet, *c, cell.style != StyleId::DEFAULT, adjusted);
                         }
                     }
                 }
