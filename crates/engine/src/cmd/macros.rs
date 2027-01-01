@@ -200,10 +200,16 @@ fn run(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         None
     };
-    let out = crate::macros::run::run(s, name, p)?;
+    let (out, read) = crate::macros::run::run_noting_conversion(s, name, p)?;
     if s.is_recording() {
         // `None` when the macro's steps don't stand on their own: the recording leaves the run out.
-        s.script_ran = inline;
+        // The steps as written don't say which conversion options they ran under; such a macro runs
+        // each of them once, in order, and can't change the options.
+        let options = s.prefs.data_conversion;
+        s.script_ran = inline.map(|steps| {
+            let read = read.into_iter().chain(std::iter::repeat(false));
+            steps.into_iter().zip(read).map(|((id, p), read)| (id, if read { crate::with_conversion(p, &options) } else { p })).collect()
+        });
     }
     Ok(out)
 }

@@ -33,7 +33,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Automatic Data Conversion",
             [],
             None,
-            "{all?: bool, removeLeadingZeros?: bool, keepFirst15Digits?: bool, longNumberDigits?: 1..15, digitsAroundE?: bool} → the settings (File › Options › Data; for typing, pasting and opening CSV/text files; {} only reports). keepFirst15Digits:false keeps numbers with more than longNumberDigits digits as text (default 11: only what General shows exactly as written converts), remembered; longNumberDigits without keepFirst15Digits also unchecks it; all sets the three checkboxes. Any command that reads typed text also takes `dataConversion: {…}`, these settings except `all`, for that call only (missing ones are the defaults); the journal and recordings add it to what ran under other options than the defaults",
+            "{all?: bool, removeLeadingZeros?: bool, keepFirst15Digits?: bool, longNumberDigits?: 1..15, digitsAroundE?: bool} → the settings (File › Options › Data; for typing, pasting and opening CSV/text files; {} only reports). keepFirst15Digits:false keeps numbers with more than longNumberDigits digits as text (default 11: only what General shows exactly as written converts), remembered; longNumberDigits without keepFirst15Digits also unchecks it; all sets the three checkboxes. Any command that reads typed text also takes `dataConversion: {…}`, these settings except `all`, for that call only (missing ones are the defaults); the journal and recordings add it, so a replay doesn't depend on the session's settings",
             always,
             data_conversion
         ),
