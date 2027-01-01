@@ -424,7 +424,7 @@ fn parse_fraction(t: &str, r: &Region) -> Option<f64> {
 }
 
 /// Strips an AM/PM word from a lowercase time: the region's, `am`/`pm`, or a bare `a`/`p`
-/// after the time. CJK regions put the word before the time (`午後3:30`).
+/// after a time with minutes or after a space. CJK regions put the word before the time (`午後3:30`).
 fn split_ampm(lower: &str, r: &Region) -> (String, Option<bool>) {
     let region_am = r.am_pm[0].to_lowercase();
     let region_pm = r.am_pm[1].to_lowercase();
@@ -436,10 +436,12 @@ fn split_ampm(lower: &str, r: &Region) -> (String, Option<bool>) {
             return (b.trim().to_string(), Some(pm));
         }
     }
-    if let Some(b) = lower.strip_suffix('a') {
+    // `9 a` and `9:00a` are times; `9a` is more likely a code (an airport, a flat, a part).
+    let bare = |b: &str| b.ends_with(char::is_whitespace) || b.contains([':', r.time_sep]);
+    if let Some(b) = lower.strip_suffix('a').filter(|b| bare(b)) {
         return (b.trim().to_string(), Some(false));
     }
-    if let Some(b) = lower.strip_suffix('p') {
+    if let Some(b) = lower.strip_suffix('p').filter(|b| bare(b)) {
         return (b.trim().to_string(), Some(true));
     }
     (lower.to_string(), None)
@@ -1211,6 +1213,18 @@ mod tests {
                 let _ = parse_input_in(s, DateSystem::D1900, r);
                 let _ = parse_input_in(s, DateSystem::D1904, r);
             }
+        }
+    }
+
+    #[test]
+    fn a_code_of_digits_and_a_letter_is_not_a_time() {
+        for r in crate::region::all() {
+            for s in ["00A", "9a", "12P", "1p"] {
+                assert_eq!(parse_input_in(s, DateSystem::D1900, r).value, Value::text(s), "{s} in {}", r.tag);
+            }
+        }
+        for s in ["9 a", "9:00a", "9:00 a", "9am", "9 AM"] {
+            assert_eq!(parse_input(s, DateSystem::D1900).value, Value::Number(0.375), "{s}");
         }
     }
 
