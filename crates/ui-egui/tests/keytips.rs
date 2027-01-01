@@ -854,6 +854,8 @@ fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     assert_eq!(h.state().keytips.prefix(), None, "an arrow ends key tips");
     assert!(focused(&h, "From Text/CSV…"));
     key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From Web…"));
+    key(&mut h, Key::ArrowDown);
     assert!(focused(&h, "From Clipboard…"));
     key(&mut h, Key::ArrowDown);
     assert!(focused(&h, "From Text/CSV…"), "Down on the last item wraps to the first");

@@ -33,7 +33,6 @@ insert.map|no|os|online map service
 insert.timeline|no|engine-gap|a date filter for pivot tables could be a command
 insert.signatureLine|no|engine-gap|a signature line object could be inserted by a command
 insert.object|no|os|embedding another program's object
-data.fromWeb|no|os|fetching a web page
 data.stocks|no|os|online stock data service
 data.geography|no|os|online geography data service
 data.relationships|no|engine-gap|data-model relationships could be commands

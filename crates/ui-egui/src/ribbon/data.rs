@@ -1,5 +1,9 @@
-use super::controls::{act, control_keytip, keytip, menu_items, popup_command, sep};
+use super::controls::{act, anchor_keytip, control_keytip, keytip, menu_items, menu_items_where, popup_command, sep};
 use super::{Icon, SheetApp, Ui, big_button, big_split_button, json, keytip_table, small_button};
+
+/// What the items of the Refresh All menu run: all, the connection at the selected cell, and
+/// that connection's properties.
+const REFRESH_MENU: [&str; 3] = ["data.refreshAll", "data.refreshConnection", "data.connectionProperties"];
 
 pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     // The button opens a text or CSV file; its menu can also import the text on the clipboard.
@@ -14,8 +18,51 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
         act(app, "data.getData", json!({}));
     }
     egui::Popup::menu(&gd_menu).open_memory(popup_command(keyed, gd_menu.clicked())).show(|ui| {
-        menu_items(app, ui, &[("From Text/CSV…", "data.getData", json!({})), ("From Clipboard…", "dialog:fromClipboard", json!({}))]);
+        menu_items(
+            app,
+            ui,
+            &[
+                ("From Text/CSV…", "data.getData", json!({})),
+                ("From Web…", "dialog:fromWeb", json!({})),
+                ("From Clipboard…", "dialog:fromClipboard", json!({})),
+            ],
+        );
     });
+    ui.vertical(|ui| {
+        let __k = small_button(ui, Icon::Globe, "From Web", "Import a table from a web address", false);
+        control_keytip(app, ui, &__k, "dialog:fromWeb");
+        if __k.clicked() {
+            act(app, "data.fromWeb", json!({}));
+        }
+    });
+    sep(ui);
+    // The button refreshes everything; its menu can also refresh, or show the properties of, the
+    // connection that fills the table at the selected cell.
+    let (all, all_menu) = big_split_button(ui, Icon::Redo, "Refresh\nAll", "Refresh every web connection and PivotTable in the workbook");
+    // Alt, A, R opens the menu with its item letters: A for all, R for this one, O for its properties.
+    let keyed = keytip_table::opens_menu(app.keytips.prefix().unwrap_or_default(), "data.refreshAll");
+    if !keyed {
+        anchor_keytip(app, ui, &all_menu, &REFRESH_MENU);
+    }
+    if all.clicked() {
+        act(app, "data.refreshAll", json!({}));
+    }
+    egui::Popup::menu(&all_menu).open_memory(popup_command(keyed, all_menu.clicked())).show(|ui| {
+        let here = crate::dialogs::web::connection_at_selection(app).is_some();
+        // Refresh is for the connection at the cell, or else the PivotTable there.
+        let refresh = here || crate::pivot_pane::active_pivot(app).is_some();
+        let [all, one, properties] = REFRESH_MENU;
+        menu_items_where(
+            app,
+            ui,
+            &[("Refresh All", all, json!({}), true), ("Refresh", one, json!({}), refresh), ("Connection Properties…", properties, json!({}), here)],
+        );
+    });
+    let __k = big_button(ui, Icon::Link, "Queries &\nConnections", "See, refresh and allow this workbook's web connections", false);
+    control_keytip(app, ui, &__k, "data.queriesConnections");
+    if __k.clicked() {
+        act(app, "data.queriesConnections", json!({}));
+    }
     sep(ui);
     ui.vertical(|ui| {
         let __k = small_button(ui, Icon::SortAsc, "", "Sort A to Z", false);

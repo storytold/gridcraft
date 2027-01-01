@@ -24,6 +24,9 @@ impl SheetApp {
             self.synthetic_pending = true;
             self.synthetic_injected_at_pass = Some(ctx.cumulative_pass_nr());
         }
+        // Set, not added to: `raw` still has the events of hidden frames, which no pass took.
+        let presses = |e: &&egui::Event| matches!(e, egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { pressed: true, .. });
+        self.raw_presses = raw.events.iter().filter(presses).count() as u64;
         // Wayland never ends a wheel touch, so egui would keep an earlier Ctrl+wheel's Ctrl (#2213).
         // After the synthetic batch is added, so agent-sent wheel events are tracked too.
         if cfg!(all(unix, not(target_vendor = "apple"))) {

@@ -1,3 +1,5 @@
+use gridcraft_core::RangeRef;
+
 use super::create::source_param;
 use super::fields::{canonical, in_axes, shift_values, stored_name, update};
 use super::params::{group_param, layout_name};
@@ -231,8 +233,40 @@ pub(super) fn refresh(s: &mut Session, p: &Json) -> Result<Json> {
     update(s, p, |_, src, _| Ok(json!({"records": src.rows.len()})))
 }
 
+/// Refreshes the PivotTables that read cells of `changed` on the sheet `of`, where new data just
+/// came, and returns why for each one that couldn't be.
+pub(crate) fn refresh_readers(s: &mut Session, of: usize, changed: RangeRef) -> Result<Vec<Json>> {
+    let wb = &s.doc()?.wb;
+    let reads = |si: usize, source: &str| pv::resolve_source(wb, source, si).is_ok_and(|(sheet, r)| sheet == of && r.intersects(&changed));
+    let readers: Vec<(usize, usize, String)> = (wb.sheets.iter().enumerate())
+        .flat_map(|(si, sh)| sh.pivots.iter().enumerate().map(move |(pi, pt)| (si, pi, pt)))
+        .filter(|(si, _, pt)| reads(*si, &pt.source))
+        .map(|(si, pi, pt)| (si, pi, pt.name.clone()))
+        .collect();
+    // Each on its own, so that one that can't be (on a protected sheet, say) stops nothing else.
+    let mut errors = vec![];
+    for (si, pi, name) in readers {
+        let refreshed = edit(s, |cx| {
+            cx.structural = true;
+            pv::refresh(&mut cx.wb, si, pi, false).map(|_| ()).map_err(other)
+        });
+        if let Err(e) = refreshed {
+            errors.push(json!({"pivot": name, "error": e.to_string()}));
+        }
+    }
+    Ok(errors)
+}
+
 pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
     let replace = bool_param(p, "replace").unwrap_or(false);
+    // Web connections are fetched meanwhile: when the data arrives, their tables change, and the
+    // PivotTables that read them again ([`refresh_readers`]).
+    let web = crate::web::refresh_all(s)?;
+    if let Some((fetching, errors)) = &web
+        && s.doc()?.wb.sheets.iter().all(|sh| sh.pivots.is_empty())
+    {
+        return Ok(json!({"refreshed": 0, "fetching": fetching, "errors": errors}));
+    }
     edit(s, |cx| {
         let mut n = 0;
         let mut errors = vec![];
@@ -247,7 +281,9 @@ pub(super) fn refresh_all(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         cx.structural = n > 0;
-        Ok(json!({"refreshed": n, "errors": errors}))
+        let Some((fetching, failed)) = web else { return Ok(json!({"refreshed": n, "errors": errors})) };
+        errors.extend(failed);
+        Ok(json!({"refreshed": n, "fetching": fetching, "errors": errors}))
     })
 }
 

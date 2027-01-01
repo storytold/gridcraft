@@ -30,6 +30,7 @@ mod ref_edit;
 mod show;
 mod sort_dialog;
 mod spelling;
+pub(crate) mod web;
 mod zoom;
 
 use analysis::toolpak_defaults;
@@ -42,6 +43,9 @@ pub(crate) use ref_edit::SHEET_DELETED;
 pub use show::show;
 pub(crate) use show::{DialogTabStops, build_params, clear_dialog_tab_state, focus_dialog_on_tab};
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
+pub(crate) use web::{SYNTHETIC_WEB, site_name};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use web::{site_names, sites_asked_for};
 use zoom::zoom_preset;
 
 /// A form field. `Ref` is a range reference that can also be picked by selecting on the grid
@@ -90,6 +94,12 @@ pub struct Dialog {
     link: Option<String>,
     /// Save Workbook: the save the question holds back. Not in `values`, as for `link`.
     save: Option<crate::state::PendingSave>,
+    /// From Web: the address was handed to the dialog, not typed by the person. Not in `values`,
+    /// as for `link`.
+    address_given: bool,
+    /// From Web and its Navigator: what OK or Load acts on, as it stood when it was last drawn
+    /// with no pointer button in use. Not in `values`, as for `link`.
+    shown: String,
     pub(crate) focus_initialized: bool,
     /// The formula box that takes references clicked or dragged on the grid (New Formatting Rule).
     pick: Option<RefPick>,
@@ -294,6 +304,8 @@ impl Dialog {
             back: None,
             link: None,
             save: None,
+            address_given: false,
+            shown: String::new(),
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -324,6 +336,8 @@ impl Dialog {
             back: None,
             link: None,
             save: None,
+            address_given: false,
+            shown: String::new(),
             focus_initialized: false,
             pick: None,
             original_link_text: None,
@@ -1111,6 +1125,7 @@ impl Dialog {
             ),
             "sort" => sort_dialog::open(app, &params)?,
             "nameManager" => Dialog::custom("nameManager", "Name Manager", json!({})),
+            "fromWeb" | "webNavigator" | "connectionProperties" => web::open(app, name, &params),
             "createFromSelection" => names::open_create_from_selection(app)?,
             "pasteName" => {
                 // F3 opens it only when the workbook has names to paste, as in Excel.

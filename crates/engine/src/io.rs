@@ -1102,10 +1102,15 @@ impl Drop for ScriptSandbox {
     }
 }
 
+/// Whether a script's or macro's step is running on this thread ([`ScriptSandbox`]).
+pub(crate) fn in_script() -> bool {
+    SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true)
+}
+
 /// Refuses file access while a [`ScriptSandbox`] is alive (and, failing closed, while the
 /// thread is being torn down).
 fn script_sandbox_check(path: &str) -> Result<()> {
-    if SCRIPT_SANDBOX.try_with(|c| c.get() > 0).unwrap_or(true) {
+    if in_script() {
         return Err(EngineError::Other(format!("{path}: scripts, and macro steps without the permission, can't read or write files")));
     }
     Ok(())

@@ -10,9 +10,9 @@
 /// Largest clipboard HTML we look at; past this the paste uses the plain text alone.
 const MAX_HTML: usize = 16 * 1024 * 1024;
 /// Widest `colspan` honoured (the sheet's column count).
-const MAX_SPAN: usize = gridcraft_core::MAX_COLS as usize;
+pub(crate) const MAX_SPAN: usize = gridcraft_core::MAX_COLS as usize;
 /// Tallest `rowspan` honoured (the sheet's row count).
-const MAX_ROW_SPAN: usize = gridcraft_core::MAX_ROWS as usize;
+pub(crate) const MAX_ROW_SPAN: usize = gridcraft_core::MAX_ROWS as usize;
 /// Most cells, span placeholders included, one paste reads from the HTML. Past it the rest of the
 /// table is ignored: the HTML only refines cells of the tab-separated text, which stays the source.
 const MAX_HTML_CELLS: usize = 1_000_000;
@@ -228,21 +228,21 @@ fn span(attrs: &str, name: &str, max: usize) -> usize {
 }
 
 /// A cell whose closing tag hasn't been seen yet.
-struct OpenCell {
-    cell: HtmlCell,
-    colspan: usize,
-    rowspan: usize,
+pub(crate) struct OpenCell {
+    pub(crate) cell: HtmlCell,
+    pub(crate) colspan: usize,
+    pub(crate) rowspan: usize,
     /// Cells it will take when it closes ([`Grid::cells_needed`]), counted at its first nested table.
-    reserve: Option<usize>,
+    pub(crate) reserve: Option<usize>,
 }
 
 /// The table being read, with its size limits.
-struct Grid {
-    rows: Vec<Vec<HtmlCell>>,
+pub(crate) struct Grid {
+    pub(crate) rows: Vec<Vec<HtmlCell>>,
     max_rows: usize,
     max_cols: usize,
     /// Cells still allowed before the table is cut short.
-    budget: usize,
+    pub(crate) budget: usize,
     /// Per column: the outer-row index (exclusive) down to which a `rowspan` from above covers it.
     /// Outer-row indexes don't count the rows nested tables inserted.
     covered_until: Vec<usize>,
@@ -250,19 +250,31 @@ struct Grid {
     nested_rows: usize,
     /// The row or cell budget ran out: this table takes no more cells. Reading stops only when the
     /// outermost table is full; a full nested table is still read to its end.
-    full: bool,
+    pub(crate) full: bool,
+    /// A cell was left out because its row had no column left for it.
+    pub(crate) cut: bool,
+    /// The cells spans fill in, when they are recorded.
+    pub(crate) filled: Option<std::collections::HashMap<(usize, usize), Filled>>,
+}
+
+/// How a span fills in a cell of the grid: a `colspan` from the cell beside it, or a `rowspan`
+/// from a cell above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Filled {
+    Beside,
+    Below,
 }
 
 impl Grid {
-    fn new(max_rows: usize, max_cols: usize, max_budget: usize) -> Self {
+    pub(crate) fn new(max_rows: usize, max_cols: usize, max_budget: usize) -> Self {
         let max_rows = max_rows.min(MAX_ROW_SPAN);
         let max_cols = max_cols.min(MAX_SPAN);
         let budget = max_budget.min(MAX_HTML_CELLS).min(max_rows.saturating_mul(max_cols));
-        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false }
+        Grid { rows: Vec::new(), max_rows, max_cols, budget, covered_until: Vec::new(), nested_rows: 0, full: false, cut: false, filled: None }
     }
 
     /// Opens a new row, or marks the grid full when the pasted text has no more rows.
-    fn start_row(&mut self) {
+    pub(crate) fn start_row(&mut self) {
         if self.rows.len() >= self.max_rows {
             self.full = true;
         } else {
@@ -274,6 +286,7 @@ impl Grid {
     fn push(&mut self, cell: HtmlCell) -> bool {
         let Some(row) = self.rows.last_mut() else { return false };
         if row.len() >= self.max_cols {
+            self.cut = true;
             return false;
         }
         let Some(left) = self.budget.checked_sub(1) else {
@@ -285,9 +298,19 @@ impl Grid {
         true
     }
 
+    /// Appends an empty cell a span fills in, as [`Grid::push`] does.
+    fn fill(&mut self, how: Filled) -> bool {
+        let at = (self.rows.len().saturating_sub(1), self.col());
+        let pushed = self.push(HtmlCell::default());
+        if let (true, Some(filled)) = (pushed, self.filled.as_mut()) {
+            filled.insert(at, how);
+        }
+        pushed
+    }
+
     /// Closes the open cell (if any) into the current row, decoding its text: first past the
     /// columns a `rowspan` above still covers, then the cell, then a placeholder per extra column.
-    fn finish(&mut self, open: &mut Option<OpenCell>) {
+    pub(crate) fn finish(&mut self, open: &mut Option<OpenCell>) {
         let Some(OpenCell { mut cell, colspan, rowspan, .. }) = open.take() else { return };
         if self.full {
             // A rejected row's cells must not land in the last accepted row.
@@ -298,7 +321,7 @@ impl Grid {
         }
         let Some(r) = self.outer_row() else { return };
         while self.covered_until.get(self.col()).is_some_and(|&until| until > r) {
-            if !self.push(HtmlCell::default()) {
+            if !self.fill(Filled::Below) {
                 return;
             }
         }
@@ -308,7 +331,7 @@ impl Grid {
             return;
         }
         for _ in 1..colspan {
-            if !self.push(HtmlCell::default()) {
+            if !self.fill(Filled::Beside) {
                 break;
             }
         }
@@ -442,26 +465,10 @@ fn decode(raw: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(rest.get(..amp).unwrap_or_default());
         rest = rest.get(amp..).unwrap_or_default();
-        // `.min(len)` (not an `unwrap_or(rest)`) — a `get(..12)` that fails on a multibyte
-        // boundary used to fall back to the complete suffix, re-scanning per '&'.
-        let semi = rest.get(..ENTITY_WINDOW.min(rest.len())).and_then(|w| w.find(';'));
+        // By bytes, as the window may end inside a character (`&amp; Café`).
+        let semi = rest.bytes().take(ENTITY_WINDOW).position(|b| b == b';');
         let entity = semi.and_then(|e| rest.get(1..e));
-        let ch = entity.and_then(|e| match e {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
-            _ => {
-                let n = e
-                    .strip_prefix("#x")
-                    .or_else(|| e.strip_prefix("#X"))
-                    .map(|h| u32::from_str_radix(h, 16))
-                    .or_else(|| e.strip_prefix('#').map(str::parse::<u32>));
-                n.and_then(Result::ok).and_then(char::from_u32)
-            }
-        });
+        let ch = entity.and_then(craft_html::decode_entity);
         match (ch, semi) {
             (Some(c), Some(e)) => {
                 out.push(c);

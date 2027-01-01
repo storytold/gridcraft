@@ -26,6 +26,7 @@ pub mod solver;
 pub mod spelling;
 pub mod stash;
 pub mod view;
+pub mod web;
 pub mod whatif;
 pub mod wordart;
 
@@ -173,6 +174,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(controls::specs());
         v.extend(equation::specs());
         v.extend(data::specs());
+        v.extend(web::specs());
         v.extend(formulas::specs());
         v.extend(review::specs());
         v.extend(view::specs());

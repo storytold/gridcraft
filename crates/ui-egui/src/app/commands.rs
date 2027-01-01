@@ -3,6 +3,12 @@ use super::{
     clean_error, dialogs, formula_locale, i18n, json, now_ms, printing,
 };
 
+/// Whether `notice` is about the web connections, by what its action opens: another one about
+/// them takes its place.
+pub(super) fn about_web_connections(notice: &Notice) -> bool {
+    notice.action.as_ref().is_some_and(|(_, action)| matches!(action.as_str(), "allowConnections" | "queriesConnections"))
+}
+
 impl SheetApp {
     /// Runs an engine command (or a UI command) and handles UI requests it makes.
     pub fn run(&mut self, id: &str, params: Json) -> Result<Json, String> {
@@ -181,6 +187,42 @@ impl SheetApp {
         if id == "insert.recommendedCharts" && params.get("type").is_none() {
             return self.open_dialog("recommendedCharts", json!({}));
         }
+        // Queries & Connections (ribbon button, key tip, command search) opens its pane;
+        // programmatic callers of `run` get the list back. Allowing sites starts there too: it
+        // names them, and only sites the person was shown are allowed.
+        if id == "data.queriesConnections" || (id == "data.allowConnections" && params.get("sites").is_none()) {
+            return self.open_dialog("queriesConnections", json!({}));
+        }
+        // Connection Properties with no connection named (key tip, command search) is for the one
+        // that fills the table at the active cell; anywhere else the pane lists them to choose
+        // from, and a line says why the pane came instead.
+        if id == "data.connectionProperties" && params.get("name").is_none() {
+            return match dialogs::web::connection_at_selection(self) {
+                Some(name) => self.open_dialog("connectionProperties", json!({"name": name})),
+                None => {
+                    self.open_dialog("queriesConnections", json!({}));
+                    self.toast = Some(("No connection fills the selected cell. Pick one in Queries & Connections.".into(), now_ms()));
+                }
+            };
+        }
+        // Refresh with no connection named (the Refresh All menu, its key tip) is for the connection
+        // that fills the table at the active cell. It fetches, which input from the control channel
+        // can't start. With no connection there, a PivotTable at the cell is what it refreshes.
+        if id == "data.refreshConnection" && params.get("name").is_none() {
+            let Some(name) = dialogs::web::connection_at_selection(self) else { return self.run_or_alert("pivot.refresh", params) };
+            if self.synthetic_acting() {
+                self.message = Some((crate::connections_pane::TITLE.into(), dialogs::SYNTHETIC_WEB.into()));
+            } else if let Err(e) = self.run("data.refreshConnection", json!({"name": name})) {
+                self.message = Some((crate::connections_pane::TITLE.into(), clean_error(&e)));
+            }
+            return;
+        }
+        // Refresh All (ribbon button, key tip, command search) fetches for the workbook's web
+        // connections, which input from the control channel can't start.
+        if id == "data.refreshAll" && self.synthetic_acting() && self.session.active().is_some_and(|d| !d.wb.web_connections.is_empty()) {
+            self.message = Some((crate::connections_pane::TITLE.into(), dialogs::SYNTHETIC_WEB.into()));
+            return;
+        }
         // Switch Windows with no window named (key tip, command search) opens the View tab's
         // list to choose from; programmatic callers of `run` get the list back.
         if id == "view.switchWindows" && ["window", "doc"].iter().all(|k| params.get(*k).is_none_or(Json::is_null)) {
@@ -204,7 +246,49 @@ impl SheetApp {
             // A refused cell draft already shows its own message (with the rule's title).
             Err(e) if self.message.as_ref().is_some_and(|(_, m)| *m == e) => {}
             Err(e) => self.alert(e),
+            Ok(r) if id == "data.refreshAll" => self.tell_web_not_refreshed(&r),
             Ok(_) => {}
+        }
+    }
+
+    /// Refresh All goes on past the web connections it can't refresh (a site that isn't allowed
+    /// yet, say) and answers with them: a notice says how many there are and opens Queries &
+    /// Connections, which shows each one's state. Their names stay out of the notice: they come
+    /// from the file, which may have named one after a private address.
+    fn tell_web_not_refreshed(&mut self, result: &Json) {
+        let left = result.get("errors").and_then(Json::as_array).map_or(0, |all| all.iter().filter(|e| e.get("connection").is_some()).count());
+        if left == 0 {
+            return;
+        }
+        let lang = self.ui.language;
+        let text = lang.tr_fill("Web connections not refreshed: {count}. See why in Queries & Connections.", &[("count", &left.to_string())]);
+        self.web_notice(text);
+    }
+
+    /// The accessible name of the notice's button where it says more than its label: the Allow
+    /// for one site names that site.
+    pub(crate) fn notice_action_name(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let site = self.web_offer_site();
+        #[cfg(target_arch = "wasm32")]
+        let site: Option<String> = None;
+        site.map(|site| self.ui.language.tr_fill("Allow {site}", &[("site", &site)]))
+    }
+
+    /// A notice about the web connections, with their pane as its action.
+    pub(super) fn web_notice_of(&self, text: String) -> Notice {
+        let action = Some((self.ui.language.tr("Queries & Connections…").to_string(), "queriesConnections".to_string()));
+        Notice { text, kind: NoticeKind::Warning, action }
+    }
+
+    /// Says something about the web connections in the notice bar, with Queries & Connections as its
+    /// action. A notice about something else, such as what a save would lose, stays: this is said in
+    /// passing then.
+    pub(super) fn web_notice(&mut self, text: String) {
+        if self.notice.as_ref().is_none_or(about_web_connections) {
+            self.notice = Some(self.web_notice_of(text));
+        } else {
+            self.toast = Some((text, now_ms()));
         }
     }
 
@@ -515,7 +599,17 @@ impl SheetApp {
             self.run_or_alert("review.unprotectSheet", json!({}));
             return;
         }
+        // From Web imports into the workbook: a cell still being edited is entered first, and a
+        // draft that can't be keeps the sheet.
+        if name == "fromWeb" && !self.commit_edit(0, 0, false, false) {
+            return;
+        }
         match name {
+            // Queries & Connections is a pane beside the sheet: a dialog that is open stays.
+            "queriesConnections" => {
+                self.grid.pane = Some("connections".into());
+                self.grid.pane_land = Some(crate::connections_pane::Land::Start);
+            }
             "open" => {
                 if let Some(start) = &self.services.open_async {
                     start();
@@ -563,6 +657,23 @@ impl SheetApp {
             }
             // The notice AutoSave holds back with: Save asks what the notice says.
             "saveLoss" => self.run_or_alert("file.save", json!({})),
+            // The action of the notice a workbook with web connections opens with. It allows the
+            // one site the notice names. Several sites are chosen among in Queries & Connections,
+            // where each has a row and an Allow of its own.
+            #[cfg(not(target_arch = "wasm32"))]
+            "allowConnections" => match self.web_offer() {
+                Some((sites, true)) if sites.len() == 1 => match self.allow_web_connections(&sites) {
+                    Ok(sites) => self.toast = Some((self.ui.language.tr_fill("Allowed: {sites}", &[("sites", &sites.join(", "))]), now_ms())),
+                    Err(e) => self.message = Some((crate::connections_pane::TITLE.into(), e)),
+                },
+                // A notice that names its site for the first time in this frame was not read and
+                // agreed to: it stays.
+                Some((sites, false)) if sites.len() == 1 => {}
+                Some(_) => self.open_dialog("queriesConnections", json!({})),
+                None if self.notice.is_none() => self.open_dialog("queriesConnections", json!({})),
+                // Another notice, or another workbook, is shown: nothing was asked here.
+                None => {}
+            },
             // File › Options (`file.options`) and the File tab itself open the Backstage view.
             "options" => self.open_backstage(backstage::Page::Options),
             "backstage" => {
@@ -571,6 +682,21 @@ impl SheetApp {
             }
             other => self.replace_dialog(|app| dialogs::Dialog::open(app, other, params)),
         }
+    }
+
+    /// Lets the active workbook fetch from `sites`, those beside the Allow the person pressed (in
+    /// the notice under the ribbon, or Queries & Connections), and returns them as they are shown.
+    /// Input an agent sent through the control channel is not the person's, so it allows nothing.
+    pub(crate) fn allow_web_connections(&mut self, sites: &[String]) -> Result<Vec<String>, String> {
+        if self.synthetic_acting() {
+            return Err(self.ui.language.tr(dialogs::SYNTHETIC_WEB).to_owned());
+        }
+        let allowed = self.run("data.allowConnections", json!({"sites": sites})).map_err(|e| clean_error(&e))?;
+        // The offer was answered: its notice goes, from every window of the workbook.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.web_sites_allowed();
+        let sites = allowed.get("allowed").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
+        Ok(sites.map(|site| dialogs::site_name(site).to_owned()).collect())
     }
 
     /// Shows the dialog `make` builds in place of the one that is open.

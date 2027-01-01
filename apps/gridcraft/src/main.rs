@@ -319,6 +319,7 @@ fn services() -> Services {
         open_url: Some(Box::new(|url: &str| open_with_system(url))),
         printers: Some(print::discover()),
         print_native: Some(print::submit()),
+        fetch_web: Some(std::sync::Arc::new(gridcraft_webquery::fetch)),
         ..Default::default()
     }
 }

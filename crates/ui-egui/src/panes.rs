@@ -1,4 +1,4 @@
-//! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart.
+//! Right-hand task panes: Comments, Watch Window, Selection Pane, Format Chart, Queries & Connections.
 
 use crate::controls::EditorUi as _;
 use egui::{Color32, Ui, vec2};
@@ -30,11 +30,16 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                 "watch" => "Watch Window",
                 "selection" => "Selection",
                 "formatChart" => "Format Chart Area",
+                "connections" => crate::i18n::current(ui.ctx()).tr(crate::connections_pane::TITLE),
                 _ => "",
             };
             ui.caption(egui::RichText::new(title).font(theme::ui_bold(15.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0)).clicked() {
+                let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                // The button is its icon only: its name is what the hover text says.
+                let name = crate::i18n::current(ui.ctx()).tr("Close");
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                if close.clicked() {
                     if pane == "comments" {
                         app.run_or_alert("review.showComments", json!({"on": false}));
                     }
@@ -48,6 +53,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
             "watch" => watch(app, ui),
             "selection" => selection(app, ui),
             "formatChart" => format_chart(app, ui),
+            "connections" => crate::connections_pane::show(app, ui),
             _ => {}
         });
     });

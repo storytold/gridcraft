@@ -24,10 +24,21 @@ mod prefs;
 mod print;
 mod quit;
 mod view;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
+#[cfg(not(target_arch = "wasm32"))]
+pub use web::{FetchWeb, WebFetches};
 
 impl SheetApp {
     /// Constructs a `SheetApp` with default UI, grid, printing, control and screenshot state and the caller's session and services.
     pub fn new(session: Session, services: Services) -> SheetApp {
+        // Known from the start, so the first command already answers whether web data can be fetched here.
+        #[cfg(not(target_arch = "wasm32"))]
+        let session = {
+            let mut session = session;
+            session.web.host = services.fetch_web.is_some();
+            session
+        };
         SheetApp {
             session,
             ui: UiState::default(),
@@ -48,8 +59,13 @@ impl SheetApp {
             ctrl_wheel: false,
             synthetic_pending: false,
             synthetic_injected_at_pass: None,
+            synthetic_until_frame: None,
+            presses_until_frame: 0,
+            raw_presses: 0,
             links_from_synthetic: false,
             control_rx: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            web: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -171,6 +187,8 @@ impl SheetApp {
         updates_ui::tick(self, ctx);
         // Files read asynchronously (web file picker, dropped files).
         self.poll_async_opens();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_web(ctx);
         self.autosave(ctx);
         self.update_title(ctx);
         self.request_hidden_paint(ctx);
@@ -207,7 +225,9 @@ impl SheetApp {
     /// This is a shared eframe web follow-up, not a GridCraft-local workaround, and the control
     /// protocol documents the limitation.
     fn request_hidden_paint(&self, ctx: &egui::Context) {
-        if !(self.shots.needs_hidden_paint() || self.synthetic_pending || !self.synthetic.is_empty()) {
+        // Without a workbook window (macOS keeps running) no pass can end the wait of the web buttons.
+        let held = self.synthetic_until_frame.is_some() && self.session.active_window().is_some();
+        if !(self.shots.needs_hidden_paint() || self.synthetic_pending || !self.synthetic.is_empty() || held) {
             return;
         }
         // The web runner has no `RequestPaintWhileHidden`; sending it there only logs an
@@ -221,6 +241,11 @@ impl SheetApp {
     /// Lays out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // How long the web buttons wait after control-channel input (`synthetic_acting`). Counted
+        // also when the fonts gate ends the pass here.
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            self.presses_until_frame = self.presses_until_frame.max(ctx.cumulative_frame_nr()) + std::mem::take(&mut self.raw_presses);
+        }
         if !self.fonts_ready || self.fonts_rebind {
             ctx.request_repaint();
             return;
@@ -321,11 +346,27 @@ impl SheetApp {
         // provenance is the injected pass number, so only a pass that missed input handling is
         // re-offered by `raw_input_hook`.
         // Synthetic input reaches the root viewport only (`raw_input_hook`), so its pass consumes it.
-        if self.synthetic_pending && ctx.viewport_id() == egui::ViewportId::ROOT {
-            self.synthetic.pop_front();
-            self.synthetic_pending = false;
-            self.synthetic_injected_at_pass = None;
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
+            let frame = ctx.cumulative_frame_nr();
+            if self.synthetic_pending {
+                self.synthetic.pop_front();
+                self.synthetic_pending = false;
+                self.synthetic_injected_at_pass = None;
+                self.synthetic_until_frame = Some(self.presses_until_frame);
+            } else if self.synthetic_until_frame.is_some_and(|last| frame > last) {
+                self.synthetic_until_frame = None;
+            }
+            if self.synthetic_until_frame.is_some() {
+                // The wait ends by itself, not with the person's next press, which should count.
+                ctx.request_repaint();
+            }
         }
+    }
+
+    /// Whether control-channel input is being applied or was just before. Only a person may allow a
+    /// web site or fetch from a new one, so those buttons keep clear of it by a margin.
+    pub(crate) fn synthetic_acting(&self) -> bool {
+        self.synthetic_pending || self.synthetic_until_frame.is_some()
     }
 
     /// Current selection's top-left cell text as A1 (for the Name Box).
