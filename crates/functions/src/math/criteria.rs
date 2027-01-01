@@ -79,19 +79,19 @@ fn criteria_mask(
     let has_lazy = rest.chunks(2).enumerate().any(|(pair_idx, _)| ctx.lazy_range_shape(first_pair + pair_idx * 2).is_some());
     let has_any_lazy = has_outer_lazy || has_lazy;
     let mut epoch = ctx.spill_epoch();
-    let mut resolved_empty_epoch: Option<u64> = None;
+    let mut resolved_blank_epoch: Option<u64> = None;
     loop {
         let mut mask = vec![true; rows.saturating_mul(cols)];
         let mut blank_ranges: Vec<(usize, BlankBox)> = Vec::new();
-        let mut blank_crits: Vec<usize> = Vec::new();
+        let mut check_crits: Vec<usize> = Vec::new();
         for (pair_idx, pair) in rest.chunks(2).enumerate() {
             let (Some(range), Some(crit)) = (pair.first(), pair.get(1)) else { return Err(CellError::Value) };
             let range_arg = first_pair + pair_idx * 2;
             let crit_arg = range_arg + 1;
             let crit_val = overrides.get(crit_arg).and_then(|o| o.as_ref()).unwrap_or(&crit.value);
             let scalar = crit_val.scalar();
-            if has_any_lazy && scalar.is_empty() {
-                blank_crits.push(crit_arg);
+            if has_any_lazy && (scalar.is_empty() || !crit.from_ref) {
+                check_crits.push(crit_arg);
             }
             if let Some((r_rows, r_cols)) = ctx.lazy_range_shape(range_arg) {
                 if r_rows != rows || r_cols != cols {
@@ -149,8 +149,8 @@ fn criteria_mask(
         if !has_any_lazy {
             return Ok(mask);
         }
-        if mask.iter().all(|&m| !m) && ctx.spill_epoch() == epoch && resolved_empty_epoch != Some(epoch) {
-            resolved_empty_epoch = Some(epoch);
+        if (!blank_ranges.is_empty() || !check_crits.is_empty()) && ctx.spill_epoch() == epoch && resolved_blank_epoch != Some(epoch) {
+            resolved_blank_epoch = Some(epoch);
             for (range_arg, blank_box) in &blank_ranges {
                 if let Some((r0, c0, r1, c1)) = blank_box.bounds
                     && (!ctx.resolve_blank_spills(*range_arg, r0, c0, r1, c1) || ctx.exhausted() || ctx.is_suspended())
@@ -158,7 +158,7 @@ fn criteria_mask(
                     return Err(CellError::Calc);
                 }
             }
-            for &crit_arg in &blank_crits {
+            for &crit_arg in &check_crits {
                 if !ctx.resolve_blank_spills(crit_arg, 0, 0, usize::MAX, usize::MAX) || ctx.exhausted() || ctx.is_suspended() {
                     return Err(CellError::Calc);
                 }
@@ -296,7 +296,7 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
     if let Some((sum_rows, sum_cols)) = lazy_sum {
         let mut overrides: Vec<Option<Value>> = vec![None; a.len()];
         let mut epoch = ctx.spill_epoch();
-        let mut resolved_empty_epoch: Option<u64> = None;
+        let mut resolved_blank_epoch: Option<u64> = None;
         loop {
             let range = as_array(overrides.first().and_then(|o| o.as_ref()).unwrap_or(&first_arg.value));
             let crit_scalar = overrides.get(1).and_then(|o| o.as_ref()).unwrap_or(&crit_arg.value).scalar();
@@ -304,7 +304,6 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
             let mut out = Vec::new();
             let mut suspended = false;
             let mut first_err = None;
-            let mut any_matched = false;
             let mut blank_box = BlankBox::default();
             for r in 0..range.rows {
                 for col in 0..range.cols {
@@ -315,7 +314,6 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
                         }
                         continue;
                     }
-                    any_matched = true;
                     if r < sum_rows && col < sum_cols {
                         let val = ctx.lazy_cell(2, r, col);
                         if ctx.exhausted() {
@@ -338,14 +336,19 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
             if suspended || ctx.exhausted() {
                 return Err(CellError::Calc);
             }
-            if !any_matched && ctx.spill_epoch() == epoch && resolved_empty_epoch != Some(epoch) {
-                resolved_empty_epoch = Some(epoch);
+            if (blank_box.bounds.is_some() || crit_scalar.is_empty() || !crit_arg.from_ref)
+                && ctx.spill_epoch() == epoch
+                && resolved_blank_epoch != Some(epoch)
+            {
+                resolved_blank_epoch = Some(epoch);
                 if let Some((r0, c0, r1, c1)) = blank_box.bounds
                     && (!ctx.resolve_blank_spills(0, r0, c0, r1, c1) || ctx.exhausted() || ctx.is_suspended())
                 {
                     return Err(CellError::Calc);
                 }
-                if crit_scalar.is_empty() && (!ctx.resolve_blank_spills(1, 0, 0, usize::MAX, usize::MAX) || ctx.exhausted() || ctx.is_suspended()) {
+                if (crit_scalar.is_empty() || !crit_arg.from_ref)
+                    && (!ctx.resolve_blank_spills(1, 0, 0, usize::MAX, usize::MAX) || ctx.exhausted() || ctx.is_suspended())
+                {
                     return Err(CellError::Calc);
                 }
             }

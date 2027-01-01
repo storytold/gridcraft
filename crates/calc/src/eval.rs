@@ -355,8 +355,13 @@ struct FnCtx<'a, 'h> {
     lambda: Option<Arc<Lambda>>,
     /// Single-area range arguments deferred for criteria aggregates so unmatched cells are not read.
     lazy_ranges: Vec<Option<(usize, RangeRef)>>,
-    /// Single-area eager criteria range references retained so spill-epoch retries can refresh them.
+    /// Single-area eager criteria range or criterion references retained so spill-epoch retries
+    /// and blank-spill resolution can refresh them.
     refresh_ranges: Vec<Option<Area>>,
+    /// Non-literal, non-bare-ref eager criteria expressions retained so spill-epoch retries can
+    /// re-evaluate computed criteria (such as `E2+0` or `">"&E2`) and blank-spill resolution can
+    /// resolve pending spillers reaching their statically referenced cells.
+    refresh_exprs: Vec<Option<&'a Expr>>,
 }
 
 impl Ctx for FnCtx<'_, '_> {
@@ -459,33 +464,69 @@ impl Ctx for FnCtx<'_, '_> {
         Some(v)
     }
     fn refresh_range(&mut self, arg_index: usize) -> Option<Value> {
+        if let Some(Some(expr)) = self.refresh_exprs.get(arg_index) {
+            return Some(self.ev.eval_builtin_value(expr));
+        }
         let area = (*self.refresh_ranges.get(arg_index)?)?;
         Some(self.ev.area_value(&area))
     }
     fn resolve_blank_spills(&mut self, arg_index: usize, row_start: usize, col_start: usize, row_end: usize, col_end: usize) -> bool {
-        let (sheet, base_range) = if let Some(Some((sheet, range))) = self.lazy_ranges.get(arg_index) {
-            (*sheet, *range)
+        let base_area = if let Some(Some((sheet, range))) = self.lazy_ranges.get(arg_index) {
+            Some((*sheet, *range))
         } else if let Some(Some(area)) = self.refresh_ranges.get(arg_index) {
             let range = if area.range.is_single() { area.range } else { self.ev.read_range(area) };
-            (area.sheet, range)
+            Some((area.sheet, range))
         } else {
-            return true;
+            None
         };
-        let r0 = base_range.start.row.saturating_add(u32::try_from(row_start).unwrap_or(u32::MAX)).min(base_range.end.row);
-        let c0 = base_range.start.col.saturating_add(u32::try_from(col_start).unwrap_or(u32::MAX)).min(base_range.end.col);
-        let r1 = base_range.start.row.saturating_add(u32::try_from(row_end).unwrap_or(u32::MAX)).min(base_range.end.row);
-        let c1 = base_range.start.col.saturating_add(u32::try_from(col_end).unwrap_or(u32::MAX)).min(base_range.end.col);
-        if r0 > r1 || c0 > c1 {
-            return true;
+        if let Some((sheet, base_range)) = base_area {
+            let r0 = base_range.start.row.saturating_add(u32::try_from(row_start).unwrap_or(u32::MAX)).min(base_range.end.row);
+            let c0 = base_range.start.col.saturating_add(u32::try_from(col_start).unwrap_or(u32::MAX)).min(base_range.end.col);
+            let r1 = base_range.start.row.saturating_add(u32::try_from(row_end).unwrap_or(u32::MAX)).min(base_range.end.row);
+            let c1 = base_range.start.col.saturating_add(u32::try_from(col_end).unwrap_or(u32::MAX)).min(base_range.end.col);
+            if r0 <= r1 && c0 <= c1 {
+                let rect = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+                let mut probes = 0u64;
+                let budget = self.ev.work;
+                let exhausted = self.ev.host.resolve_pending_spills_in_range(sheet, rect, budget, &mut probes);
+                if probes > 0 && !self.ev.spend(probes) {
+                    return false;
+                }
+                if exhausted || self.ev.exhausted || self.ev.host.is_suspended() {
+                    return !exhausted && !self.ev.exhausted;
+                }
+            }
         }
-        let rect = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
-        let mut probes = 0u64;
-        let budget = self.ev.work;
-        let exhausted = self.ev.host.resolve_pending_spills_in_range(sheet, rect, budget, &mut probes);
-        if probes > 0 && !self.ev.spend(probes) {
-            return false;
+        if let Some(Some(expr)) = self.refresh_exprs.get(arg_index) {
+            let mut areas: Vec<Area> = Vec::new();
+            expr.walk(&mut |node| {
+                if areas.len() >= 64 {
+                    return;
+                }
+                if let Expr::Ref(r) = node
+                    && let Ok(resolved) = self.ev.reference_areas(r)
+                {
+                    for area in resolved {
+                        if areas.len() < 64 && !areas.contains(&area) {
+                            areas.push(area);
+                        }
+                    }
+                }
+            });
+            for area in areas {
+                let rect = if area.range.is_single() { area.range } else { self.ev.read_range(&area) };
+                let mut probes = 0u64;
+                let budget = self.ev.work;
+                let exhausted = self.ev.host.resolve_pending_spills_in_range(area.sheet, rect, budget, &mut probes);
+                if probes > 0 && !self.ev.spend(probes) {
+                    return false;
+                }
+                if exhausted || self.ev.exhausted || self.ev.host.is_suspended() {
+                    return !exhausted && !self.ev.exhausted;
+                }
+            }
         }
-        !exhausted && !self.ev.exhausted
+        true
     }
     fn is_suspended(&self) -> bool {
         self.ev.host.is_suspended()

@@ -38,7 +38,7 @@ pub(super) struct PassHost<'a> {
     now: f64,
     cycle: bool,
     pub(super) cycles: Vec<Key>,
-    depth: usize,
+    pub(super) depth: usize,
     /// A formula needed at [`MAX_NESTED`] levels deep: the evaluations in progress are abandoned
     /// and it is calculated first.
     suspend: Option<Key>,
@@ -93,7 +93,7 @@ pub(super) struct PassHost<'a> {
     /// they are stored or read by other formulas.
     precision: Option<crate::DisplayedPrecision>,
     /// `stack_position()` where the outermost formula being calculated started.
-    stack_top: usize,
+    pub(super) stack_top: usize,
     /// Whether an evaluation ran past the stack budget since the innermost formula started.
     out_of_stack: bool,
     /// Sum and count of blocks that hold only constants, for `range_sum`. Keyed by sheet, first
@@ -114,9 +114,13 @@ pub(super) struct PassHost<'a> {
     /// criteria cells: hitting any key in this set aborts the speculative evaluation cleanly
     /// without recording a circular reference.
     speculative_outer: Option<HashSet<Key>>,
-    /// Set when a speculative outside-spiller evaluation hit an outer active caller or nesting
+    /// Set when a speculative outside-spiller evaluation hit an outer active caller or stack
     /// limit and must unwind without committing partial results.
     speculative_aborted: bool,
+    /// Set alongside `speculative_aborted` when the abort came from `STACK_BUDGET` or `MAX_NESTED`
+    /// rather than a dependency on `speculative_outer`, so callers suspend or report unresolved
+    /// instead of treating the spiller as resolved.
+    speculative_stack_abort: bool,
     /// `depth` at entry to the current `try_compute_spiller` worklist so nested `out_of_stack`
     /// suspensions unwind to the speculative worklist without looping on its outermost frame.
     speculative_base_depth: usize,
@@ -180,6 +184,7 @@ impl<'a> PassHost<'a> {
             pending_spillers: None,
             speculative_outer: None,
             speculative_aborted: false,
+            speculative_stack_abort: false,
             speculative_base_depth: 0,
             one_shot: false,
         }
@@ -422,8 +427,12 @@ impl PassHost<'_> {
         };
         let out_of_stack = std::mem::replace(&mut self.out_of_stack, outer_out_of_stack);
         let min_suspend_depth = if self.speculative_outer.is_some() { self.speculative_base_depth + 1 } else { 1 };
-        if self.speculative_aborted || (out_of_stack && self.speculative_outer.is_some() && self.depth <= min_suspend_depth) {
+        let spec_stack_abort = out_of_stack && self.speculative_outer.is_some() && self.depth <= min_suspend_depth;
+        if self.speculative_aborted || spec_stack_abort {
             self.speculative_aborted = true;
+            if spec_stack_abort {
+                self.speculative_stack_abort = true;
+            }
             return self.unwind_compute(k, outer_taint, false);
         }
         if out_of_stack && self.depth > min_suspend_depth && self.suspend.is_none() {
@@ -600,28 +609,34 @@ impl PassHost<'_> {
     /// Evaluates pending spiller `k` speculatively with a local iterative worklist so deep acyclic
     /// chains (`> MAX_NESTED`) resolve cleanly, while any dependency on an outer active/waiting
     /// caller aborts without committing partial results or recording `#CIRC!`.
-    fn try_compute_spiller(&mut self, k: Key) {
+    ///
+    /// Returns `true` if `k` could not be evaluated because it hit `STACK_BUDGET` at top-level
+    /// caller depth (`depth <= 1`) where the caller cannot suspend for a fresh stack budget.
+    fn try_compute_spiller(&mut self, k: Key) -> bool {
         if self.suspend.is_some()
             || self.speculative_aborted
             || !self.pending.contains(&k)
             || self.in_progress.contains(&k)
             || self.waiting.contains(&k)
         {
-            return;
+            return false;
         }
         if self.depth >= MAX_NESTED {
-            if self.speculative_outer.is_none() && self.depth > 1 {
+            let min_suspend_depth = if self.speculative_outer.is_some() { self.speculative_base_depth + 1 } else { 1 };
+            if self.depth > min_suspend_depth {
                 self.out_of_stack = true;
             } else {
                 self.speculative_aborted = true;
+                self.speculative_stack_abort = true;
             }
-            return;
+            return false;
         }
         let mut outer: HashSet<Key> = HashSet::with_capacity_and_hasher(self.in_progress.len() + self.waiting.len(), Default::default());
         outer.extend(self.in_progress.iter().copied());
         outer.extend(self.waiting.iter().copied());
         let prev_outer = self.speculative_outer.replace(outer);
         let prev_aborted = std::mem::replace(&mut self.speculative_aborted, false);
+        let prev_stack_abort = std::mem::replace(&mut self.speculative_stack_abort, false);
         let prev_base_depth = std::mem::replace(&mut self.speculative_base_depth, self.depth);
         let prev_taint = self.taint;
         let prev_abandoned = std::mem::take(&mut self.abandoned);
@@ -671,12 +686,29 @@ impl PassHost<'_> {
                 self.waiting.remove(&a);
             }
         }
+        let stack_abort = self.speculative_stack_abort;
         self.abandoned = prev_abandoned;
         self.also = prev_also;
         self.taint = prev_taint;
         self.speculative_base_depth = prev_base_depth;
-        self.speculative_aborted = prev_aborted;
         self.speculative_outer = prev_outer;
+        if stack_abort {
+            if self.speculative_outer.is_some() {
+                self.speculative_aborted = true;
+                self.speculative_stack_abort = true;
+                return false;
+            }
+            self.speculative_aborted = prev_aborted;
+            self.speculative_stack_abort = prev_stack_abort;
+            if self.depth > 1 {
+                self.out_of_stack = true;
+                return false;
+            }
+            return true;
+        }
+        self.speculative_aborted = prev_aborted;
+        self.speculative_stack_abort = prev_stack_abort;
+        false
     }
 
     /// Marks `k` resolved in `pending_spillers` so future blank-cell queries skip it in O(log S).
@@ -792,7 +824,7 @@ impl Host for PassHost<'_> {
         self.out_of_stack = true;
     }
     fn is_suspended(&self) -> bool {
-        self.suspend.is_some() || self.speculative_aborted || (self.out_of_stack && self.depth > 1)
+        self.suspend.is_some() || self.speculative_aborted || (self.out_of_stack && (self.depth > 1 || self.speculative_outer.is_some()))
     }
     fn spill_epoch(&self) -> u64 {
         self.spill_epoch
@@ -917,8 +949,10 @@ impl Host for PassHost<'_> {
             return true;
         }
         for ak in candidates {
-            self.try_compute_spiller(ak);
-            if self.suspend.is_some() || self.speculative_aborted || (self.out_of_stack && self.depth > 1) {
+            if self.try_compute_spiller(ak) {
+                return true;
+            }
+            if self.is_suspended() {
                 break;
             }
         }
