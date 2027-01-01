@@ -240,6 +240,20 @@ fn invalidate_series_selections(ctx: &egui::Context, wb: u64, id: u32, generatio
     remap_series_selections(ctx, wb, id, generation, |_| None);
 }
 
+/// The current index of the series with the same identity as `previous[index]`. Duplicated
+/// identities are matched by occurrence order, but only when their counts match; an added or
+/// removed duplicate is ambiguous, so the selection is invalidated instead of retargeted.
+pub(crate) fn map_series_identity(previous: &[ChartSeriesIdentity], current: &[ChartSeriesIdentity], index: usize) -> Option<usize> {
+    let old = previous.get(index)?;
+    let previous_count = previous.iter().filter(|p| *p == old).count();
+    let matches: Vec<usize> = (0..current.len()).filter(|&i| current[i] == *old).collect();
+    if matches.len() != previous_count {
+        return None;
+    }
+    let occurrence = previous[..index].iter().filter(|p| *p == old).count();
+    matches.get(occurrence).copied()
+}
+
 /// Reconciles every window's series selection on `id` after a structural change that was not an
 /// Undo/Redo: a selection follows the same series identity to its new index, or becomes the
 /// sentinel when that series no longer exists.
@@ -267,7 +281,7 @@ fn reconcile_series_selections(
         remap_series_selections(ctx, wb, id, generation, |_| None);
         return;
     }
-    remap_series_selections(ctx, wb, id, generation, |index| previous.get(index).and_then(|old| current.iter().position(|new| new == old)));
+    remap_series_selections(ctx, wb, id, generation, |index| map_series_identity(previous, current, index));
 }
 
 /// Clears the element selection of every chart that began a new lifetime since the last sync:

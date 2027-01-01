@@ -919,8 +919,14 @@ fn fin(v: f32) -> bool {
     v.is_finite()
 }
 
+/// The width a stroke keeps: a positive width is kept as configured (capped at 50 points), so a
+/// thin outline is not silently widened, while a zero or negative width still draws a hairline.
+fn stroke_width(w: f32) -> f32 {
+    if fin(w) && w > 0.0 { w.min(50.0) } else { 0.1 }
+}
+
 fn clamp_stroke(s: Option<(Rgba, f32)>) -> Option<(Rgba, f32)> {
-    s.filter(|(_, w)| fin(*w) && *w > 0.0).map(|(c, w)| (c, w.min(50.0)))
+    s.filter(|(_, w)| fin(*w) && *w > 0.0).map(|(c, w)| (c, stroke_width(w)))
 }
 
 /// Clip a polygon to the `w`×`h` canvas (Sutherland–Hodgman against four half-planes).
@@ -1079,7 +1085,7 @@ fn finalize_mapped(prims: Vec<Prim>, w: f32, h: f32) -> (Vec<Prim>, Vec<usize>) 
                         return None;
                     }
                     let pts = pts.into_iter().map(|p| [cx(p[0]), cy(p[1])]).collect();
-                    Some(Prim::Line { pts, color, width: width.clamp(0.1, 50.0), dash })
+                    Some(Prim::Line { pts, color, width: stroke_width(width), dash })
                 }
                 Prim::Polygon { pts, fill, stroke } => {
                     if !pts_ok(&pts) || pts.len() < 3 {

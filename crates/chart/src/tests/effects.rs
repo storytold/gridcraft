@@ -486,6 +486,31 @@ fn a_clipped_area_border_is_not_closed_along_the_plot_edge() {
 }
 
 #[test]
+fn a_thin_area_border_keeps_its_configured_width() {
+    let kind = ChartKind::Area;
+    let mut c = chart(kind);
+    c.legend = LegendPos::None;
+    c.title = None;
+    let border = [12, 34, 56, 255];
+    c.format.series.insert(0, ChartSeriesFormat { border_width: Some(0.05), line_color: Some(border), ..Default::default() });
+    let data = ChartData {
+        categories: vec!["A".into(), "B".into()],
+        series: vec![series("S", &[10.0, 20.0], [20, 96, 130, 255], ChartKind::Area)],
+        ..Default::default()
+    };
+    let prims = render(&c, &data, 480.0, 320.0, &ApproxMeasure);
+    let widths: Vec<f32> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { color, width, .. } if *color == border => Some(*width),
+            _ => None,
+        })
+        .collect();
+    assert!(!widths.is_empty(), "the area border follows the contour");
+    assert!(widths.iter().all(|w| (*w - 0.05).abs() < 1e-6), "thin border widths stay as configured: {widths:?}");
+}
+
+#[test]
 fn an_oversized_soft_edge_area_fallback_keeps_the_border_on_the_original_outline() {
     let kind = ChartKind::Area;
     let mut c = chart(kind);

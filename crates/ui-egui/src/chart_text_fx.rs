@@ -807,6 +807,19 @@ fn atlas_ink_in_triangle(uvs: &[Pos2; 3], pixels: &[Color32], aw: usize, ah: usi
     best.filter(|(_, cov)| *cov > 0.0)
 }
 
+/// The atlas pixels the recovery scan may read while one label's mask is built; past it the
+/// mask is declined and the label is painted plainly instead of with a hole in it.
+const MAX_RECOVERY_PIXELS: usize = 1 << 20;
+
+/// The atlas pixels one triangle's recovery scan would read.
+fn uv_span_pixels(uvs: &[Pos2; 3], aw: usize, ah: usize) -> usize {
+    let x0 = uvs.iter().map(|p| p.x).fold(f32::INFINITY, f32::min).floor().clamp(0.0, aw as f32) as usize;
+    let x1 = uvs.iter().map(|p| p.x).fold(f32::NEG_INFINITY, f32::max).ceil().clamp(0.0, aw as f32) as usize;
+    let y0 = uvs.iter().map(|p| p.y).fold(f32::INFINITY, f32::min).floor().clamp(0.0, ah as f32) as usize;
+    let y1 = uvs.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max).ceil().clamp(0.0, ah as f32) as usize;
+    x1.saturating_sub(x0) * y1.saturating_sub(y0)
+}
+
 /// Writes one barycentric ink sample at its output position, refusing positions outside the mask.
 fn place_glyph_ink(alpha: &mut [f32], w: usize, h: usize, pts: &[Pos2; 3], b: [f32; 3], cov: f32) -> bool {
     let x = b[0] * pts[0].x + b[1] * pts[1].x + b[2] * pts[2].x;
@@ -841,6 +854,7 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
     let origin = top_left + ink_min - vec2(1.0 / scale, 1.0 / scale);
     let mut alpha = vec![0.0f32; w * h];
     let mut any = false;
+    let mut recovery_budget = MAX_RECOVERY_PIXELS;
     for placed in &galley.rows {
         let mesh = &placed.row.visuals.mesh;
         for tri in mesh.indices.as_chunks::<3>().0 {
@@ -861,7 +875,6 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
             if area.abs() < 1e-6 {
                 continue;
             }
-            let mut sampled_center = false;
             let mut tri_any = false;
             for y in min_y..max_y {
                 for x in min_x..max_x {
@@ -872,7 +885,6 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
                     if b0 < -0.02 || b1 < -0.02 || b2 < -0.02 {
                         continue;
                     }
-                    sampled_center = true;
                     let uv = pos2(b0 * uvs[0].x + b1 * uvs[1].x + b2 * uvs[2].x, b0 * uvs[0].y + b1 * uvs[1].y + b2 * uvs[2].y);
                     // `galley.rows[*].row.visuals.mesh` stores raw atlas-pixel UVs; the pinned
                     // egui tessellator multiplies them by 1/atlas_size only when emitting shapes.
@@ -887,14 +899,21 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
                     tri_any |= cov > 0.0;
                 }
             }
-            // A sub-pixel triangle can miss every pixel center: take the atlas ink by coverage
-            // so a narrowed/coarsely sampled label still keeps its blur coverage.
-            if !tri_any
-                && (!sampled_center || area.abs() < 2.0)
-                && let Some((b, cov)) = atlas_ink_in_triangle(&uvs, &atlas.pixels, aw, ah)
-                && place_glyph_ink(&mut alpha, w, h, &pts, b, cov)
-            {
-                any = true;
+            // A triangle whose pixel centres sampled only transparency can still cover ink the
+            // coarse sampling missed: recover it, so the mask never loses part of a glyph. The
+            // scan is bounded; past the budget the mask is declined and the label is painted
+            // plainly instead of with a hole in it.
+            if !tri_any {
+                let span = uv_span_pixels(&uvs, aw, ah);
+                if span > recovery_budget {
+                    return None;
+                }
+                recovery_budget -= span;
+                if let Some((b, cov)) = atlas_ink_in_triangle(&uvs, &atlas.pixels, aw, ah)
+                    && place_glyph_ink(&mut alpha, w, h, &pts, b, cov)
+                {
+                    any = true;
+                }
             }
         }
     }
@@ -1088,19 +1107,37 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_glyph_label_keeps_coverage_across_the_run() {
+    fn a_multi_glyph_label_keeps_coverage_at_each_glyph_position() {
         let ctx = egui::Context::default();
         let mut mask = None;
+        let mut glyphs: Vec<(char, f32, f32)> = Vec::new();
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             let p = ui.painter().clone();
             let galley = p.layout_no_wrap("AB".into(), egui::FontId::proportional(200.0), Color32::WHITE);
-            mask = glyph_mask(&p, &galley, Pos2::ZERO, MIN_SCALE);
+            if let Some((m, origin)) = glyph_mask(&p, &galley, Pos2::ZERO, MIN_SCALE) {
+                for placed in &galley.rows {
+                    for glyph in &placed.row.glyphs {
+                        if !glyph.chr.is_whitespace() {
+                            glyphs.push((glyph.chr, placed.pos.x + glyph.pos.x - origin.x, glyph.advance_width));
+                        }
+                    }
+                }
+                mask = Some(m);
+            }
         });
         out.textures_delta.clear();
-        let (mask, _) = mask.expect("a multi-glyph label keeps its mask at the coarsest density");
-        let columns: Vec<usize> = (0..mask.w).filter(|&x| (0..mask.h).any(|y| mask.alpha[y * mask.w + x] > 0.0)).collect();
-        assert!(columns.len() >= 2, "both glyphs of the run keep covered samples: {columns:?}");
+        let mask = mask.expect("a multi-glyph label keeps its mask at the coarsest density");
+        assert_eq!(glyphs.len(), 2, "both glyphs of the run are laid out");
+        for (chr, x, advance) in glyphs {
+            let lo = (x * MIN_SCALE).floor() as i32 - 1;
+            let hi = ((x + advance) * MIN_SCALE).ceil() as i32 + 1;
+            let covered = (lo.max(0)..hi.min(mask.w as i32)).any(|x| {
+                let x = x as usize;
+                (0..mask.h).any(|y| mask.alpha[y * mask.w + x] > 0.0)
+            });
+            assert!(covered, "glyph {chr:?} keeps covered mask samples in its own column range");
+        }
     }
 
     #[test]

@@ -151,6 +151,41 @@ fn select_data_removing_an_earlier_series_keeps_the_selected_series() {
 }
 
 #[test]
+fn select_data_removing_later_series_keeps_a_duplicate_series_selection_at_its_index() {
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session
+        .execute("range.setValues", json!({"range":"A1","values":[["Q","A","B","C","D","E"],["Q1",1,2,3,4,5],["Q2",2,3,4,5,1],["Q3",3,1,5,2,4]]}))
+        .unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:F4","type":"column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    // Series 1 duplicates series 0; series 2..4 are distinct.
+    {
+        let d = session.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        let first = sheet.charts[0].series[0].clone();
+        let duplicate = &mut sheet.charts[0].series[1];
+        duplicate.name = first.name;
+        duplicate.values = first.values;
+        duplicate.categories = first.categories;
+    }
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    app.select_object_id(Some(id));
+    crate::chartview::sync_series_identity(&ctx, &app.session.active().unwrap().wb, false);
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    app.run("chart.selectData", json!({"chart": id, "removeSeries": [2, 3]})).unwrap();
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(1),
+        "the selected duplicate keeps index 1 instead of retargeting to series 0"
+    );
+}
+
+#[test]
 fn deleting_a_series_without_a_snapshot_remaps_the_selection() {
     use super::interact::delete_selected_object;
     let mut session = gridcraft_engine::Session::new();

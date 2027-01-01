@@ -60,6 +60,12 @@ pub(super) struct PicCache {
     /// Charts whose fallback did not fit the remaining document cache; retried after a
     /// replacement releases image or byte allowance.
     capacity_rejected_fallbacks: std::collections::HashSet<(usize, usize)>,
+    /// The room a cached plan's single-layer replacement could not be built with; a later page
+    /// with no more room skips the same failed build.
+    single_layer_refusals: std::collections::HashMap<(usize, usize), (usize, u64)>,
+    /// Bounded single-layer replacement candidates a page refused, kept so the next page rechecks
+    /// admission without rendering and rasterising the chart again.
+    single_layer_candidates: std::collections::HashMap<(usize, usize), (Vec<FallbackOp>, usize, u64)>,
     /// Cached plans already built as the bounded single-layer plan, so a refused page does not
     /// rebuild the same candidate again.
     single_layer_fallbacks: std::collections::HashSet<(usize, usize)>,
@@ -95,6 +101,22 @@ impl PicCache {
             }
         };
         slot.as_ref().map(Cow::Borrowed)
+    }
+
+    /// Retains a built single-layer replacement a page refused, bounded in count and bytes, so
+    /// later pages can recheck admission without rebuilding the same pixels.
+    fn retain_single_layer_candidate(&mut self, key: (usize, usize), ops: Vec<FallbackOp>, images: usize, bytes: u64) {
+        const MAX_CANDIDATES: usize = 2;
+        const MAX_BYTES: u64 = 32 * 1024 * 1024;
+        self.single_layer_candidates.remove(&key);
+        while self.single_layer_candidates.len() >= MAX_CANDIDATES {
+            let Some(evicted) = self.single_layer_candidates.keys().next().copied() else { break };
+            self.single_layer_candidates.remove(&evicted);
+        }
+        let retained: u64 = self.single_layer_candidates.values().map(|(_, _, b)| *b).sum();
+        if bytes <= MAX_BYTES && retained.saturating_add(bytes) <= MAX_BYTES {
+            self.single_layer_candidates.insert(key, (ops, images, bytes));
+        }
     }
 
     /// The chart's primitives for one more page, or `None` once they no longer fit
@@ -142,11 +164,32 @@ impl PicCache {
         if let Some((old_images, old_bytes)) = cached {
             // A cached plan this page refused is retried as the bounded single-layer plan; keep
             // the old plan intact if the page refuses or cannot build its replacement too.
-            let (ops, images, bytes) = valid(make(room_images, room_bytes, true))?;
-            if !admits(&ops) {
+            // A built replacement a page refused is retained (bounded) so the next page rechecks
+            // admission without rendering and rasterising the same pixels again; a failed build
+            // is remembered by room so no more room skips the same failed build.
+            let candidate = if let Some(candidate) = self.single_layer_candidates.remove(&key) {
+                Some(candidate)
+            } else if self.single_layer_refusals.get(&key).is_some_and(|(ri, rb)| room_images <= *ri && room_bytes <= *rb) {
+                None
+            } else {
+                let made = valid(make(room_images, room_bytes, true));
+                if made.is_none() {
+                    self.single_layer_refusals.insert(key, (room_images, room_bytes));
+                } else {
+                    self.single_layer_refusals.remove(&key);
+                }
+                made
+            };
+            let Some((ops, images, bytes)) = candidate else {
+                log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
+                return None;
+            };
+            if images > room_images || bytes > room_bytes || !admits(&ops) {
+                self.retain_single_layer_candidate(key, ops, images, bytes);
                 log::warn!("chart fallback does not fit the page's remaining image allowance; leaving the chart out instead of a partial image");
                 return None;
             }
+            self.single_layer_refusals.remove(&key);
             let freed = images < old_images || bytes < old_bytes;
             self.fallback_images = self.fallback_images.saturating_sub(old_images).saturating_add(images);
             self.fallback_bytes = self.fallback_bytes.saturating_sub(old_bytes).saturating_add(bytes);
@@ -1060,6 +1103,35 @@ mod tests {
         // A later page with room reuses the cached plan without rebuilding it.
         let ops = cache.chart_fallback(key, |_, _, _| panic!("cached plan reused"), |_| true).expect("the cached plan");
         assert_eq!(ops.len(), 8);
+    }
+
+    #[test]
+    fn a_refused_cached_plan_replacement_is_retained_for_a_later_page() {
+        let layer = || FallbackOp::Image((vec![255u8; 100 * 100 * 4], 100, 100));
+        let plan = |layers: usize| -> Vec<FallbackOp> { (0..layers).map(|_| layer()).collect() };
+        let mut cache = PicCache::default();
+        let key = (0usize, 0usize);
+        // An earlier page admits and caches the layered plan.
+        let ops = cache.chart_fallback(key, |_, _, _| Some(plan(2)), |_| true).expect("layered plan");
+        assert_eq!(ops.len(), 2);
+        // A page that refuses both the cached plan and its single-layer replacement builds that
+        // replacement once and retains it.
+        let mut builds = 0;
+        let mut make = |_: usize, _: u64, single: bool| {
+            builds += 1;
+            Some(plan(if single { 1 } else { 2 }))
+        };
+        assert!(cache.chart_fallback(key, &mut make, |_| false).is_none());
+        assert_eq!(builds, 1);
+        assert_eq!(cache.fallback_images, 2, "the cached plan keeps its charge while its replacement is refused");
+        // Another refused page rechecks the retained replacement without rebuilding it.
+        assert!(cache.chart_fallback(key, |_, _, _| panic!("retained replacement must not rebuild"), |_| false).is_none());
+        assert!(!cache.rejected_fallbacks.contains(&key));
+        // A page that admits only the single-layer replacement uses the retained pixels.
+        let ops =
+            cache.chart_fallback(key, |_, _, _| panic!("retained replacement must not rebuild"), |ops| ops.len() == 1).expect("retained replacement");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(cache.fallback_images, 1);
     }
 
     #[test]
