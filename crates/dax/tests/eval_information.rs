@@ -228,6 +228,15 @@ fn column_statistics_min_and_max_are_row_order_independent_for_mixed_types() {
 }
 
 #[test]
+fn contains_resolves_a_projected_column_through_its_lineage() {
+    // A mixed TREATAS labels both output columns with their target name; CONTAINS must use the
+    // requested column's lineage mapping instead of the first column that shares its name.
+    assert!(boolean(r#"CONTAINS(TREATAS(ROW("a", 1, "b", 2), Product[ProductKey], Sales[ProductKey]), Sales[ProductKey], 2)"#));
+    assert!(boolean(r#"CONTAINS(TREATAS(ROW("a", 1, "b", 2), Product[ProductKey], Sales[ProductKey]), Product[ProductKey], 1)"#));
+    assert!(!boolean(r#"CONTAINS(TREATAS(ROW("a", 1, "b", 2), Product[ProductKey], Sales[ProductKey]), Sales[ProductKey], 1)"#));
+}
+
+#[test]
 fn contains_and_containsrow() {
     assert!(boolean("CONTAINS(Product, Product[Color], \"Red\")"));
     assert!(boolean("CONTAINS(Product, Product[Color], \"Red\", Product[Category], \"Audio\")"));

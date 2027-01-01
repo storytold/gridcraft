@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::BinaryOp;
-use crate::value::ScalarKey;
+use crate::value::{ScalarKey, fold_intersect};
 
 use super::super::support::{date_parts, date_serial, date_value, date_weekday, days_in_month, eomonth};
 use super::*;
@@ -73,7 +73,10 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // These functions are CALCULATE sugar: the row context transitions to filters first, and the
     // expression then runs without row frames, so a measure argument cannot re-transition the
     // window away.
-    let base = ev.transitioned_filters(ctx);
+    let mut base = ev.transitioned_filters(ctx);
+    // A total's filter argument is a fresh CALCULATE scope: proofs inherited from an enclosing
+    // call are superseded by the columns it replaces.
+    base.tuple_scope += 1;
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -93,10 +96,13 @@ fn total(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context, 
     // column intersects the window instead of being replaced by it.
     let window: BTreeSet<ScalarKey> = window.iter().map(|(_, value)| ScalarKey::from(value)).collect();
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&window).cloned().collect(),
+        // Numeric-equal keys (`Integer` serial vs stored `DateTime`) describe the same dates, so
+        // the window intersection must fold instead of comparing representations.
+        Some(existing) => fold_intersect(existing, &window),
         None => window,
     };
     filters.set(dates.table, dates.column, keys);
+    ev.validate_tuple_filters(&filters)?;
     let mut inner = nested_context(filters, ctx);
     ev.eval(&args[0], &mut inner)
 }
@@ -112,7 +118,10 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
     if args.len() < 2 || args.len() > max {
         return Err(EvalError::new(format!("{name} expects between 2 and {max} arguments")));
     }
-    let base = ev.transitioned_filters(ctx);
+    let mut base = ev.transitioned_filters(ctx);
+    // A balance's filter argument is a fresh CALCULATE scope: proofs inherited from an enclosing
+    // call are superseded by the columns it replaces.
+    base.tuple_scope += 1;
     let dates = date_column(ev, &args[1])?;
     let visible = visible_dates(ev, dates, &base);
     let Some(last) = visible.last().copied() else {
@@ -144,10 +153,11 @@ fn balance(ev: &Evaluator<'_>, name: &str, args: &[BoundExpr], ctx: &mut Context
         apply_filter_arg(ev, filter, &mut filters, ctx)?;
     }
     let keys = match filters.filters.get(&(dates.table, dates.column)) {
-        Some(existing) => existing.intersection(&boundary_keys).cloned().collect(),
+        Some(existing) => fold_intersect(existing, &boundary_keys),
         None => boundary_keys,
     };
     filters.set(dates.table, dates.column, keys);
+    ev.validate_tuple_filters(&filters)?;
     let mut inner = nested_context(filters, ctx);
     ev.eval(&args[0], &mut inner)
 }
@@ -268,7 +278,7 @@ fn normalized(mut dates: Vec<f64>) -> Vec<f64> {
 /// `SUMMARIZE`/`SUMMARIZECOLUMNS` group must still see the group's scope (`ISINSCOPE`), so the scope
 /// is propagated rather than reset.
 fn nested_context(filters: FilterContext, ctx: &Context) -> Context {
-    Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone() }
+    Context { filters, rows: Vec::new(), vars: ctx.vars.clone(), grouping_scope: ctx.grouping_scope.clone(), measure_depth: ctx.measure_depth }
 }
 
 /// Removes the filters the computed window replaces. A date dimension key replaces every filter on
@@ -283,8 +293,10 @@ fn date_table_filters(ev: &Evaluator<'_>, filters: &FilterContext, dates: DateCo
     let mut filters = filters.clone();
     if is_dimension_key {
         filters.filters.retain(|(table, _), _| *table != dates.table);
+        filters.retire_table_proofs(dates.table);
     } else {
         filters.filters.remove(&(dates.table, dates.column));
+        filters.remove_tuple_column(dates.table, dates.column);
     }
     filters
 }
@@ -345,6 +357,16 @@ fn parse_year_end(value: &Scalar) -> Option<f64> {
 /// over a model table. Removal runs before the period window is applied, so the window still
 /// lands even when the modifier cleared the date table's own filters.
 fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterContext, ctx: &mut Context) -> Result<(), EvalError> {
+    apply_filter_arg_with(ev, expr, filters, ctx, false)
+}
+
+fn apply_filter_arg_with(
+    ev: &Evaluator<'_>,
+    expr: &BoundExpr,
+    filters: &mut FilterContext,
+    ctx: &mut Context,
+    intersection: bool,
+) -> Result<(), EvalError> {
     match expr {
         BoundExpr::Binary { op, left, right }
             if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
@@ -366,13 +388,18 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     _ => matches!(order, Some(Greater | Equal)),
                 }
             };
-            let keys = ev
+            let mut keys = ev
                 .table(table, &FilterContext::default())
                 .column(column)
                 .into_iter()
                 .filter(|candidate| keep(candidate))
-                .map(|candidate| ScalarKey::from(&candidate));
-            filters.set(table, column, keys);
+                .map(|candidate| ScalarKey::from(&candidate))
+                .collect::<BTreeSet<ScalarKey>>();
+            if intersection && let Some(existing) = filters.filters.get(&(table, column)) {
+                keys = fold_intersect(existing, &keys);
+            }
+            filters.set(table, column, keys.clone());
+            filters.restrict_tuple_proofs(table, column, &keys, intersection, false)?;
             Ok(())
         }
         BoundExpr::Call { spec, args } if spec.name.eq_ignore_ascii_case("ALL") || spec.name.eq_ignore_ascii_case("REMOVEFILTERS") => {
@@ -385,6 +412,9 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                     for arg in args {
                         let (table, column) = column_reference(ev, arg)?;
                         filters.filters.remove(&(table, column));
+                        // Removal broadens the selection; an inherited proof on that column no
+                        // longer describes the rows the window hands to the measure.
+                        filters.remove_tuple_column(table, column);
                     }
                 }
                 Some(BoundExpr::Table(table)) => filters.remove_table(*table),
@@ -396,7 +426,7 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
             // KEEPFILTERS applies its inner filter and intersects it with what is already there.
             let inner = args.first().ok_or_else(|| EvalError::new("KEEPFILTERS needs a filter"))?;
             let mut applied = filters.clone();
-            apply_filter_arg(ev, inner, &mut applied, ctx)?;
+            apply_filter_arg_with(ev, inner, &mut applied, ctx, true)?;
             for (key, values) in applied.filters {
                 let merged = match filters.filters.get(&key) {
                     Some(existing) => existing.intersection(&values).cloned().collect(),
@@ -404,18 +434,52 @@ fn apply_filter_arg(ev: &Evaluator<'_>, expr: &BoundExpr, filters: &mut FilterCo
                 };
                 filters.filters.insert(key, merged);
             }
+            for tuple in applied.tuple_filters {
+                if !filters.tuple_filters.contains(&tuple) {
+                    filters.tuple_filters.push(tuple);
+                }
+            }
             Ok(())
         }
         _ => {
             let table = ev.eval_table(expr, ctx)?;
-            let Some(index) = table.lineage else {
+            let mapped = table.column_lineage.len() == table.columns.len();
+            if !mapped && table.lineage.is_none() {
                 return Err(EvalError::new("a filter table needs a source table"));
-            };
-            for (position, column) in table.columns.iter().enumerate() {
-                let Some(model_column) = ev.model().column_index(index, &column.name) else { continue };
-                let keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(position)).map(ScalarKey::from).collect();
-                filters.set(index, model_column, keys);
             }
+            // Resolve every output column to its model column: an explicit mapping is
+            // authoritative and may name several tables (a mixed-target TREATAS), so the filter
+            // is applied to each mapped column rather than to one source lineage.
+            let resolved: Vec<Option<(usize, usize)>> = table
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(position, column)| {
+                    if mapped {
+                        table.column_lineage[position]
+                    } else {
+                        table.lineage.and_then(|index| ev.model().column_index(index, &column.name).map(|column| (index, column)))
+                    }
+                })
+                .collect();
+            let targets: Vec<(usize, usize, usize)> =
+                resolved.iter().enumerate().filter_map(|(position, target)| target.map(|(table, column)| (position, table, column))).collect();
+            // A table filter replaces the columns it emits; KEEPFILTERS intersects instead, so
+            // only a plain replacement retires every inherited coordinate it covers.
+            if !intersection {
+                for (_, target_table, model_column) in &targets {
+                    filters.remove_inherited_tuple_column(*target_table, *model_column);
+                }
+            }
+            for (position, target_table, model_column) in &targets {
+                let mut keys: BTreeSet<ScalarKey> = table.rows.iter().filter_map(|row| row.get(*position)).map(ScalarKey::from).collect();
+                if intersection && let Some(existing) = filters.filters.get(&(*target_table, *model_column)) {
+                    keys = fold_intersect(existing, &keys);
+                }
+                filters.set(*target_table, *model_column, keys.clone());
+                filters.restrict_tuple_proofs(*target_table, *model_column, &keys, intersection, false)?;
+            }
+            ev.record_tuple_filter(&targets, &table.rows, filters);
             Ok(())
         }
     }
@@ -434,6 +498,7 @@ mod tests {
             rows: Vec::new(),
             vars: vec![Scalar::Integer(7)],
             grouping_scope: Some(vec![(0, 1), (0, 2)]),
+            measure_depth: 3,
         };
         let inner = nested_context(FilterContext::default(), &ctx);
         assert_eq!(inner.grouping_scope, Some(vec![(0, 1), (0, 2)]));
@@ -444,7 +509,7 @@ mod tests {
     #[test]
     fn nested_context_starts_outside_any_group() {
         // The same call outside a grouping has no scope to carry.
-        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None };
+        let ctx = Context { filters: FilterContext::default(), rows: Vec::new(), vars: Vec::new(), grouping_scope: None, measure_depth: 0 };
         assert_eq!(nested_context(FilterContext::default(), &ctx).grouping_scope, None);
     }
 }

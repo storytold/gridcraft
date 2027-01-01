@@ -782,7 +782,7 @@ fn nonblank(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, first: bo
         ctx.filters.set(table, column, [key]);
         // The row context is `VALUES(column)`, not one model row: a measure's context transition
         // must keep every row that shares the candidate value.
-        ctx.rows.push(derived_row_frame(Some(table), vec![column_name.clone()], vec![value.clone()], vec![Some(column)]));
+        ctx.rows.push(derived_row_frame(Some(table), vec![column_name.clone()], vec![value.clone()], vec![Some((table, column))]));
         let evaluated = ev.eval(expression, ctx);
         ctx.rows.pop();
         match previous {

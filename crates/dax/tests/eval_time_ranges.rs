@@ -336,6 +336,125 @@ fn adjacent_periods() {
 }
 
 #[test]
+fn previous_month_overrides_a_month_slicer() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "previous month must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_for_untyped_date_keys() {
+    for data_type in [Some("datetime".to_string()), None] {
+        let mut model = model();
+        model.tables[0].columns[0].data_type = data_type;
+        let mut filters = FilterContext::default();
+        filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+        let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("untyped date key is supported");
+        assert!(count.to_number().unwrap_or(0.0) > 0.0, "previous month must override the slicer, got {count:?}");
+    }
+}
+
+#[test]
+fn previous_month_overrides_the_month_slicer_through_a_filter_wrapper() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), FILTER(PREVIOUSMONTH('Date'[Date]), TRUE()))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "wrapped date table must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_the_month_slicer_through_a_topn_wrapper() {
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = eval_with("CALCULATE(COUNTROWS('Date'), TOPN(1, PREVIOUSMONTH('Date'[Date]), 'Date'[Date]))", filters);
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "TOPN-wrapped date table must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_on_a_standalone_calendar() {
+    let mut model = model();
+    model.relationships.clear();
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("standalone calendar is supported");
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "standalone calendar must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_on_an_untyped_standalone_calendar() {
+    let mut model = model();
+    model.relationships.clear();
+    model.tables[0].columns[0].data_type = None;
+    let mut filters = FilterContext::default();
+    filters.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count =
+        evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", filters).expect("untyped standalone calendar is supported");
+    assert!(count.to_number().unwrap_or(0.0) > 0.0, "untyped standalone calendar must override the Month slicer, got {count:?}");
+}
+
+#[test]
+fn previous_month_overrides_a_month_slicer_on_an_untyped_calendar_with_a_leading_blank() {
+    // An untyped standalone calendar whose first Date cell is BLANK: the untyped date-key
+    // inference must read the first non-BLANK cell, so PREVIOUSMONTH still overrides the
+    // inherited Month slicer.
+    let mut model = model();
+    model.relationships.clear();
+    model.tables[0].columns[DATE_COLUMN].data_type = None;
+    model.tables[0].rows.insert(0, vec![Scalar::Blank, Scalar::Blank, Scalar::Blank, Scalar::Blank]);
+    let mut slicer = FilterContext::default();
+    slicer.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    let count = evaluate_in(&model, "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]))", slicer)
+        .expect("untyped calendar with a leading blank is supported");
+    // The visible March dates start on 2022-03-01, so PREVIOUSMONTH selects February 2022 (28 days).
+    assert_eq!(count.to_number(), Some(28.0), "previous month must override the inherited Month slicer");
+}
+
+#[test]
+fn date_axis_override_keeps_a_sibling_restriction_in_both_argument_orders() {
+    // A filter argument of the same CALCULATE is not an inherited slicer: it intersects the
+    // emitted date window, and the result must not depend on the argument order.
+    let mut slicer = FilterContext::default();
+    slicer.set(DATE_TABLE, 3, [ScalarKey::from(&Scalar::Integer(3))]);
+    for source in [
+        "CALCULATE(COUNTROWS('Date'), 'Date'[Month] = 3, PREVIOUSMONTH('Date'[Date]))",
+        "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]), 'Date'[Month] = 3)",
+        "CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]), KEEPFILTERS('Date'[Date] >= DATE(2022, 3, 1)))",
+        "CALCULATE(COUNTROWS('Date'), KEEPFILTERS('Date'[Date] >= DATE(2022, 3, 1)), PREVIOUSMONTH('Date'[Date]))",
+    ] {
+        let count = eval_with(source, slicer.clone());
+        assert!(count.is_blank(), "{source}: the sibling restriction must intersect the date window, got {count:?}");
+    }
+}
+
+#[test]
+fn date_axis_override_keeps_a_sibling_tuple_proof() {
+    // The TREATAS accepts the pairs (2024, 2) and (2023, 3), so its proof forbids the cross
+    // pair (2024, 3) even though both separate keys admit it. The date-window override replaces
+    // the calendar's filters but must keep the same-call proof, so March 2024 is still refused
+    // in either argument order.
+    let june = dates((2024, 6, 1), (2024, 6, 30));
+    for source in [
+        r#"CALCULATE(COUNTROWS('Date'), TREATAS(DATATABLE("y", INTEGER, "m", INTEGER, {{2024, 2}, {2023, 3}}), 'Date'[Year], 'Date'[Month]), DATESYTD('Date'[Date]))"#,
+        r#"CALCULATE(COUNTROWS('Date'), DATESYTD('Date'[Date]), TREATAS(DATATABLE("y", INTEGER, "m", INTEGER, {{2024, 2}, {2023, 3}}), 'Date'[Year], 'Date'[Month]))"#,
+    ] {
+        let error = evaluate(source, june.clone()).expect_err("the cross pair must be refused");
+        assert!(error.contains("tuple membership"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn sibling_time_intelligence_windows_intersect() {
+    // Two time-intelligence filters in one CALCULATE intersect instead of the last window
+    // replacing the first, in either argument order: February 2024 is inside the 2024 YTD window.
+    let march = dates((2024, 3, 1), (2024, 3, 31));
+    let first = eval_with("CALCULATE(COUNTROWS('Date'), DATESYTD('Date'[Date]), PREVIOUSMONTH('Date'[Date]))", march.clone());
+    let second = eval_with("CALCULATE(COUNTROWS('Date'), PREVIOUSMONTH('Date'[Date]), DATESYTD('Date'[Date]))", march);
+    assert_eq!(first.to_number(), Some(29.0), "DATESYTD then PREVIOUSMONTH must intersect");
+    assert_eq!(second.to_number(), Some(29.0), "PREVIOUSMONTH then DATESYTD must intersect");
+}
+
+#[test]
 fn nonblank_scan_uses_the_value_expression() {
     assert_eq!(eval_with("FIRSTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 1, 10)));
     assert_eq!(eval_with("LASTNONBLANK('Date'[Date], [Sales Amount])", year(2023)), Scalar::DateTime(serial(2023, 12, 31)));

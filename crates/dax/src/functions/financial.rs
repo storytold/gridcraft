@@ -125,8 +125,10 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         FINANCIAL,
         "Depreciation of an asset for one accounting period under the French accounting system, \
          with a coefficient derived from the asset life (1/Rate). A purchase in the middle of a \
-         period is prorated. Basis accepts only 0, 1, 3 or 4; period 0 is the first, prorated \
-         period.",
+         period is prorated. Period is rounded to the nearest integer; period 0 is the first, \
+         prorated period. Basis accepts only 0, 1, 3 or 4 after truncation: a fractional Basis \
+         is truncated before validation, so 2.6 is rejected and 3.7 selects actual/365 rather \
+         than European 30/360.",
         &[
             "AMORDEGRC ( 12500, DATE ( 2022, 9, 14 ), DATE ( 2022, 12, 31 ), 1500, 0, 0.12, 1 )",
             "AMORDEGRC ( 12500, DATE ( 2022, 9, 14 ), DATE ( 2022, 12, 31 ), 1500, 1, 0.12 )",
@@ -161,8 +163,10 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Decimal,
         FINANCIAL,
         "Straight-line depreciation for one accounting period under the French accounting system, \
-         prorating the period of purchase. Unlike AMORDEGRC it applies no life-dependent \
-         coefficient. Basis selects the day-count method.",
+         prorating the period of purchase. Period is rounded to the nearest integer. Unlike \
+         AMORDEGRC it applies no life-dependent coefficient. Basis selects the day-count method \
+         after truncation: a fractional Basis is truncated before validation, so 2.6 is rejected \
+         and 3.7 selects actual/365 rather than European 30/360.",
         &[
             "AMORLINC ( 12500, DATE ( 2022, 9, 14 ), DATE ( 2022, 12, 31 ), 1500, 0, 0.12, 1 )",
             "AMORLINC ( 12500, DATE ( 2022, 9, 14 ), DATE ( 2022, 12, 31 ), 1500, 1, 0.12 )",
@@ -470,7 +474,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Decimal,
         FINANCIAL,
         "Effective annual interest rate for a nominal annual rate compounded Npery times per \
-         year. Npery is truncated to an integer; both arguments must be positive.",
+         year. Npery is rounded to the nearest integer; both arguments must be positive.",
         &["EFFECT ( 0.045, 12 )", "EFFECT ( 0.08, 4 )"],
     ),
     spec(
@@ -603,7 +607,7 @@ pub static FUNCTIONS: &[FunctionSpec] = &[
         ReturnType::Decimal,
         FINANCIAL,
         "Nominal annual interest rate that produces the given effective rate when compounded \
-         Npery times per year. Npery is truncated to an integer; both arguments must be positive.",
+         Npery times per year. Npery is rounded to the nearest integer; both arguments must be positive.",
         &["NOMINAL ( 0.046, 12 )", "NOMINAL ( 0.08, 4 )"],
     ),
     spec(
