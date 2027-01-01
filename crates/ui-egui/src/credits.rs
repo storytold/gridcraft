@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 
 use egui::RichText;
 
+use crate::i18n::{self, Language};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contributor {
     pub login: &'static str,
@@ -122,19 +124,21 @@ impl Contributor {
     }
 
     /// One line with everything we know, for tooltips.
-    pub fn summary(&self) -> String {
-        format!(
-            "@{}: {} PRs, {} commits, +{} / −{} lines (Δ {}), +{} / −{} binary assets, {} – {}",
-            self.login,
-            self.prs,
-            self.commits,
-            group(self.lines_added),
-            group(self.lines_deleted),
-            signed(self.lines_delta()),
-            self.binary_added,
-            self.binary_deleted,
-            day(self.first_commit),
-            day(self.last_commit),
+    pub fn summary(&self, lang: Language) -> String {
+        lang.tr_fill(
+            "@{login}: {prs} PRs, {commits} commits, +{added} / −{deleted} lines (Δ {delta}), +{assets_added} / −{assets_deleted} binary assets, {first} – {last}",
+            &[
+                ("login", self.login),
+                ("prs", &self.prs.to_string()),
+                ("commits", &self.commits.to_string()),
+                ("added", &group(self.lines_added)),
+                ("deleted", &group(self.lines_deleted)),
+                ("delta", &signed(self.lines_delta())),
+                ("assets_added", &self.binary_added.to_string()),
+                ("assets_deleted", &self.binary_deleted.to_string()),
+                ("first", day(self.first_commit)),
+                ("last", day(self.last_commit)),
+            ],
         )
     }
 }
@@ -212,42 +216,50 @@ impl Default for View {
 
 /// About ▸ Contributors: a name toggle, a sort, and the list as a grab bag or a table.
 pub fn contributors_ui(ui: &mut egui::Ui) {
+    let lang = i18n::current(ui.ctx());
     let id = egui::Id::unique("credits_view");
     let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
     ui.horizontal_wrapped(|ui| {
-        ui.caption("Show");
+        ui.caption(lang.tr("Show"));
         for m in NameMode::ALL {
-            if ui.choice(v.names == m, m.label()).clicked() {
+            if ui.choice(v.names == m, lang.tr(m.label())).clicked() {
                 v.names = m;
             }
         }
         ui.rule();
-        ui.caption("Sort");
+        ui.caption(lang.tr("Sort"));
         let sort_name = crate::i18n::current(ui.ctx()).tr("Sort");
-        crate::controls::Picker::new("credits_sort").accessible_name(sort_name).selected_text(v.key.label().0).show_ui(ui, |ui| {
+        crate::controls::Picker::new("credits_sort").accessible_name(sort_name).selected_text(lang.tr(v.key.label().0)).show_ui(ui, |ui| {
             for k in SortKey::ALL {
-                if ui.choice(v.key == k, k.label().0).clicked() {
+                if ui.choice(v.key == k, lang.tr(k.label().0)).clicked() {
                     v.key = k;
                     v.ascending = k.default_ascending();
                 }
             }
         });
-        if ui.action(if v.ascending { "▲" } else { "▼" }).on_hover_text("Reverse the order").clicked() {
+        if ui.action(if v.ascending { "▲" } else { "▼" }).on_hover_text(lang.tr("Reverse the order")).clicked() {
             v.ascending = !v.ascending;
         }
         ui.rule();
-        if ui.choice(!v.table, "Grab bag").clicked() {
+        if ui.choice(!v.table, lang.tr("Grab bag")).clicked() {
             v.table = false;
         }
-        if ui.choice(v.table, "Table").clicked() {
+        if ui.choice(v.table, lang.tr("Table")).clicked() {
             v.table = true;
         }
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
-    ui.caption(RichText::new(format!("{} contributors · {} commits", list.len(), group(TOTAL_COMMITS))).small().weak());
+    ui.caption(
+        RichText::new(lang.tr_fill(
+            "{contributors} contributors · {commits} commits",
+            &[("contributors", &list.len().to_string()), ("commits", &group(TOTAL_COMMITS))],
+        ))
+        .small()
+        .weak(),
+    );
     ui.rule();
     if list.is_empty() {
-        ui.caption("No contributor data was built into this copy.");
+        ui.caption(lang.tr("No contributor data was built into this copy."));
     } else if v.table {
         // The table scrolls vertically itself, under a fixed header; it only scrolls sideways
         // once its columns are dragged wider than the dialog.
@@ -262,7 +274,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
                     if i > 0 {
                         ui.caption(RichText::new("·").weak());
                     }
-                    ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
+                    ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary(lang));
                 }
             });
         });
@@ -365,21 +377,22 @@ fn cells(c: &Contributor) -> [String; 9] {
 
 /// A contributor-table header. The sorted column is highlighted; its direction shows on the
 /// toolbar's sort-order button, so no arrow widens the column.
-fn header_text(k: SortKey) -> RichText {
-    RichText::new(k.label().1).strong()
+fn header_text(k: SortKey, lang: Language) -> RichText {
+    RichText::new(lang.tr(k.label().1)).strong()
 }
 
 fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
+    let lang = i18n::current(ui.ctx());
     let h = row_height(ui);
     let rows: Vec<[String; 9]> = list.iter().map(|c| cells(c)).collect();
     let widths: Vec<f32> = SortKey::ALL
         .iter()
         .enumerate()
         .map(|(i, &k)| {
-            let header_w = crate::controls::table_sort_header_width(ui, k.label().1);
+            let header_w = crate::controls::table_sort_header_width(ui, lang.tr(k.label().1));
             let col_w = match i.checked_sub(1) {
-                None => natural(ui, header_text(k), list.iter().map(|c| c.name(v.names))),
-                Some(col) => natural(ui, header_text(k), rows.iter().filter_map(|r| r.get(col).cloned())),
+                None => natural(ui, header_text(k, lang), list.iter().map(|c| c.name(v.names))),
+                Some(col) => natural(ui, header_text(k, lang), rows.iter().filter_map(|r| r.get(col).cloned())),
             };
             col_w.max(header_w)
         })
@@ -389,7 +402,9 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
             for k in SortKey::ALL {
                 header.col(|ui| {
                     let sorted_ascending = (v.key == k).then_some(v.ascending);
-                    let r = aligned(ui, k != SortKey::Name, |ui| crate::controls::table_sort_header(ui, k.label().1, sorted_ascending, k.label().0));
+                    let r = aligned(ui, k != SortKey::Name, |ui| {
+                        crate::controls::table_sort_header(ui, lang.tr(k.label().1), sorted_ascending, lang.tr(k.label().0))
+                    });
 
                     if r.clicked() {
                         if v.key == k {
@@ -406,7 +421,8 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
             for (c, cells) in list.iter().zip(rows) {
                 body.row(h, |mut row| {
                     row.col(|ui| {
-                        aligned(ui, false, |ui| ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login))).on_hover_text(c.summary());
+                        aligned(ui, false, |ui| ui.web_link(c.name(v.names), format!("https://github.com/{}", c.login)))
+                            .on_hover_text(c.summary(lang));
                     });
                     for text in cells {
                         row.col(|ui| {
@@ -420,13 +436,14 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
 
 /// About ▸ Models: AI models credited in Co-Authored-By trailers.
 pub fn models_ui(ui: &mut egui::Ui) {
+    let lang = i18n::current(ui.ctx());
     if MODELS.is_empty() {
-        ui.caption("No model credits were built into this copy.");
+        ui.caption(lang.tr("No model credits were built into this copy."));
         return;
     }
     let assisted: u64 = MODELS.iter().map(|m| m.commits).max().unwrap_or(0).max(1);
     let h = row_height(ui);
-    let titles = ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"];
+    let titles = ["Company", "Model", "Version", "Commits", "% of all commits", "Lines +/−"].map(|title| lang.tr(title));
     // Company, Model and Version read as text; the counts line up on the right.
     let right = [false, false, false, true, true, true];
     let rows: Vec<[String; 6]> = MODELS

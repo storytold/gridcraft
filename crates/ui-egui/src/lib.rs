@@ -236,10 +236,34 @@ impl UiState {
 /// user what an opened file carried that GridCraft handled differently (e.g. preserved macros).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
+    /// In English, as `ui.notice` returns it; the bar shows [`Notice::text_in`].
     pub text: String,
     pub kind: NoticeKind,
     /// Optional button: `(label, dialog name)` — opens that dialog when clicked.
+    /// The label is in English too, and the bar translates it.
     pub action: Option<(String, String)>,
+}
+
+impl Notice {
+    pub(crate) const VBA_DROPPED: &str =
+        "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file.";
+    pub(crate) const VBA_KEPT: &str = "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them.";
+    pub(crate) const SCAN_CUT_SHORT: &str = "The scan stopped after 100,000 cell visits; some validated cells were not checked for invalid data.";
+    /// The engine's warning from `home.formatCells`.
+    const UNDRAWN_FONT_EFFECTS: &str = "Outline, shadow, condense and extend font effects are kept and saved, but GridCraft doesn't draw them yet.";
+    pub(crate) const OPEN_WARNINGS: &str = "{count} items in this file were handled differently. First: {first}";
+    pub(crate) const AUTOSAVE_HELD: &str = "AutoSave is on hold for this workbook. {reasons}";
+
+    /// The text in `lang`. A notice stays while the language changes, and later notes join its
+    /// text, so each sentence is translated when it is drawn.
+    pub fn text_in(&self, lang: i18n::Language) -> String {
+        let filled = [Self::OPEN_WARNINGS, Self::AUTOSAVE_HELD]
+            .into_iter()
+            .find_map(|template| i18n::unfill(template, &self.text).map(|values| lang.tr_fill(template, &values)));
+        [Self::VBA_DROPPED, Self::VBA_KEPT, Self::SCAN_CUT_SHORT, Self::UNDRAWN_FONT_EFFECTS]
+            .into_iter()
+            .fold(filled.unwrap_or_else(|| self.text.clone()), |text, sentence| text.replace(sentence, lang.tr(sentence)))
+    }
 }
 
 #[derive(Clone, Debug, Default)]

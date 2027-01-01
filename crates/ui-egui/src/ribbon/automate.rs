@@ -56,7 +56,7 @@ pub(super) fn automate(app: &mut SheetApp, ui: &mut Ui) {
             ui.rule();
         }
         if macros.is_empty() {
-            ui.caption(egui::RichText::new("No macros in this workbook").italics().color(t.text_dim));
+            ui.caption(egui::RichText::new(app.ui.language.tr("No macros in this workbook")).italics().color(t.text_dim));
         }
         for (n, desc, _) in macros.iter().take(30) {
             let r = ui.add(crate::controls::Action::new(n.as_str()).frame(false).min_size(vec2(200.0, 22.0)));

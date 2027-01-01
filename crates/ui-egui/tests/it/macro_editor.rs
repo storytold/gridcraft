@@ -137,7 +137,7 @@ fn step_continue_and_finish_as_one_undo_step() {
     assert!(h.state().session.macro_debug.is_none());
     assert_eq!(value(&h, "A3"), Value::Text("A3".into()));
     let ed = h.state().macros.editor.clone().unwrap();
-    assert!(ed.outcome.as_deref().is_some_and(|o| o.starts_with("Finished")), "{:?}", ed.outcome);
+    assert!(ed.outcome.as_ref().is_some_and(|o| o.text(gridcraft_ui_egui::i18n::Language::En).starts_with("Finished")), "{:?}", ed.outcome);
     let doc = h.state().session.active().unwrap();
     // The breakpoint save is one entry, the run another.
     assert_eq!(doc.undo.last().map(|e| e.label.as_str()), Some("Run Macro: Three"));

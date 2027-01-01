@@ -56,12 +56,7 @@ impl SheetApp {
         if !vba.is_empty() {
             // The reader says "dropped" when the VBA project was missing or unreadable; never promise to keep it then.
             let dropped = vba.iter().any(|m| m.contains("dropped"));
-            let text = if dropped {
-                "This workbook's VBA macros could not be loaded and were dropped, so they will not be in the saved file. Keep the original file."
-            } else {
-                "This workbook contains VBA macros. GridCraft keeps them when you save as .xlsm, but does not run them."
-            };
-            let mut text = text.to_owned();
+            let mut text = if dropped { Notice::VBA_DROPPED } else { Notice::VBA_KEPT }.to_owned();
             if let Some(sheets) = sheets {
                 text.push('\n');
                 text.push_str(sheets);
@@ -71,7 +66,7 @@ impl SheetApp {
             let mut text = if msgs.len() == 1 {
                 msgs[0].to_string()
             } else {
-                format!("{} items in this file were handled differently. First: {}", msgs.len(), msgs[0])
+                crate::i18n::fill(Notice::OPEN_WARNINGS, &[("count", &msgs.len().to_string()), ("first", msgs[0])])
             };
             if let Some(sheets) = sheets.filter(|warning| *warning != msgs[0]) {
                 text.push('\n');
@@ -149,7 +144,7 @@ impl SheetApp {
             if !losses.is_empty() {
                 let uid = self.session.active().map(|d| d.uid).unwrap_or_default();
                 if self.held_losses.get(&uid) != Some(&losses) {
-                    let text = format!("AutoSave is on hold for this workbook. {}", losses.messages().join(" "));
+                    let text = crate::i18n::fill(Notice::AUTOSAVE_HELD, &[("reasons", &losses.messages().join(" "))]);
                     self.notice = Some(Notice { text, kind: NoticeKind::Warning, action: Some(("Save…".into(), "saveLoss".into())) });
                     self.held_losses.insert(uid, losses);
                 }
@@ -225,5 +220,34 @@ mod tests {
             assert_eq!(notice.kind, NoticeKind::Warning);
             assert_eq!(notice.action.as_ref().map(|(_, action)| action.as_str()), Some("macros"));
         }
+    }
+
+    #[test]
+    fn a_notice_is_kept_in_english_and_shown_in_the_language_of_the_moment() {
+        use crate::i18n::Language;
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.ui.language = Language::Ru;
+        let sheets = format!("{}could not be restored.", gridcraft_engine::io::GOOGLE_SHEETS_ADVISORY_PREFIX);
+        app.show_open_warnings(&json!({"warnings": ["macros (VBA project) were kept but not executed", sheets]}));
+        let mut notice = app.notice.clone().unwrap();
+        assert_eq!(notice.text, format!("{}\n{sheets}", Notice::VBA_KEPT));
+        assert_eq!(notice.action.as_ref().map(|(label, _)| label.as_str()), Some("What this means"));
+        assert_eq!(app.run("ui.notice", json!({})).unwrap()["text"], notice.text.as_str(), "agents read English");
+        // The scan note joins the text that is already there.
+        notice.text = format!("{} {}", notice.text, Notice::SCAN_CUT_SHORT);
+        let (kept, scan) = (Language::Ru.tr(Notice::VBA_KEPT), Language::Ru.tr(Notice::SCAN_CUT_SHORT));
+        assert_ne!(kept, Notice::VBA_KEPT);
+        assert_ne!(scan, Notice::SCAN_CUT_SHORT);
+        assert_eq!(notice.text_in(Language::Ru), format!("{kept}\n{sheets} {scan}"));
+        assert_eq!(notice.text_in(Language::En), notice.text);
+
+        app.show_open_warnings(&json!({"warnings": ["first {count}", "second"]}));
+        let notice = app.notice.clone().unwrap();
+        assert_eq!(notice.text, "2 items in this file were handled differently. First: first {count}");
+        assert_eq!(notice.text_in(Language::Ru), Language::Ru.tr_fill(Notice::OPEN_WARNINGS, &[("count", "2"), ("first", "first {count}")]));
+        assert_ne!(notice.text_in(Language::Ru), notice.text);
+        assert_eq!(notice.text_in(Language::En), notice.text);
     }
 }

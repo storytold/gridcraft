@@ -4,6 +4,42 @@ use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 use crate::controls::EditorUi as _;
 
+/// Whether the menu's search for `needle` (lower case, empty for no search) finds the choice, by the
+/// engine's label or by the one shown.
+pub(super) fn filter_choice_found(c: &gridcraft_engine::cmd::data::FilterChoice, needle: &str, lang: crate::i18n::Language) -> bool {
+    let found = |text: &str| text.to_lowercase().contains(needle);
+    needle.is_empty() || found(&c.label) || found(&filter_choice_label(c, lang))
+}
+
+/// What a filter's checklist calls choice `c`. The group of empty cells is the one choice that isn't
+/// a cell's own text, so only it is translated; a cell that reads like the translation is quoted, as
+/// the engine quotes one that reads `(Blanks)`.
+pub(super) fn filter_choice_label(c: &gridcraft_engine::cmd::data::FilterChoice, lang: crate::i18n::Language) -> std::borrow::Cow<'_, str> {
+    const BLANKS: &str = "(Blanks)";
+    let blanks = lang.tr(BLANKS);
+    if c.value.is_none() {
+        return lang.tr(&c.label).into();
+    }
+    if blanks != BLANKS && c.label.trim_matches('\'').to_lowercase() == blanks.to_lowercase() {
+        return format!("'{}'", c.label).into();
+    }
+    c.label.as_str().into()
+}
+
+/// Narrows the choices of `merged` that the menu did not show to those the search finds. One in `shown`
+/// keeps its check: the search already met it under the label the user saw, which the whole column's
+/// list may qualify because of a choice that another column's filter hides.
+pub(super) fn narrow_hidden_choices(
+    merged: &mut [gridcraft_engine::cmd::data::FilterChoice],
+    shown: &[gridcraft_engine::cmd::data::FilterChoice],
+    found: impl Fn(&gridcraft_engine::cmd::data::FilterChoice) -> bool,
+) {
+    let shown: std::collections::HashSet<_> = shown.iter().map(|c| &c.identity).collect();
+    for c in merged.iter_mut().filter(|c| !shown.contains(&c.identity)) {
+        c.checked &= found(c);
+    }
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -80,10 +116,11 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     app.grid.filter_narrow_search = false;
                     app.grid.filter_edited_search = None;
                 }
-                let matches = |v: &str| needle.is_empty() || v.to_lowercase().contains(&needle);
+                let lang = crate::i18n::current(ui.ctx());
+                let matches = |c: &gridcraft_engine::cmd::data::FilterChoice| filter_choice_found(c, &needle, lang);
                 let mut edited = false;
                 let (mut checked_count, mut visible_count) = (0usize, 0usize);
-                for c in checks.iter().filter(|c| matches(&c.label)) {
+                for c in checks.iter().filter(|c| matches(c)) {
                     visible_count += 1;
                     if c.checked {
                         checked_count += 1;
@@ -99,7 +136,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 let label = if needle.is_empty() { "(Select All)" } else { "(Select All Search Results)" };
                 if ui.check_mixed(&mut all_state, label).changed() {
                     let all_new = all_state == craft_behavior::Mixed::Same(true);
-                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
+                    for c in checks.iter_mut().filter(|c| matches(c)) {
                         if c.checked != all_new {
                             c.checked = all_new;
                             edited = true;
@@ -109,8 +146,9 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                 // Full width: shrunk to the longest value, the scroll bar sat mid-menu and the wheel only
                 // worked over the values themselves (#432).
                 egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                    for c in checks.iter_mut().filter(|c| matches(&c.label)) {
-                        if ui.checkbox(&mut c.checked, c.label.as_str()).changed() {
+                    for c in checks.iter_mut().filter(|c| matches(c)) {
+                        let shown = filter_choice_label(c, lang).into_owned();
+                        if ui.checkbox(&mut c.checked, shown).changed() {
                             edited = true;
                         }
                     }
@@ -133,7 +171,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                         .iter()
                         .cloned()
                         .map(|mut c| {
-                            c.checked &= matches(&c.label);
+                            c.checked &= matches(&c);
                             c
                         })
                         .collect()
@@ -154,9 +192,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     if apply.clicked() || (enter && any) {
                         let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
                         if narrow {
-                            for c in &mut merged {
-                                c.checked &= matches(&c.label);
-                            }
+                            narrow_hidden_choices(&mut merged, &visible_checks, matches);
                         }
                         let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
                         let p = gridcraft_engine::cmd::data::filter_choices_params(&col_to_letters(col), &active_checks);

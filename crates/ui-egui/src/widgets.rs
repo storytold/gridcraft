@@ -772,6 +772,7 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
 /// optional action button and a dismiss ✕. Returns nothing; dismissing clears `app.notice`.
 pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
     let Some(notice) = app.notice.clone() else { return };
+    let lang = app.ui.language;
     let t = Tokens::get(ui.ctx());
     let (bg, border) = match notice.kind {
         crate::NoticeKind::Warning => (t.notice_warn_bg, t.notice_warn_border),
@@ -803,7 +804,7 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                 // `Sides` centres its children, so the scroll area sits in a top-down layout to shrink to its text.
                 ui.vertical(|ui| {
                     egui::ScrollArea::vertical().max_height(max_text_height).min_scrolled_height(max_text_height).show(ui, |ui| {
-                        ui.label(egui::RichText::new(&notice.text).font(theme::ui_font(12.5)).color(t.text));
+                        ui.label(egui::RichText::new(notice.text_in(lang)).font(theme::ui_font(12.5)).color(t.text));
                     });
                 });
             },
@@ -812,7 +813,7 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                     dismiss = true;
                 }
                 if let Some((label, dialog)) = &notice.action
-                    && ui.action(egui::RichText::new(label).font(theme::ui_font(12.5))).clicked()
+                    && ui.action(egui::RichText::new(lang.tr(label)).font(theme::ui_font(12.5))).clicked()
                 {
                     action = Some((label.clone(), dialog.clone()));
                 }

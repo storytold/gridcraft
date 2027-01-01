@@ -531,3 +531,51 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
     assert!(!Arc::ptr_eq(&kept(&app).0, &ri));
     check_cf(&mut app);
 }
+
+/// A cell that reads like the translated empty cells choice stays apart from it.
+#[test]
+fn a_cells_own_text_never_reads_as_the_empty_cells_choice() {
+    use super::menus::{filter_choice_found, filter_choice_label};
+    use crate::i18n::Language;
+    let choice = |label: &str, value: Option<&str>| gridcraft_engine::cmd::data::FilterChoice {
+        label: label.into(),
+        value: value.map(Into::into),
+        identity: None,
+        checked: true,
+    };
+    let (empty, literal) = (choice("(Blanks)", None), choice("(Пустые ячейки)", Some("(Пустые ячейки)")));
+    assert_eq!(filter_choice_label(&empty, Language::Ru), "(Пустые ячейки)");
+    assert_eq!(filter_choice_label(&literal, Language::Ru), "'(Пустые ячейки)'");
+    assert_eq!(filter_choice_label(&choice("'(пустые ячейки)'", Some("")), Language::Ru), "''(пустые ячейки)''");
+    // The engine has quoted the English one already, and other text is shown as it is.
+    assert_eq!(filter_choice_label(&choice("'(Blanks)'", Some("(Blanks)")), Language::Ru), "'(Blanks)'");
+    assert_eq!(filter_choice_label(&literal, Language::En), "(Пустые ячейки)");
+    assert_eq!(filter_choice_label(&empty, Language::En), "(Blanks)");
+    // The search finds both by what is shown, and the empty cells by their English name as well.
+    for (needle, finds) in [("'(пустые ячейки)'", [false, true]), ("пустые", [true, true]), ("blanks", [true, false]), ("", [true, true])]
+    {
+        assert_eq!([&empty, &literal].map(|c| filter_choice_found(c, needle, Language::Ru)), finds, "{needle:?}");
+    }
+}
+
+/// Apply keeps a choice that the search found in the menu, though the whole column's list qualifies its
+/// label because of a choice that another column's filter hides, and still narrows the hidden ones.
+#[test]
+fn apply_keeps_a_found_choice_whose_label_the_whole_column_qualifies() {
+    use super::menus::{filter_choice_found, narrow_hidden_choices};
+    use crate::i18n::Language;
+    let choice = |label: &str, identity: &str| gridcraft_engine::cmd::data::FilterChoice {
+        label: label.into(),
+        value: Some("(Пустые ячейки)".into()),
+        identity: Some(identity.into()),
+        checked: true,
+    };
+    let needle = "'(пустые ячейки)'";
+    let found = |c: &gridcraft_engine::cmd::data::FilterChoice| filter_choice_found(c, needle, Language::Ru);
+    let shown = [choice("(Пустые ячейки)", "text")];
+    assert!(found(&shown[0]));
+    let mut merged = [choice("(Пустые ячейки) (Text)", "text"), choice("(Пустые ячейки) (Number)", "number")];
+    assert!(!found(&merged[0]));
+    narrow_hidden_choices(&mut merged, &shown, found);
+    assert_eq!(merged.map(|c| c.checked), [true, false]);
+}
