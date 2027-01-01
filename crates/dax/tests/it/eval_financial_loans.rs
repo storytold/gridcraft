@@ -111,6 +111,10 @@ fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
     assert_close(number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 1, 0.1, 3)"), 0.0, "AMORLINC later zero");
     assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 0, 0.1, 3)"), 10.0, "AMORDEGRC capped first");
     assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,12,31), 990, 1, 0.1, 3)"), 0.0, "AMORDEGRC later zero");
+    // Exact exhaustion mid-loop: the first charge is 0, period 1 consumes the full 250 remaining,
+    // and period 2 must be 0 rather than the half-cost 375.
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 750, 1, 0.1, 3)"), 250.0, "AMORDEGRC exact exhaustion period 1");
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 750, 2, 0.1, 3)"), 0.0, "AMORDEGRC exact exhaustion period 2");
     assert_error("AMORLINC(1000, DATE(2023,1,1), DATE(2023,12,31), 100, 0, 0, 3)");
 }
 

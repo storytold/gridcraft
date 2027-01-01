@@ -960,6 +960,11 @@ fn amordegrc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let mut depreciation = first;
     let mut step = 0;
     while step < period {
+        // Stop as soon as an earlier charge used up the depreciable amount exactly; the next
+        // period has nothing left to depreciate rather than falling into the half-cost path.
+        if remaining <= 0.0 {
+            return decimal(name, 0.0);
+        }
         depreciation = (rate * cost).round();
         if depreciation == 0.0 {
             return decimal(name, 0.0);
