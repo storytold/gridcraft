@@ -1028,6 +1028,21 @@ mod tests {
     }
 
     #[test]
+    fn a_new_table_makes_headers_that_differ_only_in_case_unique_in_any_script() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:E2", "values": [["Année", "ANNÉE", "Annee", "Дата", "дата"], [1, 2, 3, 4, 5]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:E2", "header": true})).unwrap();
+        let sh = s.doc().unwrap().wb.active().unwrap();
+        let names: Vec<&str> = sh.tables[0].columns.iter().map(|c| c.name.as_str()).collect();
+        // An accent makes a different name; upper or lower case alone does not.
+        assert_eq!(names, ["Année", "ANNÉE2", "Annee", "Дата", "дата2"]);
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(sh.value(CellRef::new(0, i as u32)).as_text(), Some(*name), "the header cell shows the column name");
+        }
+    }
+
+    #[test]
     fn table_auto_expand_typed_header_that_repeats_a_name_is_made_unique() {
         let mut s = Session::new();
         s.new_workbook();
