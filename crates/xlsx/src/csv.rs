@@ -300,8 +300,25 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
     }
 }
 
+/// ISO timestamps have an unambiguous date order. Keep the wall time, like XLSX dates:
+/// workbook serials do not store a time-zone offset.
+fn iso_timestamp(field: &str, sys: DateSystem) -> Option<Parsed> {
+    let text = field.trim();
+    let (date, time) = text.split_once('T')?;
+    // Only year-first ISO date-times, not dates or standalone times that typed input already reads.
+    if date.len() != 10 || !date.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7) { b == b'-' } else { b.is_ascii_digit() }) {
+        return None;
+    }
+    let serial = crate::sheet_read::parse_iso_datetime_with(text, |y, m, d| valid_date(sys, y, m, d))?;
+    let code = if time.contains('.') { "yyyy-mm-dd hh:mm:ss.000" } else { "yyyy-mm-dd hh:mm:ss" };
+    Some(Parsed { value: Value::number(serial), format: Some(code) })
+}
+
 /// Reads one field with the column's date rule; other values go through typed input.
 fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
+    if let Some(timestamp) = iso_timestamp(field, sys) {
+        return timestamp;
+    }
     match numeric_date(field, sys) {
         Some(date) if rule != DateRule::NoDates => date.read(field, rule),
         _ => parse_input(field, sys),
