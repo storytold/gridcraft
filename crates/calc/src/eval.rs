@@ -349,6 +349,8 @@ struct FnCtx<'a, 'h> {
     lambda: Option<Arc<Lambda>>,
     /// Single-area range arguments deferred for criteria aggregates so unmatched cells are not read.
     lazy_ranges: Vec<Option<(usize, RangeRef)>>,
+    /// Single-area eager criteria range references retained so spill-epoch retries can refresh them.
+    refresh_ranges: Vec<Option<Area>>,
 }
 
 impl Ctx for FnCtx<'_, '_> {
@@ -449,6 +451,10 @@ impl Ctx for FnCtx<'_, '_> {
             return Some(Value::Error(CellError::Calc));
         }
         Some(v)
+    }
+    fn refresh_range(&mut self, arg_index: usize) -> Option<Value> {
+        let area = (*self.refresh_ranges.get(arg_index)?)?;
+        Some(self.ev.area_value(&area))
     }
     fn is_suspended(&self) -> bool {
         self.ev.host.is_suspended()

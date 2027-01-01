@@ -65,6 +65,9 @@ pub(super) struct PassHost<'a> {
     /// Candidate/tree probe steps performed by deferred blank-cell spill lookups.
     #[cfg(test)]
     pub(super) spill_probe_visits: usize,
+    /// Initialization work steps performed while building `pending_spillers`.
+    #[cfg(test)]
+    pub(super) spill_init_visits: usize,
     /// The formulas in `cycles`.
     cycle_seen: HashSet<Key>,
     /// Active spill candidates with uncertain coverage skipped while computing another cell in
@@ -147,6 +150,8 @@ impl<'a> PassHost<'a> {
             materialized_range_cells: 0,
             #[cfg(test)]
             spill_probe_visits: 0,
+            #[cfg(test)]
+            spill_init_visits: 0,
             cycle_seen: HashSet::default(),
             deferred_spill_cycles: HashMap::default(),
             spill_epoch: 0,
@@ -694,7 +699,17 @@ impl Host for PassHost<'_> {
             let occupied = sh.cells.get(c).is_some_and(cell_is_occupied);
             if !occupied {
                 if self.pending_spillers.is_none() {
-                    self.pending_spillers = Some(build_pending_spillers(self.wb, &self.pending, self.exprs, &self.python));
+                    let before_init = *probes;
+                    let built = build_pending_spillers(self.wb, &self.pending, self.exprs, &self.python, work_budget, probes);
+                    #[cfg(test)]
+                    {
+                        self.spill_init_visits = self.spill_init_visits.saturating_add((*probes - before_init) as usize);
+                    }
+                    let _ = before_init;
+                    match built {
+                        Some(map) => self.pending_spillers = Some(map),
+                        None => return Value::Error(CellError::Calc),
+                    }
                 }
                 let mut candidates: Vec<(Key, bool)> = Vec::new();
                 let mut exhausted = false;
@@ -1106,6 +1121,352 @@ impl SpillerNode {
     }
 }
 
+fn charge_probes(probes: &mut u64, work_budget: u64, units: u64) -> bool {
+    *probes = probes.saturating_add(units);
+    *probes <= work_budget
+}
+
+#[derive(Clone, Copy)]
+struct MergeNode {
+    min_row: u32,
+    max_row_p1: u32,
+    min_col: u32,
+    max_col_p1: u32,
+}
+
+impl MergeNode {
+    const EMPTY: Self = Self { min_row: u32::MAX, max_row_p1: 0, min_col: u32::MAX, max_col_p1: 0 };
+
+    fn from_merge(m: RangeRef) -> Self {
+        Self { min_row: m.start.row, max_row_p1: m.end.row.saturating_add(1), min_col: m.start.col, max_col_p1: m.end.col.saturating_add(1) }
+    }
+
+    fn merge(a: Self, b: Self) -> Self {
+        Self {
+            min_row: a.min_row.min(b.min_row),
+            max_row_p1: a.max_row_p1.max(b.max_row_p1),
+            min_col: a.min_col.min(b.min_col),
+            max_col_p1: a.max_col_p1.max(b.max_col_p1),
+        }
+    }
+}
+
+struct MergeTree {
+    items: Vec<RangeRef>,
+    cap: usize,
+    tree: Vec<MergeNode>,
+}
+
+impl MergeTree {
+    fn empty() -> Self {
+        Self { items: Vec::new(), cap: 0, tree: Vec::new() }
+    }
+
+    fn build(items: Vec<RangeRef>, work_budget: u64, probes: &mut u64) -> Option<Self> {
+        if items.is_empty() {
+            return Some(Self::empty());
+        }
+        let cap = items.len().next_power_of_two();
+        if !charge_probes(probes, work_budget, (items.len() as u64).saturating_add(cap as u64)) {
+            return None;
+        }
+        let mut tree = vec![MergeNode::EMPTY; cap * 2];
+        for (i, &m) in items.iter().enumerate() {
+            if let Some(slot) = tree.get_mut(cap + i) {
+                *slot = MergeNode::from_merge(m);
+            }
+        }
+        for node in (1..cap).rev() {
+            let left = tree.get(node * 2).copied().unwrap_or(MergeNode::EMPTY);
+            let right = tree.get(node * 2 + 1).copied().unwrap_or(MergeNode::EMPTY);
+            if let Some(slot) = tree.get_mut(node) {
+                *slot = MergeNode::merge(left, right);
+            }
+        }
+        Some(Self { items, cap, tree })
+    }
+}
+
+/// Per-sheet static spatial index over merged ranges, built once per sheet when pending dynamic
+/// spillers exist so containment, 1D ray reach, and 2D intersection queries run in O(log M)
+/// instead of scanning every merge per anchor or blank cell.
+struct MergeIndex {
+    by_row: MergeTree,
+    by_col: MergeTree,
+}
+
+impl MergeIndex {
+    fn empty() -> Self {
+        Self { by_row: MergeTree::empty(), by_col: MergeTree::empty() }
+    }
+
+    fn build(merges: &[RangeRef], work_budget: u64, probes: &mut u64) -> Option<Self> {
+        if merges.is_empty() {
+            return Some(Self::empty());
+        }
+        if !charge_probes(probes, work_budget, (merges.len() as u64).saturating_mul(2)) {
+            return None;
+        }
+        let mut by_row = merges.to_vec();
+        by_row.sort_by_key(|m| (m.start.row, m.end.row, m.start.col, m.end.col));
+        let by_row = MergeTree::build(by_row, work_budget, probes)?;
+        let mut by_col = merges.to_vec();
+        by_col.sort_by_key(|m| (m.start.col, m.end.col, m.start.row, m.end.row));
+        let by_col = MergeTree::build(by_col, work_budget, probes)?;
+        Some(Self { by_row, by_col })
+    }
+
+    /// Returns `Some(true)` if any merge contains `cell`, `Some(false)` if none, `None` on budget exhaustion.
+    fn contains(&self, cell: CellRef, work_budget: u64, probes: &mut u64) -> Option<bool> {
+        if self.by_row.items.is_empty() {
+            return Some(false);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let hi = self.by_row.items.partition_point(|m| m.start.row <= cell.row);
+        if hi == 0 {
+            return Some(false);
+        }
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_row.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if l >= hi {
+                continue;
+            }
+            let info = self.by_row.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_row_p1 <= cell.row || info.min_col > cell.col || info.max_col_p1 <= cell.col {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if self.by_row.items.get(l).is_some_and(|m| m.contains(cell)) {
+                    return Some(true);
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                stack.push((node * 2 + 1, mid, r));
+                stack.push((node * 2, l, mid));
+            }
+        }
+        Some(false)
+    }
+
+    /// Returns `Some(true)` if any merge intersects `rect`, `Some(false)` if none, `None` on budget exhaustion.
+    fn intersects(&self, rect: RangeRef, work_budget: u64, probes: &mut u64) -> Option<bool> {
+        if self.by_row.items.is_empty() {
+            return Some(false);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let hi = self.by_row.items.partition_point(|m| m.start.row <= rect.end.row);
+        if hi == 0 {
+            return Some(false);
+        }
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_row.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if l >= hi {
+                continue;
+            }
+            let info = self.by_row.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_row_p1 <= rect.start.row || info.min_col > rect.end.col || info.max_col_p1 <= rect.start.col {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if self.by_row.items.get(l).is_some_and(|m| m.intersects(&rect)) {
+                    return Some(true);
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                stack.push((node * 2 + 1, mid, r));
+                stack.push((node * 2, l, mid));
+            }
+        }
+        Some(false)
+    }
+
+    /// Smallest `m.start.row > row` among merges spanning `col`. `None` indicates budget exhaustion.
+    fn next_row_below(&self, col: u32, row: u32, work_budget: u64, probes: &mut u64) -> Option<Option<u32>> {
+        if self.by_row.items.is_empty() {
+            return Some(None);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let lo = self.by_row.items.partition_point(|m| m.start.row <= row);
+        let n = self.by_row.items.len();
+        if lo >= n {
+            return Some(None);
+        }
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_row.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if r <= lo || l >= n {
+                continue;
+            }
+            let info = self.by_row.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_row_p1 == 0 || info.min_col > col || info.max_col_p1 <= col {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if let Some(m) = self.by_row.items.get(l)
+                    && m.start.col <= col
+                    && col <= m.end.col
+                {
+                    return Some(Some(m.start.row));
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                // Push right before left so leaves are visited in ascending `start.row` order.
+                stack.push((node * 2 + 1, mid, r));
+                stack.push((node * 2, l, mid));
+            }
+        }
+        Some(None)
+    }
+
+    /// Largest `m.end.row < row` among merges spanning `col`. `None` indicates budget exhaustion.
+    fn prev_row_above(&self, col: u32, row: u32, work_budget: u64, probes: &mut u64) -> Option<Option<u32>> {
+        if self.by_row.items.is_empty() {
+            return Some(None);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let hi = self.by_row.items.partition_point(|m| m.start.row < row);
+        if hi == 0 {
+            return Some(None);
+        }
+        let mut best: Option<u32> = None;
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_row.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if l >= hi {
+                continue;
+            }
+            let info = self.by_row.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_row_p1 == 0 || info.min_col > col || info.max_col_p1 <= col || best.is_some_and(|b| info.max_row_p1 - 1 <= b) {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if let Some(m) = self.by_row.items.get(l)
+                    && m.end.row < row
+                    && m.start.col <= col
+                    && col <= m.end.col
+                {
+                    best = Some(best.map_or(m.end.row, |b| b.max(m.end.row)));
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                // Push left before right so larger `start.row`/`end.row` leaves tighten `best` first.
+                stack.push((node * 2, l, mid));
+                stack.push((node * 2 + 1, mid, r));
+            }
+        }
+        Some(best)
+    }
+
+    /// Smallest `m.start.col > col` among merges spanning `row`. `None` indicates budget exhaustion.
+    fn next_col_right(&self, row: u32, col: u32, work_budget: u64, probes: &mut u64) -> Option<Option<u32>> {
+        if self.by_col.items.is_empty() {
+            return Some(None);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let lo = self.by_col.items.partition_point(|m| m.start.col <= col);
+        let n = self.by_col.items.len();
+        if lo >= n {
+            return Some(None);
+        }
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_col.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if r <= lo || l >= n {
+                continue;
+            }
+            let info = self.by_col.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_col_p1 == 0 || info.min_row > row || info.max_row_p1 <= row {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if let Some(m) = self.by_col.items.get(l)
+                    && m.start.row <= row
+                    && row <= m.end.row
+                {
+                    return Some(Some(m.start.col));
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                // Push right before left so leaves are visited in ascending `start.col` order.
+                stack.push((node * 2 + 1, mid, r));
+                stack.push((node * 2, l, mid));
+            }
+        }
+        Some(None)
+    }
+
+    /// Largest `m.end.col < col` among merges spanning `row`. `None` indicates budget exhaustion.
+    fn prev_col_left(&self, row: u32, col: u32, work_budget: u64, probes: &mut u64) -> Option<Option<u32>> {
+        if self.by_col.items.is_empty() {
+            return Some(None);
+        }
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        let hi = self.by_col.items.partition_point(|m| m.start.col < col);
+        if hi == 0 {
+            return Some(None);
+        }
+        let mut best: Option<u32> = None;
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.by_col.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if l >= hi {
+                continue;
+            }
+            let info = self.by_col.tree.get(node).copied().unwrap_or(MergeNode::EMPTY);
+            if info.max_col_p1 == 0 || info.min_row > row || info.max_row_p1 <= row || best.is_some_and(|b| info.max_col_p1 - 1 <= b) {
+                continue;
+            }
+            if !charge_probes(probes, work_budget, 1) {
+                return None;
+            }
+            if r - l == 1 {
+                if let Some(m) = self.by_col.items.get(l)
+                    && m.end.col < col
+                    && m.start.row <= row
+                    && row <= m.end.row
+                {
+                    best = Some(best.map_or(m.end.col, |b| b.max(m.end.col)));
+                }
+            } else {
+                let mid = l + (r - l) / 2;
+                // Push left before right so larger `start.col`/`end.col` leaves tighten `best` first.
+                stack.push((node * 2, l, mid));
+                stack.push((node * 2 + 1, mid, r));
+            }
+        }
+        Some(best)
+    }
+}
+
 /// Per-sheet index of pending spill-capable cells for deferred range reads.
 pub(super) struct SheetPendingSpillers {
     /// Fixed-area pending spillers (legacy CSE arrays, Python arrays, and stored spill ranges).
@@ -1116,6 +1477,8 @@ pub(super) struct SheetPendingSpillers {
     occ_by_col: HashMap<u32, Vec<u32>>,
     /// Sorted occupied column numbers per row (only built when `dynamic` is non-empty).
     occ_by_row: HashMap<u32, Vec<u32>>,
+    /// Static spatial index over merged ranges (only built when `dynamic` is non-empty).
+    merges: MergeIndex,
     /// Dynamic spill-capable pending formulas sorted row-major, each with precomputed 1D reach bounds.
     dynamic: Vec<DynamicSpiller>,
     /// Index of each dynamic anchor in `dynamic`, for O(log S) removal when resolved.
@@ -1133,27 +1496,28 @@ enum SpillPathCheck {
     Exhausted,
 }
 
-fn find_spill_path_blocker(sh: &gridcraft_model::Sheet, anchor: CellRef, target: CellRef, work_budget: u64, probes: &mut u64) -> SpillPathCheck {
+fn find_spill_path_blocker(
+    sh: &gridcraft_model::Sheet,
+    merges: &MergeIndex,
+    anchor: CellRef,
+    target: CellRef,
+    work_budget: u64,
+    probes: &mut u64,
+) -> SpillPathCheck {
     let rect = RangeRef::new(anchor, target);
     for (pos, cell) in sh.cells.iter_range(rect) {
-        *probes = probes.saturating_add(1);
-        if *probes > work_budget {
+        if !charge_probes(probes, work_budget, 1) {
             return SpillPathCheck::Exhausted;
         }
         if pos != anchor && cell_is_occupied(cell) {
             return SpillPathCheck::BlockedCell(pos);
         }
     }
-    for m in &sh.merges {
-        *probes = probes.saturating_add(1);
-        if *probes > work_budget {
-            return SpillPathCheck::Exhausted;
-        }
-        if m.intersects(&rect) {
-            return SpillPathCheck::BlockedMerge;
-        }
+    match merges.intersects(rect, work_budget, probes) {
+        None => SpillPathCheck::Exhausted,
+        Some(true) => SpillPathCheck::BlockedMerge,
+        Some(false) => SpillPathCheck::Clear,
     }
-    SpillPathCheck::Clear
 }
 
 fn build_pending_spillers(
@@ -1161,11 +1525,16 @@ fn build_pending_spillers(
     pending: &HashSet<Key>,
     exprs: &HashMap<Key, std::sync::Arc<Expr>>,
     python: &HashMap<Key, Value>,
-) -> HashMap<usize, SheetPendingSpillers> {
+    work_budget: u64,
+    probes: &mut u64,
+) -> Option<HashMap<usize, SheetPendingSpillers>> {
     let mut fixed_by_sheet: HashMap<usize, Vec<(CellRef, RangeRef, bool)>> = HashMap::default();
     let mut dyn_by_sheet: HashMap<usize, Vec<CellRef>> = HashMap::default();
 
     for &(s, anchor) in pending {
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
         let Some(sh) = wb.sheet(s) else { continue };
         let ak = (s, anchor);
         if let Some(legacy_rect) = sh.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array) {
@@ -1204,6 +1573,9 @@ fn build_pending_spillers(
         let mut fixed_certain: HashMap<CellRef, bool> = HashMap::default();
         if let Some(items) = fixed_by_sheet.remove(&s) {
             for (anchor, rect, certain) in items {
+                if !charge_probes(probes, work_budget, 1) {
+                    return None;
+                }
                 fixed.insert_rect((s, anchor), rect, false);
                 fixed_certain.entry(anchor).and_modify(|c| *c |= certain).or_insert(certain);
             }
@@ -1211,9 +1583,9 @@ fn build_pending_spillers(
 
         let mut occ_by_col: HashMap<u32, Vec<u32>> = HashMap::default();
         let mut occ_by_row: HashMap<u32, Vec<u32>> = HashMap::default();
-        let dynamic = match dyn_by_sheet.remove(&s) {
-            Some(raw_dyn) if !raw_dyn.is_empty() => build_dynamic_spillers(sh, raw_dyn, &mut occ_by_col, &mut occ_by_row),
-            _ => Vec::new(),
+        let (merges, dynamic) = match dyn_by_sheet.remove(&s) {
+            Some(raw_dyn) if !raw_dyn.is_empty() => build_dynamic_spillers(sh, raw_dyn, &mut occ_by_col, &mut occ_by_row, work_budget, probes)?,
+            _ => (MergeIndex::empty(), Vec::new()),
         };
 
         if fixed_certain.is_empty() && dynamic.is_empty() {
@@ -1228,6 +1600,9 @@ fn build_pending_spillers(
             (0, Vec::new())
         } else {
             let cap = dynamic.len().next_power_of_two();
+            if !charge_probes(probes, work_budget, (dynamic.len() as u64).saturating_add(cap as u64)) {
+                return None;
+            }
             let mut tree = vec![SpillerNode::EMPTY; cap * 2];
             for (i, d) in dynamic.iter().enumerate() {
                 if let Some(slot) = tree.get_mut(cap + i) {
@@ -1244,9 +1619,9 @@ fn build_pending_spillers(
             (cap, tree)
         };
 
-        out.insert(s, SheetPendingSpillers { fixed, fixed_certain, occ_by_col, occ_by_row, dynamic, dynamic_pos, cap, tree });
+        out.insert(s, SheetPendingSpillers { fixed, fixed_certain, occ_by_col, occ_by_row, merges, dynamic, dynamic_pos, cap, tree });
     }
-    out
+    Some(out)
 }
 
 fn build_dynamic_spillers(
@@ -1254,21 +1629,30 @@ fn build_dynamic_spillers(
     raw_dyn: Vec<CellRef>,
     occ_by_col: &mut HashMap<u32, Vec<u32>>,
     occ_by_row: &mut HashMap<u32, Vec<u32>>,
-) -> Vec<DynamicSpiller> {
+    work_budget: u64,
+    probes: &mut u64,
+) -> Option<(MergeIndex, Vec<DynamicSpiller>)> {
     // `sh.cells.iter()` yields stored cells in strictly ascending (row, col) order.
     for (pos, cell) in sh.cells.iter() {
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
         if cell_is_occupied(cell) {
             occ_by_col.entry(pos.col).or_default().push(pos.row);
             occ_by_row.entry(pos.row).or_default().push(pos.col);
         }
     }
+    let merges = MergeIndex::build(&sh.merges, work_budget, probes)?;
     let mut dynamic = Vec::with_capacity(raw_dyn.len());
     for anchor in raw_dyn {
-        if sh.merges.iter().any(|m| m.contains(anchor)) {
+        if !charge_probes(probes, work_budget, 1) {
+            return None;
+        }
+        if merges.contains(anchor, work_budget, probes)? {
             continue;
         }
-        let max_row = max_reach_row(sh, occ_by_col, anchor);
-        let max_col = max_reach_col(sh, occ_by_row, anchor);
+        let max_row = max_reach_row(&merges, occ_by_col, anchor, work_budget, probes)?;
+        let max_col = max_reach_col(&merges, occ_by_row, anchor, work_budget, probes)?;
         // Blocked immediately both below and to the right: cannot spill onto any other cell.
         if max_row == anchor.row && max_col == anchor.col {
             continue;
@@ -1276,10 +1660,10 @@ fn build_dynamic_spillers(
         dynamic.push(DynamicSpiller { anchor, max_row, max_col, blocked_corner: None });
     }
     dynamic.sort_by_key(|d| (d.anchor.row, d.anchor.col));
-    dynamic
+    Some((merges, dynamic))
 }
 
-fn max_reach_row(sh: &gridcraft_model::Sheet, occ_by_col: &HashMap<u32, Vec<u32>>, anchor: CellRef) -> u32 {
+fn max_reach_row(merges: &MergeIndex, occ_by_col: &HashMap<u32, Vec<u32>>, anchor: CellRef, work_budget: u64, probes: &mut u64) -> Option<u32> {
     let mut max_row = gridcraft_core::MAX_ROWS - 1;
     if let Some(rows) = occ_by_col.get(&anchor.col) {
         let next = rows.partition_point(|&r| r <= anchor.row);
@@ -1287,15 +1671,13 @@ fn max_reach_row(sh: &gridcraft_model::Sheet, occ_by_col: &HashMap<u32, Vec<u32>
             max_row = max_row.min(r.saturating_sub(1));
         }
     }
-    for m in &sh.merges {
-        if m.start.col <= anchor.col && anchor.col <= m.end.col && m.start.row > anchor.row {
-            max_row = max_row.min(m.start.row.saturating_sub(1));
-        }
+    if let Some(start_row) = merges.next_row_below(anchor.col, anchor.row, work_budget, probes)? {
+        max_row = max_row.min(start_row.saturating_sub(1));
     }
-    max_row
+    Some(max_row)
 }
 
-fn max_reach_col(sh: &gridcraft_model::Sheet, occ_by_row: &HashMap<u32, Vec<u32>>, anchor: CellRef) -> u32 {
+fn max_reach_col(merges: &MergeIndex, occ_by_row: &HashMap<u32, Vec<u32>>, anchor: CellRef, work_budget: u64, probes: &mut u64) -> Option<u32> {
     let mut max_col = gridcraft_core::MAX_COLS - 1;
     if let Some(cols) = occ_by_row.get(&anchor.row) {
         let next = cols.partition_point(|&col| col <= anchor.col);
@@ -1303,12 +1685,10 @@ fn max_reach_col(sh: &gridcraft_model::Sheet, occ_by_row: &HashMap<u32, Vec<u32>
             max_col = max_col.min(col.saturating_sub(1));
         }
     }
-    for m in &sh.merges {
-        if m.start.row <= anchor.row && anchor.row <= m.end.row && m.start.col > anchor.col {
-            max_col = max_col.min(m.start.col.saturating_sub(1));
-        }
+    if let Some(start_col) = merges.next_col_right(anchor.row, anchor.col, work_budget, probes)? {
+        max_col = max_col.min(start_col.saturating_sub(1));
     }
-    max_col
+    Some(max_col)
 }
 
 struct CandidateQuery<'a> {
@@ -1385,20 +1765,20 @@ impl SheetPendingSpillers {
 
         let mut r_min = within.start.row.max(r_up.unwrap_or(0));
         let mut c_min = within.start.col.max(c_left.unwrap_or(0));
-        for m in &sh.merges {
-            *probes = probes.saturating_add(1);
-            if *probes > work_budget {
-                return true;
-            }
-            if m.contains(c) {
-                return false;
-            }
-            if m.start.col <= c.col && c.col <= m.end.col && m.end.row < c.row {
-                r_min = r_min.max(m.end.row.saturating_add(1));
-            }
-            if m.start.row <= c.row && c.row <= m.end.row && m.end.col < c.col {
-                c_min = c_min.max(m.end.col.saturating_add(1));
-            }
+        match self.merges.contains(c, work_budget, probes) {
+            None => return true,
+            Some(true) => return false,
+            Some(false) => {}
+        }
+        match self.merges.prev_row_above(c.col, c.row, work_budget, probes) {
+            None => return true,
+            Some(Some(end_row)) => r_min = r_min.max(end_row.saturating_add(1)),
+            Some(None) => {}
+        }
+        match self.merges.prev_col_left(c.row, c.col, work_budget, probes) {
+            None => return true,
+            Some(Some(end_col)) => c_min = c_min.max(end_col.saturating_add(1)),
+            Some(None) => {}
         }
         if r_min > c.row || c_min > c.col {
             return false;
@@ -1445,7 +1825,7 @@ impl SheetPendingSpillers {
                 }
                 // 1D vertical or horizontal paths are already guaranteed clear by max_row/max_col.
                 if anchor.row < c.row && anchor.col < c.col {
-                    match find_spill_path_blocker(sh, anchor, c, work_budget, probes) {
+                    match find_spill_path_blocker(sh, &self.merges, anchor, c, work_budget, probes) {
                         SpillPathCheck::Clear => {}
                         SpillPathCheck::BlockedCell(pos) => {
                             if pos.row > anchor.row && pos.col > anchor.col {
@@ -1469,5 +1849,64 @@ impl SheetPendingSpillers {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod merge_index_tests {
+    use super::*;
+
+    #[test]
+    fn merge_index_matches_linear_scan_on_mixed_and_overlapping_merges() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as u32 % n
+        };
+        let mut merges = vec![
+            RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)),
+            RangeRef::new(CellRef::new(0, 2), CellRef::new(5, 2)),
+            RangeRef::new(CellRef::new(1, 0), CellRef::new(1, 10)),
+            RangeRef::new(CellRef::new(2, 1), CellRef::new(6, 4)),
+            RangeRef::new(CellRef::new(3, 2), CellRef::new(4, 3)),
+        ];
+        for _ in 0..80 {
+            let r0 = next(30);
+            let c0 = next(30);
+            let r1 = r0 + next(6);
+            let c1 = c0 + next(6);
+            merges.push(RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1)));
+        }
+        let mut probes = 0u64;
+        let ix = MergeIndex::build(&merges, u64::MAX, &mut probes).expect("build succeeds");
+        assert!(probes > 0);
+
+        for r in 0..36u32 {
+            for c in 0..36u32 {
+                let cell = CellRef::new(r, c);
+                let exp_contains = merges.iter().any(|m| m.contains(cell));
+                let exp_next_row = merges.iter().filter(|m| m.start.col <= c && c <= m.end.col && m.start.row > r).map(|m| m.start.row).min();
+                let exp_prev_row = merges.iter().filter(|m| m.start.col <= c && c <= m.end.col && m.end.row < r).map(|m| m.end.row).max();
+                let exp_next_col = merges.iter().filter(|m| m.start.row <= r && r <= m.end.row && m.start.col > c).map(|m| m.start.col).min();
+                let exp_prev_col = merges.iter().filter(|m| m.start.row <= r && r <= m.end.row && m.end.col < c).map(|m| m.end.col).max();
+
+                assert_eq!(ix.contains(cell, u64::MAX, &mut probes), Some(exp_contains), "contains({r},{c})");
+                assert_eq!(ix.next_row_below(c, r, u64::MAX, &mut probes), Some(exp_next_row), "next_row_below({c},{r})");
+                assert_eq!(ix.prev_row_above(c, r, u64::MAX, &mut probes), Some(exp_prev_row), "prev_row_above({c},{r})");
+                assert_eq!(ix.next_col_right(r, c, u64::MAX, &mut probes), Some(exp_next_col), "next_col_right({r},{c})");
+                assert_eq!(ix.prev_col_left(r, c, u64::MAX, &mut probes), Some(exp_prev_col), "prev_col_left({r},{c})");
+            }
+        }
+        for _ in 0..300 {
+            let r0 = next(36);
+            let c0 = next(36);
+            let r1 = r0 + next(12);
+            let c1 = c0 + next(12);
+            let rect = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+            let exp_intersects = merges.iter().any(|m| m.intersects(&rect));
+            assert_eq!(ix.intersects(rect, u64::MAX, &mut probes), Some(exp_intersects), "intersects({rect:?})");
+        }
     }
 }

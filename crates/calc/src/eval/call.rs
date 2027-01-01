@@ -53,6 +53,17 @@ fn is_lazy_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
     }
 }
 
+/// Whether argument `i` is the eager first criteria range of a criteria aggregate that also has
+/// lazy range arguments, so its single-area reference is retained for spill-epoch refreshes.
+fn is_eager_criteria_range_arg(name: &str, argc: usize, i: usize) -> bool {
+    match name {
+        "SUMIF" | "AVERAGEIF" => argc == 3 && i == 0,
+        "COUNTIFS" => argc >= 4 && i == 0,
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 1,
+        _ => false,
+    }
+}
+
 impl<'h> Evaluator<'h> {
     /// `IF` with an array condition: element-wise.
     pub(super) fn if_elementwise(&mut self, arr: &Array, args: &[Expr]) -> Ev {
@@ -271,7 +282,7 @@ impl<'h> Evaluator<'h> {
             for argument in &args[1..] {
                 evaluated.push(Arg::val(self.value(argument)));
             }
-            let mut context = FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new() };
+            let mut context = FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new(), refresh_ranges: Vec::new() };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
         }
         let index = match index.to_number() {
@@ -374,6 +385,8 @@ impl<'h> Evaluator<'h> {
         let mut lambda = None;
         // Criteria aggregates: single-area range arguments read lazily so unmatched cells are skipped.
         let mut lazy_ranges: Vec<Option<(usize, RangeRef)>> = Vec::new();
+        // Single-area eager first criteria range reference retained so spill-epoch retries can refresh it.
+        let mut refresh_ranges: Vec<Option<Area>> = Vec::new();
         let lambda_at = match name {
             "GROUPBY" => Some(2),
             "PIVOTBY" => Some(3),
@@ -426,6 +439,17 @@ impl<'h> Evaluator<'h> {
                 evaluated.push(Arg { value: Value::Empty, from_ref: true, blank_value: false });
                 continue;
             }
+            if is_eager_criteria_range_arg(spec.name, args.len(), i)
+                && let Ev::R(areas) = &ev
+                && let [area] = areas.as_slice()
+            {
+                if refresh_ranges.len() <= i {
+                    refresh_ranges.resize(i + 1, None);
+                }
+                if let Some(slot) = refresh_ranges.get_mut(i) {
+                    *slot = Some(*area);
+                }
+            }
             let from_ref = matches!(ev, Ev::R(_));
             let value = match ev {
                 Ev::R(areas) if areas.len() > 1 => {
@@ -465,7 +489,7 @@ impl<'h> Evaluator<'h> {
         }
         let database = criteria.is_some();
         let has_lazy = !lazy_ranges.is_empty();
-        let mut ctx = FnCtx { ev: self, criteria, lambda, lazy_ranges };
+        let mut ctx = FnCtx { ev: self, criteria, lambda, lazy_ranges, refresh_ranges };
         let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
         // A computed criterion or lazy criteria-aggregate probe that ran out of work must stop
         // with `#CALC!` instead of returning a partial result.
@@ -550,7 +574,11 @@ impl<'h> Evaluator<'h> {
             }
         }
         if kind != Agg::Sum {
-            match gridcraft_functions::call(count, &args, &mut FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new() }) {
+            match gridcraft_functions::call(
+                count,
+                &args,
+                &mut FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new(), refresh_ranges: Vec::new() },
+            ) {
                 Value::Number(n) => acc.count = acc.count.saturating_add(n as u64),
                 other => return Err(Ev::V(other)),
             }

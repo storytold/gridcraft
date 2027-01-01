@@ -4,7 +4,7 @@ use super::{Arg, Array, CellError, Criterion, Ctx, R, Value, as_array, has, num_
 // Criteria aggregates
 
 /// Values at the matched positions of `target` for every (range, criteria) pair.
-fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ctx: &mut dyn Ctx) -> R<Vec<bool>> {
+fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ctx: &mut dyn Ctx, mut first_override: Option<Value>) -> R<Vec<bool>> {
     let rest = a.get(first_pair..).unwrap_or(&[]);
     if rest.is_empty() || !rest.len().is_multiple_of(2) {
         return Err(CellError::Value);
@@ -47,7 +47,8 @@ fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ctx: &m
                 }
                 continue;
             }
-            let r = as_array(&range.value);
+            let val_ref = if pair_idx == 0 { first_override.as_ref().unwrap_or(&range.value) } else { &range.value };
+            let r = as_array(val_ref);
             if r.rows != rows || r.cols != cols {
                 return Err(CellError::Value);
             }
@@ -69,7 +70,13 @@ fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ctx: &m
         if !ctx.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
             return Err(CellError::Calc);
         }
-        epoch = now_epoch;
+        if let Some(refreshed) = ctx.refresh_range(first_pair) {
+            if ctx.exhausted() || ctx.is_suspended() {
+                return Err(CellError::Calc);
+            }
+            first_override = Some(refreshed);
+        }
+        epoch = ctx.spill_epoch();
     }
 }
 
@@ -91,14 +98,14 @@ fn masked_numbers(target: &Array, mask: &[bool]) -> R<Vec<f64>> {
 
 pub(super) fn countifs(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
     let first = as_array(&crate::util::arg(a, 0)?.value);
-    let mask = criteria_mask(a, 0, first.rows, first.cols, c)?;
+    let mask = criteria_mask(a, 0, first.rows, first.cols, c, None)?;
     num_val(mask.iter().filter(|m| **m).count() as f64)
 }
 
 /// The values of the `*IFS` target range with the mask from its pairs.
 fn ifs_numbers(a: &[Arg], c: &mut dyn Ctx) -> R<Vec<f64>> {
     if let Some((rows, cols)) = c.lazy_range_shape(0) {
-        let mut mask = criteria_mask(a, 1, rows, cols, c)?;
+        let mut mask = criteria_mask(a, 1, rows, cols, c, None)?;
         let has_lazy_criteria = a.get(1..).unwrap_or(&[]).chunks(2).enumerate().any(|(pair_idx, _)| c.lazy_range_shape(1 + pair_idx * 2).is_some());
         let mut epoch = c.spill_epoch();
         loop {
@@ -140,14 +147,23 @@ fn ifs_numbers(a: &[Arg], c: &mut dyn Ctx) -> R<Vec<f64>> {
             if !c.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
                 return Err(CellError::Calc);
             }
-            if has_lazy_criteria {
-                mask = criteria_mask(a, 1, rows, cols, c)?;
+            let refreshed_first = match c.refresh_range(1) {
+                Some(val) => {
+                    if c.exhausted() || c.is_suspended() {
+                        return Err(CellError::Calc);
+                    }
+                    Some(val)
+                }
+                None => None,
+            };
+            if has_lazy_criteria || refreshed_first.is_some() {
+                mask = criteria_mask(a, 1, rows, cols, c, refreshed_first)?;
             }
             epoch = c.spill_epoch();
         }
     }
     let target = as_array(&crate::util::arg(a, 0)?.value);
-    let mask = criteria_mask(a, 1, target.rows, target.cols, c)?;
+    let mask = criteria_mask(a, 1, target.rows, target.cols, c, None)?;
     masked_numbers(&target, &mask)
 }
 
@@ -183,12 +199,14 @@ pub(super) fn countif(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// Excel sizes a sum range reference like the criteria range, anchored at its own top-left cell;
 /// the evaluator does that resizing (it has the references), so cells line up one to one here.
 fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
-    let range = as_array(&crate::util::arg(a, 0)?.value);
+    let first_arg = crate::util::arg(a, 0)?;
     let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
     let lazy_sum = if has(a, 2) { ctx.lazy_range_shape(2) } else { None };
     if let Some((sum_rows, sum_cols)) = lazy_sum {
+        let mut refreshed_first: Option<Value> = None;
         let mut epoch = ctx.spill_epoch();
         loop {
+            let range = as_array(refreshed_first.as_ref().unwrap_or(&first_arg.value));
             let mut out = Vec::new();
             let mut suspended = false;
             let mut first_err = None;
@@ -230,9 +248,16 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
             if !ctx.spend_work((range.rows as u64).saturating_mul(range.cols as u64).max(1)) {
                 return Err(CellError::Calc);
             }
-            epoch = now_epoch;
+            if let Some(refreshed) = ctx.refresh_range(0) {
+                if ctx.exhausted() || ctx.is_suspended() {
+                    return Err(CellError::Calc);
+                }
+                refreshed_first = Some(refreshed);
+            }
+            epoch = ctx.spill_epoch();
         }
     }
+    let range = as_array(&first_arg.value);
     let sum_range = if has(a, 2) { Some(as_array(&crate::util::arg(a, 2)?.value)) } else { None };
     let mut out = Vec::new();
     for r in 0..range.rows {

@@ -299,7 +299,7 @@ impl<'h> Evaluator<'h> {
                         }
                     }
                 }
-                let mut ctx = FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new() };
+                let mut ctx = FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new(), refresh_ranges: Vec::new() };
                 return match gridcraft_functions::call(spec, &xargs, &mut ctx) {
                     Value::Number(p) if p >= 1.0 => {
                         let k = p as u32 - 1;

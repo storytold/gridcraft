@@ -244,7 +244,17 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
         if !ctx.spend_work(retry_cost) {
             return Value::Error(CellError::Calc);
         }
-        epoch = now_epoch;
+        for (i, slot) in cell_args.iter_mut().enumerate() {
+            if !spec.is_scalar_arg(i)
+                && let Some(refreshed) = ctx.refresh_range(i)
+            {
+                if ctx.exhausted() || ctx.is_suspended() {
+                    return Value::Error(CellError::Calc);
+                }
+                slot.value = refreshed;
+            }
+        }
+        epoch = ctx.spill_epoch();
     }
     if rows == 1 && cols == 1 {
         return data.pop().unwrap_or(Value::Empty);

@@ -153,6 +153,12 @@ pub trait Ctx {
     fn lazy_cell(&mut self, _arg_index: usize, _row: usize, _col: usize) -> Option<Value> {
         None
     }
+    /// Re-reads an eagerly evaluated single-area range argument `arg_index` from the host after a
+    /// spill-epoch change, charging its read cost against the calling formula's work budget.
+    /// Returns `None` when `arg_index` is not a refreshable range reference.
+    fn refresh_range(&mut self, _arg_index: usize) -> Option<Value> {
+        None
+    }
     /// Whether the host suspended the current formula evaluation (for example at the nesting
     /// depth limit) and is unwinding to collect remaining pending formulas in one pass.
     fn is_suspended(&self) -> bool {
