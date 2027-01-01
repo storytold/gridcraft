@@ -255,8 +255,8 @@ fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
 /// The package type (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) saving `d` at `path` writes. With
 /// `ordinary`, a Save to the document's own file rather than Save As (#4351):
 /// - an extension that names a type gives that type, unless the file was opened as a macro-enabled
-///   type and the extension names one that isn't: then it stays as it was opened, whether or not a
-///   VBA project is loaded;
+///   type with a VBA project loaded and the extension names one that isn't: then it stays as it was
+///   opened;
 /// - an unknown or missing extension names no type, so the file stays the type it was opened as. If
 ///   that could not be read, it is written as a plain workbook.
 ///
@@ -264,8 +264,9 @@ fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
 fn save_package(d: &DocState, path: &str, ordinary: bool) -> gridcraft_xlsx::XlsxKind {
     let by_name = gridcraft_xlsx::XlsxKind::from_path(path);
     let named = crate::io::FileKind::from_path(path) == Some(crate::io::FileKind::Xlsx);
+    let keeps_vba = d.vba_in_file && d.wb.vba_project.is_some();
     match d.package_kind.filter(|_| ordinary) {
-        Some(opened) if !named || (opened.is_macro_enabled() && !by_name.is_macro_enabled()) => opened,
+        Some(opened) if !named || (keeps_vba && opened.is_macro_enabled() && !by_name.is_macro_enabled()) => opened,
         _ => by_name,
     }
 }
