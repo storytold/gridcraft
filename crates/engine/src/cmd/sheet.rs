@@ -733,8 +733,7 @@ fn insert_copied_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let pending_cut_cancel = s.cut_cancelled;
     let sheet = target_sheet(s, p)?;
     let d = s.doc()?;
-    let remapped_before: Vec<(u64, bool)> =
-        s.groups.iter().filter(|group| group.doc == d.uid).map(|group| (group.id, group.remapped_cut)).collect();
+    let remapped_before: Vec<(u64, bool)> = s.groups.iter().filter(|group| group.doc == d.uid).map(|group| (group.id, group.remapped_cut)).collect();
     let at = cell_param_on(s, p, "at", sheet)?.unwrap_or(d.selection.current().start);
     let shift = str_param(p, "shift").unwrap_or("down");
     if shift != "down" && shift != "right" {

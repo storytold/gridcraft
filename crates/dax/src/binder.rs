@@ -423,16 +423,14 @@ pub fn keyword_slot(function: &str, index: usize, arg_count: usize) -> Option<Ke
         "RANK.EQ" if index == 2 => Some(KeywordSlot::Words(ASC_DESC)),
         // SAMPLE and TOPNSKIP repeat `(orderBy, Order)` pairs, so every order word sits at an
         // even offset from the first one: 3, 5, 7, ... for SAMPLE and 4, 6, 8, ... for TOPNSKIP.
-        "TOPNSKIP" if index >= 4 && (index - 4) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
-        "SAMPLE" if index >= 3 && (index - 3) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
-        "CONCATENATEX" if index >= 4 && (index - 4) % 2 == 0 => Some(KeywordSlot::Words(ASC_DESC)),
+        "TOPNSKIP" if index >= 4 && (index - 4).is_multiple_of(2) => Some(KeywordSlot::Words(ASC_DESC)),
+        "SAMPLE" if index >= 3 && (index - 3).is_multiple_of(2) => Some(KeywordSlot::Words(ASC_DESC)),
+        "CONCATENATEX" if index >= 4 && (index - 4).is_multiple_of(2) => Some(KeywordSlot::Words(ASC_DESC)),
         "ROWNUMBER" if index == 5 => Some(KeywordSlot::Words(BLANKS_RESET)),
         "ORDERBY" if index % 2 == 1 => Some(KeywordSlot::Words(ASC_DESC)),
         "INDEX" | "OFFSET" if index >= 2 => Some(KeywordSlot::Words(WINDOW_KEYWORDS)),
         "WINDOW" if index >= 1 => Some(KeywordSlot::Words(WINDOW_KEYWORDS)),
-        "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == arg_count => {
-            Some(KeywordSlot::Words(&["EXPLICIT", "INFERRED", "DEFAULT"]))
-        }
+        "LOOKUP" | "LOOKUPWITHTOTALS" if index % 2 == 1 && index + 1 == arg_count => Some(KeywordSlot::Words(&["EXPLICIT", "INFERRED", "DEFAULT"])),
         "PATHITEM" | "PATHITEMREVERSE" if index == 2 => Some(KeywordSlot::Words(&["TEXT", "INTEGER"])),
         _ => None,
     }

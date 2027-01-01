@@ -1539,9 +1539,7 @@ fn references_measure(expr: &Expr, name: &str, model: &DataModel) -> bool {
                 let function = call.name.text.to_ascii_uppercase();
                 call.args.iter().enumerate().any(|(index, arg)| {
                     let bare = match &arg.kind {
-                        ExprKind::Name(reference)
-                            if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare =>
-                        {
+                        ExprKind::Name(reference) if reference.table.is_none() && reference.name.style == gridcraft_dax::NameStyle::Bare => {
                             Some(reference.name.text.as_str())
                         }
                         _ => None,
@@ -4040,14 +4038,15 @@ mod tests {
     fn decimal_adjustments_keep_bracketed_clauses_intact() {
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"json": SALES_MODEL})).expect("load");
-        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[$x;1.0]0"})).expect("bracket format");
-        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": -1})).expect("decrease");
-        assert_eq!(measure(&status, "Total")["format"], json!("[$x;1.0]0"), "decreasing at zero decimals keeps the code");
-        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase");
-        assert_eq!(measure(&status, "Total")["format"], json!("[$x;1.0]0.0"), "the numeric placeholder gains a decimal place");
-        s.execute("dataModel.setFormat", json!({"name": "Total", "format": "[0;0"})).expect("unclosed bracket");
-        let status = s.execute("dataModel.setFormat", json!({"name": "Total", "decimals": 1})).expect("increase unclosed");
-        assert_eq!(measure(&status, "Total")["format"], json!("[0;0.0"), "an unclosed bracket is a literal, so `;` still splits");
+        let name = "Total Sales";
+        s.execute("dataModel.setFormat", json!({"name": name, "format": "[$x;1.0]0"})).expect("bracket format");
+        let status = s.execute("dataModel.setFormat", json!({"name": name, "decimals": -1})).expect("decrease");
+        assert_eq!(measure(&status, name)["format"], json!("[$x;1.0]0"), "decreasing at zero decimals keeps the code");
+        let status = s.execute("dataModel.setFormat", json!({"name": name, "decimals": 1})).expect("increase");
+        assert_eq!(measure(&status, name)["format"], json!("[$x;1.0]0.0"), "the numeric placeholder gains a decimal place");
+        s.execute("dataModel.setFormat", json!({"name": name, "format": "[0;0"})).expect("unclosed bracket");
+        let status = s.execute("dataModel.setFormat", json!({"name": name, "decimals": 1})).expect("increase unclosed");
+        assert_eq!(measure(&status, name)["format"], json!("[0;0.0"), "an unclosed bracket is a literal, so `;` still splits");
     }
 
     /// An update that supplies a formula must bind the edited measure; a replacement broken
@@ -4065,10 +4064,11 @@ mod tests {
         let mut s = Session::new();
         s.execute("dataModel.load", json!({"json": json})).expect("load");
         let error = s
-            .execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "SUM(Other[B])"}))
+            .execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "SUM(Other[Missing])"}))
             .expect_err("the replacement formula does not bind either");
         assert!(error.to_string().contains("does not bind"), "{error}");
-        let status = s.execute("dataModel.updateMeasure", json!({"name": "Bad", "format": "0.00"})).expect("format-only edit keeps the broken formula");
+        let status =
+            s.execute("dataModel.updateMeasure", json!({"name": "Bad", "format": "0.00"})).expect("format-only edit keeps the broken formula");
         assert_eq!(measure(&status, "Bad")["format"], json!("0.00"));
         let status = s.execute("dataModel.updateMeasure", json!({"name": "Bad", "formula": "SUM(Sales[Amount])"})).expect("repairing binds");
         assert_eq!(measure(&status, "Bad")["formula"], json!("SUM(Sales[Amount])"));
@@ -4093,7 +4093,7 @@ mod tests {
         s.execute("dataModel.load", json!({"json": json})).expect("load");
         let error = s.execute("dataModel.deleteMeasure", json!({"name": "Direction"})).expect_err("TOPN's order slot references the measure");
         assert!(error.to_string().contains("Consumer"), "{error}");
-        s.execute("dataModel.deleteMeasure", json!({"name": "ASC"})).expect("ASC is TOPN's order keyword"); 
+        s.execute("dataModel.deleteMeasure", json!({"name": "ASC"})).expect("ASC is TOPN's order keyword");
 
         let json = r#"{
             "tables": [{"name": "Sales", "columns": [{"name": "Amount"}], "rows": [[1]]}],

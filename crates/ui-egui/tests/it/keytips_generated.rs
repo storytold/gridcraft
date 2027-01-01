@@ -2052,6 +2052,13 @@ fn keytip_ah_() {
 }
 
 #[test]
+fn keytip_ai_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "AI", false);
+    assert!(h.state().dialog.is_some(), "AI must open the powerPivot dialog");
+}
+
+#[test]
 fn keytip_aj_() {
     let mut h = harness(blank());
     sequence(&mut h, "AJ", false);
@@ -3096,7 +3103,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 414;
+    const EXPECTED: usize = 415;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

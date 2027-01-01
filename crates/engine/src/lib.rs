@@ -1079,9 +1079,7 @@ impl Session {
         // A format-painter pickup is undoable, so any group open when it ran has its record marked
         // by that group's rollback; remember every open group so the stored painter's provenance
         // is discarded with it and a later apply record inherits the requirement.
-        if painter_pickup
-            && let Some(doc) = doc_uid
-        {
+        if painter_pickup && let Some(doc) = doc_uid {
             output_groups.extend(self.groups.iter().filter(|group| group.doc == doc).map(|group| group.id));
             output_groups.sort_unstable();
             output_groups.dedup();
@@ -1112,16 +1110,7 @@ impl Session {
                 }
             }
         }
-        if painter_apply {
-            for requirement in &self.format_painter_requires {
-                if !requires.iter().any(|r| r == requirement) {
-                    requires.push(requirement.clone());
-                }
-            }
-            if self.format_painter_discarded && !requires.iter().any(|r| r == "discarded") {
-                requires.push("discarded".to_string());
-            }
-        }
+        self.propagate_painter_requirements(painter_apply, &mut requires);
         if copy_captured {
             // The live clipboard keeps its source groups even if this journal entry is later
             // cleared or evicted; a rollback checks them directly.
@@ -1135,11 +1124,7 @@ impl Session {
                 self.cut_cancelled = None;
             }
         }
-        if painter_pickup {
-            self.format_painter_groups = output_groups.clone();
-            self.format_painter_discarded = false;
-            self.format_painter_requires = requires.clone();
-        }
+        self.capture_painter_provenance(painter_pickup, &output_groups, &requires);
         if !requires.is_empty()
             && changed
             && crate::find_command(id).is_some_and(|spec| spec.undoable)
@@ -1178,6 +1163,32 @@ impl Session {
         }
         recent::note(&mut self.prefs.recent_functions, id, params);
         replay_applied
+    }
+
+    /// A format-painter apply record inherits the pickup's replay requirements and is audit-only
+    /// when a rollback discarded the source snapshot the painter still holds.
+    fn propagate_painter_requirements(&self, painter_apply: bool, requires: &mut Vec<String>) {
+        if !painter_apply {
+            return;
+        }
+        for requirement in &self.format_painter_requires {
+            if !requires.iter().any(|r| r == requirement) {
+                requires.push(requirement.clone());
+            }
+        }
+        if self.format_painter_discarded && !requires.iter().any(|r| r == "discarded") {
+            requires.push("discarded".to_string());
+        }
+    }
+
+    /// Remembers the provenance of a format-painter pickup so a later apply can carry it.
+    fn capture_painter_provenance(&mut self, painter_pickup: bool, output_groups: &[u64], requires: &[String]) {
+        if !painter_pickup {
+            return;
+        }
+        self.format_painter_groups = output_groups.to_vec();
+        self.format_painter_discarded = false;
+        self.format_painter_requires = requires.to_vec();
     }
 
     /// The journaled parameters and audit requirements for a successful command.

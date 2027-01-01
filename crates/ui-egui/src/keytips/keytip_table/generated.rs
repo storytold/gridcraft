@@ -281,6 +281,7 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("AGA", Entry::Finish(Action::Pending("data.autoOutline"))), // pending; Excel: Auto Outline; Auto Outline; reserved until the command lands
     ("AGG", Entry::Finish(Action::Command("data.group"))),    // Excel: Group
     ("AH", Entry::Finish(Action::Command("data.hideDetail"))), // Excel: Hide Detail
+    ("AI", Entry::Finish(Action::Dialog("powerPivot"))),      // Excel: Manage Data Model; Data Model (Power Pivot)
     ("AJ", Entry::Finish(Action::Command("data.showDetail"))), // Excel: Show Detail
     ("AK", Entry::Finish(Action::Command("data.queriesConnections"))), // Excel: Edit Links; Edit Links (Queries & Connections);
     ("AM", Entry::Finish(Action::Dialog("removeDuplicates"))), // Excel: Remove Duplicates

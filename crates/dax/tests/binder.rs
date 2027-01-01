@@ -340,8 +340,5 @@ fn evaluate_and_log_propagates_its_argument_result_kind() {
     let model = sample_model();
     assert!(bind(&model, "EVALUATEANDLOG(Sales)").is_table_result(), "EVALUATEANDLOG(Sales) returns a table");
     assert!(!bind(&model, "EVALUATEANDLOG(1)").is_table_result(), "EVALUATEANDLOG(1) stays scalar");
-    assert!(
-        bind(&model, "VAR T = Sales RETURN EVALUATEANDLOG(T)").is_table_result(),
-        "a table variable reaches the wrapper's result kind"
-    );
+    assert!(bind(&model, "VAR T = Sales RETURN EVALUATEANDLOG(T)").is_table_result(), "a table variable reaches the wrapper's result kind");
 }

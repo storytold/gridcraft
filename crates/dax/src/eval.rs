@@ -490,7 +490,8 @@ impl<'a> Evaluator<'a> {
                     for var in vars {
                         let kinds: Vec<bool> = ctx.vars.iter().map(|value| matches!(value, VarValue::Table(_))).collect();
                         let kind = var.expr.is_table_result_in(&kinds);
-                        let value = if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
+                        let value =
+                            if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
                         ctx.vars.push(value);
                     }
                     self.eval(body, ctx)
@@ -839,7 +840,8 @@ impl<'a> Evaluator<'a> {
                     for var in vars {
                         let kinds: Vec<bool> = ctx.vars.iter().map(|value| matches!(value, VarValue::Table(_))).collect();
                         let kind = var.expr.is_table_result_in(&kinds);
-                        let value = if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
+                        let value =
+                            if kind { VarValue::Table(self.eval_table(&var.expr, ctx)?) } else { VarValue::Scalar(self.eval(&var.expr, ctx)?) };
                         ctx.vars.push(value);
                     }
                     self.eval_table(body, ctx)

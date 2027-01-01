@@ -1106,11 +1106,7 @@ impl Saved {
             recording: s.recording,
             ui_requests: s.ui_requests.len(),
             format_painter: s.format_painter.clone(),
-            format_painter_provenance: (
-                s.format_painter_groups.clone(),
-                s.format_painter_discarded,
-                s.format_painter_requires.clone(),
-            ),
+            format_painter_provenance: (s.format_painter_groups.clone(), s.format_painter_discarded, s.format_painter_requires.clone()),
             cut_cancelled: s.cut_cancelled,
             last_find: s.last_find.clone(),
             hide_ruler: s.hide_ruler,

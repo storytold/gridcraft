@@ -805,10 +805,7 @@ mod tests {
         std::fs::create_dir_all(base.join("outside/real")).unwrap();
         symlink(base.join("outside/real"), base.join("in/alias")).unwrap();
         symlink(r"\\server\share\book.xlsx", base.join("outside/real/remote")).unwrap();
-        assert!(
-            links_outside_roots(&base.join("in/alias/remote/book.xlsx"), &local),
-            "the remote link after the directory link must be scanned"
-        );
+        assert!(links_outside_roots(&base.join("in/alias/remote/book.xlsx"), &local), "the remote link after the directory link must be scanned");
         // A chain of 16 links is fully scanned and allowed; a 17th hop fails closed.
         std::fs::write(base.join("in/plain.csv"), "x").unwrap();
         let mut current = base.join("in/plain.csv");
