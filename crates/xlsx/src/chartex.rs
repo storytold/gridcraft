@@ -177,6 +177,7 @@ fn merge_native_chartex(root: &El, kind: ChartKind, series_els: &[&El], series: 
                 && surface.gradient.is_none()
                 && surface.pattern.is_none();
             let native_is_stored_override = base_color.is_some()
+                && stored.is_some_and(|style| style.gradient.is_none() && style.pattern.is_none())
                 && native_color.is_some_and(|color| {
                     stored.and_then(|style| style.fill_color).is_some_and(|rgb| color == gridcraft_model::Color::rgb(rgb[0], rgb[1], rgb[2]))
                         && fill.is_none_or(|fill| stored.and_then(|style| style.fill_color).is_some_and(|rgb| rgb[3] == fill[3]))
