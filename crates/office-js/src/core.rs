@@ -241,6 +241,15 @@ struct DelayedSheetLoad {
     generation: u64,
 }
 
+/// A collection load's captured rename epoch cached under a speculative worksheet destination
+/// while the request itself named the source worksheet.
+struct DelayedSheetEpoch {
+    source_key: String,
+    dest_key: String,
+    epoch: u64,
+    previous_dest: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct Ctx {
     queue: Vec<Json>,
@@ -267,6 +276,9 @@ pub struct Ctx {
     /// Properties cached at a speculative worksheet destination by loads whose own path named
     /// the source; moved back when the rename is rejected.
     sheet_delayed_loads: Vec<DelayedSheetLoad>,
+    /// Collection snapshots loaded at a speculative worksheet destination from the source; their
+    /// captured epoch moves back with them when the rename is rejected.
+    sheet_delayed_epochs: Vec<DelayedSheetEpoch>,
     /// Per-property write generation counter, retained across syncs so an older load
     /// cannot overwrite a newer assignment taken by another sync.
     write_gen: u64,
@@ -1359,6 +1371,7 @@ impl Ctx {
                     self.sheet_moves.remove(id);
                 }
                 self.accept_delayed_sheet_loads(&sheet_ids);
+                self.accept_delayed_sheet_epochs(&sheet_ids);
                 return Err(OfficeError::new("GeneralException", message));
             }
             Err(e) if reply.get("error").is_some() => Answer::Failed(e),
@@ -1370,6 +1383,7 @@ impl Ctx {
                     self.sheet_moves.remove(id);
                 }
                 self.accept_delayed_sheet_loads(&sheet_ids);
+                self.accept_delayed_sheet_epochs(&sheet_ids);
                 return Err(e);
             }
         };
@@ -1381,6 +1395,7 @@ impl Ctx {
                 self.record_host_renames(reply, &sheet_ids, &pending.active_renames);
                 self.bind_active_from_reply(&pending, reply);
                 self.accept_delayed_sheet_loads(&sheet_ids);
+                self.accept_delayed_sheet_epochs(&sheet_ids);
                 r
             }
             Answer::Failed(e) => {
@@ -1402,6 +1417,7 @@ impl Ctx {
                 }
                 self.sheet_renames.retain(|(_, _, id)| !pending.sheet_renames.contains(id));
                 self.rollback_delayed_sheet_loads(&pending.sheet_renames);
+                self.rollback_delayed_sheet_epochs(&pending.sheet_renames);
                 let rejected: Vec<u64> = pending.table_ops.iter().copied().filter(|id| self.rename_log.iter().any(|o| o.id == *id)).collect();
                 for id in rejected {
                     let Some((base, to, from)) = self.rename_log.iter().find(|o| o.id == id).map(|o| (o.base.clone(), o.to.clone(), o.from.clone()))
@@ -1642,7 +1658,14 @@ impl Ctx {
             if let Some(epoch) = load_epoch
                 && loaded_items
             {
-                self.collection_epochs.insert(key(&path), epoch);
+                let dest_key = key(&path);
+                let source_key = key(&source_path);
+                if source_key != dest_key {
+                    let previous_dest = self.collection_epochs.get(&dest_key).copied();
+                    self.sheet_delayed_epochs.retain(|e| e.dest_key != dest_key);
+                    self.sheet_delayed_epochs.push(DelayedSheetEpoch { source_key, dest_key: dest_key.clone(), epoch, previous_dest });
+                }
+                self.collection_epochs.insert(dest_key, epoch);
             }
         }
         Ok(())
@@ -1741,6 +1764,57 @@ impl Ctx {
         }
     }
 
+    /// Settles delayed collection epochs whose speculative rename was accepted.
+    fn accept_delayed_sheet_epochs(&mut self, accepted: &[u64]) {
+        if accepted.is_empty() || self.sheet_delayed_epochs.is_empty() {
+            return;
+        }
+        let renames: Vec<(String, String, u64)> = self.sheet_renames.iter().filter(|(_, _, id)| accepted.contains(id)).cloned().collect();
+        let tracked = std::mem::take(&mut self.sheet_delayed_epochs);
+        for mut entry in tracked {
+            let source = remap_sheet_key(&entry.source_key, &renames);
+            if source == entry.dest_key {
+                continue;
+            }
+            entry.source_key = source;
+            self.sheet_delayed_epochs.push(entry);
+        }
+    }
+
+    /// Moves a delayed collection's captured epoch back to the source identity its request named
+    /// on rejection, preserving a destination epoch that was refreshed independently.
+    fn rollback_delayed_sheet_epochs(&mut self, rejected: &[u64]) {
+        if self.sheet_delayed_epochs.is_empty() {
+            return;
+        }
+        let rejected_set: HashSet<u64> = rejected.iter().copied().collect();
+        let remaining: Vec<(String, String, u64)> =
+            self.sheet_renames.iter().filter(|(_, _, id)| self.sheet_moves.contains_key(id) && !rejected_set.contains(id)).cloned().collect();
+        let tracked = std::mem::take(&mut self.sheet_delayed_epochs);
+        for mut entry in tracked {
+            let target = remap_sheet_key(&entry.source_key, &remaining);
+            if target == entry.dest_key {
+                self.sheet_delayed_epochs.push(entry);
+                continue;
+            }
+            if self.collection_epochs.get(&entry.dest_key).copied() == Some(entry.epoch) {
+                self.collection_epochs.remove(&entry.dest_key);
+                if let Some(prev) = entry.previous_dest {
+                    self.collection_epochs.insert(entry.dest_key.clone(), prev);
+                }
+            }
+            let target_current = self.collection_epochs.get(&target).copied();
+            if target_current.is_none_or(|current| current <= entry.epoch) {
+                self.collection_epochs.insert(target.clone(), entry.epoch);
+            }
+            if target != entry.source_key {
+                entry.previous_dest = target_current;
+                entry.dest_key = target;
+                self.sheet_delayed_epochs.push(entry);
+            }
+        }
+    }
+
     /// A batch whose outcome is unknown (transport failure or timeout): keep speculative renames
     /// and writes, because the host may have committed them, but settle the rename bookkeeping.
     pub fn apply_unknown(&mut self, pending: Pending) {
@@ -1749,6 +1823,7 @@ impl Ctx {
             self.sheet_moves.remove(id);
         }
         self.accept_delayed_sheet_loads(&pending.sheet_renames);
+        self.accept_delayed_sheet_epochs(&pending.sheet_renames);
     }
 }
 
@@ -2903,6 +2978,57 @@ fn a_refused_rename_leaves_the_active_proxy_on_the_worksheet_it_was_observed_on(
     let wire = serde_json::to_string(&queue).unwrap();
     assert!(wire.contains("\"Sheet1\""), "the write targets the observed worksheet: {wire}");
     assert!(!wire.contains("\"Sheet2\""), "the refused rename must not move the proxy: {wire}");
+}
+
+#[test]
+fn a_refused_rename_restores_a_delayed_collection_epoch() {
+    let mut c = Ctx::new();
+    let sheets = vec![prop("workbook"), prop("worksheets")];
+    // Sheet2 already has tables items cached with its own collection epoch (0).
+    let sheet2 = child(&sheets, method("getItem", vec![json!("Sheet2")]));
+    let sheet2_tables = child(&sheet2, prop("tables"));
+    c.load(&sheet2_tables, &["items".into()]);
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [{"items": [{"name": "Other"}]}]})).unwrap();
+    // Advance the rename epoch with an accepted table rename on Sheet2.
+    let other = child(&sheet2_tables, method("getItem", vec![json!("Other")]));
+    c.set(&other, "name", json!("Other2"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null]})).unwrap();
+    let destination_epoch = c.collection_epoch(&sheet2_tables);
+    // An active proxy on Sheet1 loads its tables items at epoch 1; the answer is in flight.
+    let mut p_step = method("getActiveWorksheet", vec![]);
+    p_step["epoch"] = json!(c.rename_epoch());
+    p_step["proxy"] = json!(c.allocate_sheet_proxy());
+    let active = child(&sheets, p_step);
+    let tables = child(&active, prop("tables"));
+    c.load(&tables, &["items".into()]);
+    let (_, pending) = c.take();
+    let source_epoch = c.rename_epoch();
+    // Before the answer arrives, the worksheet is renamed to a name that is already taken.
+    let sheet1 = child(&sheets, method("getItem", vec![json!("Sheet1")]));
+    c.set(&sheet1, "name", json!("Sheet2"));
+    // The load reply reports Sheet1 and its items; its values and epoch move speculatively.
+    c.apply(pending, &json!({"results": [{"name": "Sheet1"}, {"items": [{"name": "Sales"}]}], "active": ["Sheet1", "Sheet1"]})).unwrap();
+    // The host refuses the duplicate name: the collection and its epoch return to Sheet1.
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"error": {"code": "GeneralException", "message": "duplicate worksheet name"}})).unwrap_err();
+    assert_eq!(c.collection_epoch(&tables), source_epoch, "the delayed collection's captured epoch is restored to the source");
+    assert_eq!(c.collection_epoch(&sheet2_tables), destination_epoch, "Sheet2's own collection epoch is preserved");
+    // Refreshing the epoch with a successful table rename still lets the restored member follow it.
+    let restored_tables = c.with_current_names(&tables);
+    let sales = child(&restored_tables, method("getItem", vec![json!("Sales")]));
+    c.set(&sales, "name", json!("Revenue"));
+    let (_, pending) = c.take();
+    c.apply(pending, &json!({"results": [null]})).unwrap();
+    let epoch = c.collection_epoch(&tables);
+    let member = c.freeze_get_item_at(&restored_tables, json!("Sales"), epoch);
+    assert_eq!(
+        c.with_current_names(&member),
+        child(&restored_tables, method("getItem", vec![json!("Revenue")])),
+        "the restored snapshot epoch follows Sales to Revenue"
+    );
+    assert_eq!(c.get(&c.with_current_names(&member), "name"), Some(&json!("Revenue")), "the member reads the renamed table");
 }
 
 #[test]
