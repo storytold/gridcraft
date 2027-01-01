@@ -676,6 +676,24 @@ fn switch_row_column_advances_the_series_lifetime_even_when_references_match() {
 }
 
 #[test]
+fn first_formatting_undo_keeps_an_existing_charts_generation() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "Sales"], ["Q1", 10], ["Q2", 20]]})).unwrap();
+    let id = id_of(&s.execute("insert.chart", json!({"range": "A1:B3", "type": "column"})).unwrap(), "chart");
+    {
+        let d = s.doc_mut().unwrap();
+        d.chart_lifetimes.entries.clear();
+        d.undo.clear();
+        d.redo.clear();
+    }
+    s.execute("chart.set", json!({"chart": id, "title": "First edit"})).unwrap();
+    let edited = s.doc_mut().unwrap().chart_lifetime(0, id);
+    s.execute("edit.undo", json!({})).unwrap();
+    let undone = s.doc_mut().unwrap().chart_lifetime(0, id);
+    assert_eq!(undone.generation, edited.generation, "formatting-only undo keeps the chart instance");
+}
+
+#[test]
 fn undoing_a_same_range_series_rebuild_rejects_a_pick_started_on_the_rebuilt_series() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Quarter", "North", "South"], ["Q1", 10, 30], ["Q2", 30, 10], ["Q3", 20, 25]]}))

@@ -1,9 +1,9 @@
 //! Charts as inline SVG for Save as Web Page: the chart crate's drawing primitives, text included.
 
-use std::fmt::Write as _;
-
 use gridcraft_chart::{HAlign, Prim, Rgba, VAlign};
 use gridcraft_model::{Chart, ChartEffects, ChartReflection, ChartShadow, Workbook};
+use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use crate::io::esc;
 
@@ -77,6 +77,24 @@ fn shared_pictures<'a>(prims: &'a [Prim]) -> (Vec<SharedPicture<'a>>, PictureInd
     (pictures, index)
 }
 
+/// Decode one TIFF picture within the chart picture limits and encode it as PNG for browsers
+/// that cannot render TIFF data URIs.
+fn tiff_to_png(data: &[u8]) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), image::ImageFormat::Tiff);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_image_height = Some(gridcraft_chart::MAX_PICTURE_SIDE);
+    limits.max_alloc = Some(gridcraft_chart::MAX_PICTURE_DECODE_BYTES);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    if u64::from(image.width()).saturating_mul(u64::from(image.height())) > gridcraft_chart::MAX_PICTURE_PIXELS {
+        return None;
+    }
+    let mut png = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
+}
+
 /// The `<svg>` element, or `None` as soon as it grows past `budget` bytes. Every generated id is
 /// prefixed with `key` so a page holding several inline SVG charts keeps them distinct.
 fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budget: usize) -> Option<String> {
@@ -89,10 +107,20 @@ fn prims_svg_within(prims: &[Prim], w: f32, h: f32, style: &str, key: &str, budg
     // in `<defs>` so the base64 text does not multiply by the tile count and exhaust the page
     // budget. Tiles that share an allocation share the symbol.
     let (pictures, picture_index) = shared_pictures(prims);
+    let encoded: Vec<(Cow<'_, [u8]>, &str)> = pictures
+        .iter()
+        .map(|(data, mime)| {
+            if *mime == "image/tiff" || *mime == "image/tif" {
+                if let Some(png) = tiff_to_png(data.as_slice()) { (Cow::Owned(png), "image/png") } else { (Cow::Borrowed(data.as_slice()), *mime) }
+            } else {
+                (Cow::Borrowed(data.as_slice()), *mime)
+            }
+        })
+        .collect();
     let ids: Vec<String> = (0..pictures.len()).map(|i| format!("{key}chart-pic-{i}")).collect();
     if !pictures.is_empty() {
         let mut defs = String::from("<defs>");
-        for (i, (data, mime)) in pictures.iter().enumerate() {
+        for (i, (data, mime)) in encoded.iter().enumerate() {
             let b64_len = data.len().div_ceil(3).saturating_mul(4);
             if out.len().saturating_add(defs.len()).saturating_add(b64_len) > budget {
                 return None;
@@ -695,6 +723,32 @@ mod tests {
             assert!(svg.contains(part), "{part} in {svg}");
         }
         assert!(svg.starts_with("<svg ") && svg.ends_with("</svg>") && svg.contains("style=\"left:1px\""), "{svg}");
+    }
+
+    #[test]
+    fn tiff_picture_payloads_are_converted_to_png_once() {
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])));
+        let mut tiff = Vec::new();
+        image.write_to(&mut std::io::Cursor::new(&mut tiff), image::ImageFormat::Tiff).unwrap();
+        let data = std::sync::Arc::new(tiff);
+        let image_prim = Prim::Image {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+            data: data.clone(),
+            mime: "image/tiff".into(),
+            alpha: 1.0,
+            source: None,
+            clip: None,
+            fallback: None,
+            fallback_clip: None,
+            decorative: false,
+        };
+        let svg = prims_svg(&[image_prim.clone(), image_prim], 100.0, 100.0, "");
+        assert!(svg.contains("data:image/png;base64,"), "the TIFF payload is emitted as PNG: {svg}");
+        assert!(!svg.contains("data:image/tiff"), "no TIFF data URI is emitted");
+        assert_eq!(svg.matches("<symbol id=\"chart-pic-0\"").count(), 1, "shared TIFF payload is converted once");
     }
 
     #[test]

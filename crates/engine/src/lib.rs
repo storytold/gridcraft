@@ -289,6 +289,16 @@ fn series_structure_changed(before: &[gridcraft_model::Series], after: &[gridcra
 }
 
 impl ChartLifetimes {
+    /// Seed a loaded workbook's existing charts before the first history snapshot, so a
+    /// formatting-only first edit keeps their generations through Undo.
+    fn seed(&mut self, wb: &Workbook) {
+        for sheet in &wb.sheets {
+            for chart in &sheet.charts {
+                self.get(sheet.uid.get(), chart.id);
+            }
+        }
+    }
+
     fn get(&mut self, sheet_uid: u64, id: u32) -> ChartLifetime {
         if let Some(&life) = self.entries.get(&(sheet_uid, id)) {
             return life;
@@ -933,6 +943,7 @@ impl Session {
         if locked && !macros::debug::runs_while_locked(id, query) {
             return Err(EngineError::Disabled(id.to_string(), macros::debug::BUSY.into()));
         }
+        self.seed_active_chart_lifetimes();
         let before = self.active().map(|d| (d.uid, d.wb.clone(), d.selection.clone()));
         // The workbook and chart lifetimes before the command, kept for the chart-lifetime sync
         // after `before` itself is consumed by the undo step.
@@ -1170,6 +1181,16 @@ impl Session {
         Some(ChartCheckpoint { uid: *uid, wb: wb.clone(), saved })
     }
 
+    /// Seeds the active document's chart lifetimes so the first history snapshot records them:
+    /// a formatting-only undo of a loaded workbook's chart then keeps its generation.
+    fn seed_active_chart_lifetimes(&mut self) {
+        let active = self.active;
+        if let Some(d) = self.docs.get_mut(active) {
+            let (lifetimes, wb) = (&mut d.chart_lifetimes, &d.wb);
+            lifetimes.seed(wb);
+        }
+    }
+
     /// Settles the chart lifetimes after a command: advances them across the change the command
     /// made, or restores the lifetimes it started with when the workbook came back unchanged.
     /// Restoration follows the workbook identity, not success: a failed command can keep its edits
@@ -1235,6 +1256,7 @@ impl Session {
     /// [`Session::group_rollback`], undoable commands on that document add no undo steps of their
     /// own, and Undo and Redo are unavailable there.
     pub fn group_begin(&mut self, label: &str) -> Result<GroupToken> {
+        self.seed_active_chart_lifetimes();
         let d = self.doc()?;
         let g = OpenGroup {
             id: self.next_group,

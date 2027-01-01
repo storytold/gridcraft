@@ -514,24 +514,40 @@ fn push_text_step(steps: &mut Vec<PlanStep>, text: Vec<gridcraft_chart::Prim>) {
     }
 }
 
+/// Planning visits of later shape bounds allowed before falling back to the simple layered plan.
+const FALLBACK_PLAN_WORK: u64 = 1_000_000;
+
 /// Partitions a chart's primitives into raster layers and text runs in drawing order. Text that
 /// a later shape overlaps is kept between the shape layers around it; text no later shape
 /// overlaps is drawn after the shapes, unchanged. Text stays in its original relative order.
 fn fallback_plan(prims: &[gridcraft_chart::Prim]) -> Vec<PlanStep> {
+    fallback_plan_with_work(prims, FALLBACK_PLAN_WORK)
+}
+
+fn fallback_plan_with_work(prims: &[gridcraft_chart::Prim], mut work: u64) -> Vec<PlanStep> {
     use gridcraft_chart::Prim;
-    let bounds: Vec<Option<Bounds>> = prims.iter().map(|p| if matches!(p, Prim::Text { .. }) { None } else { shape_bounds(p) }).collect();
+    let shape_items: Vec<(usize, Bounds)> =
+        prims.iter().enumerate().filter_map(|(i, p)| (!matches!(p, Prim::Text { .. })).then(|| shape_bounds(p).map(|b| (i, b))).flatten()).collect();
     let text_b: Vec<Option<Bounds>> = prims.iter().map(text_bounds).collect();
     let mut steps = Vec::new();
     let mut pending_shapes = Vec::new();
     let mut pending_text = Vec::new();
     for (i, p) in prims.iter().enumerate() {
         if matches!(p, Prim::Text { .. }) {
-            let covered = text_b[i].is_some_and(|tb| {
-                prims[i + 1..]
-                    .iter()
-                    .enumerate()
-                    .any(|(k, later)| !matches!(later, Prim::Text { .. }) && bounds[i + 1 + k].is_some_and(|sb| bounds_overlap(tb, sb)))
-            });
+            let mut covered = false;
+            if let Some(tb) = text_b[i] {
+                let from = shape_items.partition_point(|(idx, _)| *idx <= i);
+                for &(_, sb) in &shape_items[from..] {
+                    if work == 0 {
+                        return simple_fallback_plan(prims);
+                    }
+                    work -= 1;
+                    if bounds_overlap(tb, sb) {
+                        covered = true;
+                        break;
+                    }
+                }
+            }
             if covered {
                 if !pending_shapes.is_empty() {
                     steps.push(PlanStep::Shapes(std::mem::take(&mut pending_shapes)));
@@ -933,7 +949,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 
 #[cfg(test)]
 mod tests {
-    use super::{FallbackOp, MAX_CHART_FALLBACKS, MAX_FALLBACK_BYTES, PicCache, PlanStep, fallback_charge, fallback_plan, scale_prims};
+    use super::{
+        FallbackOp, MAX_CHART_FALLBACKS, MAX_FALLBACK_BYTES, PicCache, PlanStep, fallback_charge, fallback_plan, fallback_plan_with_work,
+        scale_prims, simple_fallback_plan,
+    };
     use gridcraft_chart::{HAlign, Prim, VAlign};
     use gridcraft_model::ChartTextFormat;
 
@@ -1114,6 +1133,18 @@ mod tests {
         let ops = cache.chart_fallback(third, |_, _, _| Some(plan(3)), |_| true).expect("third chart now fits");
         assert_eq!(ops.len(), 3);
         assert_eq!(cache.fallback_images, 12);
+    }
+
+    #[test]
+    fn exhausted_planning_work_uses_the_simple_layered_fallback() {
+        let summary = |plan: &[PlanStep]| -> Vec<&'static str> {
+            plan.iter().map(|step| if matches!(step, PlanStep::Shapes(_)) { "shape" } else { "text" }).collect()
+        };
+        let prims = vec![rect_at(0.0, 0.0, 100.0, 100.0), text_at(10.0, 10.0, "Label"), rect_at(0.0, 0.0, 100.0, 100.0)];
+        let simple = simple_fallback_plan(&prims);
+        assert_eq!(summary(&fallback_plan_with_work(&prims, 0)), summary(&simple));
+        let ordered = fallback_plan_with_work(&prims, 100);
+        assert_ne!(summary(&ordered), summary(&simple), "within the allowance the covered text stays between shape layers");
     }
 
     #[test]
