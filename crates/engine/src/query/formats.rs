@@ -29,7 +29,8 @@ pub fn csv_table(bytes: &[u8], delimiter: Option<&str>, encoding: Option<&str>) 
             }
         }
     };
-    let mut records = gridcraft_xlsx::csv_records(&text, delim, MAX_ROWS + 1, MAX_COLUMNS + 1);
+    let delim = delim.unwrap_or_else(|| char::from(gridcraft_xlsx::sniff_delimiter(&text, '"')));
+    let mut records = gridcraft_xlsx::csv_records(&text, Some(delim), MAX_ROWS + 1, MAX_COLUMNS + 1);
     // Blank lines at the end are not rows (blank lines between rows are).
     while records.last().is_some_and(|r| r.len() == 1 && r.first().is_some_and(String::is_empty)) {
         records.pop();
@@ -39,6 +40,7 @@ pub fn csv_table(bytes: &[u8], delimiter: Option<&str>, encoding: Option<&str>) 
         return Err(format!("The text has more than the {MAX_ROWS} rows or {MAX_COLUMNS} columns a query reads."));
     }
     let mut t = QTable::with_columns((1..=width).map(|i| format!("Column{i}")).collect());
+    t.comma_separated = delim == ',';
     for rec in records {
         t.push_row(rec.into_iter().map(Value::text).collect());
     }

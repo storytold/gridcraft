@@ -115,6 +115,24 @@ fn text_is_read_by_the_conventions_of_the_region() {
 }
 
 #[test]
+fn a_decimal_point_is_read_as_one_where_the_region_writes_a_comma() {
+    let mut s = session();
+    run(&mut s, "app.region", json!({"region": "es-ES"}));
+    for (name, source) in [
+        ("Some", "Fecha;Importe\n31/12/2026;12.5\n01/02/2026;1.250\n"),
+        ("Commas", "Fecha,Importe\n31/12/2026,12.500\n01/02/2026,1.25\n"),
+        ("Three", "Fecha,Importe\n31/12/2026,12.500\n01/02/2026,1.250\n"),
+    ] {
+        run(&mut s, "query.create", json!({"source": text(source), "name": name}));
+        assert_eq!((cell(&s, name, "B2"), cell(&s, name, "B3")), (Value::number(12.5), Value::number(1.25)), "{name}");
+        assert!(matches!(cell(&s, name, "A2"), Value::Number(_)), "the day still comes first");
+    }
+    // Text that mixes both is the region's.
+    run(&mut s, "query.create", json!({"source": text("Importe;Otro\n1.250;12,5\n"), "name": "Region"}));
+    assert_eq!(cell(&s, "Region", "A2"), Value::number(1250.0));
+}
+
+#[test]
 fn a_folder_puts_its_files_together_and_a_refresh_takes_in_new_ones() {
     let dir = Dir::new();
     dir.write("2026-01.csv", "Customer,Amount\nAnn,10\n,\nBob,20\n");

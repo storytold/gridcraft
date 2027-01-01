@@ -397,7 +397,7 @@ fn add_column(mut t: QTable, name: &str, ty: ColType, mut f: impl FnMut(&[Value]
 pub(super) fn promote(t: QTable) -> QTable {
     let mut rows = t.rows.into_iter();
     let Some(first) = rows.next() else {
-        return QTable { columns: t.columns, types: vec![ColType::Any; t.types.len()], rows: vec![] };
+        return QTable { columns: t.columns, types: vec![ColType::Any; t.types.len()], ..QTable::default() };
     };
     let mut columns: Vec<String> = first
         .iter()
@@ -410,7 +410,7 @@ pub(super) fn promote(t: QTable) -> QTable {
         .collect();
     super::unique_names(&mut columns);
     let width = columns.len();
-    QTable { columns, types: vec![ColType::Any; width], rows: rows.collect() }
+    QTable { columns, types: vec![ColType::Any; width], rows: rows.collect(), ..QTable::default() }
 }
 
 fn demote(t: QTable) -> QTable {
@@ -418,7 +418,7 @@ fn demote(t: QTable) -> QTable {
     let mut rows = Vec::with_capacity(t.rows.len() + 1);
     rows.push(t.columns.iter().map(|c| Value::text(c.as_str())).collect());
     rows.extend(t.rows.into_iter().take(MAX_ROWS.saturating_sub(1)));
-    QTable { columns: (1..=width).map(|i| format!("Column{i}")).collect(), types: vec![ColType::Any; width], rows }
+    QTable { columns: (1..=width).map(|i| format!("Column{i}")).collect(), types: vec![ColType::Any; width], rows, ..QTable::default() }
 }
 
 fn sort(t: QTable, keys: &[SortKey]) -> QResult<QTable> {
@@ -540,7 +540,7 @@ fn group_by(t: QTable, keys: &[String], aggs: &[gridcraft_model::query::Aggregat
             _ => ColType::Number,
         });
     }
-    let mut out = QTable { columns, types, rows: Vec::with_capacity(order.len()) };
+    let mut out = QTable { columns, types, rows: Vec::with_capacity(order.len()), ..QTable::default() };
     for k in order {
         let Some((key_vals, members)) = groups.remove(&k) else { continue };
         let mut row = key_vals;
@@ -599,7 +599,7 @@ fn unpivot(t: QTable, columns: &[String], attribute: &str, value: &str) -> QResu
     let mut types: Vec<ColType> = keep.iter().map(|&i| t.types.get(i).copied().unwrap_or_default()).collect();
     types.push(ColType::Text);
     types.push(ColType::Any);
-    let mut out = QTable { columns: names, types, rows: vec![] };
+    let mut out = QTable { columns: names, types, ..QTable::default() };
     'rows: for row in &t.rows {
         for &i in &idx {
             let v = row.get(i).cloned().unwrap_or_default();
@@ -706,7 +706,7 @@ fn merge(
             }
         }
     }
-    Ok(QTable { columns: names, types, rows })
+    Ok(QTable { columns: names, types, rows, ..QTable::default() })
 }
 
 pub(super) fn append(mut t: QTable, other: &QTable) -> QResult<QTable> {

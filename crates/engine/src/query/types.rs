@@ -2,7 +2,7 @@
 //! values (Change Type, optionally Using Locale).
 
 use gridcraft_core::date::serial_from_ymd;
-use gridcraft_core::region::DateOrder;
+use gridcraft_core::region::{DateOrder, EN_US};
 use gridcraft_core::{CellError, DateSystem, Region, Value};
 use gridcraft_model::query::ColType;
 
@@ -185,6 +185,14 @@ pub fn parse_number(t: &str, region: &Region) -> Option<f64> {
     if s.is_empty() {
         return None;
     }
+    // Groups of digits end in one of three, so `12.5` isn't 125 where a point groups them.
+    let whole = s.split([region.decimal, 'e', 'E']).next().unwrap_or_default();
+    let mut groups = whole.split(|c| region.is_group(c)).rev();
+    let last = groups.next().unwrap_or_default();
+    let mut before = groups.peekable();
+    if before.peek().is_some() && (last.len() != 3 || whole.starts_with('0') || before.any(|g| !(1..=3).contains(&g.len()))) {
+        return None;
+    }
     let mut out = String::with_capacity(s.len());
     let mut seen_decimal = false;
     for (i, c) in s.chars().enumerate() {
@@ -210,6 +218,24 @@ pub fn parse_number(t: &str, region: &Region) -> Option<f64> {
     let n = if percent { n / 100.0 } else { n };
     let n = if neg { -n } else { n };
     n.is_finite().then_some(n)
+}
+
+/// Whether the numbers in raw text have a decimal point although `region` writes a comma: comma-separated
+/// text, or some that read only that way (`12.5`), unless others read only the region's (`12,5`).
+pub fn has_point_decimals(t: &super::QTable, region: &Region) -> bool {
+    let mut point = t.comma_separated;
+    for v in t.rows.iter().flatten() {
+        let Value::Text(s) = v else { continue };
+        if s.len() > 40 || !s.contains(['.', ',']) {
+            continue;
+        }
+        match (parse_number(s, region), parse_number(s, &EN_US)) {
+            (Some(_), None) => return false,
+            (None, Some(_)) => point = true,
+            _ => {}
+        }
+    }
+    point
 }
 
 /// `hh:mm`, `hh:mm:ss`, with an optional AM/PM: the fraction of a day.

@@ -34,12 +34,14 @@ pub struct QTable {
     pub columns: Vec<String>,
     pub types: Vec<ColType>,
     pub rows: Vec<Vec<Value>>,
+    /// The source is comma-separated text, whose numbers have a decimal point in any region.
+    pub comma_separated: bool,
 }
 
 impl QTable {
     pub fn with_columns(columns: Vec<String>) -> QTable {
         let n = columns.len();
-        QTable { columns, types: vec![ColType::Any; n], rows: vec![] }
+        QTable { columns, types: vec![ColType::Any; n], ..QTable::default() }
     }
     /// Adds a row, padded or cut to the table's width; rows past [`MAX_ROWS`] are dropped.
     pub fn push_row(&mut self, mut row: Vec<Value>) {
@@ -61,7 +63,7 @@ impl QTable {
         let columns = idx.iter().filter_map(|&i| self.columns.get(i).cloned()).collect();
         let types = idx.iter().filter_map(|&i| self.types.get(i).copied()).collect();
         let rows = self.rows.into_iter().map(|r| idx.iter().map(|&i| r.get(i).cloned().unwrap_or_default()).collect()).collect();
-        QTable { columns, types, rows }
+        QTable { columns, types, rows, comma_separated: false }
     }
 }
 

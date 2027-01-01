@@ -1,6 +1,7 @@
 //! The Source step: reading each kind of source into a table, what a workbook offers to pick
 //! from, and the steps a new query starts with (Promoted Headers, Changed Type).
 
+use gridcraft_core::region::EN_US;
 use gridcraft_core::{DateSystem, Region, Value};
 use gridcraft_model::query::{ColType, ColumnType, QuerySource, QueryStep, StepOp, WorkbookItemKind};
 
@@ -86,6 +87,7 @@ fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         } else {
             formats::csv_table(&cx.file(&file).map_err(failed)?, delimiter.as_deref(), encoding.as_deref()).map_err(failed)?
         };
+        out.comma_separated |= t.comma_separated;
         if *headers {
             t = super::steps::promote(t);
         }
@@ -138,7 +140,8 @@ fn looks_like_headers(t: &QTable, region: &Region, sys: DateSystem) -> bool {
 /// The steps a new query starts with: Promoted Headers where the source gives raw rows whose first
 /// row holds names, then Changed Type with the types the first 200 rows suggest. Text is read by
 /// the conventions of `region` (`1.234,5` and `31/12/2026` in Spain), which the step keeps, so a
-/// refresh reads the file the same way wherever the workbook is opened.
+/// refresh reads the file the same way wherever the workbook is opened. Numbers that have a decimal
+/// point although `region` writes a comma are read with it, in a step of their own.
 pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSystem) -> Vec<QueryStep> {
     let raw_rows = matches!(
         src,
@@ -160,10 +163,12 @@ pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSys
         }
         data.remove(0);
     }
+    let point = region.decimal != EN_US.decimal && super::types::has_point_decimals(raw, region);
+    let reading = if point { Region { decimal: EN_US.decimal, group: EN_US.group, grouping: EN_US.grouping, ..*region } } else { *region };
     let columns: Vec<ColumnType> = names
         .iter()
         .enumerate()
-        .map(|(i, n)| ColumnType { column: n.clone(), col_type: super::types::detect(data.iter().filter_map(|r| r.get(i)), region, sys) })
+        .map(|(i, n)| ColumnType { column: n.clone(), col_type: super::types::detect(data.iter().filter_map(|r| r.get(i)), &reading, sys) })
         .map(|mut ct| {
             match ct.col_type {
                 ColType::Any => ct.col_type = ColType::Text,
@@ -175,8 +180,11 @@ pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSys
             ct
         })
         .collect();
-    if !columns.is_empty() {
-        out.push(QueryStep { name: "Changed Type".into(), op: StepOp::ChangeType { columns, locale: Some(region.tag.to_string()) } });
+    let (pointed, rest): (Vec<_>, Vec<_>) = columns.into_iter().partition(|ct| point && ct.col_type == ColType::Number);
+    for (name, columns, tag) in [("Changed Type", rest, region.tag), ("Changed Type with Locale", pointed, EN_US.tag)] {
+        if !columns.is_empty() {
+            out.push(QueryStep { name: name.into(), op: StepOp::ChangeType { columns, locale: Some(tag.to_string()) } });
+        }
     }
     out
 }
