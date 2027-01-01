@@ -2107,6 +2107,407 @@ pub(crate) mod tests {
         }
     }
 
+    /// Finding 1 (PRRT_kwDOU_C7js7LMXCQ): directional merge queries must reject column and row
+    /// gaps without traversing unrelated merge subtrees (including 32,768 alternating-side merges).
+    #[test]
+    fn deferred_blank_reads_reject_alternating_merge_column_and_row_gaps() {
+        // Exact 32,768 alternating-side merge layout: M1:M32768 = INDEX($Z$65537,1), alternating
+        // A1:B1 and Y2:Z2 merges, AG1 = SUMIF(N32769:N32770,"ok",M32769:M32770).
+        {
+            const N: u32 = 32_768;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("Z65537").unwrap(), Cell::value(Value::Number(1.0)));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($Z$65537,1)").unwrap());
+            for r in 0..N {
+                let at = CellRef::new(r, 12); // column M
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($Z$65537,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+                if r % 2 == 0 {
+                    wb.sheet_mut(0).unwrap().merges.push(RangeRef::new(CellRef::new(r, 0), CellRef::new(r, 1)));
+                } else {
+                    wb.sheet_mut(0).unwrap().merges.push(RangeRef::new(CellRef::new(r, 24), CellRef::new(r, 25)));
+                }
+            }
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(N, 13), Cell::value(Value::from("ok")));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(N + 1, 13), Cell::value(Value::from("skip")));
+            let ag1 = CellRef::parse("AG1").unwrap();
+            let formula = format!("=SUMIF(N{}:N{},\"ok\",M{}:M{})", N + 1, N + 2, N + 1, N + 2);
+            wb.sheet_mut(0).unwrap().cells.set(ag1, Cell::formula(Formula::new(&formula)));
+            exprs.insert((0, ag1), std::sync::Arc::new(gridcraft_formula::parse(&formula[1..]).unwrap()));
+
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, ag1));
+            assert_eq!(host.results.get(&(0, ag1)), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+            assert!(
+                host.spill_init_visits < 10_000_000,
+                "32,768 alternating-side merges must stay O((A+M) log M), saw {} init visits",
+                host.spill_init_visits
+            );
+            assert!(host.spill_probe_visits < 100, "query in column gap must stay O(log M), saw {} query probes", host.spill_probe_visits);
+        }
+
+        // Symmetric alternating-side row-gap layout: row 13 cols 0..4000 hold INDEX($Z$65537,1),
+        // alternating merges in rows 1:2 and rows 25:26, target blank in row 13 cols 4000..4001.
+        {
+            const N: u32 = 4_000;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("Z65537").unwrap(), Cell::value(Value::Number(1.0)));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($Z$65537,1)").unwrap());
+            for c in 0..N {
+                let at = CellRef::new(12, c);
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($Z$65537,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+                if c % 2 == 0 {
+                    wb.sheet_mut(0).unwrap().merges.push(RangeRef::new(CellRef::new(0, c), CellRef::new(1, c)));
+                } else {
+                    wb.sheet_mut(0).unwrap().merges.push(RangeRef::new(CellRef::new(24, c), CellRef::new(25, c)));
+                }
+            }
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(13, N), Cell::value(Value::from("ok")));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(13, N + 1), Cell::value(Value::from("skip")));
+            let c_start = CellRef::new(13, N).a1();
+            let c_end = CellRef::new(13, N + 1).a1();
+            let t_start = CellRef::new(12, N).a1();
+            let t_end = CellRef::new(12, N + 1).a1();
+            let out_cell = CellRef::parse("A30").unwrap();
+            let formula = format!("=SUMIF({c_start}:{c_end},\"ok\",{t_start}:{t_end})");
+            wb.sheet_mut(0).unwrap().cells.set(out_cell, Cell::formula(Formula::new(&formula)));
+            exprs.insert((0, out_cell), std::sync::Arc::new(gridcraft_formula::parse(&formula[1..]).unwrap()));
+
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, out_cell));
+            assert_eq!(host.results.get(&(0, out_cell)), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+            assert!(
+                host.spill_init_visits < 1_000_000,
+                "4,000 alternating row-gap merges must stay O((A+M) log M), saw {} init visits",
+                host.spill_init_visits
+            );
+            assert!(host.spill_probe_visits < 100, "query in row gap must stay O(log M), saw {} query probes", host.spill_probe_visits);
+        }
+    }
+
+    /// Finding 2 (PRRT_kwDOU_C7js7LMXCN): retain and refresh scalar (and lifted) criterion cell
+    /// references when a lazy read spills into them on first evaluation.
+    #[test]
+    fn criteria_scalar_and_lifted_criterion_refs_refresh_on_spill_retry() {
+        let build_sheet = |formula: &str| {
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: &str, text: &str| {
+                let at = CellRef::parse(at).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            put_formula(&mut wb, "B2", "=SEQUENCE(1,4,10,10)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            put_formula(&mut wb, "F3", "=SUM(B2#)*0");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("G2").unwrap(), Cell::value(Value::Number(1.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("G3").unwrap(), Cell::value(Value::Number(1.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("H2").unwrap(), Cell::value(Value::Number(40.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("H3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("E3").unwrap(), Cell::value(Value::Number(0.0)));
+            put_formula(&mut wb, "A1", formula);
+            (wb, exprs)
+        };
+
+        // Exact CodeRabbit reproducer: SUMIFS(F2:F3, H2:H3, E2) must return 100 on first eval.
+        {
+            let (wb, exprs) = build_sheet("=SUMIFS(F2:F3,H2:H3,E2)");
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let a1 = CellRef::parse("A1").unwrap();
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(100.0)));
+            assert!(host.cycles.is_empty());
+        }
+
+        // 3-arg SUMIF with scalar criterion ref E2.
+        {
+            let (wb, exprs) = build_sheet("=SUMIF(H2:H3,E2,F2:F3)");
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let a1 = CellRef::parse("A1").unwrap();
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(100.0)));
+            assert!(host.cycles.is_empty());
+        }
+
+        // COUNTIFS where lazy 2nd criteria range F2:F3 triggers B2 spilling 40 into E2.
+        {
+            let (wb, exprs) = build_sheet("=COUNTIFS(H2:H3,E2,F2:F3,\">=0\")");
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let a1 = CellRef::parse("A1").unwrap();
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(1.0)));
+            assert!(host.cycles.is_empty());
+        }
+
+        // Multi-pair SUMIFS where the 2nd criterion argument (arg 4) is scalar ref E2.
+        {
+            let (wb, exprs) = build_sheet("=SUMIFS(F2:F3,G2:G3,1,H2:H3,E2)");
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let a1 = CellRef::parse("A1").unwrap();
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(100.0)));
+            assert!(host.cycles.is_empty());
+        }
+
+        // Lifted multi-cell criterion ref E2:E3 refreshes on spill-epoch retry -> [100; 0].
+        {
+            let (wb, exprs) = build_sheet("=SUMIFS(F2:F3,H2:H3,E2:E3)");
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let a1 = CellRef::parse("A1").unwrap();
+            host.calculate((0, a1));
+            let arr = host.spills.get(&(0, a1)).expect("lifted SUMIFS over E2:E3 must spill 2x1");
+            assert_eq!(arr.rows, 2);
+            assert_eq!(arr.cols, 1);
+            assert_eq!(arr.get(0, 0), Some(&Value::Number(100.0)));
+            assert_eq!(arr.get(1, 0), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+        }
+    }
+
+    /// Finding 3 (PRRT_kwDOU_C7js7LMXCW): resolve pending spills into blank criteria cells before
+    /// accepting an empty criteria mask, without eagerly reading unmatched targets or creating
+    /// false cycles on active callers.
+    #[test]
+    fn empty_criteria_mask_resolves_pending_spills_without_unmatched_reads_or_false_cycles() {
+        let put_formula = |wb: &mut Workbook, at: &str, text: &str| {
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse(at).unwrap(), Cell::formula(Formula::new(text)));
+        };
+
+        // Exact CodeRabbit fresh-recalculation reproducer: D1=99 and D2=30 (not D1 spilling over D2).
+        {
+            let mut wb = Workbook::new();
+            put_formula(&mut wb, "B2", "=SEQUENCE(1,3,10,10)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            put_formula(&mut wb, "F3", "=SUM(B2#)*0");
+            put_formula(&mut wb, "D1", "=IF(SUMIFS(F2:F3,D2:D3,30)=0,SEQUENCE(2,1),99)");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(99.0));
+            assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::Number(30.0));
+            assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(10.0));
+            assert_eq!(sh.value(CellRef::parse("C2").unwrap()), Value::Number(20.0));
+            assert!(calc.circular.is_empty());
+        }
+
+        // Same fresh-recalc behavior for 3-arg SUMIF, COUNTIFS, and lazy 2nd criteria range,
+        // while keeping unmatched target row F3 (=D1, which would cycle if eagerly read) untouched.
+        {
+            for formula in [
+                "=IF(SUMIFS(F2:F3,D2:D3,30)=0,SEQUENCE(2,1),99)",
+                "=IF(SUMIF(D2:D3,30,F2:F3)=0,SEQUENCE(2,1),99)",
+                "=IF(COUNTIFS(D2:D3,30,F2:F3,\">0\")=0,SEQUENCE(2,1),99)",
+                "=IF(SUMIFS(F2:F3,E2:E3,1,D2:D3,30)=0,SEQUENCE(2,1),99)",
+            ] {
+                let mut wb = Workbook::new();
+                put_formula(&mut wb, "B2", "=SEQUENCE(1,3,10,10)");
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("E2").unwrap(), Cell::value(Value::Number(1.0)));
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("E3").unwrap(), Cell::value(Value::Number(1.0)));
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+                // Unmatched target F3 depends back on D1: must NOT be eagerly read!
+                put_formula(&mut wb, "F3", "=D1");
+                put_formula(&mut wb, "D1", formula);
+
+                let mut calc = Calc::new();
+                calc.rebuild(&wb);
+                calc.recalc_all(&mut wb);
+
+                let sh = wb.sheet(0).unwrap();
+                assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(99.0), "formula {formula}");
+                assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::Number(30.0), "formula {formula}");
+                assert_eq!(sh.value(CellRef::parse("F3").unwrap()), Value::Number(99.0), "formula {formula}");
+                assert!(calc.circular.is_empty(), "formula {formula} should not trigger a false cycle");
+            }
+        }
+
+        // Blank scalar criterion reference E2 with empty initial mask resolves pending spill B2->E2.
+        {
+            let mut wb = Workbook::new();
+            put_formula(&mut wb, "B2", "=SEQUENCE(1,4,10,10)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            put_formula(&mut wb, "F3", "=A1");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("H2").unwrap(), Cell::value(Value::Number(40.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("H3").unwrap(), Cell::value(Value::Number(99.0)));
+            put_formula(&mut wb, "A1", "=IF(SUMIFS(F2:F3,H2:H3,E2)=0,SEQUENCE(1,5),99)");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(99.0));
+            assert_eq!(sh.value(CellRef::parse("E2").unwrap()), Value::Number(40.0));
+            assert_eq!(sh.value(CellRef::parse("F3").unwrap()), Value::Number(99.0));
+            assert!(calc.circular.is_empty());
+        }
+
+        // Speculative cycle-safety control: an outside pending INDEX formula depending on the
+        // caller that can reach a blank criteria cell aborts speculatively without `#CIRC!`, and
+        // a self-spilling caller with no competing producer does not flag itself circular.
+        {
+            let mut wb = Workbook::new();
+            put_formula(&mut wb, "E1", "=SUMIFS(F2:F3,D2:D3,30)+5");
+            // A2 sits left of blank D2 and depends on E1 through INDEX (spill-capable expression).
+            put_formula(&mut wb, "A2", "=INDEX(E1:E1,1)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F3").unwrap(), Cell::value(Value::Number(200.0)));
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(5.0));
+            assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(5.0));
+            assert!(calc.circular.is_empty(), "speculative outside probe must not record false cycles");
+        }
+
+        // Self-spilling D1 with no B2 producer still converges cleanly with zero cycles.
+        {
+            let mut wb = Workbook::new();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F3").unwrap(), Cell::value(Value::Number(0.0)));
+            put_formula(&mut wb, "D1", "=IF(SUMIFS(F2:F3,D2:D3,30)=0,SEQUENCE(2,1),99)");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(1.0));
+            assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::Number(2.0));
+            assert!(calc.circular.is_empty());
+        }
+    }
+
+    #[test]
+    fn empty_criteria_mask_speculation_preserves_inner_cycles_aborts_outer_and_handles_deep_chains() {
+        let put_formula = |wb: &mut Workbook, at: &str, text: &str| {
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse(at).unwrap(), Cell::formula(Formula::new(text)));
+        };
+
+        // Speculative candidate with its own real inner self-spill cycle must still be recorded in
+        // `calc.circular` (speculation must only suppress false cycles on outer active callers).
+        {
+            let mut wb = Workbook::new();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("E2").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("E3").unwrap(), Cell::value(Value::Number(1.0)));
+            put_formula(&mut wb, "B2", "=IF(SUMIFS(B2:B3,E2:E3,1)=0,SEQUENCE(2,1,10,10),99)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F3").unwrap(), Cell::value(Value::Number(0.0)));
+            put_formula(&mut wb, "D1", "=IF(SUMIFS(F2:F3,D2:D3,30)=0,1,2)");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            assert_eq!(calc.circular, vec![(0, CellRef::parse("B2").unwrap())]);
+        }
+
+        // Speculative candidate reading an outer active caller via a deferred blank read must abort
+        // speculation instead of committing a stale spill while assuming the outer cell is empty.
+        {
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_expr = |wb: &mut Workbook, at: &str, text: &str| {
+                let at = CellRef::parse(at).unwrap();
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("G1").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("G2").unwrap(), Cell::value(Value::Number(1.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("G3").unwrap(), Cell::value(Value::Number(0.0)));
+            put_expr(&mut wb, "D1", "=IF(SUMIFS(F2:F3,D2:D3,30)=0,SEQUENCE(2,1,10,10),99)");
+            put_expr(&mut wb, "A2", "=IF(SUMIFS(D1:D3,G1:G3,1)=0,SEQUENCE(1,3,1,1),5)");
+
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let d1 = CellRef::parse("D1").unwrap();
+            let a2 = CellRef::parse("A2").unwrap();
+            host.calculate((0, d1));
+            assert_eq!(host.results.get(&(0, d1)), Some(&Value::Number(10.0)));
+            assert!(!host.results.contains_key(&(0, a2)), "A2 must abort speculation rather than commit a stale spill");
+            assert!(!host.spills.contains_key(&(0, a2)));
+            assert!(host.cycles.is_empty());
+            // Once D1 has spilled 20 into D2, evaluating A2 sees D2=20 and returns 5 cleanly.
+            host.calculate((0, a2));
+            assert_eq!(host.results.get(&(0, a2)), Some(&Value::Number(5.0)));
+            assert!(host.cycles.is_empty());
+        }
+
+        // Deep acyclic dependency chain (> MAX_NESTED) behind a pending spiller must still resolve
+        // via the speculative worklist so D1=99 and D2=30 on fresh recalculation.
+        {
+            let mut wb = Workbook::new();
+            for i in 1..=65u32 {
+                put_formula(&mut wb, &format!("Z{i}"), &format!("=Z{}", i + 1));
+            }
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("Z66").unwrap(), Cell::value(Value::Number(0.0)));
+            put_formula(&mut wb, "B2", "=SEQUENCE(1,3,10,10)+Z1");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            put_formula(&mut wb, "F3", "=SUM(B2#)*0");
+            put_formula(&mut wb, "D1", "=IF(SUMIFS(F2:F3,D2:D3,30)=0,SEQUENCE(2,1),99)");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("D1").unwrap()), Value::Number(99.0));
+            assert_eq!(sh.value(CellRef::parse("D2").unwrap()), Value::Number(30.0));
+            assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(10.0));
+            assert!(calc.circular.is_empty());
+        }
+
+        // Deep chain (> MAX_NESTED) from a speculative candidate back to the outer caller must
+        // abort speculation cleanly without leaking `waiting` state or recording a false cycle.
+        {
+            let mut wb = Workbook::new();
+            for i in 1..=64u32 {
+                put_formula(&mut wb, &format!("Z{i}"), &format!("=Z{}", i + 1));
+            }
+            put_formula(&mut wb, "Z65", "=E1");
+            put_formula(&mut wb, "A2", "=INDEX(Z1:Z1,1)");
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("D3").unwrap(), Cell::value(Value::Number(0.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F2").unwrap(), Cell::value(Value::Number(100.0)));
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("F3").unwrap(), Cell::value(Value::Number(0.0)));
+            put_formula(&mut wb, "E1", "=SUMIFS(F2:F3,D2:D3,30)+7");
+
+            let mut calc = Calc::new();
+            calc.rebuild(&wb);
+            calc.recalc_all(&mut wb);
+
+            let sh = wb.sheet(0).unwrap();
+            assert_eq!(sh.value(CellRef::parse("E1").unwrap()), Value::Number(7.0));
+            assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(7.0));
+            assert!(calc.circular.is_empty());
+        }
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

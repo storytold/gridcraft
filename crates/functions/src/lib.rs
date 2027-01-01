@@ -153,11 +153,18 @@ pub trait Ctx {
     fn lazy_cell(&mut self, _arg_index: usize, _row: usize, _col: usize) -> Option<Value> {
         None
     }
-    /// Re-reads an eagerly evaluated single-area range argument `arg_index` from the host after a
-    /// spill-epoch change, charging its read cost against the calling formula's work budget.
-    /// Returns `None` when `arg_index` is not a refreshable range reference.
+    /// Re-reads an eagerly evaluated single-area range or cell reference argument `arg_index` from
+    /// the host after a spill-epoch change, charging its read cost against the calling formula's
+    /// work budget. Returns `None` when `arg_index` is not a refreshable reference.
     fn refresh_range(&mut self, _arg_index: usize) -> Option<Value> {
         None
+    }
+    /// Resolves pending spillers that could reach blank cells within the 0-based sub-rectangle
+    /// `(row_start..=row_end, col_start..=col_end)` of argument `arg_index` (whether eager or lazy)
+    /// without eagerly reading unmatched targets or triggering false cycles on active callers.
+    /// Returns `false` if the calling formula's work budget was exhausted.
+    fn resolve_blank_spills(&mut self, _arg_index: usize, _row_start: usize, _col_start: usize, _row_end: usize, _col_end: usize) -> bool {
+        true
     }
     /// Whether the host suspended the current formula evaluation (for example at the nesting
     /// depth limit) and is unwinding to collect remaining pending formulas in one pass.

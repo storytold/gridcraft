@@ -211,12 +211,13 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
     }
     let has_lazy = (0..args.len()).any(|i| ctx.lazy_range_shape(i).is_some());
     let mut epoch = if has_lazy { ctx.spill_epoch() } else { 0 };
+    let mut lifted_args: Vec<Arg> = args.to_vec();
     let mut data = Vec::with_capacity(rows * cols);
     loop {
         data.clear();
         for r in 0..rows {
             for c in 0..cols {
-                element_args(spec, args, r, c, &mut cell_args);
+                element_args(spec, &lifted_args, r, c, &mut cell_args);
                 let out = (spec.imp)(&cell_args, ctx);
                 if has_lazy && ctx.exhausted() {
                     return Value::Error(CellError::Calc);
@@ -244,14 +245,15 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
         if !ctx.spend_work(retry_cost) {
             return Value::Error(CellError::Calc);
         }
-        for (i, slot) in cell_args.iter_mut().enumerate() {
-            if !spec.is_scalar_arg(i)
-                && let Some(refreshed) = ctx.refresh_range(i)
-            {
+        for (i, slot) in lifted_args.iter_mut().enumerate() {
+            if let Some(refreshed) = ctx.refresh_range(i) {
                 if ctx.exhausted() || ctx.is_suspended() {
                     return Value::Error(CellError::Calc);
                 }
-                slot.value = refreshed;
+                slot.value = refreshed.clone();
+                if let Some(cell_slot) = cell_args.get_mut(i) {
+                    cell_slot.value = refreshed;
+                }
             }
         }
         epoch = ctx.spill_epoch();

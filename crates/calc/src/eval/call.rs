@@ -53,13 +53,14 @@ fn is_lazy_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
     }
 }
 
-/// Whether argument `i` is the eager first criteria range of a criteria aggregate that also has
-/// lazy range arguments, so its single-area reference is retained for spill-epoch refreshes.
-fn is_eager_criteria_range_arg(name: &str, argc: usize, i: usize) -> bool {
+/// Whether argument `i` of a criteria aggregate that has lazy ranges is an eager criteria range or
+/// criterion reference retained so spill-epoch retries and empty-mask spill resolution can refresh
+/// it.
+fn is_refreshable_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
     match name {
-        "SUMIF" | "AVERAGEIF" => argc == 3 && i == 0,
-        "COUNTIFS" => argc >= 4 && i == 0,
-        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 1,
+        "SUMIF" | "AVERAGEIF" => argc == 3 && (i == 0 || i == 1),
+        "COUNTIFS" => argc >= 4 && (i == 0 || i % 2 == 1),
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 1 || (i >= 2 && i.is_multiple_of(2)),
         _ => false,
     }
 }
@@ -439,7 +440,7 @@ impl<'h> Evaluator<'h> {
                 evaluated.push(Arg { value: Value::Empty, from_ref: true, blank_value: false });
                 continue;
             }
-            if is_eager_criteria_range_arg(spec.name, args.len(), i)
+            if is_refreshable_criteria_arg(spec.name, args.len(), i)
                 && let Ev::R(areas) = &ev
                 && let [area] = areas.as_slice()
             {

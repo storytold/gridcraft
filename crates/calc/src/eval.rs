@@ -301,6 +301,12 @@ pub trait Host {
     fn cell_value_in_range(&mut self, sheet: usize, _within: RangeRef, c: CellRef, _work_budget: u64, _probes: &mut u64) -> Value {
         self.cell_value(sheet, c)
     }
+    /// Resolves pending spillers (inside or outside `rect`) that could reach blank cells in `rect`
+    /// without triggering false cycles on active callers. Any work performed is added to `probes`;
+    /// returns `true` if `probes` exceeded `work_budget`.
+    fn resolve_pending_spills_in_range(&mut self, _sheet: usize, _rect: RangeRef, _work_budget: u64, _probes: &mut u64) -> bool {
+        false
+    }
     /// Whether the host has suspended the current formula evaluation (e.g. at `MAX_NESTED`) and is
     /// unwinding to collect remaining pending formulas.
     fn is_suspended(&self) -> bool {
@@ -455,6 +461,31 @@ impl Ctx for FnCtx<'_, '_> {
     fn refresh_range(&mut self, arg_index: usize) -> Option<Value> {
         let area = (*self.refresh_ranges.get(arg_index)?)?;
         Some(self.ev.area_value(&area))
+    }
+    fn resolve_blank_spills(&mut self, arg_index: usize, row_start: usize, col_start: usize, row_end: usize, col_end: usize) -> bool {
+        let (sheet, base_range) = if let Some(Some((sheet, range))) = self.lazy_ranges.get(arg_index) {
+            (*sheet, *range)
+        } else if let Some(Some(area)) = self.refresh_ranges.get(arg_index) {
+            let range = if area.range.is_single() { area.range } else { self.ev.read_range(area) };
+            (area.sheet, range)
+        } else {
+            return true;
+        };
+        let r0 = base_range.start.row.saturating_add(u32::try_from(row_start).unwrap_or(u32::MAX)).min(base_range.end.row);
+        let c0 = base_range.start.col.saturating_add(u32::try_from(col_start).unwrap_or(u32::MAX)).min(base_range.end.col);
+        let r1 = base_range.start.row.saturating_add(u32::try_from(row_end).unwrap_or(u32::MAX)).min(base_range.end.row);
+        let c1 = base_range.start.col.saturating_add(u32::try_from(col_end).unwrap_or(u32::MAX)).min(base_range.end.col);
+        if r0 > r1 || c0 > c1 {
+            return true;
+        }
+        let rect = RangeRef::new(CellRef::new(r0, c0), CellRef::new(r1, c1));
+        let mut probes = 0u64;
+        let budget = self.ev.work;
+        let exhausted = self.ev.host.resolve_pending_spills_in_range(sheet, rect, budget, &mut probes);
+        if probes > 0 && !self.ev.spend(probes) {
+            return false;
+        }
+        !exhausted && !self.ev.exhausted
     }
     fn is_suspended(&self) -> bool {
         self.ev.host.is_suspended()
