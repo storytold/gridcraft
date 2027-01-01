@@ -92,14 +92,14 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
                 n = format!("Column{}", c - r.start.col + 1);
             }
             let base = n.clone();
-            let key = base.to_ascii_lowercase();
+            let key = base.to_lowercase();
             let mut k = next_suffix.get(&key).copied().unwrap_or(2);
-            while taken.contains(&n.to_ascii_lowercase()) {
+            while taken.contains(&n.to_lowercase()) {
                 n = format!("{base}{k}");
                 k += 1;
             }
             next_suffix.insert(key, k);
-            taken.insert(n.to_ascii_lowercase());
+            taken.insert(n.to_lowercase());
             // Headers are text.
             sh.set_value(CellRef::new(r.start.row, c), gridcraft_core::Value::text(n.as_str()));
             names.push(n);
