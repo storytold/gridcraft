@@ -286,7 +286,7 @@ pub(super) fn table_style(s: &mut Session, p: &Json) -> Result<Json> {
 /// Table names follow the Microsoft name rules, as the xlsx writer does: letters, digits, `_` and `.`,
 /// starting with a letter, `_` or `\`, and at most 255 characters. Anything else (a hyphen, say) would
 /// read as an operator inside a structured reference, and the writer would rename the table on save.
-fn valid_table_name(name: &str) -> bool {
+pub(crate) fn valid_table_name(name: &str) -> bool {
     name.chars().count() <= 255
         && name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '\\')
         && CellRef::parse(name).is_none()
@@ -433,7 +433,7 @@ fn plain_table_refs(wb: &gridcraft_model::Workbook, si: usize, t: &Table) -> Vec
 /// Rewrites every node of `e` with `f`, bottom-up as [`gridcraft_formula::Expr::map`] does, and
 /// tells `f` which names an enclosing `LET` or `LAMBDA` binds: such a name is a local variable,
 /// not a reference to the table of the same name.
-fn map_scoped(
+pub(crate) fn map_scoped(
     e: gridcraft_formula::Expr,
     bound: &mut Vec<String>,
     f: &mut dyn FnMut(gridcraft_formula::Expr, &[String]) -> gridcraft_formula::Expr,
