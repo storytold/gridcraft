@@ -43,7 +43,9 @@ fn field_button_fill(shapes: &[Shape], label: &str) -> Color32 {
     shapes
         .iter()
         .filter_map(|shape| match shape {
-            Shape::Rect(rect) if rect.rect.contains(text_rect.center()) => Some(rect),
+            // Drag-and-drop adds a transparent rect at the same bounds as the
+            // painted button; inspect the visible surface, not that hit target.
+            Shape::Rect(rect) if rect.rect.contains(text_rect.center()) && rect.fill.a() != 0 => Some(rect),
             _ => None,
         })
         .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
@@ -104,4 +106,32 @@ fn the_field_list_scrollbar_sits_at_the_pane_edge() {
         .max_by(|a, b| a.right().total_cmp(&b.right()))
         .expect("the field list draws a scrollbar");
     assert!(bar.right() > 1200.0 - 20.0, "the scrollbar {bar:?} sits at the pane's right edge, not beside the field names ({first:?})");
+}
+
+#[test]
+fn long_pivot_field_names_wrap_inside_the_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
+    let long = "Quarterly Consolidated Revenue Breakdown Across International Regional Subsidiaries And Operating Divisions";
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Short", long], ["East", 100], ["West", 80]]})).unwrap();
+    session.execute("insert.pivotTable", json!({"source": "Sheet1!A1:B3", "destination": "Sheet1!D3", "rows": ["Short"], "values": [long]})).unwrap();
+    session.execute("selection.set", json!({"cell": "D3"})).unwrap();
+    let mut h = crate::common::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+
+    let short_rect = h.get_by_role_and_label(Role::CheckBox, "Short").rect();
+    let long_rect = h.get_by_role_and_label(Role::CheckBox, long).rect();
+    assert!(long_rect.right() <= 1200.0, "long PivotTable field stays inside the pane: {long_rect:?}");
+    assert!(
+        long_rect.height() > short_rect.height() * 1.4,
+        "long PivotTable field wraps vertically instead of clipping: long={long_rect:?} short={short_rect:?}"
+    );
 }

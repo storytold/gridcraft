@@ -31,6 +31,12 @@ fn main() {
         println!("cargo::warning=writing {}: {e}", out.display());
     }
     emit_craft_fonts();
+    // The optional shared translations (<https://github.com/storytold/craft-i18n>): with
+    // `CRAFT_I18N_DIR=<absolute checkout>` its GridCraft catalogs are embedded for `i18n::shared`.
+    if let Err(e) = craft_i18n_build::Catalogs::new("gridcraft").write("craft_i18n.rs") {
+        println!("cargo::error=craft-i18n: {e}");
+    }
+    emit_served_craft_fonts();
 }
 
 /// The optional craft-fonts build input (<https://github.com/storytold/craft-fonts>, recipe from
@@ -71,6 +77,39 @@ fn emit_craft_fonts() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
+    }
+}
+
+/// Emits `craft_fonts_served.rs` (`&[ServedFace]`) for web builds using `craft_fonts_build::Embed::serve`.
+/// Indic faces are served beside the wasm under `fonts/ui/` and fetched on demand through
+/// `UiFonts::served_faces` + `FontFetcher`. Native builds emit an empty slice.
+fn emit_served_craft_fonts() {
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
+    if !wasm {
+        let dest = out.join("craft_fonts_served.rs");
+        let empty = "&[]\n";
+        if std::fs::read_to_string(&dest).ok().as_deref() != Some(empty)
+            && let Err(e) = std::fs::write(&dest, empty)
+        {
+            println!("cargo::error=writing {}: {e}", dest.display());
+        }
+        return;
+    }
+    let dir = std::env::var_os("CRAFT_FONTS_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+    let embed = craft_fonts_build::Embed::new().required(false);
+    let embed = match dir {
+        Some(dir) => embed.dir(dir),
+        None => embed,
+    };
+    if let Err(e) =
+        embed.filter(|f| craft_fonts_policy::web_served(&f.family, &f.style)).serve(out.join("served"), "fonts/ui/").write("craft_fonts_served.rs")
+    {
+        println!("cargo::warning=building without served craft-fonts: {e}");
+        let dest = out.join("craft_fonts_served.rs");
+        if let Err(write_err) = std::fs::write(&dest, "&[]\n") {
+            println!("cargo::error=writing {}: {write_err}", dest.display());
+        }
     }
 }
 

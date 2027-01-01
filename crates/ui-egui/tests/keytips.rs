@@ -528,8 +528,9 @@ fn font_name_box_left_aligns_short_and_long_names() -> Result<(), String> {
         let mut session = blank();
         session.execute("home.fontName", json!({"name": name})).map_err(|e| e.to_string())?;
         let h = harness(session);
-        // Querying the original name also checks that the button keeps its accessible label.
-        let rect = h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect();
+        let font_box = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font");
+        assert_eq!(font_box.value().as_deref(), Some(name), "{name}: combo box value reports the active font");
+        let rect = font_box.rect();
         assert!((rect.width() - 150.0).abs() < 0.1 && (rect.height() - 24.0).abs() < 0.1, "{name}: {rect:?}");
         let text_x = h
             .output()
@@ -552,9 +553,9 @@ fn control_keytips_open_dropdowns_and_run_handlers() {
     let mut h = harness(blank());
     sequence(&mut h, &[Key::H, Key::F, Key::F], false);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "HFF must not raise an error box");
-    // "Calibri" appears twice: once on the combo button (the current font) and
-    // once inside the opened dropdown — a single node would mean it stayed closed.
-    assert!(h.query_all_by_label("Calibri").count() >= 2, "HFF must open the font dropdown");
+    // The combo button has fixed name "Font" with value "Calibri", so a "Calibri" label exists
+    // only once the dropdown has opened its font rows.
+    assert!(h.query_all_by_label("Calibri").count() >= 1, "HFF must open the font dropdown");
 
     // WVF toggles the formula bar: pure UI state, no engine command exists.
     let mut h = harness(blank());
@@ -583,8 +584,9 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "applying must not raise an error");
-    // The popup closed and the combo button now shows the applied font.
-    assert_eq!(h.query_all_by_label("Arial").count(), 1, "Enter must apply Arial and close the popup");
+    // The popup closed and the combo box now reports the applied font as its value.
+    assert_eq!(h.query_all_by_label("Arial").count(), 0, "Enter must close the popup");
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(), Some("Arial"), "Enter must apply Arial");
     assert_eq!(h.query_all_by_label("Georgia").count(), 0);
 
     // Arrows alone move through the full list: Calibri -> Cambria -> Candara -> Consolas.
@@ -597,7 +599,11 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none());
-    assert_eq!(h.query_all_by_label("Consolas").count(), 1, "Down x3 from Calibri must land on Consolas");
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(),
+        Some("Consolas"),
+        "Down x3 from Calibri must land on Consolas"
+    );
 
     // Size combo: type a custom size not in the list, Enter applies it.
     let mut h = harness(blank());
@@ -633,7 +639,11 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     h.run_steps(3);
     key(&mut h, Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.query_all_by_label("Candara").count(), 1, "filtered Enter must apply the filtered row");
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(),
+        Some("Candara"),
+        "filtered Enter must apply the filtered row"
+    );
 }
 
 #[test]
