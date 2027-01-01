@@ -511,13 +511,22 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     Ok(r)
 }
 
-/// Only an unchanged range definition can keep its grant across an edit or history step.
+/// Only a range with the same title, password and permissions on a sheet of the same name can keep
+/// its grant across an edit or history step; moving its cells does not revoke it.
 pub(crate) fn purge_unlock_grants(grants: &mut Vec<(String, String)>, before: &Workbook, wb: &Workbook) {
     grants.retain(|(sheet, title)| {
         let Some(old) = before.sheets.iter().find(|sh| sh.name == *sheet).and_then(|sh| sh.edit_ranges.iter().find(|r| r.title == *title)) else {
             return false;
         };
-        wb.sheets.iter().any(|sh| sh.name == *sheet && sh.edit_ranges.contains(old))
+        // The cells may move (a row or column inserted or deleted above the range); what identifies
+        // the range is its title, password hash and permissions.
+        wb.sheets.iter().any(|sh| {
+            sh.name == *sheet
+                && sh
+                    .edit_ranges
+                    .iter()
+                    .any(|r| r.title == old.title && r.password == old.password && r.security_descriptor == old.security_descriptor)
+        })
     });
 }
 

@@ -259,7 +259,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             shortcut_mac: None,
-            params: "{name?, commands?: [{command, params}] (journal replay), trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param)",
+            params: "{name?, commands?: [{command, params}] (journal replay), trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param) and clipboard reads (edit.paste, edit.pasteSpecial, home.insertCopiedCells) of cells copied from another workbook; a step's `approve` is dropped (a macro that needs approval fails); a step that switches to another workbook stops the run with an error",
             enabled: has_doc,
             run: run_script,
             journal: false,

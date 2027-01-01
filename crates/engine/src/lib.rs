@@ -1106,7 +1106,9 @@ impl Session {
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
                 {
+                    let cur = d.wb.clone();
                     d.wb = wb.clone();
+                    crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur, &d.wb);
                     d.selection = sel.clone();
                     if let Some((undo, redo)) = history_before {
                         d.undo = undo;
@@ -1366,7 +1368,9 @@ impl Session {
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         let restored = !Arc::ptr_eq(&d.wb, &g.wb);
         if restored {
+            let cur = d.wb.clone();
             d.wb = g.wb;
+            crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur, &d.wb);
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

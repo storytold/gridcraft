@@ -129,7 +129,8 @@ fn d_uid(s: &Session) -> Result<u64> {
 /// Runs a script: the steps of an inline `commands` array, or else the stored script `name`.
 /// Scripts in a workbook opened from a file run only once the workbook is trusted for this
 /// session (`automate.trustScripts`, or `trusted: true` on this call); steps that reach outside
-/// the workbook ([`denied_script_step`]) are refused before any step runs. When a step fails, the
+/// the workbook ([`denied_script_step`]) are refused before any step runs, a step's `approve` is
+/// dropped, and a step that leaves another workbook in front ends the run. When a step fails, the
 /// workbook and its history are left as they were and nothing is journaled.
 pub(super) fn run_script(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;

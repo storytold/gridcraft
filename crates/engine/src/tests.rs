@@ -9601,6 +9601,29 @@ fn edit_range_grants_follow_rollback_and_definition_changes() {
 }
 
 #[test]
+fn an_edit_range_grant_survives_its_range_moving() {
+    let mut s = s();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
+    s.execute("review.protectSheet", json!({"insertRows": true})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "unlock", "title": "Kept", "password": "example"})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert!(!s.doc().unwrap().unlocked_ranges.is_empty(), "moving the range keeps its grant");
+    s.execute("cell.set", json!({"cell": "C6", "input": "1"})).unwrap();
+}
+
+#[test]
+fn a_group_rollback_drops_the_grant_of_a_password_it_undoes() {
+    let mut s = s();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
+    let token = s.group_begin("g").unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "modify", "title": "Kept", "range": "C5", "password": "new"})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "unlock", "title": "Kept", "password": "new"})).unwrap();
+    assert!(!s.doc().unwrap().unlocked_ranges.is_empty());
+    s.group_rollback(token).unwrap();
+    assert!(s.doc().unwrap().unlocked_ranges.is_empty(), "the old password is back, so the grant for the new one is gone");
+}
+
+#[test]
 fn undo_drops_the_grant_of_a_range_it_removes() {
     let mut s = s();
     s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
