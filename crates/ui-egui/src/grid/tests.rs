@@ -535,7 +535,7 @@ fn kept_sheet_geometry_and_cf_statistics_follow_every_change() {
 /// A cell that reads like the translated empty cells choice stays apart from it.
 #[test]
 fn a_cells_own_text_never_reads_as_the_empty_cells_choice() {
-    use super::menus::filter_choice_label;
+    use super::menus::{filter_choice_found, filter_choice_label};
     use crate::i18n::Language;
     let choice = |label: &str, value: Option<&str>| gridcraft_engine::cmd::data::FilterChoice {
         label: label.into(),
@@ -551,4 +551,9 @@ fn a_cells_own_text_never_reads_as_the_empty_cells_choice() {
     assert_eq!(filter_choice_label(&choice("'(Blanks)'", Some("(Blanks)")), Language::Ru), "'(Blanks)'");
     assert_eq!(filter_choice_label(&literal, Language::En), "(Пустые ячейки)");
     assert_eq!(filter_choice_label(&empty, Language::En), "(Blanks)");
+    // The search finds both by what is shown, and the empty cells by their English name as well.
+    for (needle, finds) in [("'(пустые ячейки)'", [false, true]), ("пустые", [true, true]), ("blanks", [true, false]), ("", [true, true])]
+    {
+        assert_eq!([&empty, &literal].map(|c| filter_choice_found(c, needle, Language::Ru)), finds, "{needle:?}");
+    }
 }

@@ -4,6 +4,13 @@ use super::tables::filter_table_range;
 use super::{Arc, Drag, FillTag, RangeRef, Rect, Sense, Sheet, SheetApp, Stroke, Tokens, col_to_letters, json, pos2, vec2};
 use crate::controls::EditorUi as _;
 
+/// Whether the menu's search for `needle` (lower case, empty for no search) finds the choice, by the
+/// engine's label or by the one shown.
+pub(super) fn filter_choice_found(c: &gridcraft_engine::cmd::data::FilterChoice, needle: &str, lang: crate::i18n::Language) -> bool {
+    let found = |text: &str| text.to_lowercase().contains(needle);
+    needle.is_empty() || found(&c.label) || found(&filter_choice_label(c, lang))
+}
+
 /// What a filter's checklist calls choice `c`. The group of empty cells is the one choice that isn't
 /// a cell's own text, so only it is translated; a cell that reads like the translation is quoted, as
 /// the engine quotes one that reads `(Blanks)`.
@@ -96,11 +103,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     app.grid.filter_edited_search = None;
                 }
                 let lang = crate::i18n::current(ui.ctx());
-                // The empty cells choice is found by the words shown too.
-                let matches = |c: &gridcraft_engine::cmd::data::FilterChoice| {
-                    let found = |text: &str| text.to_lowercase().contains(&needle);
-                    needle.is_empty() || found(&c.label) || (c.value.is_none() && found(lang.tr(&c.label)))
-                };
+                let matches = |c: &gridcraft_engine::cmd::data::FilterChoice| filter_choice_found(c, &needle, lang);
                 let mut edited = false;
                 let (mut checked_count, mut visible_count) = (0usize, 0usize);
                 for c in checks.iter().filter(|c| matches(c)) {
