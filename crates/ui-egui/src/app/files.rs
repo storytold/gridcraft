@@ -129,7 +129,14 @@ impl SheetApp {
     /// `logic` so a hidden or logic-only frame still saves; the monotonic timestamp check keeps a
     /// forced hidden UI pass from saving the same change twice.
     pub(super) fn autosave(&mut self, ctx: &egui::Context) {
-        let dirty_xlsx = self.session.active().is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")));
+        // A targeted control command may have switched the engine's active window without its
+        // interface state: the message belongs to the window being saved.
+        self.follow_active_window();
+        let failed = &self.autosave_failed;
+        let dirty_xlsx = self
+            .session
+            .active()
+            .is_some_and(|d| d.is_dirty() && d.path.as_deref().is_some_and(|p| p.ends_with(".xlsx")) && failed.get(&d.uid) != Some(&d.revision));
         // A workbook saved since an agent changed it is the person's again.
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -160,13 +167,30 @@ impl SheetApp {
             // Changes an agent made are saved only inside its folders (an agent's edit to a workbook
             // the person opened elsewhere waits for the person's own Save).
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                let roots = self.session.active().and_then(|d| self.agent_changed.get(&d.uid).cloned());
+            let saved = {
+                use gridcraft_engine::file_access;
+                let active = self.session.active();
+                let roots = active.and_then(|d| self.agent_changed.get(&d.uid).cloned());
+                let path = active.and_then(|d| d.path.clone()).unwrap_or_default();
                 let session = &mut self.session;
-                let _ = gridcraft_engine::file_access::confine(roots.as_ref(), || session.run("file.save", json!({})));
-            }
+                match file_access::confine(roots.as_ref(), || file_access::check_write(&path).is_ok().then(|| session.run("file.save", json!({})))) {
+                    Some(saved) => saved,
+                    None => return,
+                }
+            };
             #[cfg(target_arch = "wasm32")]
-            let _ = self.session.run("file.save", json!({}));
+            let saved = self.session.run("file.save", json!({}));
+            // A refused save (one that would drop a VBA project, #4351) is told once, not retried
+            // every two seconds behind the user's back.
+            if let Err(e) = saved {
+                if let Some(d) = self.session.active() {
+                    self.autosave_failed.insert(d.uid, d.revision);
+                }
+                // Closed workbooks' markers go, so the map stays as small as the open documents.
+                let docs = self.session.documents();
+                self.autosave_failed.retain(|uid, _| docs.iter().any(|d| d.uid == *uid));
+                self.message = Some(("GridCraft".into(), crate::clean_error(&e)));
+            }
         } else if self.ui.autosave && dirty_xlsx {
             // Keep checking even when no input arrives while the window is hidden.
             ctx.request_repaint_after(std::time::Duration::from_secs(2));

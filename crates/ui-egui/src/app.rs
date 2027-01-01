@@ -105,6 +105,7 @@ impl SheetApp {
             open_switch_windows: false,
             ui_window: None,
             parked: HashMap::new(),
+            autosave_failed: HashMap::new(),
             native_windows: false,
             arrange_windows: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -576,6 +577,115 @@ mod lifecycle_tests {
         let saved_at = app.grid.last_autosave;
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
         assert_eq!(app.grid.last_autosave, saved_at, "the same change is not saved a second time");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// #4351: a save AutoSave cannot make (it would drop a VBA project) is reported once and not
+    /// retried until the workbook changes again.
+    fn a_refused_autosave_is_reported_once_until_the_next_edit() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-refused-autosave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conflict.xlsx");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        let d = app.session.active_mut().unwrap();
+        d.path = Some(path.to_string_lossy().into_owned());
+        // Opened as a macro-free package that nevertheless carried a VBA project.
+        std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(b"inert vbaProject bytes".to_vec()));
+        d.vba_in_file = true;
+        d.package_kind = Some(gridcraft_xlsx::XlsxKind::Workbook);
+        let tick = |app: &mut SheetApp| {
+            app.grid.last_autosave = monotonic_ms() - 3000.0;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        };
+
+        tick(&mut app);
+        assert!(!path.exists(), "the refused save writes nothing");
+        assert!(app.message.take().is_some_and(|(_, m)| m.contains("VBA project")), "the refusal is shown");
+        tick(&mut app);
+        assert!(app.message.is_none(), "the same refusal is not retried and shown again");
+        app.run("cell.set", serde_json::json!({"cell": "A2", "input": "43"})).unwrap();
+        tick(&mut app);
+        assert!(app.message.is_some(), "a new edit is tried again");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// #4351: when the engine's active window changed without its interface state, AutoSave's
+    /// refusal is recorded and shown in the window whose workbook it refused.
+    fn a_refused_autosave_is_reported_in_the_saved_window() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-refused-autosave-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conflict.xlsx");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        let d = app.session.active_mut().unwrap();
+        d.path = Some(path.to_string_lossy().into_owned());
+        std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(b"inert vbaProject bytes".to_vec()));
+        d.vba_in_file = true;
+        d.package_kind = Some(gridcraft_xlsx::XlsxKind::Workbook);
+        let first = app.session.active_window().unwrap();
+        app.follow_active_window();
+        app.grid.last_autosave = monotonic_ms() - 3000.0;
+        app.session.new_workbook();
+        app.follow_active_window();
+        assert_ne!(app.ui_window(), Some(first), "the second window's state is current");
+        // The engine goes back to the first window, as a targeted command would, without the UI.
+        app.session.activate_window(first);
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.autosave(ctx));
+
+        assert_eq!(app.ui_window(), Some(first), "AutoSave works in the window it saves");
+        assert!(app.message.as_ref().is_some_and(|(_, m)| m.contains("VBA project")), "the refusal is shown in that window");
+        let uid = app.session.active().unwrap().uid;
+        assert!(app.autosave_failed.contains_key(&uid), "the failure is recorded for that workbook");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    /// #4351: a refusal is remembered for the workbook, not the window, so View › New Window on
+    /// the same unchanged workbook does not report it again; the next edit is tried again.
+    fn a_refused_autosave_is_not_reported_again_in_a_new_window() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("gridcraft-refused-autosave-new-window-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("conflict.xlsx");
+        app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).unwrap();
+        app.ui.autosave = true;
+        let d = app.session.active_mut().unwrap();
+        d.path = Some(path.to_string_lossy().into_owned());
+        std::sync::Arc::make_mut(&mut d.wb).vba_project = Some(std::sync::Arc::new(b"inert vbaProject bytes".to_vec()));
+        d.vba_in_file = true;
+        d.package_kind = Some(gridcraft_xlsx::XlsxKind::Workbook);
+        app.follow_active_window();
+        let tick = |app: &mut SheetApp| {
+            app.grid.last_autosave = monotonic_ms() - 3000.0;
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        };
+
+        tick(&mut app);
+        assert!(app.message.take().is_some_and(|(_, m)| m.contains("VBA project")), "the refusal is shown");
+        let first = app.ui_window();
+        app.run("view.newWindow", serde_json::json!({})).unwrap();
+        app.follow_active_window();
+        assert_ne!(app.ui_window(), first, "the new window's state is current");
+        tick(&mut app);
+        assert!(app.message.is_none(), "the new window does not report the same refusal again");
+        assert!(!path.exists(), "nothing is written");
+        app.run("cell.set", serde_json::json!({"cell": "A2", "input": "43"})).unwrap();
+        tick(&mut app);
+        assert!(app.message.is_some(), "a new edit is tried again");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

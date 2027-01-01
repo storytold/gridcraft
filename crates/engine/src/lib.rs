@@ -221,6 +221,15 @@ pub struct DocState {
     /// The format `path`'s content was recognised as when its extension doesn't name one (an
     /// XLSX called `budget.dat`): Save writes it back in that format.
     pub content_kind: Option<io::FileKind>,
+    /// The SpreadsheetML package kind the file was opened as (`.xlsx`, `.xlsm`, `.xltx`,
+    /// `.xltm`), read from the package's workbook content type. An ordinary Save writes a
+    /// macro-enabled kind back even when the file's name says otherwise, and any kind when the name
+    /// gives none (#4351).
+    pub package_kind: Option<gridcraft_xlsx::XlsxKind>,
+    /// Whether the document's current file carries the VBA project in memory: it did when the
+    /// file was opened, and it does after a save that wrote a macro-enabled package. An ordinary
+    /// Save that would write a macro-free package refuses rather than strip the project (#4351).
+    pub vba_in_file: bool,
     /// The file a read-only open came from (`readOnly` on a workbook with a password to modify).
     /// Save never writes over it, so the reservation holds; Save As to another file still works.
     pub read_only_source: Option<String>,
@@ -411,6 +420,8 @@ impl DocState {
             sheet_selections: vec![],
             unlocked_ranges: vec![],
             content_kind: None,
+            package_kind: None,
+            vba_in_file: false,
             read_only_source: None,
             scripts_trusted,
             trust,

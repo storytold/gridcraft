@@ -128,13 +128,21 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         s.close_document(0);
     }
     // Someone else may have made the file: its active content asks before it runs.
+    let xlsx = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx;
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
-    if crate::io::FileKind::from_path(&name).is_none() && gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Xlsx {
+    if crate::io::FileKind::from_path(&name).is_none() && xlsx {
         doc.content_kind = Some(crate::io::FileKind::Xlsx);
     }
+    // The package's own subtype (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`), from its workbook content
+    // type rather than its name: an ordinary Save writes the same one back (#4351).
+    if xlsx {
+        doc.package_kind = gridcraft_xlsx::package_kind(&bytes);
+    }
+    // The file carries the project even when its declared package type does not admit one.
+    doc.vba_in_file = doc.wb.vba_project.is_some();
     let i = s.add_document(doc);
     // The decrypted-workbook notice is for the info bar, not a message box.
     let shown: Vec<&str> = warnings.iter().map(String::as_str).filter(|w| *w != crate::io::DECRYPTED_NOTICE).collect();
@@ -160,6 +168,13 @@ fn same_file(a: &str, b: &str) -> bool {
 }
 
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
+    save_with(s, p, false)
+}
+
+/// `explicit` is Save As: the caller named the destination, so its extension picks the format
+/// even when the path is the document's own. An ordinary Save keeps the format the document's
+/// file was opened as.
+fn save_with(s: &mut Session, p: &Json, explicit: bool) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
         None => {
@@ -176,12 +191,29 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
     let d = s.doc_mut()?;
+    // The document's own file keeps the format its content had when opened; any other path goes by
+    // its extension, and so does Save As (`explicit`), which refuses an unknown one (#4351).
+    let own = d.path.as_deref() == Some(path.as_str());
+    let kind = save_kind(d, &path).filter(|_| !explicit || crate::io::FileKind::from_path(&path).is_some());
+    let package = save_package(d, &path, own && !explicit);
+    // An ordinary Save never silently strips a VBA project it loaded. When neither the file name
+    // nor the package type it was opened as carries one, writing would lose the project: ask for
+    // a format instead of overwriting the file (#4351).
+    let loaded_vba = d.vba_in_file && d.wb.vba_project.is_some();
+    if own && !explicit && kind == Some(crate::io::FileKind::Xlsx) && loaded_vba && !package.is_macro_enabled() {
+        let name = std::path::Path::new(&path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(&path);
+        return Err(bad(
+            "file.save",
+            format!(
+                "{name}: the workbook holds a VBA project, but its package type does not carry one. Save As .xlsm to keep the macros, or .xlsx to remove them."
+            ),
+        ));
+    }
     // Relative paths to linked workbooks are rewritten for the new folder.
-    let kind = save_kind(d, &path);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
     let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
+        Some(kind) => crate::io::save_bytes_as(wb, &path, kind, Some(package))?,
         None => crate::io::save_bytes(wb, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
@@ -203,6 +235,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
         }
         d.saved = d.wb.clone();
         d.path = Some(path.clone());
+        // The file just written is the one an ordinary Save writes back: remember its kind, and
+        // whether it carries the VBA project (Save As to a macro-free name drops it, as asked).
+        d.package_kind = if kind == Some(crate::io::FileKind::Xlsx) { Some(package) } else { None };
+        d.vba_in_file = kind == Some(crate::io::FileKind::Xlsx) && package.is_macro_enabled() && d.wb.vba_project.is_some();
     }
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
@@ -214,6 +250,24 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
 /// had when opened; any other path goes by its extension.
 fn save_kind(d: &DocState, path: &str) -> Option<crate::io::FileKind> {
     crate::io::FileKind::from_path(path).or(d.content_kind.filter(|_| d.path.as_deref() == Some(path)))
+}
+
+/// The package type (`.xlsx`, `.xlsm`, `.xltx`, `.xltm`) saving `d` at `path` writes. With
+/// `ordinary`, a Save to the document's own file rather than Save As (#4351):
+/// - an extension that names a type gives that type, unless the file was opened as a macro-enabled
+///   type and the extension names one that isn't: then it stays as it was opened, whether or not a
+///   VBA project is loaded;
+/// - an unknown or missing extension names no type, so the file stays the type it was opened as. If
+///   that could not be read, it is written as a plain workbook.
+///
+/// Any other save goes by the extension alone.
+fn save_package(d: &DocState, path: &str, ordinary: bool) -> gridcraft_xlsx::XlsxKind {
+    let by_name = gridcraft_xlsx::XlsxKind::from_path(path);
+    let named = crate::io::FileKind::from_path(path) == Some(crate::io::FileKind::Xlsx);
+    match d.package_kind.filter(|_| ordinary) {
+        Some(opened) if !named || (opened.is_macro_enabled() && !by_name.is_macro_enabled()) => opened,
+        _ => by_name,
+    }
 }
 
 /// Shown when a workbook with a Distinct Count PivotTable value field is saved as .xlsx for the first time (#3336): the
@@ -240,7 +294,7 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("saveAs".into(), json!({"saveAs": true})));
         return ok();
     }
-    save(s, p)
+    save_with(s, p, true)
 }
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {

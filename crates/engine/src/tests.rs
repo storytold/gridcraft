@@ -4841,6 +4841,262 @@ fn an_xlsx_opened_under_an_unknown_extension_saves_back_as_xlsx() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #4351: an ordinary Save keeps the VBA project of a macro-enabled package opened under `.xlsx`
+/// or an unknown suffix, instead of writing a macro-free workbook over it.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn ordinary_save_keeps_the_vba_project_of_a_macro_enabled_package() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-save-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let vba: Vec<u8> = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec();
+    let mut src = s();
+    src.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).vba_project = Some(vba.clone().into());
+    // The package's VBA part (or `None`), its content types, and whether the workbook still has
+    // its VBA relationship.
+    let read = |bytes: &[u8]| {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let mut vba = None;
+        if let Ok(mut part) = zip.by_name("xl/vbaProject.bin") {
+            let mut data = vec![];
+            std::io::Read::read_to_end(&mut part, &mut data).unwrap();
+            vba = Some(data);
+        }
+        let mut types = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut types).unwrap();
+        let mut rels = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/_rels/workbook.xml.rels").unwrap(), &mut rels).unwrap();
+        (vba, types, rels.contains("relationships/vbaProject"))
+    };
+    // Both macro-enabled kinds keep the subtype they were opened as, whatever the file is called.
+    for (seed, content_type, names) in [
+        ("book.xlsm", "sheet.macroEnabled.main+xml", ["control.xlsm", "misnamed.xlsx", "misnamed.dat"]),
+        ("book.xltm", "template.macroEnabled.main+xml", ["control.xltm", "template.xlsx", "template.dat"]),
+    ] {
+        let package = crate::io::save_bytes(&src.doc().unwrap().wb, seed).unwrap();
+        for name in names {
+            let path = dir.join(name);
+            std::fs::write(&path, &package).unwrap();
+            let mut s = s();
+            let opened = s.execute("file.open", json!({"path": path})).unwrap();
+            assert!(opened["warnings"].to_string().contains("were kept but not executed"), "{name}: {}", opened["warnings"]);
+            s.execute("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+            s.execute("file.save", json!({})).unwrap();
+            let saved = std::fs::read(&path).unwrap();
+            let (kept, types, rel) = read(&saved);
+            assert_eq!(kept.as_deref(), Some(vba.as_slice()), "{name}: the VBA project survives an ordinary Save");
+            assert!(types.contains(content_type), "{name}: the {content_type} content type is kept, got {types}");
+            assert!(types.contains("/xl/vbaProject.bin"), "{name}: the VBA part's content type is kept, got {types}");
+            assert!(rel, "{name}: the workbook keeps its VBA relationship");
+            let (wb, _) = crate::io::open_bytes(name, &saved).unwrap();
+            assert_eq!(wb.active().unwrap().value(CellRef::parse("B1").unwrap()), Value::text("edited"), "{name}");
+            assert!(!s.doc().unwrap().is_dirty(), "{name}: the save is the document's own");
+        }
+    }
+    // Save As to a macro-free name is an explicit choice: it writes a macro-free workbook.
+    let copy = dir.join("copy.xlsx");
+    let mut s = s();
+    s.execute("file.open", json!({"path": dir.join("control.xlsm")})).unwrap();
+    s.execute("file.saveAs", json!({"path": copy})).unwrap();
+    let (kept, types, rel) = read(&std::fs::read(&copy).unwrap());
+    assert_eq!(kept, None, "Save As .xlsx writes no VBA project");
+    assert!(!types.contains("macroEnabled") && !rel, "Save As .xlsx writes a macro-free package: {types}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #4351: Save As names the destination format even when that path is the document's own, so an
+/// explicit Save As to the `.xlsx` it was opened from writes a macro-free package.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as_to_the_documents_own_xlsx_path_writes_a_macro_free_package() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-save-as-own-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    let vba: Vec<u8> = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec();
+    let mut src = s();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).vba_project = Some(vba.into());
+    std::fs::write(&path, crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsm").unwrap()).unwrap();
+    let mut s = s();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    // An ordinary Save keeps the package kind it was opened as.
+    s.execute("file.save", json!({})).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let has_vba = |bytes: &[u8]| zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).is_ok_and(|mut z| z.by_name("xl/vbaProject.bin").is_ok());
+    assert!(has_vba(&saved), "the ordinary Save keeps the project");
+    // Save As to the same path is explicit: it goes by the `.xlsx` extension.
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    assert!(zip.by_name("xl/vbaProject.bin").is_err(), "Save As to the own .xlsx path writes no VBA project");
+    let mut types = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut types).unwrap();
+    assert!(!types.contains("macroEnabled"), "Save As to the own .xlsx path writes a macro-free package: {types}");
+    // The file just written is what an ordinary Save writes back, so it does not refuse.
+    s.execute("file.save", json!({})).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #4351: an ordinary Save never silently strips a VBA project. When the package type cannot be
+/// read, or declares a macro-free workbook part while a project is loaded, it asks for a format
+/// and leaves the file alone; Save As to `.xlsx` is the explicit way to drop the project.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn ordinary_save_refuses_to_strip_a_vba_project_it_cannot_keep() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-conflict-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let vba: Vec<u8> = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec();
+    let mut src = s();
+    std::sync::Arc::make_mut(&mut src.doc_mut().unwrap().wb).vba_project = Some(vba.into());
+    let package = crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsm").unwrap();
+    // Rewrites the workbook part's declared content type, leaving the VBA part and relationship.
+    let retype = |to: &str| -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+        let mut zip = zip::ZipArchive::new(Cursor::new(package.clone())).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut part = zip.by_index(i).unwrap();
+            let name = part.name().unwrap().to_string();
+            let mut data = Vec::new();
+            part.read_to_end(&mut data).unwrap();
+            if name == "[Content_Types].xml" {
+                let text = String::from_utf8(data).unwrap().replace(gridcraft_xlsx::XlsxKind::MacroWorkbook.main_content_type(), to);
+                data = text.into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+    // A package declaring a macro-free workbook part but carrying a readable VBA relationship.
+    let conflict = dir.join("conflict.xlsx");
+    std::fs::write(&conflict, retype(gridcraft_xlsx::XlsxKind::Workbook.main_content_type())).unwrap();
+    // A package whose workbook part declares a type nothing recognises, under an unknown suffix.
+    let unknown = dir.join("book.dat");
+    std::fs::write(&unknown, retype("application/xml")).unwrap();
+    for path in [&conflict, &unknown] {
+        let before = std::fs::read(path).unwrap();
+        let mut s = s();
+        let opened = s.execute("file.open", json!({"path": path})).unwrap();
+        assert!(opened["warnings"].to_string().contains("were kept but not executed"), "{}: {}", path.display(), opened["warnings"]);
+        s.execute("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+        let refused = s.execute("file.save", json!({})).unwrap_err().to_string();
+        assert!(refused.contains("Save As .xlsm"), "{}: {refused}", path.display());
+        assert_eq!(std::fs::read(path).unwrap(), before, "{}: the refused Save leaves the file alone", path.display());
+        assert!(s.doc().unwrap().is_dirty(), "{}: the refused Save keeps the document dirty", path.display());
+        // The explicit choice still works, and drops the project as asked.
+        let plain = path.with_extension("xlsx");
+        s.execute("file.saveAs", json!({"path": plain})).unwrap();
+        let saved = std::fs::read(&plain).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+        assert!(zip.by_name("xl/vbaProject.bin").is_err(), "{}: Save As .xlsx drops the project", path.display());
+        // The file it wrote is now its own, so a later ordinary Save does not refuse.
+        s.execute("file.save", json!({})).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #4351: an ordinary Save writes the package type a known extension gives, except that a file
+/// opened as macro-enabled stays so under a name that isn't, with a VBA project or without. An
+/// unknown or missing extension gives no type: the file stays the type it was opened as. Save As
+/// goes by the extension.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn ordinary_save_writes_the_package_type_of_the_name_unless_that_drops_the_macro_type() {
+    use gridcraft_xlsx::XlsxKind;
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-by-name-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let vba: Vec<u8> = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 inert vbaProject bytes".to_vec();
+    // A package of `kind`, with or without a VBA project, whose workbook part declares `declared`.
+    let package = |kind: XlsxKind, with_vba: bool, declared: XlsxKind| -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+        let mut wb = (*s().doc().unwrap().wb).clone();
+        wb.vba_project = with_vba.then(|| vba.clone().into());
+        let bytes = gridcraft_xlsx::write_xlsx_as(&wb, kind).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zip.len() {
+            let mut part = zip.by_index(i).unwrap();
+            let name = part.name().unwrap().to_string();
+            let mut data = Vec::new();
+            part.read_to_end(&mut data).unwrap();
+            if name == "[Content_Types].xml" {
+                data = String::from_utf8(data).unwrap().replace(kind.main_content_type(), declared.main_content_type()).into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+    // (file name, package written, VBA project, declared type, type after Save, VBA kept)
+    let cases = [
+        ("vba.xlsm", XlsxKind::MacroWorkbook, true, XlsxKind::Workbook, XlsxKind::MacroWorkbook, true),
+        ("plain.xlsm", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::MacroWorkbook, false),
+        ("plain.xltx", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::Template, false),
+        ("template.xlsm", XlsxKind::Template, false, XlsxKind::Template, XlsxKind::MacroWorkbook, false),
+        ("macro_novba.xlsx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, false),
+        ("macro_novba.xltx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, false),
+        ("macro_template_novba.xlsx", XlsxKind::MacroTemplate, false, XlsxKind::MacroTemplate, XlsxKind::MacroTemplate, false),
+        ("macro_vba.xlsx", XlsxKind::MacroWorkbook, true, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, true),
+        // Both names are macro-enabled types: the extension decides.
+        ("macro_template.xlsm", XlsxKind::MacroTemplate, true, XlsxKind::MacroTemplate, XlsxKind::MacroWorkbook, true),
+        // Unknown and missing extensions.
+        ("plain.dat", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::Workbook, false),
+        ("template.dat", XlsxKind::Template, false, XlsxKind::Template, XlsxKind::Template, false),
+        ("macro_novba.dat", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, false),
+        ("macro_template", XlsxKind::MacroTemplate, true, XlsxKind::MacroTemplate, XlsxKind::MacroTemplate, true),
+    ];
+    for (name, kind, with_vba, declared, expected, kept) in cases {
+        let path = dir.join(name);
+        std::fs::write(&path, package(kind, with_vba, declared)).unwrap();
+        let mut s = s();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+        s.execute("file.save", json!({})).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(gridcraft_xlsx::package_kind(&saved), Some(expected), "{name}: the saved type matches the name");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+        assert_eq!(zip.by_name("xl/vbaProject.bin").is_ok(), kept, "{name}: the VBA project is kept exactly when there is one");
+        // A second Save writes the same type.
+        s.execute("file.save", json!({})).unwrap();
+        assert_eq!(gridcraft_xlsx::package_kind(&std::fs::read(&path).unwrap()), Some(expected), "{name}: saved twice");
+        // Save As to the same name goes by its extension, and refuses one it doesn't know.
+        let by_name = matches!(path.extension().and_then(|e| e.to_str()), Some("xlsx" | "xlsm" | "xltx")).then(|| XlsxKind::from_path(name));
+        let saved_as = s.execute("file.saveAs", json!({"path": path}));
+        assert_eq!(saved_as.is_ok(), by_name.is_some(), "{name}: Save As");
+        assert_eq!(gridcraft_xlsx::package_kind(&std::fs::read(&path).unwrap()), by_name.or(Some(expected)), "{name}: Save As goes by the name");
+        // From then on that is the file's type.
+        s.execute("file.save", json!({})).unwrap();
+        assert_eq!(gridcraft_xlsx::package_kind(&std::fs::read(&path).unwrap()), by_name.or(Some(expected)), "{name}: Save after Save As");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #4351: Save As goes by the destination's extension even on the document's own path, so an unknown one is refused rather than written as the format the file was opened as.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as_to_an_unknown_extension_is_refused_even_on_the_documents_own_path() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-vba-save-as-dat-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut src = s();
+    src.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    let path = dir.join("book.dat");
+    std::fs::write(&path, crate::io::save_bytes(&src.doc().unwrap().wb, "book.xlsx").unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let mut s = s();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "edited"})).unwrap();
+    assert!(s.execute("file.saveAs", json!({"path": path})).is_err(), "Save As to an unknown extension is refused");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the refused Save As leaves the file alone");
+    // An ordinary Save to the same own path still writes the format it was opened as.
+    s.execute("file.save", json!({})).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn validation_formulas_are_relative_and_see_the_new_value() {
     let mut s = s();
