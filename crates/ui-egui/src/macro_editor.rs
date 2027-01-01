@@ -302,8 +302,11 @@ pub fn summary(st: &Step) -> String {
                 ("selection.set", _, _, Some(r)) => format!("Select {r}"),
                 _ => {
                     let label = command_label(id);
-                    let args: Vec<String> =
-                        params.as_object().map(|o| o.iter().take(3).map(|(k, v)| format!("{k}: {}", short(v))).collect()).unwrap_or_default();
+                    // The conversion options a recording adds to each step that reads text say little here.
+                    let args: Vec<String> = params
+                        .as_object()
+                        .map(|o| o.iter().filter(|(k, _)| *k != "dataConversion").take(3).map(|(k, v)| format!("{k}: {}", short(v))).collect())
+                        .unwrap_or_default();
                     if args.is_empty() { label } else { format!("{label} · {}", args.join(", ")) }
                 }
             }
@@ -2595,6 +2598,9 @@ mod tests {
         assert_eq!(category(&s[1]).1, Cat::Purple);
         let long = Step::command("home.bold", json!({"range": "A1:B2"}));
         assert!(summary(&long).contains("range: A1:B2"), "{}", summary(&long));
+        // The conversion options of a recorded step don't take the place of what it does.
+        let recorded = Step::command("range.setValues", json!({"dataConversion": {"removeLeadingZeros": true}, "range": "A1", "values": [["x"]]}));
+        assert!(summary(&recorded).contains("range: A1") && !summary(&recorded).contains("dataConversion"), "{}", summary(&recorded));
     }
 
     #[test]

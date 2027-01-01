@@ -7954,10 +7954,44 @@ fn a_replay_reads_text_under_the_options_it_was_entered_with() {
         assert_eq!(v(&r, cell), v(&s, cell), "{cell}");
     }
     assert!(r.prefs.data_conversion.all(), "the replay doesn't change the session's options");
-    // With the defaults the journal is as it was before the options existed.
-    let mut s = self::s();
+}
+
+/// The other direction: what was entered under the defaults is the same where every conversion is
+/// off. An entry without the parameter, as older journals have, follows the session it runs in.
+#[test]
+fn a_replay_reads_text_under_the_defaults_it_was_entered_with() {
+    let mut s = s();
     s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
-    assert_eq!(s.journal.last().unwrap().1, json!({"cell": "A1", "input": "0042"}));
+    s.execute("range.setValues", json!({"range": "A2", "values": [["0043", "12345678901234567"]]})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": "0045\t1E5", "at": "A3"})).unwrap();
+    let own = json!({"removeLeadingZeros": false});
+    s.execute("cell.set", json!({"cell": "A4", "input": "0046", "dataConversion": own})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "A4")), (Value::Number(42.0), Value::text("0046")));
+    let defaults = serde_json::to_value(gridcraft_core::parse::DataConversion::default()).unwrap();
+    let carried: Vec<_> = s.journal.iter().map(|(id, p)| (id.as_str(), p.get("dataConversion"))).filter(|(id, _)| *id != "file.new").collect();
+    assert_eq!(
+        carried,
+        [
+            ("cell.set", Some(&defaults)),
+            ("range.setValues", Some(&defaults)),
+            ("home.bold", None),
+            ("edit.paste", Some(&defaults)),
+            ("cell.set", Some(&own))
+        ]
+    );
+    let mut r = self::s();
+    r.execute("app.dataConversion", json!({"all": false})).unwrap();
+    let options = r.prefs.data_conversion;
+    for (id, p) in s.journal.iter() {
+        r.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    }
+    for cell in ["A1", "A2", "B2", "A3", "B3", "A4"] {
+        assert_eq!(v(&r, cell), v(&s, cell), "{cell}");
+    }
+    assert_eq!(r.prefs.data_conversion, options, "the replay doesn't change the session's options");
+    r.execute("cell.set", json!({"cell": "A5", "input": "0042"})).unwrap();
+    assert_eq!(v(&r, "A5"), Value::text("0042"));
 }
 
 /// `dataConversion` applies to one call, whether it succeeds, fails or nests; anything but an object
@@ -8006,6 +8040,45 @@ fn recorded_steps_keep_the_options_they_ran_under() {
     s.execute("edit.clearAll", json!({"range": "A1:B1"})).unwrap();
     s.execute("automate.runScript", json!({"name": "Recorded"})).unwrap();
     assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::text("0042"), Value::text("0043")));
+}
+
+/// A script and a macro recorded under the defaults enter the same numbers where the conversions
+/// are off. A macro or script run while recording keeps the options with the steps that read them
+/// and adds nothing to the others.
+#[test]
+fn recorded_steps_keep_the_defaults_they_ran_under() {
+    let mut s = s();
+    let commands = json!([
+        {"command": "home.bold", "params": {"range": "B1"}},
+        {"command": "cell.set", "params": {"cell": "B1", "input": "0043"}},
+        {"command": "home.italic", "params": {"range": "B1"}}
+    ]);
+    s.execute("macro.save", json!({"macro": {"name": "Codes", "steps": commands}})).unwrap();
+    s.execute("macro.record", json!({"name": "RecordedMacro", "relative": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("macro.run", json!({"name": "Codes", "onConflict": "overwrite"})).unwrap();
+    let ran = s.recorder.as_ref().unwrap().ran.values().next().unwrap().clone();
+    let defaults = serde_json::to_value(gridcraft_core::parse::DataConversion::default()).unwrap();
+    assert_eq!(ran.iter().map(|(_, p)| p.get("dataConversion")).collect::<Vec<_>>(), [None, Some(&defaults), None]);
+    s.execute("macro.record", json!({"stop": true})).unwrap();
+    s.execute("automate.newScript", json!({"name": "Codes", "commands": commands})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Codes"})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "RecordedScript"})).unwrap();
+    s.execute("app.dataConversion", json!({"all": false})).unwrap();
+    let options = s.prefs.data_conversion;
+    for (id, params) in
+        [("automate.runScript", json!({"name": "RecordedScript"})), ("macro.run", json!({"name": "RecordedMacro", "onConflict": "overwrite"}))]
+    {
+        s.execute("edit.clearAll", json!({"range": "A1:B1"})).unwrap();
+        s.execute(id, params).unwrap();
+        assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::Number(42.0), Value::Number(43.0)), "{id}");
+        assert_eq!(s.prefs.data_conversion, options, "{id}");
+    }
+    // The macro itself, saved without the parameter, follows the options of the session.
+    s.execute("macro.run", json!({"name": "Codes", "onConflict": "overwrite"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("0043"));
 }
 
 /// A CSV written from a negative number in accounting parentheses opens as it was saved.
@@ -9688,7 +9761,8 @@ fn journal_is_capped_by_serialized_size() {
     assert_eq!(s.journal.last().unwrap().1["n"], 11, "the newest entries stay");
     // Small entries are kept as they were.
     s.execute("cell.set", json!({"cell": "A2", "input": "=SUM(A1)"})).unwrap();
-    assert_eq!(s.journal.last().unwrap(), &("cell.set".to_string(), json!({"cell": "A2", "input": "=SUM(A1)"})));
+    let (id, params) = s.journal.last().unwrap();
+    assert_eq!((id.as_str(), &params["cell"], &params["input"]), ("cell.set", &json!("A2"), &json!("=SUM(A1)")));
 }
 
 #[test]
