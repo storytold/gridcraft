@@ -1121,6 +1121,12 @@ impl Page {
             if pw == 0 || ph == 0 || px > MAX_IMAGE_PIXELS || (rgba.len() as u64) < px * 4 {
                 return false;
             }
+            // Reject an over-budget unknown picture before allocating and hashing its pixels.
+            let over_budget = px * 4 > room;
+            let same_size = self.images.iter().chain(&added).any(|o| o.width == pw && o.height == ph);
+            if over_budget && !same_size {
+                return false;
+            }
             // Every placement appends its own image operators, even when it reuses an XObject.
             content = content.saturating_add(IMAGE_CONTENT_BYTES);
             if content > MAX_PAGE_CONTENT {
@@ -1128,11 +1134,6 @@ impl Page {
             }
             let (rgb, alpha) = rgba_planes(rgba, px as usize);
             let img = ImageData::new(pw, ph, rgb, alpha);
-            let over_budget = px * 4 > room;
-            let same_size = self.images.iter().chain(&added).any(|o| o.width == pw && o.height == ph);
-            if over_budget && !same_size {
-                return false;
-            }
             if self.images.iter().chain(&added).any(|o| o.same(&img)) {
                 // A repeated picture reuses its XObject and adds no image memory.
                 continue;
