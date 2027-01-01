@@ -32,6 +32,7 @@ fn code(v: &Json, n: i32) {
 #[test]
 fn binary_ranges_are_exact_owned_and_do_not_move_cursors_or_corrupt_refused_writes() {
     let p = path();
+    let bytes = std::fs::read(&p).unwrap();
     let mut s = configured(&p, true);
     assert!(open(&mut s, &p, 1, "binary").is_null());
     assert!(open(&mut s, &p, 2, "binary").is_null());
@@ -46,9 +47,11 @@ fn binary_ranges_are_exact_owned_and_do_not_move_cursors_or_corrupt_refused_writ
     let prefix = read(&mut s, 2, 1);
     assert_eq!(prefix["data"], "MDE=");
     assert_eq!(prefix["locked"], true);
-    let bytes = std::fs::read(&p).unwrap();
     code(&write(&mut s, 2, 2, b"BLOCKED"), 70);
-    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+    // Windows locks also exclude an independent OS reader. Inspect through the owner.
+    let unchanged = read(&mut s, 1, 1);
+    assert!(unchanged["error"].is_null(), "{unchanged}");
+    assert_eq!(unchanged["data"], crate::io::base64_encode(&bytes));
     assert_eq!(s.call(1, &json!({"op":"info","number":2}))["position"], 1);
     assert!(write(&mut s, 2, 6, b"Z").is_null());
     assert!(write(&mut s, 1, 3, b"OWN").is_null());
