@@ -400,7 +400,9 @@ fn an_unfilled_plot_area_with_blur_emits_no_transparent_image() {
     let prims = rendered(&bordered, kind);
     assert!(!prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the blur is still skipped for the unfilled plot");
     assert!(
-        prims.iter().any(|p| matches!(p, Prim::Rect { fill: None, stroke: Some((color, width)), .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        prims
+            .iter()
+            .any(|p| matches!(p, Prim::Rect { fill: None, stroke: Some((color, width)), .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
         "the configured plot border stays drawn"
     );
 }
@@ -441,6 +443,8 @@ fn an_oversized_shape_blur_falls_back_to_the_crisp_fill() {
 fn the_raster_work_allowance_is_cumulative_across_a_drawing() {
     let kind = ChartKind::ColumnClustered;
     let mut only_plot = chart(kind);
+    // The plot area needs a fill to blur: an unfilled one has nothing to rasterise.
+    only_plot.format.plot_area.fill = Some([255, 255, 255, 255]);
     only_plot.format.plot_area.effects.blur = Some(gridcraft_model::ChartBlur { radius: 30.0 });
     assert!(rendered(&only_plot, kind).iter().any(|p| matches!(p, Prim::Image { .. })), "the plot-area blur alone fits the drawing allowance");
     let mut both = only_plot;

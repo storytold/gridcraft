@@ -917,6 +917,39 @@ fn a_transparent_polygon_fill_paints_nothing_in_pdf_output() {
 }
 
 #[test]
+fn a_blurred_unfilled_plot_area_embeds_no_transparent_image() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();
+    s.execute("insert.chart", json!({"range": "A1:B2", "type": "column"})).unwrap();
+    let (plain, _) = pdf_of(&mut s, json!({}));
+    let images = |pdf: &[u8]| String::from_utf8_lossy(pdf).matches("/Subtype /Image").count();
+    assert_eq!(images(&plain), 0, "a plain chart embeds no image");
+    // The plot area has no fill: its blur has nothing to blur, so no transparent raster is
+    // embedded (and none of the document image budget is spent on it).
+    s.execute("chart.set", json!({"format": {"plot_area": {"effects": {"blur": {"radius": 4}}}}})).unwrap();
+    let (blurred, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(images(&blurred), 0, "a blurred unfilled plot area embeds no transparent image");
+
+    // A worksheet picture after the chart still reaches the page: the transparent raster the
+    // blurred plot area used to emit spent the document image room the picture needs.
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 120, 200, 255]));
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let d = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut d.wb);
+    let id = wb.next_object_id();
+    wb.sheet_mut(0).unwrap().images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(8, 0), dx: 0.0, dy: 0.0, width: 40.0, height: 40.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
+        data: png.into(),
+        mime: "image/png".into(),
+        alt: String::new(),
+    });
+    let (with_picture, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(images(&with_picture), 1, "the worksheet picture is embedded beside the chart");
+}
+
+#[test]
 fn a_chart_picture_fill_prints_as_one_image() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["Qty", "Sold"], ["Apples", 3]]})).unwrap();

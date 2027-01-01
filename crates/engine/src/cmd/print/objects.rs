@@ -1031,7 +1031,7 @@ mod tests {
         let size = 10.0_f32;
         let (x, y) = (100.0_f32, 140.0_f32);
         let w = Measure::text_width_font(&PdfMeasure, text, size, false, None);
-        let title = Prim::Text {
+        let title = |rotation: f32| Prim::Text {
             role: "y_axis_title".into(),
             format: Box::new(ChartTextFormat::default()),
             x,
@@ -1042,9 +1042,9 @@ mod tests {
             bold: false,
             align: HAlign::Center,
             valign: VAlign::Top,
-            rotation: -std::f32::consts::FRAC_PI_2,
+            rotation,
         };
-        let b = text_bounds(&title).expect("a finite rotated title has bounds");
+        let b = text_bounds(&title(-std::f32::consts::FRAC_PI_2)).expect("a finite rotated title has bounds");
         // Rotated -90° about the anchor: the unrotated box (x - w/2..x + w/2, y - 0.1s..y + 1.15s)
         // maps to x - 0.1s..x + 1.15s across and y - w/2..y + w/2 down.
         let close = |a: f32, e: f32, what: &str| assert!((a - e).abs() < 0.02, "{what}: {a} vs {e}");
@@ -1054,9 +1054,7 @@ mod tests {
         close(b.3, y + w / 2.0, "bottom edge reaches the title's bottom end");
         assert!(b.1 <= y - w / 2.0 + 0.001, "a later shape in the top strip overlaps the rotated title");
 
-        let mut upright = title;
-        upright.rotation = 0.0;
-        let u = text_bounds(&upright).expect("unrotated bounds");
+        let u = text_bounds(&title(0.0)).expect("unrotated bounds");
         assert!((u.0 - (x - w / 2.0)).abs() < 0.01 && (u.2 - (x + w / 2.0)).abs() < 0.01, "unrotated horizontal bounds: {u:?}");
         assert!((u.1 - (y - 0.1 * size)).abs() < 0.01 && (u.3 - (y + 1.15 * size)).abs() < 0.01, "unrotated vertical bounds: {u:?}");
     }

@@ -273,7 +273,7 @@ pub(crate) fn paint(
     let Some((scale, border, work)) = fit_effect_scale(effects, ink_w, ink_h, pad, zoom, base_scale) else {
         return false;
     };
-    if !spend_frame_budget(p, frame, cache_key, work) {
+    if !spend_frame_budget(p, frame, work) {
         return false;
     }
     // `top_left` cancels out of the mask; with the origin at zero the returned origin is
@@ -714,7 +714,7 @@ fn fits_frame_budget(spent: u64, work: u64) -> bool {
     spent.checked_add(work).is_some_and(|total| total <= MAX_FRAME_WORK)
 }
 
-fn spend_frame_budget(p: &Painter, frame: u64, key: u64, work: u64) -> bool {
+fn spend_frame_budget(p: &Painter, frame: u64, work: u64) -> bool {
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
     cache.advance(frame);
@@ -1176,7 +1176,7 @@ mod tests {
                     let key = 0x5a00 + i;
                     if cached_layers(&p, key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, key, 2_070_000) {
+                    } else if spend_frame_budget(&p, frame, 2_070_000) {
                         store_cached_layers(&p, key, Vec::new(), 0, 2_070_000, frame);
                         drawn.push(true);
                     } else {
@@ -1251,7 +1251,7 @@ mod tests {
                 for (key, work) in &specs {
                     if cached_layers(&p, *key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                    } else if spend_frame_budget(&p, frame, *work) {
                         store_cached_layers(&p, *key, Vec::new(), 0, *work, frame);
                         drawn.push(true);
                     } else {
@@ -1288,7 +1288,7 @@ mod tests {
                 for (key, work) in &specs {
                     if cached_layers(&p, *key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                    } else if spend_frame_budget(&p, frame, *work) {
                         store_cached_layers(&p, *key, Vec::new(), 0, *work, frame);
                         drawn.push(true);
                     } else {
@@ -1319,16 +1319,12 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 let p = ui.painter().clone();
                 let frame = p.ctx().cumulative_frame_nr();
-                let specs: &[(u64, u64)] = if frame_index == 0 {
-                    &[(l, w), (l, w), (x, xw)]
-                } else {
-                    &[(l, w), (y, yw), (l, w), (x, xw)]
-                };
+                let specs: &[(u64, u64)] = if frame_index == 0 { &[(l, w), (l, w), (x, xw)] } else { &[(l, w), (y, yw), (l, w), (x, xw)] };
                 let mut drawn = Vec::new();
                 for (key, work) in specs {
                     if cached_layers(&p, *key, frame).is_some() {
                         drawn.push(true);
-                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                    } else if spend_frame_budget(&p, frame, *work) {
                         store_cached_layers(&p, *key, Vec::new(), oversized, *work, frame);
                         drawn.push(true);
                     } else {

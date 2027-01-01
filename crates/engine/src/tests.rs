@@ -566,6 +566,42 @@ fn small_edits_keep_the_full_undo_depth() {
 }
 
 #[test]
+fn drag_previews_fold_into_their_owned_undo_entry_at_the_history_limit() {
+    use std::sync::Arc;
+    let mut session = s();
+    session.execute("cell.set", json!({"cell": "A1", "input": "start"})).unwrap();
+    for number in 0..99 {
+        session.execute("cell.set", json!({"cell": "B1", "input": format!("b{number}")})).unwrap();
+    }
+    assert_eq!(session.doc().unwrap().undo.len(), 100, "the undo stack is full");
+    let token = 7u64;
+    session.merge_undo("cell.set", token);
+    session.execute("cell.set", json!({"cell": "A1", "input": "drag 1"})).unwrap();
+    assert_eq!(session.doc().unwrap().undo.len(), 100, "the first preview makes the drag's one step at the cap");
+    let oldest = Arc::as_ptr(&session.doc().unwrap().undo[0].wb) as usize;
+    for step in 2..=6 {
+        session.merge_undo("cell.set", token);
+        session.execute("cell.set", json!({"cell": "A1", "input": format!("drag {step}")})).unwrap();
+        assert_eq!(session.doc().unwrap().undo.len(), 100, "preview {step} adds no step and trims nothing");
+        assert_eq!(Arc::as_ptr(&session.doc().unwrap().undo[0].wb) as usize, oldest, "preview {step} evicts no earlier history");
+        assert_eq!(v(&session, "A1"), Value::from(format!("drag {step}")));
+    }
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::from("start"), "one undo returns to the drag's starting state");
+    assert_eq!(v(&session, "B1"), Value::from("b98"), "the history before the drag is intact");
+    session.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::from("drag 6"));
+
+    session.execute("cell.set", json!({"cell": "A1", "input": "other"})).unwrap();
+    session.merge_undo("cell.set", token);
+    session.execute("cell.set", json!({"cell": "A1", "input": "drag 7"})).unwrap();
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::from("other"), "an intervening command keeps its own step");
+    session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&session, "A1"), Value::from("drag 6"), "the drag step before it stays a separate step");
+}
+
+#[test]
 fn shape_text_edit_undo_redo_and_noop() {
     let mut s = s();
     let id = s.execute("insert.textBox", json!({"at": "C4", "width": 210, "height": 90, "text": "Original"})).unwrap()["shape"].clone();

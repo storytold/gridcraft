@@ -776,12 +776,17 @@ pub fn render_drawing_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f3
     ctx.out.extend(effects::backdrop(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster, false));
     let area_stroke = (border > 0.0).then_some((area_style.border.unwrap_or(GRID), border));
     let area_filter_applies = area_style.picture.is_none() && area_style.pattern.is_none() && area_style.gradient.is_none();
+    // A transparent chart area has no fill to filter: rasterising it would emit a transparent
+    // image that paints nothing and still spends the export image budget.
+    let area_fills = area_filter_applies && chart_fill[3] != 0;
     let mut area_soft_edge_applied = false;
-    let filtered = area_filter_applies
+    let filtered = area_fills
         .then(|| effects::filtered_fill(&area_shape, chart_fill, &area_style.effects, &mut ctx.raster, &mut area_soft_edge_applied))
         .flatten();
     let area_fill_filter = if !area_filter_applies {
         effects::FillFilter::Skipped
+    } else if !area_fills {
+        effects::FillFilter::Unavailable
     } else if area_soft_edge_applied {
         effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {

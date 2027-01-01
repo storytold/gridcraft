@@ -205,9 +205,11 @@ fn an_equation_masquerading_as_a_shape_cannot_expose_shape_actions() {
     }
 }
 
+/// The shape palette's "No change" entry leaves the shape untouched. Translations live in
+/// `storytold/craft-i18n`, so a non-English interface falls back to the English labels here.
 #[test]
-fn portuguese_shape_palettes_translate_no_change_and_leave_the_shape_unchanged() {
-    for label in ["Preenchimento da Forma", "Contorno da Forma"] {
+fn shape_palette_no_change_leaves_the_shape_unchanged() {
+    for label in ["Shape Fill", "Shape Outline"] {
         let mut session = session_with_table();
         let id = session.execute("insert.shape", json!({"kind":"rectangle", "at":"D4"})).unwrap()["shape"].as_u64().unwrap() as u32;
         let mut h = harness(session);
@@ -219,8 +221,7 @@ fn portuguese_shape_palettes_translate_no_change_and_leave_the_shape_unchanged()
         let undo = h.state().session.active().unwrap().undo.len();
         h.get_by_label(label).click();
         h.run_steps(3);
-        assert!(h.query_by_label("No change").is_none());
-        h.get_by_label("Sem alteração").click();
+        h.get_by_label("No change").click();
         h.run_steps(3);
         assert_eq!(h.state().session.journal.len(), journal, "{label}: no color command");
         assert_eq!(h.state().session.active().unwrap().undo.len(), undo, "{label}: no edit to undo");
@@ -804,6 +805,31 @@ fn shape_gallery_tile_paints_the_preset_geometry() {
         })
         .count();
     assert!(paths > 0, "the Arc tile paints its geometry inside {tile:?}");
+}
+
+/// A shape inserted from the chart's toolbar lands clear of the chart's right edge, so an
+/// opaque chart does not hide it, and the new shape is selected.
+#[test]
+fn inserted_shapes_clear_the_covering_chart() {
+    let (session, id) = session_with_chart();
+    let mut h = harness(session);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+    h.state_mut().session.journal.clear();
+    h.get_by_label("More Shapes").click();
+    h.run_steps(3);
+    h.get_by_label("Arc").click();
+    h.run_steps(3);
+    let (_, params) =
+        h.state().session.journal.iter().rev().find(|(command, _)| command == "insert.shape").expect("the gallery tile runs insert.shape");
+    let chart = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    let dx = params["dx"].as_f64().expect("the insertion carries an x offset");
+    assert!(dx >= f64::from(chart.dx + chart.width), "the shape starts right of the chart's right edge: dx={dx}, chart={chart:?}");
+    let selected = h.state().selected_object.expect("the inserted shape stays selected");
+    assert_eq!(selected.kind, ObjKind::Shape, "the selection is the inserted shape");
+    let shape = h.state().session.doc().unwrap().wb.active().unwrap().shapes.iter().find(|s| s.id == selected.id).unwrap();
+    assert!((f64::from(shape.anchor.dx) - dx).abs() < 1e-6, "the stored shape keeps the uncovered offset");
 }
 
 /// Picking a gallery tile inserts that preset at the chart's anchor cell and feeds Recent.

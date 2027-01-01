@@ -175,11 +175,14 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     ctx.out.extend(effects::backdrop(&shape, effect_fill, &style.effects, &mut ctx.raster, false));
     let stroke = (width > 0.0).then_some((style.border.unwrap_or(GRID), width));
     let filter_applies = style.picture.is_none() && style.pattern.is_none() && style.gradient.is_none();
+    // An unfilled plot area has no fill to filter: rasterising it would emit a transparent image
+    // that paints nothing and still spends the export image budget.
+    let fills = filter_applies && fill_color[3] != 0;
     let mut soft_edge_applied = false;
-    let filtered = filter_applies
+    let filtered = fills
         .then(|| effects::filtered_fill(&shape, style.solid_fill().unwrap_or(fill_color), &style.effects, &mut ctx.raster, &mut soft_edge_applied))
         .flatten();
-    let replacement = filter_applies
+    let replacement = fills
         .then(|| filtered.is_none().then(|| effects::fallback_fill(&shape, style.solid_fill().unwrap_or(fill_color), &style.effects)).flatten())
         .flatten();
     if replacement.is_some() {
@@ -187,6 +190,8 @@ fn plot_surface(ctx: &mut Ctx, plot: Bx, chart: &Chart) {
     }
     let fill_filter = if !filter_applies {
         effects::FillFilter::Skipped
+    } else if !fills {
+        effects::FillFilter::Unavailable
     } else if soft_edge_applied {
         effects::FillFilter::Rasterised { soft_edge: true }
     } else if filtered.is_some() {

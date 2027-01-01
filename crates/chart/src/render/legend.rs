@@ -2,8 +2,8 @@ use super::frame::{Bx, on};
 use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, WHITE,
-    auto_name, effects, fill, pattern, series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign,
+    WHITE, auto_name, effects, fill, pattern, series_color,
 };
 use gridcraft_model::LegendPos;
 

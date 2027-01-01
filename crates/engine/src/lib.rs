@@ -464,6 +464,47 @@ fn push_history_with_budget(
     trim_to_budget(history, byte_budget);
 }
 
+/// Records the undo step of a command, unless it folds into the entry a drag owns.
+///
+/// A drag's previews share one undo step: the first preview pushes it, the later ones fold into
+/// it, so the history limit never trims an earlier edit for a preview and the drag's starting
+/// snapshot survives.
+fn push_undo_entry(
+    d: &mut DocState,
+    owned: &mut Option<(u64, std::sync::Weak<Workbook>)>,
+    label: String,
+    wb: &Arc<Workbook>,
+    sel: Selection,
+    history_lifetimes: std::collections::HashMap<(u64, u32), ChartLifetime>,
+    merge_token: Option<u64>,
+) {
+    if folds_into_owned_entry(owned.as_ref(), merge_token, d.undo.last().map(|entry| &entry.wb)) {
+        return;
+    }
+    push_entry(&mut d.undo, label, wb.clone(), &d.wb, sel, history_lifetimes);
+    if let Some(token) = merge_token {
+        *owned = Some((token, Arc::downgrade(wb)));
+    }
+}
+
+/// Whether a command tagged with a drag token folds into the undo entry that drag owns.
+///
+/// The fold needs the owned entry to still be the last one: an intervening command then keeps
+/// its own step, and the drag's next preview starts a step of its own. The entry is identified
+/// by its snapshot, not by a history length, which the history limit moves.
+fn folds_into_owned_entry(
+    owned: Option<&(u64, std::sync::Weak<Workbook>)>,
+    merge_token: Option<u64>,
+    last: Option<&Arc<Workbook>>,
+) -> bool {
+    let Some(token) = merge_token else { return false };
+    let Some((owned_token, owned_wb)) = owned else { return false };
+    if *owned_token != token {
+        return false;
+    }
+    owned_wb.upgrade().is_some_and(|owned| last.is_some_and(|last| Arc::ptr_eq(last, &owned)))
+}
+
 /// Adds a step without applying the limits: inside a command they wait for the outermost
 /// command to collapse its steps (see [`Session::trim_history`]).
 fn push_entry(
@@ -773,6 +814,12 @@ pub struct Session {
     group_epoch: u64,
     /// Where the last group ended, so `execute` can tell a command's own changes from its group's.
     group_step: Option<GroupStep>,
+    /// The command and the drag token whose next run folds into that drag's undo entry
+    /// ([`Session::merge_undo`]).
+    undo_merge: Option<(String, u64)>,
+    /// The undo entry a drag token owns: the token and the entry's start snapshot. The snapshot is
+    /// held weakly, so the entry's own history keeps it alive only while the entry is there.
+    undo_owned: Option<(u64, std::sync::Weak<Workbook>)>,
     /// The document and workbook a rolled-back undo group restored during the running command:
     /// settlement syncs the chart lifetimes from that workbook, not the command's own start.
     chart_restored: Option<(u64, Arc<Workbook>)>,
@@ -920,10 +967,33 @@ impl Session {
         command_specs().iter().map(|c| c.info(self)).collect()
     }
 
+    /// The drag token for the command about to run, when the caller tagged this command.
+    ///
+    /// Only the outermost command takes it: a nested command runs inside the tagged one and
+    /// leaves the tag to it.
+    fn take_merge_token(&mut self, id: &str) -> Option<u64> {
+        if self.depth != 0 {
+            return None;
+        }
+        self.undo_merge.take().filter(|(command, _)| command == id).map(|(_, token)| token)
+    }
+
+    /// Tags the next run of `id` as one preview of the drag identified by `token`.
+    ///
+    /// The drag's first preview pushes its undo step as usual; later previews with the same
+    /// token fold into that entry instead of pushing a new step before the history limit trims
+    /// anything, so a drag at the undo limit neither evicts earlier edits nor loses its starting
+    /// snapshot. Only the named command folds: an intervening command keeps its own step, and
+    /// the drag's next preview starts a step of its own.
+    pub fn merge_undo(&mut self, id: &str, token: u64) {
+        self.undo_merge = Some((id.to_string(), token));
+    }
+
     /// Runs a command by id. Undoable commands record a history step when the workbook changed,
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        let merge_token = self.take_merge_token(id);
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if let Err(why) = (spec.enabled)(self) {
             return Err(EngineError::Disabled(id.to_string(), why));
@@ -1148,7 +1218,7 @@ impl Session {
                     .and_then(|c| c.saved.as_ref())
                     .map(ChartLifetimes::histories)
                     .unwrap_or_else(|| d.chart_lifetimes.histories());
-                push_entry(&mut d.undo, label, wb, &d.wb, sel, history_lifetimes);
+                push_undo_entry(d, &mut self.undo_owned, label, &wb, sel, history_lifetimes, merge_token);
                 d.redo.clear();
             }
             // Inside a group the redo history waits for the group: `group_end` clears it when the
