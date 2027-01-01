@@ -10004,6 +10004,28 @@ fn insert_link_obeys_the_insert_hyperlinks_permission() {
     assert!(!sh.hyperlinks.contains_key(&CellRef::parse("A1").unwrap()));
 }
 
+/// With Insert hyperlinks allowed, a locked cell in an Allow Edit Range can gain and lose a link:
+/// at once in a range without a password, in one with a password once it's unlocked.
+#[test]
+fn insert_link_keeps_allow_edit_ranges() {
+    let mut s = s();
+    // Ranges are added before protecting: a protected sheet refuses `add`.
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Open", "range": "A1"})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
+    s.execute("review.protectSheet", json!({"insertHyperlinks": true})).unwrap();
+
+    let err = s.execute("insert.link", json!({"cell": "C5", "target": "#Sheet1!G1"})).unwrap_err().to_string();
+    assert!(err.contains("Kept"), "a password range stays locked until unlocked: {err}");
+    s.execute("review.allowEditRanges", json!({"action": "unlock", "title": "Kept", "password": "example"})).unwrap();
+    for cell in ["A1", "C5"] {
+        let at = CellRef::parse(cell).unwrap();
+        s.execute("insert.link", json!({"cell": cell, "target": "#Sheet1!G1"})).unwrap();
+        assert!(s.doc().unwrap().wb.active().unwrap().hyperlinks.contains_key(&at), "{cell}");
+        s.execute("insert.link", json!({"cell": cell, "remove": true})).unwrap();
+        assert!(!s.doc().unwrap().wb.active().unwrap().hyperlinks.contains_key(&at), "{cell}");
+    }
+}
+
 #[test]
 fn an_edit_range_limited_to_windows_users_stays_locked() {
     use gridcraft_model::EditRange;
