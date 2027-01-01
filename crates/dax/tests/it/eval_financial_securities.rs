@@ -409,7 +409,10 @@ fn pr3410_yield_reaches_a_root_next_to_the_negative_boundary() {
     // so a root that close to -1 stays reachable.
     let target = 100.0 * 2f64.powi(80);
     let recovered = value(&format!("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, {target:e}, 100, 1, 0)"));
-    close(recovered, -1.0 + 2f64.powi(-40), 1e-12);
+    let expected = 2f64.powi(-40);
+    assert!(recovered > -1.0, "yield must stay above the -1 boundary, got {recovered}");
+    let distance = 1.0 + recovered;
+    assert!((distance - expected).abs() <= expected * 1e-9, "distance from -1 should be {expected}, got {distance}");
 }
 
 #[test]
@@ -421,6 +424,27 @@ fn pr3410_duration_normalizes_extreme_cash_flow_weights() {
     // MDURATION shares the calculation and scales the same ratio by 1 + yield/frequency.
     let modified = value("MDURATION(DATE(2024,1,1), DATE(2026,1,1), 1e-310, 1e308, 1, 0)");
     close(modified * 1e308, expected, 1e-9);
+}
+
+#[test]
+fn pr3410_duration_normalizes_extreme_coupon_magnitudes() {
+    // Coupon 1e306 at yield 1: the raw discounted weights 1e308 and 5e307 overflow the weighted
+    // sum, but the duration ratio is still (1 + 2/2) / (1 + 1/2) = 4/3 and its modified variant
+    // divides by 1 + yield/frequency = 2.
+    let expected = 4.0 / 3.0;
+    close(value("DURATION(DATE(2024,1,1), DATE(2026,1,1), 1e306, 1, 1, 0)"), expected, 1e-9);
+    close(value("MDURATION(DATE(2024,1,1), DATE(2026,1,1), 1e306, 1, 1, 0)"), expected / 2.0, 1e-9);
+}
+
+#[test]
+fn pr3410_duration_keeps_weights_when_discount_power_overflows() {
+    // Three annual coupons at yield 1e155: factor^2 overflows, so a direct quotient drops the
+    // redemption weight and returns 1 instead of the 2-year weighted average. The yield-1e154
+    // control keeps the power finite and gives (1 + 300) / (1 + 100) = 301/101.
+    close(value("DURATION(DATE(2024,1,1), DATE(2027,1,1), 1e-310, 1e155, 1, 0)"), 2.0, 1e-9);
+    let modified = value("MDURATION(DATE(2024,1,1), DATE(2027,1,1), 1e-310, 1e155, 1, 0)");
+    close(modified * 1e155, 2.0, 1e-9);
+    close(value("DURATION(DATE(2024,1,1), DATE(2027,1,1), 1e-310, 1e154, 1, 0)"), 301.0 / 101.0, 1e-9);
 }
 
 #[test]

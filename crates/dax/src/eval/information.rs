@@ -135,8 +135,20 @@ fn contains(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             .and_then(|model_table| model_table.columns.get(column_index))
             .map(|column| column.name.clone())
             .ok_or_else(|| EvalError::new("CONTAINS column is out of range"))?;
-        // A projection keeps the lineage but not the model layout: resolve by name, always.
-        let position = table.column_index(&column_name).ok_or_else(|| EvalError::new(format!("CONTAINS table has no column `{column_name}`")))?;
+        // An explicit per-column lineage is authoritative: a mixed-target TREATAS can label
+        // several columns by the same source name, and the requested column must resolve through
+        // its `(table, column)` mapping rather than the first name match. Only a table without a
+        // mapping falls back to resolving the column by name.
+        let mapped = table.column_lineage.len() == table.columns.len();
+        let position = if mapped {
+            table
+                .column_lineage
+                .iter()
+                .position(|mapped| *mapped == Some((table_index, column_index)))
+                .ok_or_else(|| EvalError::new(format!("CONTAINS table has no column `{column_name}`")))?
+        } else {
+            table.column_index(&column_name).ok_or_else(|| EvalError::new(format!("CONTAINS table has no column `{column_name}`")))?
+        };
         let expected = ev.eval(&pair[1], ctx)?;
         conditions.push((position, expected));
     }

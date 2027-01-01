@@ -781,6 +781,41 @@ fn xirr_accepts_a_root_at_the_first_representable_rate() {
 }
 
 #[test]
+fn pr3410_pmt_preserves_cancelling_principal_growth() {
+    // factor rounds to 1 at rate 1e-17, so the direct numerator pv*factor + fv cancels to zero;
+    // the stable form keeps pv * growth_minus_one = ~1e-14 and returns the interest-only payment.
+    assert_relative_close(number("PMT(1e-17, 10, 100, -100)"), -1e-15, "PMT cancelling principal growth");
+    // The inverse form keeps the same growth term when the tiny rate grows slightly above one.
+    assert_relative_close(number("PMT(1e-15, 10, 100, -100)"), -1e-13, "PMT inverse cancelling principal growth");
+}
+
+#[test]
+fn pr3410_rounds_fractional_type_periods_and_npery() {
+    // PMT rounds Type: 0.1 -> 0 end-of-period, 0.6 -> 1 advance.
+    assert_close(number("PMT(0.1, 10, 1000, 0, 0.1)"), number("PMT(0.1, 10, 1000, 0, 0)"), "PMT fractional type rounds to 0");
+    assert_close(number("PMT(0.1, 10, 1000, 0, 0.6)"), number("PMT(0.1, 10, 1000, 0, 1)"), "PMT fractional type rounds to 1");
+    // Cumulative bounds round before validation and count: 1..1.6 is 1..2.
+    assert_close(number("CUMIPMT(0.1, 10, 1000, 1, 1.6, 0)"), number("CUMIPMT(0.1, 10, 1000, 1, 2, 0)"), "CUMIPMT rounded end period");
+    assert_close(number("CUMPRINC(0.1, 10, 1000, 1, 1.6, 0)"), number("CUMPRINC(0.1, 10, 1000, 1, 2, 0)"), "CUMPRINC rounded bounds");
+    assert_close(number("CUMIPMT(0.1, 10, 1000, 1, 2, 0.4)"), number("CUMIPMT(0.1, 10, 1000, 1, 2, 0)"), "CUMIPMT fractional type rounds to 0");
+    assert_close(number("CUMIPMT(0.1, 10, 1000, 1, 2, 0.6)"), number("CUMIPMT(0.1, 10, 1000, 1, 2, 1)"), "CUMIPMT fractional type rounds to 1");
+    assert_error("CUMIPMT(0.1, 10, 1000, 1, 2, 1.6)");
+    // EFFECT/NOMINAL round Npery: 1.6 -> 2.
+    assert_close(number("EFFECT(0.1, 1.6)"), 0.1025, "EFFECT rounded npery");
+    assert_close(number("NOMINAL(0.1025, 1.6)"), 0.1, "NOMINAL rounded npery");
+    // AMORDEGRC/AMORLINC round Period before conversion and validation: 0.6 -> 1.
+    assert_close(number("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 0, 0.6, 0.1, 3)"), 250.0, "AMORDEGRC rounded period");
+    assert_close(number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,1,1), 0, 0.6, 0.1, 3)"), 100.0, "AMORLINC rounded period");
+    // Fractional Basis truncates before validation: 2.6 -> 2 is rejected, 3.7 -> 3 is actual/365.
+    assert_error("AMORLINC(1000, DATE(2023,1,1), DATE(2023,2,1), 0, 0, 0.1, 2.6)");
+    assert_close(
+        number("AMORLINC(1000, DATE(2023,1,1), DATE(2023,2,1), 0, 0, 0.1, 3.7)"),
+        31.0 / 365.0 * 100.0,
+        "AMORLINC truncated basis selects actual/365",
+    );
+}
+
+#[test]
 fn pr3410_coderabbit_edge_cases() {
     assert_error("TIME(32768, 0, 0)");
     assert_close(number("PV(-0.5, 1050, 0, 1e-300)"), -1.2064114410120882e16, "PV overflow fallback");

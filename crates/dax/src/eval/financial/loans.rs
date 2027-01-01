@@ -75,7 +75,7 @@ fn division_by_zero(name: &str) -> EvalError {
 }
 
 fn type_flag(value: f64) -> bool {
-    value != 0.0
+    value.round() != 0.0
 }
 
 /// `(1 + r)^n - 1`, evaluated without subtracting two rounded values.
@@ -151,7 +151,10 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         if denominator == 0.0 || !denominator.is_finite() {
             return Err(division_by_zero(name));
         }
-        let numerator = pv * factor + fv;
+        // Near unit growth form the numerator as `(pv + fv) + pv * annuity` so `factor` rounding
+        // to 1 does not drop the growth term of cancelling principals (`PMT(1e-17, 10, 100, -100)`).
+        let stable = (pv + fv) + pv * annuity;
+        let numerator = if annuity.abs() < 0.5 && stable.is_finite() { stable } else { pv * factor + fv };
         if numerator.is_finite() {
             return Ok(-numerator / denominator);
         }
@@ -171,9 +174,11 @@ fn payment(name: &str, rate: f64, nper: f64, pv: f64, fv: f64, advance: bool) ->
         // Cancel the advance factor against `rate` before multiplying the principal, so
         // `PMT(2, 1, 1e308, 0, 1)` does not overflow an intermediate while the result `-1e308`
         // is finite. Keep the combined numerator when it is finite so opposite principals cancel,
-        // and scale each term only when same-sign terms overflow the sum.
+        // and scale each term only when same-sign terms overflow the sum. Near unit growth form
+        // the numerator as `(pv + fv) - fv * annuity` so a rounded discount keeps the growth term.
         let scale = rate / advance_factor;
-        let numerator = pv + fv_discount;
+        let stable = (pv + fv) - fv * annuity;
+        let numerator = if annuity.abs() < 0.5 && stable.is_finite() { stable } else { pv + fv_discount };
         if numerator.is_finite() { Ok(-(scale * numerator) / annuity) } else { Ok(-(scale * pv) / annuity - (scale * fv_discount) / annuity) }
     }
 }
@@ -344,10 +349,11 @@ fn interest_and_payment(name: &str, rate: f64, per: f64, nper: f64, pv: f64, fv:
     Ok((pmt, -balance * rate))
 }
 
-/// `CUMIPMT`/`CUMPRINC` accept only the documented 0 (end) or 1 (beginning); every other value
-/// is #NUM! in Excel, unlike the plain loan functions where a non-zero value means "beginning".
+/// `CUMIPMT`/`CUMPRINC` round `type` to the nearest integer and accept only the documented 0
+/// (end) or 1 (beginning); every other value is #NUM! in Excel, unlike the plain loan functions
+/// where a non-zero value means "beginning".
 fn checked_type(name: &str, value: f64) -> Result<bool, EvalError> {
-    match value {
+    match value.round() {
         0.0 => Ok(false),
         1.0 => Ok(true),
         _ => Err(invalid(name, "type must be 0 or 1")),
@@ -375,19 +381,19 @@ fn cumprinc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let advance = checked_type(name, a.number(5)?)?;
     let interest = cumulative_interest(name, rate, nper, pv, start, end, advance)?;
     let pmt = payment(name, rate, nper, pv, 0.0, advance)?;
-    let count = end.floor() - start.floor() + 1.0;
+    let count = end.round() - start.round() + 1.0;
     decimal(name, count * pmt - interest)
 }
 
 fn cumulative_interest(name: &str, rate: f64, nper: f64, pv: f64, start: f64, end: f64, advance: bool) -> Result<f64, EvalError> {
+    let start = start.round();
+    let end = end.round();
     if rate <= 0.0 || nper <= 0.0 || pv <= 0.0 {
         return Err(invalid(name, "rate, nper and pv must be positive"));
     }
     if start < 1.0 || end < start || end > nper {
         return Err(invalid(name, "start_period and end_period must lie within 1..nper"));
     }
-    let start = start.floor();
-    let end = end.floor();
     let pmt = payment(name, rate, nper, pv, 0.0, advance)?;
     // Closed form for the sum of IPMT over a period range; avoids a loop whose length is
     // proportional to `nper`. Both payment types share the same defect: for large rates their
@@ -710,7 +716,7 @@ fn rri(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
 fn effect(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let a = args(name, values);
     let nominal = a.number(0)?;
-    let periods = a.number(1)?.floor();
+    let periods = a.number(1)?.round();
     if periods < 1.0 || nominal <= 0.0 {
         return Err(invalid(name, "nominal_rate must be positive and npery at least 1"));
     }
@@ -720,7 +726,7 @@ fn effect(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
 fn nominal(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let a = args(name, values);
     let effective = a.number(0)?;
-    let periods = a.number(1)?.floor();
+    let periods = a.number(1)?.round();
     if periods < 1.0 || effective <= 0.0 {
         return Err(invalid(name, "effect_rate must be positive and npery at least 1"));
     }
@@ -925,7 +931,7 @@ fn amordegrc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let purchased = a.date(1)?;
     let first_period = a.date(2)?;
     let salvage = a.number(3)?;
-    let period = a.number(4)? as i64;
+    let period = a.number(4)?.round() as i64;
     let rate = a.number(5)?;
     let basis = a.optional_number(6, 0.0)? as i64;
     validate_amor(name, cost, salvage, period, rate, (purchased, first_period), basis)?;
@@ -1003,7 +1009,7 @@ fn amorlinc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
     let purchased = a.date(1)?;
     let first_period = a.date(2)?;
     let salvage = a.number(3)?;
-    let period = a.number(4)? as i64;
+    let period = a.number(4)?.round() as i64;
     let rate = a.number(5)?;
     let basis = a.optional_number(6, 0.0)? as i64;
     validate_amor(name, cost, salvage, period, rate, (purchased, first_period), basis)?;

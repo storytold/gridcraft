@@ -1000,23 +1000,28 @@ fn duration_value(settle: f64, maturity: f64, coupon_rate: f64, yld: f64, freq: 
     if coupon == 0.0 {
         return Ok((count + offset) / frequency);
     }
-    // Each cash flow is discounted by `factor^exponent`. Scaling every weight by the first cash
-    // flow's discount factor `factor^(1 + offset)` leaves the weighted average unchanged and keeps
-    // the weights representable: an extreme yield that would underflow all of them to zero still
-    // carries the ratio, because the first weight stays `coupon` and later ones differ only by
-    // `factor^(k - 1)`.
+    // Each cash flow is discounted by `factor^exponent`. Two common scales leave the weighted
+    // average unchanged and keep the weights representable: scaling by the first cash flow's
+    // discount factor `factor^(1 + offset)` leaves the first weight nonzero even when an extreme
+    // yield underflows every later weight, and scaling the cash-flow magnitudes by their largest
+    // value `coupon + 100` keeps a huge coupon from overflowing the weighted sum. Small coupons
+    // stay unscaled so a subnormal coupon is not divided away. `discounted_value` evaluates the
+    // remaining quotient in the log domain when `factor^exponent` itself overflows or underflows.
+    let scale = if coupon > 1.0 { coupon + 100.0 } else { 1.0 };
+    let coupon_weight = coupon / scale;
+    let redemption_weight = (coupon + 100.0) / scale;
     let mut weighted = 0.0;
     let mut present = 0.0;
     let mut k = 1.0;
     while k < count {
         let exponent = k + offset;
-        let discounted = coupon / factor.powf(k - 1.0);
+        let discounted = discounted_value(coupon_weight, factor, k - 1.0);
         weighted += exponent * discounted;
         present += discounted;
         k += 1.0;
     }
     let exponent = count + offset;
-    let discounted = (coupon + 100.0) / factor.powf(count - 1.0);
+    let discounted = discounted_value(redemption_weight, factor, count - 1.0);
     weighted += exponent * discounted;
     present += discounted;
     if present == 0.0 {

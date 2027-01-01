@@ -1382,11 +1382,11 @@ impl<'a> Evaluator<'a> {
         Some(acc)
     }
 
-    /// Whether `table` is filtered by a column key or an enforced tuple proof targeted at it,
-    /// following the same permitted filter-flow edges as `table_has_filter`. `visited` carries
-    /// path exclusion so a table's own proof or filter cannot feed back through a cycle, while a
-    /// proof on a related table still counts through a permitted chain (for example `D` reached
-    /// from `F` reached from `A`).
+    /// Whether `table` is filtered by a column key, an enforced tuple proof targeted at it, or an
+    /// owned table of an unsatisfied zero-coordinate proof, following the same permitted
+    /// filter-flow edges as `table_has_filter`. `visited` carries path exclusion so a table's own
+    /// proof or filter cannot feed back through a cycle, while a proof on a related table still
+    /// counts through a permitted chain (for example `D` reached from `F` reached from `A`).
     fn has_filter_source(&self, table: usize, filters: &FilterContext, visited: &mut BTreeSet<usize>) -> bool {
         if !visited.insert(table) {
             return false;
@@ -1394,7 +1394,11 @@ impl<'a> Evaluator<'a> {
         if filters.filters.keys().any(|(filtered, _)| *filtered == table) {
             return true;
         }
-        if filters.tuple_filters.iter().any(|proof| proof.enforced && proof.targets.iter().any(|(target, _)| *target == table)) {
+        if filters.tuple_filters.iter().any(|proof| {
+            proof.enforced
+                && (proof.targets.iter().any(|(target, _)| *target == table)
+                    || (proof.targets.is_empty() && proof.tuples.is_empty() && proof.owner_tables.contains(&table)))
+        }) {
             return true;
         }
         for (index, relationship) in self.model.relationships.iter().enumerate() {
@@ -1423,18 +1427,22 @@ impl<'a> Evaluator<'a> {
         false
     }
 
-    /// Tables owned by an enforced proof or connected to one over an active relationship. The
-    /// proof fixed point only materializes row ids inside this closure, so an unrelated table is
-    /// never scanned or cloned on every filtered read. The owner tables survive the projection of
-    /// every coordinate, so an emptied proof still reaches the tables it constrains.
+    /// Tables targeted by an enforced proof (or, once every coordinate has been projected away,
+    /// its former owners) or connected to one over an active relationship. The proof fixed point
+    /// only materializes row ids inside this closure, so an unrelated table is never scanned or
+    /// cloned on every filtered read, and a former owner is not materialized while the proof
+    /// still targets another table. The owner tables survive the projection of every coordinate,
+    /// so an emptied proof still reaches the tables it constrains.
     fn proof_relevant_tables(&self, filters: &FilterContext) -> BTreeSet<usize> {
-        let mut relevant: BTreeSet<usize> = filters
-            .tuple_filters
-            .iter()
-            .filter(|proof| proof.enforced)
-            .flat_map(|proof| proof.owner_tables.iter().copied().chain(proof.targets.iter().map(|(table, _)| *table)))
-            .filter(|table| *table < self.model.tables.len())
-            .collect();
+        let mut relevant: BTreeSet<usize> = BTreeSet::new();
+        for proof in filters.tuple_filters.iter().filter(|proof| proof.enforced) {
+            if proof.targets.is_empty() {
+                relevant.extend(proof.owner_tables.iter().copied());
+            } else {
+                relevant.extend(proof.targets.iter().map(|(table, _)| *table));
+            }
+        }
+        relevant.retain(|table| *table < self.model.tables.len());
         let mut frontier: Vec<usize> = relevant.iter().copied().collect();
         while let Some(table) = frontier.pop() {
             for (index, relationship) in self.model.relationships.iter().enumerate() {

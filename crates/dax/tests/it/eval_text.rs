@@ -802,6 +802,16 @@ fn format_general_keeps_finite_max_and_c_uses_24_hour_time() {
 }
 
 #[test]
+fn pr3410_format_general_rejects_nonfinite_values() {
+    // General Number, General and an empty format share the general numeric path; an infinity
+    // must error like custom numeric formats instead of rendering as "0".
+    for format in ["General Number", "General", ""] {
+        let source = format!(r#"FORMAT(1 / 0, "{format}")"#);
+        assert!(eval_error(&source).contains("non-finite"), "{source}");
+    }
+}
+
+#[test]
 fn text_coercion_uses_dax_text_for_whole_decimals() {
     // Whole-valued decimals print without `.0` when coerced to text or used as delimiters.
     assert_eq!(text("TRIM(10.0)"), "10");

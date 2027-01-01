@@ -495,20 +495,20 @@ fn apply_text_section(section: &str, text: &str) -> Result<String, EvalError> {
     Ok(out)
 }
 
-fn general_number(value: f64) -> String {
+fn general_number(value: f64) -> Result<String, EvalError> {
     if !value.is_finite() {
-        return "0".to_string();
+        return Err(EvalError::new("FORMAT cannot format a non-finite number"));
     }
     if value == 0.0 {
-        return "0".to_string();
+        return Ok("0".to_string());
     }
     if value.fract() == 0.0 && value.abs() < 1e15 {
-        return format!("{value:.0}");
+        return Ok(format!("{value:.0}"));
     }
     // Excel/DAX show at most 15 significant digits, so `0.1 + 0.2` reads as `0.3` rather than as
     // Rust's shortest round-trip form `0.30000000000000004`.
     let rounded: f64 = format!("{value:.14e}").parse().ok().filter(|rounded: &f64| rounded.is_finite()).unwrap_or(value);
-    format!("{rounded}")
+    Ok(format!("{rounded}"))
 }
 
 /// True when the pattern contains date/time tokens and no digit placeholders, so a numeric value
@@ -596,7 +596,7 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
         return Ok(Scalar::String(match value {
             Scalar::DateTime(serial) => format_date(*serial, general_date_pattern(*serial))?,
             Scalar::Boolean(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
-            other => general_number(other.to_number().unwrap_or(0.0)),
+            other => general_number(other.to_number().unwrap_or(0.0))?,
         }));
     }
     let pattern = match named {
@@ -609,11 +609,11 @@ fn format_value(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
             return Ok(Scalar::String(match value {
                 Scalar::DateTime(serial) => format_date(*serial, general_date_pattern(*serial))?,
                 Scalar::Boolean(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
-                other => general_number(other.to_number().unwrap_or(0.0)),
+                other => general_number(other.to_number().unwrap_or(0.0))?,
             }));
         }
         Some(PredefinedFormat::GeneralNumber) => {
-            return Ok(Scalar::String(general_number(value.to_number().unwrap_or(0.0))));
+            return general_number(value.to_number().unwrap_or(0.0)).map(Scalar::String);
         }
         Some(PredefinedFormat::Boolean(style)) => return Ok(Scalar::String(boolean_style(style, value))),
         None => format.clone(),
@@ -771,7 +771,7 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
     }
     let sections = split_sections(pattern);
     if sections.is_empty() {
-        return Ok(general_number(value));
+        return general_number(value);
     }
     let negative = value < 0.0;
     let zero = value == 0.0;
@@ -803,7 +803,7 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
         add_sign = false;
     }
     if section.trim().eq_ignore_ascii_case("general") {
-        let mut out = general_number(magnitude);
+        let mut out = general_number(magnitude)?;
         // A negative value that falls back to the positive section keeps its sign.
         if add_sign && value < 0.0 {
             out.insert(0, '-');

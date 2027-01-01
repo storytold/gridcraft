@@ -2860,6 +2860,117 @@ fn proof_only_filter_context_propagates_over_bidirectional_reverse_flow() {
 }
 
 #[test]
+fn unsatisfied_zero_coordinate_proof_propagates_from_its_owner() {
+    // A(Id)={1}, F(AId,DId)={(1,1)}, D(Id)={1}, U(K)={1}; F->A default flow and F<->D
+    // bidirectional. An enforced zero-coordinate proof with no accepted tuple and owner A
+    // rejects A and F; the emptied F selection must propagate across the bidirectional edge so
+    // D is rejected too, while the unrelated U keeps its row.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "F".into(),
+                columns: vec![
+                    ModelColumn { name: "AId".into(), data_type: Some("Int64".into()) },
+                    ModelColumn { name: "DId".into(), data_type: Some("Int64".into()) },
+                ],
+                rows: vec![vec![Scalar::Integer(1), Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "D".into(),
+                columns: vec![ModelColumn { name: "Id".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+            ModelTable {
+                name: "U".into(),
+                columns: vec![ModelColumn { name: "K".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)]],
+            },
+        ],
+        relationships: vec![
+            Relationship {
+                from_table: "F".into(),
+                from_column: "AId".into(),
+                to_table: "A".into(),
+                to_column: "Id".into(),
+                bidirectional: false,
+                inactive: false,
+            },
+            Relationship {
+                from_table: "F".into(),
+                from_column: "DId".into(),
+                to_table: "D".into(),
+                to_column: "Id".into(),
+                bidirectional: true,
+                inactive: false,
+            },
+        ],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    for (table, expected) in [("A", 0.0), ("F", 0.0), ("D", 0.0), ("U", 1.0)] {
+        let expr = parse_expression(&format!("COUNTROWS({table})")).expect("parse");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+        let mut filters = FilterContext::default();
+        filters.tuple_filters.push(TupleFilter {
+            targets: Vec::new(),
+            table: 0,
+            owner_tables: [0].into_iter().collect(),
+            enforced: true,
+            tuples: std::collections::BTreeSet::new(),
+            scope: 0,
+        });
+        let count = evaluator.evaluate_with(&bound, filters).expect("zero-coordinate proof context");
+        assert_eq!(count.to_number(), Some(expected), "{table}");
+    }
+}
+
+#[test]
+fn projected_proof_does_not_scan_a_former_owner() {
+    // A[X]={1} stays filtered after an inherited A[X],B[Y] proof projects onto B[Y]={(2)} only.
+    // A is unrelated to B, so the B-only residual must not materialize or scan A's rows.
+    let mut model = DataModel {
+        tables: vec![
+            ModelTable {
+                name: "A".into(),
+                columns: vec![ModelColumn { name: "X".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(1)], vec![Scalar::Integer(2)]],
+            },
+            ModelTable {
+                name: "B".into(),
+                columns: vec![ModelColumn { name: "Y".into(), data_type: Some("Int64".into()) }],
+                rows: vec![vec![Scalar::Integer(2)], vec![Scalar::Integer(3)]],
+            },
+        ],
+        relationships: vec![],
+        measures: vec![],
+    };
+    model.parse_formulas().expect("model parses");
+    let evaluator = Evaluator::new(&model).expect("evaluator");
+    let expr = parse_expression("COUNTROWS(B)").expect("parse");
+    let bound = Binder::new(&model).bind_expression(&expr).expect("bind");
+    let mut filters = FilterContext::default();
+    filters.set(0, 0, [ScalarKey::from(&Scalar::Integer(1))]);
+    filters.tuple_filters.push(TupleFilter {
+        targets: vec![(1, 0)],
+        table: 1,
+        owner_tables: [0, 1].into_iter().collect(),
+        enforced: true,
+        tuples: [vec![ScalarKey::from(&Scalar::Integer(2))]].into_iter().collect(),
+        scope: 0,
+    });
+    let count = evaluator.evaluate_with(&bound, filters).expect("residual proof context");
+    assert_eq!(count.to_number(), Some(1.0));
+    let stats = evaluator.storage_stats();
+    assert_eq!(stats.filter_scans, 0, "the former owner's column filter must not be rescanned: {stats:?}");
+}
+
+#[test]
 fn proof_source_does_not_feed_back_through_bidirectional_cycle() {
     // A(Id,X) = (1,1),(2,2), B(Y) = 10,20, F(AId) = 1, with bidirectional F[AId] <-> A[Id].
     // TREATAS {(1,10),(2,20)} selects both A rows, but F only carries key 1. F's proof-derived
