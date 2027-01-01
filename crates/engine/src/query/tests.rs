@@ -179,6 +179,36 @@ fn a_folder_of_workbooks_leaves_out_the_one_with_the_query() {
     assert_eq!((&r["rows"], &r["cols"]), (&json!(1), &json!(2)));
 }
 
+#[test]
+fn dates_in_a_workbook_stay_dates() {
+    let dir = Dir::new();
+    let mut s = session();
+    run(
+        &mut s,
+        "range.setValues",
+        json!({"range": "A1", "values": [["Day", "Share", "Hours", "Sold"], [46023, 0.5, 1.5, 3], [46024, 0.25, 0.5, 4]]}),
+    );
+    for (range, code) in [("A2:A3", "dd/mm/yyyy"), ("B2:B3", "0%"), ("C2:C3", "[h]:mm")] {
+        run(&mut s, "home.numberFormat", json!({"range": range, "code": code}));
+    }
+    run(&mut s, "file.saveAs", json!({"path": dir.path("days.xlsx")}));
+    for (name, source) in [
+        ("Book", json!({"kind": "workbook", "path": dir.path("days.xlsx"), "item": "Sheet1"})),
+        ("Books", json!({"kind": "folder", "path": dir.path(""), "extension": "xlsx"})),
+    ] {
+        let mut s = session();
+        // This workbook counts its days from 1904.
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).date_system = gridcraft_core::DateSystem::D1904;
+        run(&mut s, "query.create", json!({"source": source, "name": name}));
+        let first = if name == "Books" { ["B2", "C2", "D2", "E2"] } else { ["A2", "B2", "C2", "D2"] };
+        assert_eq!(first.map(|a1| cell(&s, name, a1)), [46023.0 - 1462.0, 0.5, 1.5, 3.0].map(Value::number), "{name}");
+        let wb = &s.doc().unwrap().wb;
+        let sh = wb.sheet(wb.sheet_index(name).unwrap()).unwrap();
+        let shown = first.map(|a1| wb.styles.get(sh.style_id(CellRef::parse(a1).unwrap())).num_fmt.as_str().to_string());
+        assert!(shown[0].contains('y') && shown[1].ends_with('%') && !shown[2].contains('y') && shown[3] == "General", "{name}: {shown:?}");
+    }
+}
+
 const DATA: &str = "Name,City,Sales\nAnn,Berlin,10\nBob,Paris,\nAnn,Berlin,10\nCy,,5\n,,\n";
 
 /// `extra` after the steps that give [`DATA`] its headers and a number column.

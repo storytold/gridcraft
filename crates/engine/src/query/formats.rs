@@ -105,6 +105,7 @@ pub fn workbook_table(wb: &Workbook, item: &str, kind: WorkbookItemKind) -> QRes
                     }
                     out.push_row((data.start.col..=data.end.col).map(|c| sh.value(CellRef::new(r, c))).collect());
                 }
+                type_by_format(&mut out, wb, sh, data.start);
             }
             Ok(out)
         }
@@ -112,7 +113,7 @@ pub fn workbook_table(wb: &Workbook, item: &str, kind: WorkbookItemKind) -> QRes
             let si = wb.sheet_index(item).ok_or_else(|| format!("The workbook has no sheet named '{item}'."))?;
             let sh = wb.sheet(si).ok_or("The sheet is missing.")?;
             match sh.used_range() {
-                Some(r) => Ok(range_table(sh, r, false)),
+                Some(r) => Ok(range_table(wb, sh, r, false)),
                 None => Ok(QTable::default()),
             }
         }
@@ -120,7 +121,7 @@ pub fn workbook_table(wb: &Workbook, item: &str, kind: WorkbookItemKind) -> QRes
             let n = wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(item)).ok_or_else(|| format!("The workbook has no name '{item}'."))?;
             let (sheet, range) = name_range(wb, &n.formula).ok_or_else(|| format!("The name '{item}' doesn't refer to a range."))?;
             let sh = wb.sheet(sheet).ok_or("The name's sheet is missing.")?;
-            Ok(range_table(sh, range, false))
+            Ok(range_table(wb, sh, range, false))
         }
     }
 }
@@ -136,7 +137,7 @@ pub fn name_range(wb: &Workbook, formula: &str) -> Option<(usize, RangeRef)> {
 }
 
 /// A block of cells as a table; `headers` takes the first row as column names.
-pub fn range_table(sh: &gridcraft_model::Sheet, r: RangeRef, headers: bool) -> QTable {
+pub fn range_table(wb: &Workbook, sh: &gridcraft_model::Sheet, r: RangeRef, headers: bool) -> QTable {
     let width = (r.width() as usize).min(MAX_COLUMNS);
     let mut columns: Vec<String> = if headers {
         (0..width).map(|i| sh.value(CellRef::new(r.start.row, r.start.col + i as u32)).display()).collect()
@@ -157,5 +158,39 @@ pub fn range_table(sh: &gridcraft_model::Sheet, r: RangeRef, headers: bool) -> Q
         }
         t.push_row((0..width).map(|i| sh.value(CellRef::new(row, r.start.col + i as u32))).collect());
     }
+    type_by_format(&mut t, wb, sh, CellRef::new(first, r.start.col));
     t
+}
+
+/// Gives the columns of `t`, read from the cells at `start`, whose numbers are all formatted as
+/// dates, times or percentages that type: in the cell they are only numbers.
+fn type_by_format(t: &mut QTable, wb: &Workbook, sh: &gridcraft_model::Sheet, start: CellRef) {
+    for (i, ty) in t.types.iter_mut().enumerate() {
+        let (mut moments, mut percent, mut any) = (true, true, false);
+        // What the formats show, and what the numbers hold.
+        let (mut date, mut whole_days, mut in_a_day) = (false, true, true);
+        for (r, row) in t.rows.iter().enumerate() {
+            let Some(Value::Number(n)) = row.get(i) else { continue };
+            let style = sh.style_id(CellRef::new(start.row + r as u32, start.col + i as u32));
+            let format = crate::display::parsed(wb.styles.get(style).num_fmt.as_str());
+            // A duration (`[h]:mm`) is no moment.
+            let shape = format.date_shape(*n);
+            any = true;
+            moments &= shape.is_some();
+            date |= shape.is_some_and(|(date, _)| date);
+            percent &= format.is_percent();
+            whole_days &= n.fract() == 0.0;
+            in_a_day &= (0.0..1.0).contains(n);
+            if !moments && !percent {
+                break;
+            }
+        }
+        *ty = match (moments, percent) {
+            (true, _) if any && date && whole_days => ColType::Date,
+            (true, _) if any && date => ColType::DateTime,
+            (true, _) if any && in_a_day => ColType::Time,
+            (_, true) if any => ColType::Percentage,
+            _ => *ty,
+        };
+    }
 }

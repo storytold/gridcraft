@@ -1,6 +1,7 @@
 //! The Source step: reading each kind of source into a table, what a workbook offers to pick
 //! from, and the steps a new query starts with (Promoted Headers, Changed Type).
 
+use gridcraft_core::date::serial_from_ymd;
 use gridcraft_core::region::EN_US;
 use gridcraft_core::{DateSystem, Region, Value};
 use gridcraft_model::query::{ColType, ColumnType, QuerySource, QueryStep, StepOp, WorkbookItemKind};
@@ -38,7 +39,7 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         QuerySource::Text { text, delimiter } => formats::csv_table(text.as_bytes(), delimiter.as_deref(), None),
         QuerySource::Workbook { path, item, item_kind } => {
             let wb = cx.workbook(path)?;
-            formats::workbook_table(&wb, item, *item_kind)
+            formats::workbook_table(&wb, item, *item_kind).map(|t| in_date_system(t, &wb, cx.wb))
         }
         QuerySource::Folder { .. } => folder(cx, src),
         QuerySource::CurrentWorkbook { name } => {
@@ -48,7 +49,7 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
             } else if let Some(n) = wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(name)) {
                 let (si, r) = formats::name_range(wb, &n.formula).ok_or_else(|| format!("The name '{name}' doesn't refer to a range."))?;
                 let sh = wb.sheet(si).ok_or("The name's sheet is missing.")?;
-                Ok(formats::range_table(sh, r, true))
+                Ok(formats::range_table(wb, sh, r, true))
             } else {
                 Err(format!("Couldn't find a table or range named '{name}' in this workbook."))
             }
@@ -56,6 +57,22 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         QuerySource::Query { name } => cx.evaluate_named(name).map(|t| (*t).clone()),
         QuerySource::Blank => Ok(QTable::default()),
     }
+}
+
+/// The dates of a table from `wb` as `to` counts them.
+fn in_date_system(mut t: QTable, wb: &gridcraft_model::Workbook, to: &gridcraft_model::Workbook) -> QTable {
+    let day = |sys| serial_from_ymd(sys, 2000, 1, 1);
+    let (Some(from), Some(to)) = (day(wb.date_system), day(to.date_system)) else { return t };
+    let moved = to - from;
+    if moved != 0.0 {
+        let dates: Vec<bool> = t.types.iter().map(|ty| matches!(ty, ColType::Date | ColType::DateTime)).collect();
+        for (v, _) in t.rows.iter_mut().flat_map(|row| row.iter_mut().zip(&dates)).filter(|(_, date)| **date) {
+            if let Value::Number(n) = v {
+                *v = Value::number(*n + moved);
+            }
+        }
+    }
+    t
 }
 
 /// From Folder: the matching files one under the other. One that can't be read fails the query,
@@ -83,7 +100,7 @@ fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         let mut t = if workbooks {
             let wb = cx.workbook(&file).map_err(failed)?;
             let item = sheet.clone().or_else(|| wb.sheets.first().map(|sh| sh.name.clone())).unwrap_or_default();
-            formats::workbook_table(&wb, &item, WorkbookItemKind::Sheet).map_err(failed)?
+            formats::workbook_table(&wb, &item, WorkbookItemKind::Sheet).map(|t| in_date_system(t, &wb, cx.wb)).map_err(failed)?
         } else {
             formats::csv_table(&cx.file(&file).map_err(failed)?, delimiter.as_deref(), encoding.as_deref()).map_err(failed)?
         };
@@ -169,8 +186,13 @@ pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSys
         .iter()
         .enumerate()
         .map(|(i, n)| ColumnType { column: n.clone(), col_type: super::types::detect(data.iter().filter_map(|r| r.get(i)), &reading, sys) })
-        .map(|mut ct| {
+        .zip(&raw.types)
+        .map(|(mut ct, of_source)| {
             match ct.col_type {
+                // A date in a workbook is a number there; only its format says so.
+                ColType::Whole | ColType::Number if matches!(of_source, ColType::Date | ColType::DateTime | ColType::Time | ColType::Percentage) => {
+                    ct.col_type = *of_source;
+                }
                 ColType::Any => ct.col_type = ColType::Text,
                 // Whole numbers so far: a later row, or a later refresh, may bring decimals, which
                 // Whole Number would round away.

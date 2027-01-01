@@ -409,8 +409,9 @@ pub(super) fn promote(t: QTable) -> QTable {
         })
         .collect();
     super::unique_names(&mut columns);
-    let width = columns.len();
-    QTable { columns, types: vec![ColType::Any; width], rows: rows.collect(), ..QTable::default() }
+    // Text says nothing of what it holds under its header; a workbook's dates do.
+    let types = t.types.into_iter().map(|ty| if ty == ColType::Text { ColType::Any } else { ty }).collect();
+    QTable { columns, types, rows: rows.collect(), ..QTable::default() }
 }
 
 fn demote(t: QTable) -> QTable {
