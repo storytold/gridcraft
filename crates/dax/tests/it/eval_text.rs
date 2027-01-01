@@ -700,6 +700,55 @@ fn pr3410_format_keeps_literal_placeholders_and_honors_quoted_meridiem() {
 }
 
 #[test]
+fn pr3410_format_right_aligns_integer_placeholders() {
+    // Integer digits align from the right: the optional leading `#` stays empty while the required
+    // zeros take the digits, so the dash keeps its position.
+    assert_eq!(text(r##"FORMAT(1, "#-00")"##), "-01");
+    // Digits beyond the placeholders go in front of the first one, not in the last placeholder.
+    assert_eq!(text(r##"FORMAT(12345, "00-00")"##), "123-45");
+    // Intervening literals and the exact-fit pattern keep their result.
+    assert_eq!(text(r##"FORMAT(1234, "00-00")"##), "12-34");
+    assert_eq!(text(r##"FORMAT(12.34, "00.0-0")"##), "12.3-4");
+}
+
+#[test]
+fn pr3410_format_combines_percent_and_comma_scaling() {
+    // Multiplying 1e308 by 100 overflows although the combined scale (times 100, divided by 1000)
+    // stays finite: the two decimal shifts combine into one net exponent.
+    let scaled = text(r##"FORMAT(1e308, "0,.0%")"##);
+    let digits = scaled.strip_suffix(".0%").expect("percent suffix and one decimal");
+    let value = digits.parse::<f64>().expect("digit string");
+    assert!((value / 1e307 - 1.0).abs() < 1e-12, "unexpected scaled value: {scaled}");
+    // The near-boundary control still scales, and a scale whose combined result really overflows
+    // is still rejected.
+    assert!(text(r##"FORMAT(1e304, "0,.0%")"##).starts_with("1000"));
+    assert!(eval_error(r##"FORMAT(1e308, "0.0%")"##).contains("scaled the value out of range"));
+}
+
+#[test]
+fn pr3410_concatenate_x_case_insensitive_text_ties_defer_to_later_keys() {
+    // `"A"` and `"a"` fold to the same text, so the first key ties every row and the quantity key
+    // decides the order; breaking the tie by original case would ignore the second key.
+    assert_eq!(text(r##"CONCATENATEX(Items, Items[Label], "|", IF(Items[Qty] > 2, "A", "a"), ASC, Items[Qty], ASC)"##), "Beta|Gamma|Alpha|Delta");
+}
+
+#[test]
+fn pr3410_concatenate_x_charges_each_sort_key_as_it_is_read() {
+    // Two 600 KiB sort keys of one row already exceed the 1 MiB budget, so the second key stops the
+    // row and the later `UNICODE("")` key (which would raise its own error) is never evaluated.
+    let mut model = model();
+    model.tables.push(ModelTable {
+        name: "Wide".into(),
+        columns: vec![ModelColumn { name: "Note".into(), data_type: Some("String".into()) }],
+        rows: vec![vec![Scalar::String("x".repeat(600_000))]],
+    });
+    model.parse_formulas().expect("model formulas parse");
+    let error = eval_with(&model, r#"CONCATENATEX(Wide, "", "", Wide[Note], ASC, Wide[Note], ASC, UNICODE(""), ASC)"#)
+        .expect_err("the sort-key budget overflows on the second key");
+    assert!(error.contains("maximum supported length"), "{error}");
+}
+
+#[test]
 fn format_keeps_the_scientific_marker_case_and_the_general_sign() {
     // A lowercase scientific marker keeps its case.
     assert_eq!(text(r##"FORMAT(1234, "0.0e+00")"##), "1.2e+03");

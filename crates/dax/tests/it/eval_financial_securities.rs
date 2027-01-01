@@ -403,6 +403,27 @@ fn zero_coupon_yield_and_duration_survive_underflow() {
 }
 
 #[test]
+fn pr3410_yield_reaches_a_root_next_to_the_negative_boundary() {
+    // The annual zero-coupon price 100 / (1 + yield)^2 at yield -1 + 2^-40 is 100 * 2^80; the
+    // negative-yield search must start at the first representable value above the domain boundary
+    // so a root that close to -1 stays reachable.
+    let target = 100.0 * 2f64.powi(80);
+    let recovered = value(&format!("YIELD(DATE(2024,1,1), DATE(2026,1,1), 0, {target:e}, 100, 1, 0)"));
+    close(recovered, -1.0 + 2f64.powi(-40), 1e-12);
+}
+
+#[test]
+fn pr3410_duration_normalizes_extreme_cash_flow_weights() {
+    // Coupon 1e-310 at yield 1e308: both discounted weights underflow to zero while the weighted
+    // average of exponents 1 and 2 stays (1 + 2*100) / (1 + 100) ~ 1.9900990099.
+    let expected = 201.0 / 101.0;
+    close(value("DURATION(DATE(2024,1,1), DATE(2026,1,1), 1e-310, 1e308, 1, 0)"), expected, 1e-9);
+    // MDURATION shares the calculation and scales the same ratio by 1 + yield/frequency.
+    let modified = value("MDURATION(DATE(2024,1,1), DATE(2026,1,1), 1e-310, 1e308, 1, 0)");
+    close(modified * 1e308, expected, 1e-9);
+}
+
+#[test]
 fn pr3410_yield_bracket_and_maturity_price_fractions() {
     // PRICEMAT/YIELDMAT basis 1: one shared year length B = 366 for the issue-to-maturity span
     // (2023-07-01 to 2024-07-01 spans a leap day), so DIM = 366/366, A = 184/366, DSM = 182/366.

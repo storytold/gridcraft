@@ -86,9 +86,14 @@ fn compare_order(left: Option<&Scalar>, right: Option<&Scalar>) -> Ordering {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        // `Scalar::compare` answers `None` for text/number pairs and NaN, and the text fallback is
-        // not transitive across those classes; the shared total order keeps the sort consistent.
-        _ => super::support::total_order(&left, &right),
+        // Text pairs compare case-insensitively only: `total_order` breaks a folded tie by the
+        // original case, which would hide a later sort key that is meant to decide the tie.
+        // `Scalar::compare` answers `None` for text/number pairs and NaN, and its text fallback
+        // is not transitive across those classes; the shared total order keeps those consistent.
+        _ => match (&left, &right) {
+            (Scalar::String(a), Scalar::String(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+            _ => super::support::total_order(&left, &right),
+        },
     }
 }
 
@@ -168,25 +173,46 @@ fn concatenate_x(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> R
     for row in &table.rows {
         ctx.rows.push(frame_for(ev, &table, row));
         let value = ev.eval(expression, ctx);
-        let keys = match &value {
-            Ok(_) => orders.iter().map(|(key, _)| ev.eval(key, ctx)).collect::<Result<Vec<_>, EvalError>>(),
-            Err(_) => Ok(Vec::new()),
+        let mut keys: Vec<Scalar> = Vec::with_capacity(orders.len());
+        let mut failure: Option<EvalError> = None;
+        let text = match &value {
+            Ok(value) => {
+                let text = value.to_dax_text();
+                bytes = bytes.saturating_add(text.len()).saturating_add(record_bytes);
+                if !items.is_empty() {
+                    bytes = bytes.saturating_add(delimiter.len());
+                }
+                if bytes > MAX_TEXT_LEN {
+                    failure = Some(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));
+                } else {
+                    for (key, _) in &orders {
+                        match ev.eval(key, ctx) {
+                            Ok(scalar) => {
+                                // Sort keys are retained per row as well, so they count against the
+                                // same budget; charge each one as it is read so a wide key stops the
+                                // row at the first overflow instead of retaining every key first.
+                                bytes = bytes.saturating_add(scalar_buffer_bytes(&scalar).saturating_add(slot_bytes));
+                                if bytes > MAX_TEXT_LEN {
+                                    failure = Some(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));
+                                    break;
+                                }
+                                keys.push(scalar);
+                            }
+                            Err(error) => {
+                                failure = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                }
+                text
+            }
+            Err(_) => String::new(),
         };
         ctx.rows.pop();
-        let value = value?;
-        let keys = keys?;
-        let text = value.to_dax_text();
-        bytes = bytes.saturating_add(text.len());
-        if !items.is_empty() {
-            bytes = bytes.saturating_add(delimiter.len());
-        }
-        // Sort keys are retained per row as well, so they count against the same budget.
-        bytes = bytes.saturating_add(record_bytes);
-        for key in &keys {
-            bytes = bytes.saturating_add(scalar_buffer_bytes(key).saturating_add(slot_bytes));
-        }
-        if bytes > MAX_TEXT_LEN {
-            return Err(EvalError::new("CONCATENATEX result exceeds the maximum supported length"));
+        let _ = value?;
+        if let Some(error) = failure {
+            return Err(error);
         }
         items.push((keys, text));
     }
@@ -846,13 +872,21 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
         }
     }
 
+    // Percent and trailing-comma scaling are both decimal shifts, so combine them into one net
+    // exponent: applying them in sequence overflows the intermediate product (a huge value times
+    // 100) even when the combined result fits (the same value divided by 10).
     let percent_count = tokens.iter().filter(|token| matches!(token, NumericToken::Percent)).count();
     let mut magnitude = magnitude;
-    for _ in 0..percent_count {
-        magnitude *= 100.0;
+    let mut exponent = 2i64 * percent_count as i64 - 3i64 * scale as i64;
+    while exponent > 0 {
+        let step = exponent.min(300) as i32;
+        magnitude *= 10f64.powi(step);
+        exponent -= i64::from(step);
     }
-    for _ in 0..scale {
-        magnitude /= 1000.0;
+    while exponent < 0 {
+        let step = (-exponent).min(300) as i32;
+        magnitude /= 10f64.powi(step);
+        exponent += i64::from(step);
     }
     if !magnitude.is_finite() {
         return Err(EvalError::new("FORMAT scaled the value out of range"));
@@ -915,21 +949,26 @@ fn format_numeric(value: f64, pattern: &str) -> Result<String, EvalError> {
 }
 
 /// Emits the assembled digits at their placeholder positions when literals sit between the
-/// placeholders (`"00-00"` keeps its dash): digits are placed left to right and any extra
-/// integer digits belong to the last placeholder. `blob` already carries round, sign and dot.
+/// placeholders (`"00-00"` keeps its dash). Integer digits align from the right: the rightmost
+/// placeholder takes the rightmost digit, and digits beyond the placeholders go in front of the
+/// first one (`"#-00"` with `1` is `-01`). `blob` already carries round and dot.
 fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize, blob: &str, dot_index: Option<usize>) -> Result<String, EvalError> {
     let (integer_blob, fraction_blob) = blob.split_once('.').map_or((blob, ""), |(integer, fraction)| (integer, fraction));
-    let mut integer_chars = integer_blob.chars().peekable();
-    let mut fraction_chars = fraction_blob.chars().peekable();
+    let leading_decimal = dot_index.is_some_and(|dot| first > dot);
+    let integer_digits: Vec<char> = if leading_decimal { Vec::new() } else { integer_blob.chars().collect() };
+    let mut fraction_chars = fraction_blob.chars();
     let integer_slots = tokens[first..=last]
         .iter()
         .enumerate()
         .filter(|(offset, token)| matches!(token, NumericToken::Digit(_)) && dot_index.is_none_or(|dot| first + offset < dot))
         .count();
-    let mut placed_integer = 0usize;
-    let mut after_dot = dot_index.is_some_and(|dot| first > dot);
+    // A shorter number leaves the leading placeholders empty and a longer one puts its excess
+    // digits before the first placeholder.
+    let shift = integer_digits.len() as isize - integer_slots as isize;
+    let mut placed_integer = 0isize;
+    let mut after_dot = leading_decimal;
     let mut out = String::new();
-    if after_dot {
+    if leading_decimal {
         // A leading-decimal pattern (`.0-0`) keeps the whole part and the decimal point that the
         // placeholders follow.
         out.push_str(integer_blob);
@@ -943,14 +982,18 @@ fn render_placeholder_digits(tokens: &[NumericToken], first: usize, last: usize,
                         out.push(ch);
                     }
                 } else {
-                    placed_integer += 1;
-                    if placed_integer == integer_slots {
-                        for ch in integer_chars.by_ref() {
-                            out.push(ch);
+                    if placed_integer == 0 && shift > 0 {
+                        for ch in &integer_digits[..shift as usize] {
+                            out.push(*ch);
                         }
-                    } else if let Some(ch) = integer_chars.next() {
-                        out.push(ch);
                     }
+                    let index = shift + placed_integer;
+                    if index >= 0
+                        && let Some(ch) = integer_digits.get(index as usize)
+                    {
+                        out.push(*ch);
+                    }
+                    placed_integer += 1;
                 }
             }
             NumericToken::Literal(text) => push_checked(&mut out, text)?,

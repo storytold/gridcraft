@@ -916,7 +916,10 @@ fn solve_yield(name: &str, lower: f64, value_at: impl Fn(f64) -> Result<f64, Eva
         }
     } else {
         high = 0.0;
-        let floor = lower + 1e-12;
+        // The search must be able to reach a root arbitrarily close to the domain boundary
+        // `lower` (a zero-coupon price can put it at -1 + 2^-40), so start at the first
+        // representable value above the boundary instead of a fixed offset that steps over it.
+        let floor = lower.next_up();
         let mut delta = 0.5_f64;
         loop {
             let candidate = (-delta).max(floor);
@@ -997,18 +1000,23 @@ fn duration_value(settle: f64, maturity: f64, coupon_rate: f64, yld: f64, freq: 
     if coupon == 0.0 {
         return Ok((count + offset) / frequency);
     }
+    // Each cash flow is discounted by `factor^exponent`. Scaling every weight by the first cash
+    // flow's discount factor `factor^(1 + offset)` leaves the weighted average unchanged and keeps
+    // the weights representable: an extreme yield that would underflow all of them to zero still
+    // carries the ratio, because the first weight stays `coupon` and later ones differ only by
+    // `factor^(k - 1)`.
     let mut weighted = 0.0;
     let mut present = 0.0;
     let mut k = 1.0;
     while k < count {
         let exponent = k + offset;
-        let discounted = coupon / factor.powf(exponent);
+        let discounted = coupon / factor.powf(k - 1.0);
         weighted += exponent * discounted;
         present += discounted;
         k += 1.0;
     }
     let exponent = count + offset;
-    let discounted = (coupon + 100.0) / factor.powf(exponent);
+    let discounted = (coupon + 100.0) / factor.powf(count - 1.0);
     weighted += exponent * discounted;
     present += discounted;
     if present == 0.0 {
