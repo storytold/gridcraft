@@ -209,8 +209,9 @@ fn menu_role(title: &str) -> MenuRole {
     }
 }
 
-fn layout(app: Option<&SheetApp>) -> Layout {
+fn layout(app: Option<&SheetApp>, ctx: &egui::Context) -> Layout {
     let language = app.map_or(Language::En, |app| app.ui.language);
+    let draft_history = app.and_then(|app| app.text_box_history_available(ctx));
     let tr = |label: &str| language.tr(label).to_owned();
     let app_menu = Menu::new(
         "GridCraft",
@@ -240,7 +241,16 @@ fn layout(app: Option<&SheetApp>) -> Layout {
                         .collect();
                     return Node::submenu(tr(label), choices);
                 }
-                let enabled = app.is_none_or(|app| gridcraft_engine::find_command(id).is_none_or(|command| (command.enabled)(&app.session).is_ok()));
+                let enabled = app.is_none_or(|app| {
+                    if let Some((undo, redo)) = draft_history {
+                        match id {
+                            "edit.undo" => return undo,
+                            "edit.redo" => return redo,
+                            _ => {}
+                        }
+                    }
+                    gridcraft_engine::find_command(id).is_none_or(|command| (command.enabled)(&app.session).is_ok())
+                });
                 let mut item = Item::new(CommandRef::new(id), tr(label)).enabled(enabled);
                 if let Some(chord) = accelerator.and_then(|text| Chord::parse(text).ok()) {
                     item = item.shortcut(chord);
@@ -261,7 +271,7 @@ fn layout(app: Option<&SheetApp>) -> Layout {
 impl NativeMenu {
     pub fn install(ctx: &egui::Context) -> Self {
         // AppKit owns its native window list. Do not append duplicate workbook entries.
-        let mut driver = craft_menu::mac::install(ctx, &layout(None).bar);
+        let mut driver = craft_menu::mac::install(ctx, &layout(None, ctx).bar);
         if let Some(driver) = &mut driver {
             driver.set_modal_rules(ModalRules::default().in_dialogs([QUIT]));
         } else {
@@ -343,7 +353,7 @@ impl NativeMenu {
                 app.run_or_alert(&id, json!({}));
             }
         }
-        let layout = layout(Some(app));
+        let layout = layout(Some(app), ctx);
         let key = layout.bar.clone();
         for clash in driver.sync_with(&key, || layout) {
             log::warn!("GridCraft native menu: {clash:?}");
