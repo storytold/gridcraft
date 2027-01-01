@@ -185,6 +185,9 @@ pub(super) fn remove_duplicates(s: &mut Session, p: &Json) -> Result<Json> {
             if let Some(t) = cx.sheet_mut(sheet)?.tables.get_mut(ti) {
                 t.range.end.row = new_end;
             }
+            // A structural commit isn't checked for arrays, but the rows kept here are written over
+            // other cells: an array from outside the table may still show its values there.
+            crate::cmd::check_arrays(cx.before, &cx.wb)?;
             cx.structural = true;
             if moves_totals {
                 // References to the totals row (from anywhere in the workbook, and the places a

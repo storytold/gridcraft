@@ -980,6 +980,26 @@ fn remove_duplicates_moves_a_legacy_array_total_with_its_range() {
     assert!(array.contains(at), "the array range {} moved with its formula", array.a1());
 }
 
+/// A file can hold a table that an array from outside it reaches into, which the commands refuse to
+/// make. Removing a row must not write a kept one over the array's cells.
+#[test]
+fn remove_duplicates_in_a_table_does_not_write_into_an_array_from_outside() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "B1", "values": [["Amount", "Key"], [10, "a"], ["", "a"], [20, "b"]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A3:B3"})).unwrap();
+    s.execute("cell.set", json!({"input": "={7,8}", "array": true})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:C2", "header": true, "name": "T"})).unwrap();
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().tables[0].range = RangeRef::parse("B1:C4").unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    assert_eq!(before.active().unwrap().value(CellRef::parse("B3").unwrap()), Value::Number(8.0), "the array reaches into the table");
+
+    let refused = s.execute("data.removeDuplicates", json!({"range": "B1:C4", "columns": ["C"], "header": true}));
+    let e = refused.expect_err("a kept row was written into the array").to_string();
+    assert!(e.contains("part of an array"), "{e}");
+    assert!(s.doc().unwrap().wb == before, "the refused command changed the workbook");
+}
+
 /// A table T in A1:B4 with `total` as its Amount total in B5, and names that reach B4.
 fn orders_with_named_total(total: &str) -> Session {
     let mut s = Session::new();
