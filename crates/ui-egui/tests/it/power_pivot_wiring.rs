@@ -815,3 +815,92 @@ fn the_name_box_shows_a_displayed_column_with_its_model_index() {
     assert_eq!(values(&h)["column"], json!("Region"));
     assert_eq!(values(&h)["columnIndex"], json!(1), "the model index of the displayed column");
 }
+
+#[test]
+fn a_failed_find_navigation_keeps_the_previous_highlight() {
+    let mut h = open();
+    assert!(click(&mut h, "Find"));
+    set_value(&mut h, "findQuery", json!("West"));
+    assert!(click(&mut h, "Find"));
+    assert!(click(&mut h, "Sales · Region · row 2 · West"));
+    assert_eq!(values(&h)["findRow"], json!(1));
+    assert_eq!(values(&h)["findColumnIndex"], json!(0));
+
+    // A hit in the hidden Secret column cannot navigate: the highlight must keep the previous
+    // row and column together instead of pairing the hidden hit's row with Region's column.
+    assert!(click(&mut h, "Find"));
+    set_value(&mut h, "findQuery", json!("z"));
+    assert!(click(&mut h, "Find"));
+    assert!(click(&mut h, "Sales · Secret · row 3 · z"));
+    let v = values(&h);
+    assert_eq!(v["overlay"], json!("find"), "Find stays open: {v}");
+    assert!(v["error"].as_str().is_some_and(|error| error.contains("hidden")), "{v}");
+    assert_eq!(v["findRow"], json!(1), "the previous highlight row is preserved: {v}");
+    assert_eq!(v["findColumnIndex"], json!(0), "the previous highlight column is preserved: {v}");
+}
+
+#[test]
+fn refresh_clears_a_stale_evaluation_only_when_the_revision_changes() {
+    let mut h = open();
+    enter_formula(&mut h, "[Total Sales]");
+    assert_eq!(values(&h)["resultKind"], json!("Measure"));
+    let shown = values(&h)["resultText"].clone();
+    assert!(!shown.is_null(), "the measure evaluated: {}", values(&h));
+
+    // The revision is unchanged: Refresh keeps the displayed result.
+    assert!(click_first(&mut h, "Refresh"));
+    assert_eq!(values(&h)["resultKind"], json!("Measure"), "an unchanged revision keeps the result kind");
+    assert_eq!(values(&h)["resultText"], shown, "an unchanged revision keeps the result text");
+
+    // A replacement model with the same names but different rows bumps the revision.
+    let replacement = r#"{
+        "tables": [
+            {"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"},{"name":"Secret","data_type":"String","hidden":true}],
+             "rows":[["North",40,"q"],["South",60,"r"],["North",80,"s"]]},
+            {"name":"Regions","columns":[{"name":"Region","data_type":"String"},{"name":"SortKey","data_type":"Int64"}],
+             "rows":[["North",2],["South",1]]},
+            {"name":"Calendar","columns":[{"name":"Date","data_type":"DateTime"}],"rows":[["2024-01-01"],["2024-01-02"],["2024-01-03"]]}
+        ],
+        "relationships": [{"from_table":"Sales","from_column":"Region","to_table":"Regions","to_column":"Region"}],
+        "measures": [{"name":"Total Sales","formula":"SUM(Sales[Amount])","table":"Sales"}]
+    }"#;
+    h.state_mut().session.run("dataModel.load", json!({"json": replacement})).expect("replace the model");
+    assert!(click_first(&mut h, "Refresh"));
+    let v = values(&h);
+    assert_eq!(v["resultKind"], json!(""), "a revision change clears the stale result kind: {v}");
+    assert_eq!(v["resultText"], json!(""), "a revision change clears the stale result text: {v}");
+}
+
+#[test]
+fn a_revision_changing_model_edit_clears_the_stale_evaluation() {
+    let mut h = open();
+    assert!(click(&mut h, "Total Sales"));
+    enter_formula(&mut h, "[Total Sales]");
+    assert_eq!(values(&h)["resultKind"], json!("Measure"));
+    // Formatting edits the model revision through `power_pivot_run`.
+    assert!(click(&mut h, "Currency format"));
+    let v = values(&h);
+    assert_eq!(v["resultKind"], json!(""), "a model edit clears the displayed result kind: {v}");
+    assert_eq!(v["resultText"], json!(""), "a model edit clears the displayed result text: {v}");
+}
+
+#[test]
+fn escape_with_the_function_picker_open_leaves_the_model_file_overlay_open() {
+    let mut h = open();
+    set_value(&mut h, "overlay", json!("existingConnections"));
+    set_value(&mut h, "modelJson", json!("{\"tables\":[]}"));
+    set_value(&mut h, "showFunctions", json!(true));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let v = values(&h);
+    assert_eq!(v["showFunctions"], json!(false), "Escape closes the Function Picker first: {v}");
+    assert_eq!(v["overlay"], json!("existingConnections"), "the model-file overlay stays open: {v}");
+    assert_eq!(v["modelJson"], json!("{\"tables\":[]}"), "the model JSON source is kept: {v}");
+
+    // With the picker closed, Escape cancels the overlay and discards its source as before.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let v = values(&h);
+    assert_eq!(v["overlay"], json!(""), "the overlay closes: {v}");
+    assert!(v.get("modelJson").is_none(), "the model JSON source is discarded: {v}");
+}
