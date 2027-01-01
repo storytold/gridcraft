@@ -1,6 +1,6 @@
 # VBA beta: shared implementation and agent policy
 
-Published draft proposal, updated 2026-12-28. Source publication is not maintainer
+Published integration proposal, updated 2027-01-01. Source publication is not maintainer
 acceptance or release. See [GridCraft #5892](https://github.com/storytold/gridcraft/pull/5892),
 [review index](https://github.com/Matheus-TestUser1/gridcraft/pull/6),
 [RFC-0158](https://github.com/storytold/craft-contrib/pull/158),
@@ -27,20 +27,26 @@ Remote CI, architecture approval, native Windows/Excel/COM and accessibility rem
 ## Staged build reproduction
 
 Use GridCraft branch community/vba-v63-integration with sibling craft-libs branch
-`review/vba-shared` in [the combined staging fork](https://github.com/Matheus-TestUser1/craft-libs/tree/558d543ab72ecfa1819c66ddd4603f57f1db6a81).
-Use commit `558d543ab72ecfa1819c66ddd4603f57f1db6a81`. This combines the Windows extension,
+`review/vba-shared` in [the combined staging fork](https://github.com/Matheus-TestUser1/craft-libs/tree/625ff095563a4896a42746d875824cfe49703aab).
+Use commit `625ff095563a4896a42746d875824cfe49703aab`. This combines the Windows extension,
 bridge and corrected interpreter for local builds. The upstream drafts are
 independent. Neither new crate branch alone supplies the whole staging tree.
 The runtime on Windows needs the wrapper APIs. Reconcile the two Cargo.lock
 additions when integrating the second crate. Update GridCraft's shared revision
 in a separate PR after acceptance.
 
+The staging revision preserves the bridge fixture bytes during Windows checkout.
+The designer regression converts its committed LF fixture to CRLF itself.
+Fixture content and test assertions are unchanged by the Git attribute correction.
+The staging source also includes the reviewed transport, deadline and form-state
+corrections from the shared bridge proposal. See the January 1 readiness record.
+
 Start in the GridCraft checkout. If you already have a sibling named
 `craft-libs`, use a separate parent directory for these review checkouts.
 The following commands create a new sibling without updating an existing one.
 
 ```sh
-git clone --branch review/vba-shared --single-branch https://github.com/Matheus-TestUser1/craft-libs.git ../craft-libs && git -C ../craft-libs switch --detach 558d543ab72ecfa1819c66ddd4603f57f1db6a81
+git clone --branch review/vba-shared --single-branch https://github.com/Matheus-TestUser1/craft-libs.git ../craft-libs && git -C ../craft-libs switch --detach 625ff095563a4896a42746d875824cfe49703aab
 ```
 
 Confirm that `git -C ../craft-libs rev-parse HEAD` prints the revision above.
