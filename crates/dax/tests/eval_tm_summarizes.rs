@@ -636,6 +636,28 @@ fn groupby_aggregates_the_current_group() {
 }
 
 #[test]
+fn a_nested_iterator_reads_the_column_of_the_outer_row() {
+    // The grouped frame maps only Sales[Region]; Sales[Amount] is not in it, so the lookup falls
+    // through to the outer Sales row: four regions per outer row.
+    assert_eq!(
+        eval("SUMX(Sales, SUMX(SUMMARIZE(Sales, Sales[Region]), Sales[Amount]))"),
+        Ok(money(488.0)),
+        "a grouped result without the column does not shadow the outer row"
+    );
+}
+
+#[test]
+fn a_computed_group_column_stays_unbound() {
+    // The grouped column comes from a computed input column, so it is not Sales[Region]: the
+    // measure sees the whole model instead of a filter for a value that does not exist.
+    assert_eq!(
+        eval("SUMX(GROUPBY(ROW(\"Region\", \"Synthetic\"), [Region]), [Total Sales])"),
+        Ok(money(122.0)),
+        "a computed group column is not bound to a model column"
+    );
+}
+
+#[test]
 fn grouped_results_keep_group_key_lineage_for_context_transition() {
     // Each grouped row filters the model by its own group keys, so iterating the result adds up
     // every group's total once: 45 + 20 + 50 + 7 = 122, not one unfiltered 122 per group.

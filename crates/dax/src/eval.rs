@@ -548,8 +548,15 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.covers_table(table)) {
+        // The innermost frame that carries the requested column answers. A frame that only touches
+        // the table (a grouped or joined result without that column) does not shadow an outer
+        // frame that has it.
+        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.get_from(table, column).is_some()) {
             return frame.get_from(table, column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+        }
+        // A frame of that table without the column means the row does not carry it.
+        if ctx.rows.iter().rev().any(|frame| frame.covers_table(table)) {
+            return Err(EvalError::new("row is out of range"));
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -564,9 +571,11 @@ impl<'a> Evaluator<'a> {
             if let Some(value) = frame.get_name(name) {
                 return Ok(value);
             }
-            for table in frame.model_tables.iter().flatten().map(|(table, _)| *table) {
-                if let Some(column) = self.model.column_index(table, name) {
-                    return frame.get_from(table, column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+            // The innermost frame that maps the name to a model column answers; a frame that only
+            // touches that table does not shadow an outer frame that has the column.
+            for (table, column) in frame.model_tables.iter().flatten() {
+                if self.model.column_index(*table, name) == Some(*column) {
+                    return frame.get_from(*table, *column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
                 }
             }
         }

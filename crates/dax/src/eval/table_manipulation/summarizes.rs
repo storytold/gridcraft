@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::FilterContext;
-use super::super::support::{SubtotalGuard, frame_for};
+use super::super::support::{SubtotalGuard, frame_for, table_column_sources};
 use super::*;
 use crate::ast::{BinaryOp, Literal};
 use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key};
@@ -247,23 +247,36 @@ struct ColumnAccess {
     /// that keeps the lineage but not the model column order) or by a derived projection that has
     /// no lineage to conflict with.
     by_name: Option<usize>,
+    /// The model column the grouped value comes from, when the input carries one. A computed
+    /// input column has none: its value is not the model column's.
+    source: Option<(usize, usize)>,
 }
 
 /// Resolves how to read `column` for every row of `table`: the direct model index, the active
 /// relationship chains that reach a related table, and the same-named fallback for projections
 /// that keep the column's lineage.
-fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, filters: &FilterContext) -> Result<ColumnAccess, EvalError> {
+fn column_access(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    column: &ColumnRef,
+    filters: &FilterContext,
+    input_sources: &[Option<(usize, usize)>],
+) -> Result<ColumnAccess, EvalError> {
     // Only a table with the full model layout can be read at the model index; a projection
     // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead, but only
     // when the projection keeps the column's own table lineage. A derived table has no lineage to
     // conflict with, so its projection columns stay addressable by name.
     let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
-    Ok(ColumnAccess {
-        name: column.name.clone(),
-        direct,
-        related: related_paths(ev, table, column.table, column.column, filters)?,
-        by_name: table.lineage.is_none_or(|lineage| lineage == column.table).then(|| table.column_index(&column.name)).flatten(),
-    })
+    let related = related_paths(ev, table, column.table, column.column, filters)?;
+    let by_name = table.lineage.is_none_or(|lineage| lineage == column.table).then(|| table.column_index(&column.name)).flatten();
+    // The grouped value is the model column's own value only when the input reads it from that
+    // column: directly, through a relationship, or by a name the input's own column carries.
+    let source = if direct.is_some() || !related.is_empty() {
+        Some((column.table, column.column))
+    } else {
+        by_name.and_then(|index| input_sources.get(index).copied().flatten())
+    };
+    Ok(ColumnAccess { name: column.name.clone(), direct, related, by_name, source })
 }
 
 /// The active relationship chains that can supply `target_column` of `target` from a row of
@@ -487,6 +500,8 @@ fn group_layout(group: &[GroupArg]) -> Result<GroupLayout, EvalError> {
 }
 
 /// Groups the rows of `table` by `columns`; each entry holds the group values and the source rows.
+/// The sources say which model column each grouped value came from, so a result that keeps them
+/// does not bind a computed input column to a model column.
 #[allow(clippy::type_complexity)]
 // Each entry pairs the group's key values with the rows that fall in it.
 fn group_details(
@@ -494,10 +509,12 @@ fn group_details(
     table: &TableValue,
     columns: &[ColumnRef],
     filters: &FilterContext,
-) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
+) -> Result<(Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, Vec<Option<(usize, usize)>>), EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
-    let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect::<Result<Vec<_>, _>>()?;
+    let input_sources = table_column_sources(ev, table);
+    let accesses: Vec<ColumnAccess> =
+        columns.iter().map(|column| column_access(ev, table, column, filters, &input_sources)).collect::<Result<Vec<_>, _>>()?;
     let mut related_keys: BTreeMap<(usize, usize), RelatedKeyMap> = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
     for row in &table.rows {
@@ -513,7 +530,8 @@ fn group_details(
     }
     let mut details: Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)> = groups.into_values().collect();
     details.sort_by(|left, right| compare_values(&left.0, &right.0));
-    Ok(details)
+    let sources = accesses.iter().map(|access| access.source).collect();
+    Ok((details, sources))
 }
 
 /// The subtotal rows of a rollup: for each level boundary from the finest to the coarsest, the
@@ -646,7 +664,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     if layout.columns.is_empty() {
         return Ok(table.distinct_rows());
     }
-    let details = group_details(ev, &table, &layout.columns, &ctx.filters)?;
+    let (details, sources) = group_details(ev, &table, &layout.columns, &ctx.filters)?;
     let mut rows: Vec<SummaryRow> =
         details.iter().map(|(values, group_rows)| (values.clone(), vec![true; layout.columns.len()], group_rows.clone())).collect();
     if !layout.levels.is_empty() {
@@ -660,11 +678,12 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     for (name, _) in &parsed.expressions {
         columns.push(TableColumn { name: name.clone() });
     }
-    // Group-key columns keep their source model column so an iterator over the result transitions
-    // context into the model. Extension columns are computed, and rolled-up rows deactivate some
-    // keys (their blank value would otherwise filter the model), so a ROLLUP result stays unbound.
+    // Group-key columns keep the source model column they were read from, so an iterator over the
+    // result transitions context into the model. Extension columns are computed, and rolled-up
+    // rows deactivate some keys (their blank value would otherwise filter the model), so a ROLLUP
+    // result stays unbound.
     let column_lineage = layout.levels.is_empty().then(|| {
-        let mut sources: Vec<Option<(usize, usize)>> = layout.columns.iter().map(|column| Some((column.table, column.column))).collect();
+        let mut sources = sources;
         sources.resize(columns.len(), None);
         sources
     });
@@ -711,7 +730,7 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
             return Err(EvalError::new(format!("column [{}] is specified more than once", column.name)));
         }
     }
-    let details = group_details(ev, &table, &columns, &ctx.filters)?;
+    let (details, sources) = group_details(ev, &table, &columns, &ctx.filters)?;
     let mut output_columns: Vec<TableColumn> = columns.iter().map(|column| TableColumn { name: column.name.clone() }).collect();
     for (name, _) in &parsed.expressions {
         output_columns.push(TableColumn { name: name.clone() });
@@ -733,8 +752,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         rows.push(row);
     }
-    // The group-key columns keep their model source; the added expression columns are computed.
-    let mut column_lineage: Vec<Option<(usize, usize)>> = columns.iter().map(|column| Some((column.table, column.column))).collect();
+    // The group-key columns keep the model source they were read from; the added expression
+    // columns are computed.
+    let mut column_lineage = sources;
     column_lineage.resize(output_columns.len(), None);
     Ok(TableValue::new(output_columns, rows).with_column_lineage(column_lineage))
 }
