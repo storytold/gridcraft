@@ -27,6 +27,11 @@ use crate::value::{Scalar, ScalarKey, TableColumn, TableValue, distinct_key};
 /// cartesian product of column domains is unbounded otherwise.
 const MAX_GROUP_ROWS: usize = 250_000;
 
+/// Hard cap on the relationship path states one grouping explores: a branching relationship graph
+/// can have exponentially many simple paths between two tables, and an unrelated target would
+/// otherwise enumerate every one before returning an empty result.
+const MAX_RELATED_PATH_STATES: usize = 4096;
+
 thread_local! {
     /// Group rows pushed by `GROUPBY` while its added expressions are evaluated. `CURRENTGROUP()`
     /// is only valid there; evaluation is single-threaded, so a thread-local stack is enough. The
@@ -247,18 +252,18 @@ struct ColumnAccess {
 /// Resolves how to read `column` for every row of `table`: the direct model index, the active
 /// relationship chains that reach a related table, and the same-named fallback for projections
 /// that keep the column's lineage.
-fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, filters: &FilterContext) -> ColumnAccess {
+fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, filters: &FilterContext) -> Result<ColumnAccess, EvalError> {
     // Only a table with the full model layout can be read at the model index; a projection
     // (`VALUES(Sales[Region])`, `ALL(Sales[Region])`) is read by column name instead, but only
     // when the projection keeps the column's own table lineage. A derived table has no lineage to
     // conflict with, so its projection columns stay addressable by name.
     let direct = (table.lineage == Some(column.table) && table.column_index(&column.name) == Some(column.column)).then_some(column.column);
-    ColumnAccess {
+    Ok(ColumnAccess {
         name: column.name.clone(),
         direct,
-        related: related_paths(ev, table, column.table, column.column, filters),
+        related: related_paths(ev, table, column.table, column.column, filters)?,
         by_name: table.lineage.is_none_or(|lineage| lineage == column.table).then(|| table.column_index(&column.name)).flatten(),
-    }
+    })
 }
 
 /// The active relationship chains that can supply `target_column` of `target` from a row of
@@ -266,18 +271,28 @@ fn column_access(ev: &Evaluator<'_>, table: &TableValue, column: &ColumnRef, fil
 /// over the model's static `inactive` and `bidirectional` flags. Traversal follows every active
 /// edge and keeps each path simple, so cycles cannot loop and a chain such as
 /// `Sales -> Products -> Categories` resolves to the related grouping column.
-fn related_paths(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_column: usize, filters: &FilterContext) -> Vec<RelatedPath> {
-    let Some(base) = table.lineage else { return Vec::new() };
+fn related_paths(
+    ev: &Evaluator<'_>,
+    table: &TableValue,
+    target: usize,
+    target_column: usize,
+    filters: &FilterContext,
+) -> Result<Vec<RelatedPath>, EvalError> {
+    let Some(base) = table.lineage else { return Ok(Vec::new()) };
     if base == target {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let model = ev.model();
     let mut paths = Vec::new();
-    let mut frontier: Vec<(usize, BTreeSet<usize>, Vec<RelatedHop>)> = vec![(base, BTreeSet::from([base]), Vec::new())];
-    let mut cursor = 0;
-    while cursor < frontier.len() {
-        let (current, visited, path) = frontier[cursor].clone();
-        cursor += 1;
+    let mut frontier: std::collections::VecDeque<(usize, BTreeSet<usize>, Vec<RelatedHop>)> =
+        std::collections::VecDeque::from([(base, BTreeSet::from([base]), Vec::new())]);
+    let mut explored = 0usize;
+    let too_large = || EvalError::new("the model's relationship graph is too large to resolve this grouping column");
+    while let Some((current, visited, path)) = frontier.pop_front() {
+        explored += 1;
+        if explored > MAX_RELATED_PATH_STATES || frontier.len() + paths.len() > MAX_RELATED_PATH_STATES {
+            return Err(too_large());
+        }
         for (index, relationship) in model.relationships.iter().enumerate() {
             let flow = filters
                 .relationships
@@ -308,13 +323,16 @@ fn related_paths(ev: &Evaluator<'_>, table: &TableValue, target: usize, target_c
             if neighbor == target {
                 paths.push(RelatedPath { hops, target_column });
             } else {
+                if frontier.len() >= MAX_RELATED_PATH_STATES {
+                    return Err(too_large());
+                }
                 let mut next_visited = visited.clone();
                 next_visited.insert(neighbor);
-                frontier.push((neighbor, next_visited, hops));
+                frontier.push_back((neighbor, next_visited, hops));
             }
         }
     }
-    paths
+    Ok(paths)
 }
 
 /// The target key column of one relationship hop indexed by [`ScalarKey`]. The map is built once
@@ -479,7 +497,7 @@ fn group_details(
 ) -> Result<Vec<(Vec<Scalar>, Vec<Vec<Scalar>>)>, EvalError> {
     // Resolve every column and the related-table key maps once, then read them per row instead of
     // re-resolving relationships and scanning the related table for each row.
-    let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect();
+    let accesses: Vec<ColumnAccess> = columns.iter().map(|column| column_access(ev, table, column, filters)).collect::<Result<Vec<_>, _>>()?;
     let mut related_keys: BTreeMap<(usize, usize), RelatedKeyMap> = BTreeMap::new();
     let mut groups: BTreeMap<Vec<ScalarKey>, (Vec<Scalar>, Vec<Vec<Scalar>>)> = BTreeMap::new();
     for row in &table.rows {

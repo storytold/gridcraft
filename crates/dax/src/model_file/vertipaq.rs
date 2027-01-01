@@ -641,10 +641,14 @@ fn currency_scaled_id(scaled: i64, magnitude: f64) -> Result<i64> {
     let storage_unit = magnitude * 10_000.0;
     if storage_unit.is_finite() && storage_unit.fract() == 0.0 && storage_unit.abs() <= 9.0e15 {
         let unit = storage_unit as i64;
-        if unit == 0 || scaled % unit != 0 {
+        if unit == 0 {
             return Err(ModelFileError::InvalidModel("value is not a multiple of the column magnitude".into()));
         }
-        return Ok(scaled / unit);
+        let overflow = || ModelFileError::InvalidModel("value range overflows the id space".into());
+        if scaled.checked_rem(unit).ok_or_else(overflow)? != 0 {
+            return Err(ModelFileError::InvalidModel("value is not a multiple of the column magnitude".into()));
+        }
+        return scaled.checked_div(unit).ok_or_else(overflow);
     }
     round_scaled(scaled as f64 / 10_000.0 / magnitude)
 }
@@ -804,6 +808,10 @@ mod tests {
         // A currency value that does not land on a storage unit is still rejected.
         let off_unit = ModelColumnData { name: "Amount".into(), data_type: "Currency".into(), values: vec![Scalar::Currency(123_450)] };
         assert!(matches!(value_encoded_ids(&off_unit, 0.5), Err(ModelFileError::InvalidModel(_))));
+        // A negative magnitude makes the unit `-1`, where `i64::MIN % -1` would overflow: it is
+        // reported as an invalid model instead of panicking.
+        let negative = ModelColumnData { name: "Amount".into(), data_type: "Currency".into(), values: vec![Scalar::Currency(i64::MIN)] };
+        assert!(matches!(value_encoded_ids(&negative, -0.0001), Err(ModelFileError::InvalidModel(_))));
         Ok(())
     }
 

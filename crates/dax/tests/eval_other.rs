@@ -388,6 +388,7 @@ fn info_storage_tables_has_the_documented_schema() {
     assert_eq!(table.rows[0][4], Scalar::String("Sales".into()));
     assert_eq!(table.rows[0][5], Scalar::Integer(1));
     assert_eq!(table.rows[0][7], Scalar::Integer(5));
+    assert_eq!(table.rows[0][8], Scalar::Blank, "the RI violation count is not tracked");
     assert_eq!(table.rows[1][4], Scalar::String("Points".into()));
     assert_eq!(table.rows[1][7], Scalar::Integer(3));
 

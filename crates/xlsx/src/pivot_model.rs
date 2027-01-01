@@ -425,9 +425,15 @@ fn validate_spec(spec: &ModelPivotSpec) -> Result<(), IoError> {
             return Err(IoError::Format(format!("the model PivotTable value \"{}\" is not a declared measure", v.measure)));
         }
     }
+    let mut filtered = std::collections::HashSet::new();
     for f in &spec.filters {
         if !spec.tables.iter().any(|t| t.name == f.field.table && t.columns.iter().any(|c| c.name == f.field.column)) {
             return Err(IoError::Format(format!("the model PivotTable filters unknown column {}[{}]", f.field.table, f.field.column)));
+        }
+        // The same field filtered twice would be written back as the first filter's members,
+        // so the report would gain the values the second filter excluded.
+        if !filtered.insert((&f.field.table, &f.field.column)) {
+            return Err(IoError::Format(format!("the model PivotTable filters {}[{}] more than once", f.field.table, f.field.column)));
         }
         if spec.row_fields.contains(&f.field) || spec.column_fields.contains(&f.field) {
             return Err(IoError::Format(format!(
@@ -803,7 +809,10 @@ fn value_format_ids(spec: &ModelPivotSpec) -> (Vec<Option<u32>>, Vec<(u32, Strin
     let mut codes: Vec<(u32, String)> = Vec::new();
     let mut ids = Vec::with_capacity(spec.values.len());
     for value in &spec.values {
-        let Some(code) = value.number_format.as_deref().map(str::trim).filter(|code| !code.is_empty()) else {
+        // The format code is stored as written: `_` consumes the character after it, so a
+        // trailing space belongs to the code. Only the emptiness test looks at the trimmed
+        // text.
+        let Some(code) = value.number_format.as_deref().filter(|code| !code.trim().is_empty()) else {
             ids.push(None);
             continue;
         };
@@ -1555,6 +1564,16 @@ pub fn attach_model_pivot(
             .is_none_or(|name| !name.eq_ignore_ascii_case(&spec.name))
     {
         return Err(IoError::Format(format!("the cache id {effective_id} is already used by another PivotTable")));
+    }
+    // A cache part another PivotTable also uses must not be rewritten: that report's field
+    // indices point into it, so replacing this PivotTable would change their fields too.
+    if let Some((table_part, cache_part, _)) = &reused
+        && let Some(p) = wb.preserved.as_deref()
+        && p.parts.iter().any(|part| {
+            !part.name.eq_ignore_ascii_case(table_part) && part.rels.iter().any(|rel| !rel.external && rel.target.eq_ignore_ascii_case(cache_part))
+        })
+    {
+        return Err(IoError::Format(format!("the PivotTable cache {cache_part} is shared with another PivotTable")));
     }
     validate_spec(spec)?;
     let sheet_index = wb.sheet_index(sheet).ok_or_else(|| IoError::Format(format!("there is no sheet named \"{sheet}\"")))?;

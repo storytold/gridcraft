@@ -903,7 +903,7 @@ fn storage_tables(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &mut
                 Scalar::Integer(1),
                 Scalar::Blank,
                 Scalar::Integer(table.rows.len() as i64),
-                Scalar::Integer(0),
+                Scalar::Blank,
             ]
         })
         .collect();

@@ -182,7 +182,10 @@ fn student_t_distribution_and_inverse() {
 fn extreme_finite_arguments_do_not_overflow_intermediates() {
     // Interval width `hi - lo` overflows to infinity for opposite bounds near f64::MAX.
     close(number("BETA.DIST(0, 1, 1, TRUE, -1e308, 1e308)"), 0.5);
-    close(number("BETA.DIST(0, 1, 1, FALSE, -1e308, 1e308)"), 5e-309);
+    // The density is subnormal: `close`'s absolute floor would accept zero, so compare the ratio
+    // to the expected value instead (a zero density must fail).
+    let density = number("BETA.DIST(0, 1, 1, FALSE, -1e308, 1e308)");
+    assert!(density > 0.0 && (density / 5e-309 - 1.0).abs() <= 1e-6, "expected 5e-309, got {density}");
     close(number("BETA.INV(0.5, 1, 1, -1e308, 1e308)"), 0.0);
     assert_eq!(number("BETA.INV(1, 1, 1, -1e308, 1e308)"), 1e308);
 

@@ -623,8 +623,14 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
     match app.run(id, params) {
         Ok(result) => {
             if let Some(measures) = result.get("measures").and_then(Json::as_array) {
-                let selected = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
-                if selected >= 0 {
+                let selected_name = d.values.get("selectedMeasureName").and_then(Json::as_str).unwrap_or("").to_string();
+                let selected_index = d.values.get("measureIndex").and_then(Json::as_i64).unwrap_or(-1);
+                let selected = power_pivot_resolved_measure_index(&selected_name, selected_index, measures);
+                d.values.insert("measureIndex".into(), json!(selected));
+                if selected < 0 {
+                    d.values.insert("selectedMeasureName".into(), json!(""));
+                    d.values.insert("formatInput".into(), json!(""));
+                } else {
                     let format = measures.get(selected as usize).and_then(|measure| measure.get("format")).and_then(Json::as_str).unwrap_or("");
                     d.values.insert("formatInput".into(), json!(format));
                 }
@@ -655,11 +661,25 @@ fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -
 }
 
 /// Runs a command that changes what the Data View shows, then re-reads the table.
-fn power_pivot_run_and_refresh(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) {
-    if power_pivot_run(app, d, id, params) {
-        let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
-        power_pivot_select_table(app, d, index);
+/// The index of the selected measure in a returned measure list.
+///
+/// The selection follows the measure's name: a command that removed an earlier measure shifts
+/// the list, and the stored index would then name another measure. A measure that is gone
+/// clears the selection instead.
+fn power_pivot_resolved_measure_index(selected_name: &str, selected_index: i64, measures: &[Json]) -> i64 {
+    if selected_name.is_empty() {
+        return selected_index;
     }
+    measures.iter().position(|measure| measure.get("name").and_then(Json::as_str) == Some(selected_name)).map(|index| index as i64).unwrap_or(-1)
+}
+
+fn power_pivot_run_and_refresh(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -> bool {
+    if !power_pivot_run(app, d, id, params) {
+        return false;
+    }
+    let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
+    power_pivot_select_table(app, d, index);
+    true
 }
 
 /// The model's name for the table tab the Data View shows.
@@ -1532,7 +1552,9 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
     if scrolled {
         d.values.insert("findScroll".into(), json!(false));
     }
-    let refreshed = apply_filter.is_some() || apply_sort.is_some();
+    // Only a view that was really refreshed counts: a rejected action (the model changed
+    // under the window) leaves the grid as it was, and its cached rows are restored below.
+    let mut refreshed = false;
     if let Some(index) = select_column {
         let name = columns[index].clone();
         d.values.insert("columnIndex".into(), json!(index));
@@ -1544,10 +1566,10 @@ fn power_pivot_data_grid(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, 
         d.values.insert("error".into(), json!(""));
     }
     if let Some((column, values)) = apply_filter {
-        power_pivot_run_and_refresh(app, d, "dataModel.setFilter", json!({"table": table, "column": column, "values": values}));
+        refreshed = power_pivot_run_and_refresh(app, d, "dataModel.setFilter", json!({"table": table, "column": column, "values": values}));
     }
     if let Some((column, descending)) = apply_sort {
-        power_pivot_run_and_refresh(app, d, "dataModel.sortTable", json!({"table": table, "column": column, "descending": descending}));
+        refreshed |= power_pivot_run_and_refresh(app, d, "dataModel.sortTable", json!({"table": table, "column": column, "descending": descending}));
     }
     if add_column {
         power_pivot_open_measure_dialog(d, "Add");
@@ -2042,15 +2064,19 @@ fn power_pivot_open_measure_dialog(d: &mut Dialog, mode: &str) {
         let formula = measure.get("formula").and_then(Json::as_str).unwrap_or("").to_string();
         let format = measure.get("format").and_then(Json::as_str).unwrap_or("").to_string();
         let measure_table = measure.get("table").and_then(Json::as_str).unwrap_or("").to_string();
-        d.values.insert("newMeasureName".into(), json!(name));
+        d.values.insert("newMeasureName".into(), json!(name.clone()));
         d.values.insert("newMeasureFormula".into(), json!(formula));
         d.values.insert("newMeasureFormat".into(), json!(format));
         d.values.insert("newMeasureTable".into(), json!(if measure_table.is_empty() { table } else { measure_table }));
+        // The measure the dialog updates: a selection that changes while the dialog is open
+        // must not redirect the update to another measure.
+        d.values.insert("updateMeasureTarget".into(), json!(name));
     } else {
         d.values.insert("newMeasureName".into(), json!(""));
         d.values.insert("newMeasureFormula".into(), json!(""));
         d.values.insert("newMeasureFormat".into(), json!(""));
         d.values.insert("newMeasureTable".into(), json!(table));
+        d.values.insert("updateMeasureTarget".into(), json!(""));
     }
     d.values.insert("measureDialogMode".into(), json!(mode));
     d.values.insert("overlay".into(), json!("addMeasure"));
@@ -3088,6 +3114,17 @@ fn power_pivot_measure_dialog(ui: &mut egui::Ui, app: &mut SheetApp, d: &mut Dia
             *close = true;
         }
     });
+    if submit && update {
+        // The update targets the measure the dialog opened for: a selection that changed while
+        // the dialog was open would otherwise rename a different measure.
+        let target = d.values.get("updateMeasureTarget").and_then(Json::as_str).unwrap_or("").to_string();
+        let current =
+            power_pivot_selected_measure(d).and_then(|measure| measure.get("name").and_then(Json::as_str).map(str::to_string)).unwrap_or_default();
+        if !target.is_empty() && !current.eq_ignore_ascii_case(&target) {
+            d.values.insert("error".into(), json!("The selected measure changed; open Update Measure again."));
+            submit = false;
+        }
+    }
     if submit && power_pivot_edit_allowed(app, d) {
         let outcome = if update {
             let selected = power_pivot_selected_measure(d);
@@ -3187,6 +3224,14 @@ mod tests {
         assert_eq!(power_pivot_filter_scalar_text(&json!({"$currency": 1234500})), "123.45");
         assert_eq!(power_pivot_filter_scalar_text(&json!({"$dateTime": 45292.0})), "2024-01-01");
         assert_eq!(power_pivot_filter_scalar_text(&json!(["not a scalar"])), r#"["not a scalar"]"#);
+    }
+
+    #[test]
+    fn the_selected_measure_is_resolved_by_its_name() {
+        let measures = vec![json!({"name": "A"}), json!({"name": "B"})];
+        assert_eq!(power_pivot_resolved_measure_index("B", 0, &measures), 1, "the name wins over a stale index");
+        assert_eq!(power_pivot_resolved_measure_index("C", 0, &measures), -1, "a measure that is gone clears the selection");
+        assert_eq!(power_pivot_resolved_measure_index("", 1, &measures), 1, "without a name the index is kept");
     }
 
     #[test]

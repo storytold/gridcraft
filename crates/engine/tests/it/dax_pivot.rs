@@ -556,6 +556,19 @@ fn a_destination_inside_another_reports_blank_cells_is_refused() {
 }
 
 #[test]
+fn a_model_pivot_refuses_an_ordinary_pivots_report_area() {
+    let mut s = load();
+    s.execute("range.setValues", json!({"range": "H1", "values": [["k", "v"], ["x", "1"], ["y", "2"]]})).unwrap();
+    s.execute("insert.pivotTable", json!({"source": "Sheet1!$H$1:$I$3", "destination": "Sheet1!D3", "filters": ["k"], "values": ["v"]})).unwrap();
+    // The ordinary report owns its area even where its cells are blank, so the model report
+    // must not be attached over it.
+    let error = s
+        .execute("dataModel.createPivot", json!({"measure": "Total Sales", "at": "D3"}))
+        .expect_err("the model report must not overwrite the ordinary report");
+    assert!(error.to_string().contains("overlap"), "{error}");
+}
+
+#[test]
 fn a_reports_grouping_source_survives_readback_and_replace() {
     let mut s = load_json(
         r##"{

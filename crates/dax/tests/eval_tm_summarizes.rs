@@ -264,6 +264,38 @@ fn eval_table_with(model: &DataModel, source: &str) -> Result<TableValue, String
 }
 
 #[test]
+fn a_branching_relationship_graph_cannot_exhaust_the_path_traversal() {
+    // Each layer holds two tables linked to both tables of the next layer: the number of simple
+    // paths between the layers doubles every layer, so the traversal must refuse the graph
+    // instead of enumerating every path.
+    let mut tables = Vec::new();
+    let mut relationships = Vec::new();
+    for layer in 0..14 {
+        for side in ["a", "b"] {
+            tables.push(table(&format!("L{layer}{side}"), vec![column("Key", "Int64"), column("Val", "Int64")], vec![vec![int(1), int(1)]]));
+        }
+        if layer + 1 < 14 {
+            for from in ["a", "b"] {
+                for to in ["a", "b"] {
+                    relationships.push(Relationship {
+                        from_table: format!("L{layer}{from}"),
+                        from_column: "Key".into(),
+                        to_table: format!("L{}{to}", layer + 1),
+                        to_column: "Key".into(),
+                        bidirectional: false,
+                        inactive: false,
+                    });
+                }
+            }
+        }
+    }
+    tables.push(table("Other", vec![column("Val", "Int64")], vec![vec![int(1)]]));
+    let model = DataModel { tables, relationships, measures: Vec::new() };
+    let error = eval_table_with(&model, "SUMMARIZE(L0a, Other[Val])").expect_err("the traversal must be bounded");
+    assert!(error.contains("too large"), "{error}");
+}
+
+#[test]
 fn grouping_keys_fold_case_like_the_model() {
     let mut custom = DataModel {
         tables: vec![table(

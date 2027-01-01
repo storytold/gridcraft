@@ -23,7 +23,7 @@ impl SheetApp {
             // A later PivotTable on a workbook whose earlier agent publication is still in the
             // current state keeps that publication's confinement: the new report carries the
             // agent-published model content forward (its measures stay in the workbook).
-            let published_before = if id == "dataModel.createPivot" {
+            let published_before = if matches!(id, "dataModel.createPivot" | "insert.modelPivotTable") {
                 self.session.active().and_then(|d| {
                     let uid = d.uid;
                     let publication = self.agent_model_published.get(&uid)?;
@@ -52,12 +52,19 @@ impl SheetApp {
                 } else {
                     self.agent_model_pending = Some(crate::AgentModelPending { roots, generation, revision });
                 }
-                if let Some(id) = dialog_id {
+                // The roots stay while the dialog is open: a later command the agent runs in
+                // the same dialog is still the agent's, even after a model change.
+                if let Some(id) = dialog_id
+                    && self.dialog.as_ref().is_none_or(|dialog| dialog.id != id)
+                {
                     self.agent_dialog_roots.remove(&id);
                 }
             }
+            // The attribution is synchronized first: a model this same call bound is recorded
+            // by the sync, and the publication marker then covers it.
+            self.sync_model_attribution();
             if r.is_ok()
-                && id == "dataModel.createPivot"
+                && matches!(id, "dataModel.createPivot" | "insert.modelPivotTable")
                 && let Some(uid) = self.session.active().map(|d| d.uid)
             {
                 let generation = self.session.dax_model_generation();
@@ -68,7 +75,6 @@ impl SheetApp {
                     self.agent_model_published.insert(uid, crate::AgentModelPublication { fingerprint, revision });
                 }
             }
-            self.sync_model_attribution();
             if r.is_ok() && matches!(id, "file.save" | "file.saveAs" | "file.saveBytes") {
                 self.release_saved_model_attribution();
             }

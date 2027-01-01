@@ -784,7 +784,9 @@ pub(crate) fn draft_token(ctx: &egui::Context) -> u64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn mark_draft_agent_roots(ctx: &egui::Context, roots: std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>) {
     let mut state = load(ctx);
-    state.draft_roots = Some(roots);
+    // A rebind that only changed the report leaves no placements behind: an empty draft
+    // must not claim the agent's ownership.
+    state.draft_roots = state.draft.as_ref().map(|_| roots);
     store(ctx, &state);
 }
 

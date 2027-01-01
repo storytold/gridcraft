@@ -260,6 +260,16 @@ fn create_with(
                 )));
             }
             refuse_legacy_array(existing, &sheet, area)?;
+            // An ordinary worksheet PivotTable owns its report area even where its cells are
+            // blank: a model report attached over it would be mixed with, and later cleared
+            // by, that report's refresh.
+            if let Some(pivot) = existing.pivots.iter().find(|pivot| pivot.last_range.is_some_and(|range| range.intersects(&area))) {
+                return Err(other(format!(
+                    "The PivotTable would overlap the PivotTable `{}` in {}. Choose a destination outside it.",
+                    pivot.name,
+                    crate::pivot::quote_sheet(&sheet)
+                )));
+            }
             if let Some((cell, _)) = existing.cells.iter_range(area).find(|(at, cell)| new_cells.contains(*at) && !own(*at) && cell.has_content()) {
                 // `replace` overwrites only the cells of the PivotTable's own previous report, so
                 // retrying with it cannot clear a cell outside that report: say what does work.
@@ -2224,7 +2234,7 @@ fn next_cache_id(wb: &Workbook) -> u32 {
                 max = max.max(id);
             }
         }
-        for element in preserved.elements.iter().filter(|element| element.slot == "pivotCaches") {
+        for element in preserved.elements.iter().filter(|element| element.slot == "pivotCaches" || element.slot == "pivotCache") {
             for id in numbers_after(&element.xml, "cacheId=\"") {
                 max = max.max(id);
             }
@@ -2964,6 +2974,20 @@ mod tests {
         };
         let measure = implicit_measure(&model, "Sales[Amount]", None, &[], &[]).expect("implicit measure");
         assert_eq!(measure.name, "Sum of Amount66");
+    }
+
+    #[test]
+    fn a_retained_pivot_cache_takes_its_cache_id() {
+        // The reader keeps each cache entry on its own, so the singular slot carries the id too.
+        let mut wb = gridcraft_model::Workbook::new();
+        wb.preserved = Some(std::sync::Arc::new(gridcraft_model::preserved::Preserved {
+            elements: vec![gridcraft_model::preserved::PreservedXml {
+                slot: "pivotCache".into(),
+                xml: r#"<pivotCache cacheId="7" r:id="rId1"/>"#.into(),
+            }],
+            ..Default::default()
+        }));
+        assert!(next_cache_id(&wb) > 7, "the retained cache id must not be reused");
     }
 
     #[test]

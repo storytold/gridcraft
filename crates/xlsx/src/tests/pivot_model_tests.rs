@@ -606,6 +606,7 @@ fn invalid_specs_are_refused_before_anything_is_written() {
         ("no name", Box::new(|s| s.name = "  ".into())),
         ("filter on an axis", Box::new(|s| s.filters[0].field = field("Sales", "Region"))),
         ("filter keeps nothing", Box::new(|s| s.filters[0].allowed.clear())),
+        ("the same field filtered twice", Box::new(|s| s.filters.push(s.filters[0].clone()))),
     ];
     for (why, change) in mutations {
         let mut wb = workbook();
@@ -1316,6 +1317,53 @@ fn value_fields_keep_their_number_format_through_styles_and_readback() {
     let (pivots, report) = read_model_pivots(&bytes).unwrap();
     assert_eq!(pivots.len(), 1, "{:?}", report.warnings);
     assert_eq!(pivots[0].spec.values[0].number_format.as_deref(), Some("$#,##0.00"));
+}
+
+#[test]
+fn a_pivot_table_whose_cache_is_shared_is_not_replaced() {
+    // Two PivotTables share one cache part: replacing one of them would rewrite the field
+    // indices the other one refers to.
+    let cache = "xl/pivotCache/pivotCacheDefinition1.xml";
+    let table = |name: &str, id: u32| gridcraft_model::PreservedPart {
+        name: format!("xl/pivotTables/pivotTable{id}.xml"),
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml".into(),
+        data: Arc::from(format!(r#"<pivotTableDefinition name="{name}" cacheId="1"/>"#).as_bytes()),
+        rels: vec![gridcraft_model::PreservedRel {
+            id: "rId1".into(),
+            rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition".into(),
+            target: cache.into(),
+            external: false,
+        }],
+        ..Default::default()
+    };
+    let mut wb = workbook();
+    wb.preserved = Some(Arc::new(gridcraft_model::preserved::Preserved {
+        parts: vec![
+            table("ModelPivot", 1),
+            table("Other", 2),
+            gridcraft_model::PreservedPart {
+                name: cache.into(),
+                content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml".into(),
+                data: Arc::from(&b"<pivotCacheDefinition/>"[..]),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+    let error = attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).expect_err("a shared cache must not be replaced");
+    assert!(error.to_string().contains("shared"), "{error}");
+}
+
+#[test]
+fn a_number_format_code_keeps_the_whitespace_it_needs() {
+    // `_` consumes the character after it, so the trailing space belongs to the code.
+    let mut spec = spec();
+    spec.values[0].number_format = Some("0_ ".into());
+    let mut wb = workbook();
+    attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec, &report(), None).unwrap();
+    let (kept, report) = crate::read_kept_model_pivots(&wb).unwrap();
+    assert_eq!(kept.len(), 1, "{:?}", report.warnings);
+    assert_eq!(kept[0].spec.values[0].number_format.as_deref(), Some("0_ "));
 }
 
 #[test]
