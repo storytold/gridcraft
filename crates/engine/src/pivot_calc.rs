@@ -184,7 +184,8 @@ fn literal(v: &Value) -> Expr {
 /// Work units a PivotTable's calculated fields may spend in all, over every report value (one
 /// formula alone gets at most `16 * MAX_CELLS`, the calculation engine's limit for a cell). A
 /// formula like `Sales*0.1` costs a few units, so this is far above any ordinary report; a
-/// report whose formulas use it up shows `#CALC!` in the values still to be computed.
+/// report whose formulas use it up shows `#CALC!` in the values still to be computed. It counts the
+/// work the evaluator charges; the cells an operator over array constants builds are not charged.
 pub const PIVOT_CALC_WORK: u64 = 1 << 32;
 
 /// Evaluates a compiled formula with the given field values (in `refs` order).
@@ -441,6 +442,10 @@ mod tests {
         assert_eq!(set.work.load(Ordering::Relaxed), PIVOT_CALC_WORK);
         assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));
         assert!(set.work.load(Ordering::Relaxed) > PIVOT_CALC_WORK / 2, "a small expression leaves most of the report budget");
+        // One formula's own limit is cut from what the evaluator is given, not from what it is
+        // charged: a cheap first value must not cost the report that much.
+        let formula_limit = 16 * gridcraft_calc::eval::MAX_CELLS;
+        assert!(set.work.load(Ordering::Relaxed) > PIVOT_CALC_WORK - formula_limit, "a cheap first value uses almost nothing of the allowance");
         // A small allowance: the values keep coming until it is spent, then every one is #CALC!.
         set.work.store(40, Ordering::Relaxed);
         assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));
