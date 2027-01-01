@@ -125,6 +125,24 @@ fn pr3410_pmt_keeps_extreme_zero_rate_and_tiny_rate_results() {
 }
 
 #[test]
+fn pr3410_amordegrc_keeps_unrounded_book_value_and_splits_the_terminals() {
+    // Only the returned charge is rounded; the book value carries the unrounded charges, so the
+    // 123.287.. first charge does not shift later periods (the sibling regression in
+    // crates/functions expects 164 and 92 for these inputs).
+    let period = |p: i64| number(&format!("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,6,30), 0, {p}, 0.1, 1)"));
+    assert_close(period(0), 123.0, "AMORDEGRC unrounded book period 0");
+    assert_close(period(1), 219.0, "AMORDEGRC unrounded book period 1");
+    assert_close(period(2), 164.0, "AMORDEGRC unrounded book period 2");
+    assert_close(period(4), 92.0, "AMORDEGRC unrounded book period 4");
+    // The declining charge (250) exceeds the remaining depreciable amount (200): the two terminal
+    // periods split what is left instead of charging half the book value against the salvage floor.
+    let terminal = |p: i64| number(&format!("AMORDEGRC(1000, DATE(2023,1,1), DATE(2023,1,1), 800, {p}, 0.1, 3)"));
+    assert_close(terminal(1), 100.0, "AMORDEGRC terminal period 1");
+    assert_close(terminal(2), 100.0, "AMORDEGRC terminal period 2");
+    assert_close(terminal(3), 0.0, "AMORDEGRC after the terminal periods");
+}
+
+#[test]
 fn pr3410_rate_validates_candidates_with_the_stable_growth_helper() {
     // growth(1e9 * ln1p(r)) is exactly 2 here, giving a zero residual; the former powf expression
     // disagreed with the iteration and rejected the valid supplied root.

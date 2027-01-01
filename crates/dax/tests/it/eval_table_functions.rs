@@ -371,6 +371,7 @@ fn caller_set_tuple_constraints_are_validated_on_entry() {
     filters.tuple_filters.push(TupleFilter {
         targets: vec![(0, 0), (0, 1)],
         table: 0,
+        owner_tables: [0].into_iter().collect(),
         enforced: false,
         tuples: [
             vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(10))],
@@ -1452,6 +1453,25 @@ fn zero_coordinate_mixed_proof_keeps_matching_rows_in_both_row_contexts() {
     assert_eq!(direct.to_number(), Some(1.0));
     assert_eq!(nested.to_number(), Some(1.0));
     assert_eq!(exact.to_number(), Some(1.0));
+}
+
+#[test]
+fn unsatisfied_zero_coordinate_proof_leaves_an_unrelated_table_intact() {
+    // Sibling predicates A[X] = 2 and B[Y] = 2 project both coordinates of the mixed proof away and
+    // leave no accepted tuple: the tables the proof owned (A, B) and the fact table T that reaches
+    // them are rejected, while the unrelated observer U keeps its single row.
+    let model = mixed_projection_model_with_observer();
+    let source = |table: &str| {
+        format!(
+            r#"CALCULATE(COUNTROWS({table}), TREATAS(DATATABLE("a", INTEGER, "b", INTEGER, {{{{1, 2}}, {{2, 3}}}}), A[X], B[Y]), A[X] = 2, B[Y] = 2)"#
+        )
+    };
+    let observer = eval_scalar_in(&model, &source("U")).expect("observer evaluation");
+    assert_eq!(observer.to_number(), Some(1.0), "the unrelated table keeps its rows");
+    for table in ["A", "B", "T"] {
+        let affected = eval_scalar_in(&model, &source(table)).unwrap_or_else(|error| panic!("{table}: {error}"));
+        assert_eq!(affected.to_number(), Some(0.0), "{table} is still rejected");
+    }
 }
 
 #[test]
@@ -2824,6 +2844,7 @@ fn proof_only_filter_context_propagates_over_bidirectional_reverse_flow() {
         filters.tuple_filters.push(TupleFilter {
             targets: vec![(0, 1), (0, 2)],
             table: 0,
+            owner_tables: [0].into_iter().collect(),
             enforced: true,
             tuples: [
                 vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(1))],
@@ -2993,6 +3014,7 @@ fn proof_only_filter_context_propagates_through_a_chain() {
         proof_filters.tuple_filters.push(TupleFilter {
             targets: vec![(0, 1), (0, 2)],
             table: 0,
+            owner_tables: [0].into_iter().collect(),
             enforced: true,
             tuples: [
                 vec![ScalarKey::from(&Scalar::Integer(1)), ScalarKey::from(&Scalar::Integer(1))],

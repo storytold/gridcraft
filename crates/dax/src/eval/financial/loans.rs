@@ -950,35 +950,51 @@ fn amordegrc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {
         2.5
     };
     let rate = rate * coefficient;
-    let mut cost = cost;
-    let first = (year_fraction(purchased, first_period, basis)? * rate * cost).round().min(cost - salvage);
-    cost -= first;
-    let mut remaining = cost - salvage;
-    if period > 0 && remaining <= 0.0 {
+    // The first charge stops at salvage, as AMORLINC's does, and the book value carries the
+    // unrounded charges: rounding each charge before it updates the book would accumulate across
+    // periods, so only the returned charge is rounded.
+    let first_charge = year_fraction(purchased, first_period, basis)? * rate * cost;
+    let first = first_charge.min(cost - salvage);
+    if period == 0 {
+        return decimal(name, first_charge.round().min(cost - salvage));
+    }
+    let mut book = cost - first;
+    let mut remaining = book - salvage;
+    if remaining <= 0.0 {
         return decimal(name, 0.0);
     }
-    let mut depreciation = first;
-    let mut step = 0;
-    while step < period {
+    let mut step = 0i64;
+    loop {
         // Stop as soon as an earlier charge used up the depreciable amount exactly; the next
-        // period has nothing left to depreciate rather than falling into the half-cost path.
+        // period has nothing left to depreciate rather than falling into the terminal split.
         if remaining <= 0.0 {
             return decimal(name, 0.0);
         }
-        depreciation = (rate * cost).round();
-        if depreciation == 0.0 {
+        let charge = rate * book;
+        if charge.round() == 0.0 {
             return decimal(name, 0.0);
         }
-        remaining -= depreciation;
-        if remaining < 0.0 {
-            let left = period - step;
-            let result = if left <= 1 { (cost / 2.0).round() } else { 0.0 };
+        if charge > remaining {
+            // The declining charge would take the book value below salvage, so the remaining
+            // depreciable amount is split over this period and the next one: the terminal charges
+            // cover what is left without passing the salvage floor. `step` counts from zero while
+            // `period` is one-based, so `period - step` is one for the first terminal period and
+            // two for the second.
+            let first_half = remaining / 2.0;
+            let result = match period - step {
+                1 => first_half.round(),
+                2 => (remaining - first_half).round(),
+                _ => 0.0,
+            };
             return decimal(name, result);
         }
-        cost -= depreciation;
+        remaining -= charge;
+        book -= charge;
         step += 1;
+        if step == period {
+            return decimal(name, charge.round());
+        }
     }
-    decimal(name, depreciation)
 }
 
 fn amorlinc(name: &str, values: &[Scalar]) -> Result<Scalar, EvalError> {

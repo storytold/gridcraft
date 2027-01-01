@@ -180,6 +180,9 @@ pub struct TupleFilter {
     /// The table of the first target; kept when every coordinate has been projected away so the
     /// emptied proof can still be validated against that table.
     pub table: usize,
+    /// Every table the proof's coordinates have covered, kept when coordinates are projected away
+    /// so an unsatisfied zero-coordinate proof still knows which tables it rejects.
+    pub owner_tables: BTreeSet<usize>,
     pub tuples: BTreeSet<Vec<ScalarKey>>,
     /// CALCULATE/CALCULATETABLE scope that installed the proof; inherited proofs are retired by
     /// a replacement, sibling proofs from the same scope are not.
@@ -1201,6 +1204,13 @@ impl<'a> Evaluator<'a> {
         Some(rows)
     }
 
+    /// Whether an emptied proof still constrains `table`: the proof owned one of the table's
+    /// columns, or the table reaches an owned table over the same permitted many-to-one chains a
+    /// non-empty proof reads its coordinates through. An unrelated table keeps its rows.
+    fn proof_rejects_table(&self, proof: &TupleFilter, table: usize, filters: &FilterContext) -> bool {
+        proof.owner_tables.iter().any(|&owner| owner == table || !matches!(self.relationship_chain(filters, table, owner), ChainSearch::Unreachable))
+    }
+
     /// How a cross-table tuple proof reads the coordinates reachable from `table`: its own
     /// column, or coordinates of a related row reached by following a chain of active
     /// many-to-one relationships from the row's foreign key. `None` when the proof does not
@@ -1215,7 +1225,13 @@ impl<'a> Evaluator<'a> {
         }
         if proof.targets.is_empty() {
             // A zero-coordinate proof is either satisfied by the accepted empty tuple or rejects
-            // every row when no tuple is accepted; the row filter distinguishes the two.
+            // every row when no tuple is accepted; the row filter distinguishes the two. Which
+            // tables it rejects is its ownership scope: an emptied proof still constrains the
+            // tables it owned and the tables that reach them over a permitted chain, never an
+            // unrelated table.
+            if !self.proof_rejects_table(proof, table, filters) {
+                return Ok(None);
+            }
             return Ok(Some(CrossTupleSources { sources: Vec::new(), coordinates: Vec::new() }));
         }
         let mut sources: Vec<CrossTupleSource> = Vec::with_capacity(proof.targets.len());
@@ -1407,15 +1423,16 @@ impl<'a> Evaluator<'a> {
         false
     }
 
-    /// Tables touched by an enforced proof or connected to one over an active relationship. The
+    /// Tables owned by an enforced proof or connected to one over an active relationship. The
     /// proof fixed point only materializes row ids inside this closure, so an unrelated table is
-    /// never scanned or cloned on every filtered read.
+    /// never scanned or cloned on every filtered read. The owner tables survive the projection of
+    /// every coordinate, so an emptied proof still reaches the tables it constrains.
     fn proof_relevant_tables(&self, filters: &FilterContext) -> BTreeSet<usize> {
         let mut relevant: BTreeSet<usize> = filters
             .tuple_filters
             .iter()
             .filter(|proof| proof.enforced)
-            .flat_map(|proof| proof.targets.iter().map(|(table, _)| *table))
+            .flat_map(|proof| proof.owner_tables.iter().copied().chain(proof.targets.iter().map(|(table, _)| *table)))
             .filter(|table| *table < self.model.tables.len())
             .collect();
         let mut frontier: Vec<usize> = relevant.iter().copied().collect();
@@ -1461,9 +1478,6 @@ impl<'a> Evaluator<'a> {
         base_rows: &dyn Fn(usize) -> Vec<usize>,
         read: &dyn Fn(usize, usize, usize) -> Option<Scalar>,
     ) -> Option<Vec<Vec<usize>>> {
-        if filters.tuple_filters.iter().any(|proof| proof.enforced && proof.targets.is_empty() && proof.tuples.is_empty()) {
-            return Some(vec![Vec::new(); self.model.tables.len()]);
-        }
         let relevant = self.proof_relevant_tables(filters);
         if !relevant.contains(&target_table) {
             return None;
@@ -2740,6 +2754,7 @@ impl<'a> Evaluator<'a> {
                 filters.tuple_filters.push(TupleFilter {
                     targets: columns.iter().map(|(_, table, column)| (*table, *column)).collect(),
                     table: *table,
+                    owner_tables: [*table].into_iter().collect(),
                     tuples,
                     scope: filters.tuple_scope,
                     // Inside a filter that spans several tables the per-table projection is
@@ -2758,6 +2773,7 @@ impl<'a> Evaluator<'a> {
                 filters.tuple_filters.push(TupleFilter {
                     targets: targets.iter().map(|(_, table, column)| (*table, *column)).collect(),
                     table: targets[0].1,
+                    owner_tables: targets.iter().map(|(_, table, _)| *table).collect(),
                     tuples,
                     scope: filters.tuple_scope,
                     enforced: true,
