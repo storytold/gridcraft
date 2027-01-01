@@ -151,7 +151,8 @@ fn outer_shadow_adds_an_offset_copy_behind_the_surface() {
 fn series_shadow_is_drawn_behind_bars() {
     let kind = ChartKind::ColumnClustered;
     let plain = chart(kind);
-    let before = rendered(&plain, kind);
+    let data = sample(kind);
+    let before = render(&plain, &data, 480.0, 320.0, &ApproxMeasure);
     let mut with = plain.clone();
     with.format.series.insert(
         0,
@@ -169,10 +170,34 @@ fn series_shadow_is_drawn_behind_bars() {
             ..Default::default()
         },
     );
-    let after = rendered(&with, kind);
+    let after = render(&with, &data, 480.0, 320.0, &ApproxMeasure);
     assert!(after.len() > before.len(), "shadow copies were added");
-    let shadow = |p: &Prim| matches!(p, Prim::Rect { fill: Some([0, 0, 255, 102]), .. });
-    assert!(after.iter().any(shadow), "40% blue bar shadow");
+    let shadow_indices: Vec<usize> =
+        after.iter().enumerate().filter_map(|(i, p)| matches!(p, Prim::Rect { fill: Some([0, 0, 255, 102]), .. }).then_some(i)).collect();
+    assert!(!shadow_indices.is_empty(), "40% blue bar shadow");
+    let color = data.series[0].color;
+    let bars: Vec<_> = after
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match p {
+            Prim::Rect { x, y, w, h, fill: Some(fill), .. } if *fill == color && *h > 10.0 => Some((i, *x, *y, *w, *h)),
+            _ => None,
+        })
+        .collect();
+    assert!(!bars.is_empty(), "the series bars are drawn");
+    for (bar_idx, x, y, w, h) in bars {
+        let shadow_idx = shadow_indices
+            .iter()
+            .copied()
+            .find(|&i| match after[i] {
+                Prim::Rect { x: sx, y: sy, w: sw, h: sh, .. } => {
+                    (sx - x).abs() < 0.01 && (sw - w).abs() < 0.01 && (sh - h).abs() < 0.01 && (sy - y).abs() > 0.1
+                }
+                _ => false,
+            })
+            .unwrap_or_else(|| panic!("shadow for bar at {x},{y},{w},{h}"));
+        assert!(shadow_idx < bar_idx, "shadow {shadow_idx} paints behind bar {bar_idx}");
+    }
 }
 
 #[test]

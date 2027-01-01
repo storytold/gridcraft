@@ -53,8 +53,10 @@ impl Scale {
         }
         if !intervals.is_finite() {
             // A finite span with a tiny step can overflow the interval count; sample the range
-            // directly instead of dropping every interior tick.
-            return (0..=50).map(|i| self.min + span * i as f64 / 50.0).collect();
+            // directly instead of dropping every interior tick, then drop repeated positions.
+            let mut ticks: Vec<f64> = (0..=50).map(|i| self.min + span * i as f64 / 50.0).collect();
+            ticks.dedup();
+            return ticks;
         }
         let stride = (intervals / 50.0).ceil().max(1.0);
         // At most 50 intervals: rounding can otherwise produce a 51st tick that clamps onto max.
@@ -403,5 +405,13 @@ mod override_tests {
         assert!(scale.min > 0.0 && scale.min <= 1e-200, "minimum: {}", scale.min);
         assert!(scale.max >= 2e-200 && scale.max < 1e-100, "maximum: {}", scale.max);
         assert!(scale.ticks().iter().all(|tick| *tick > 0.0));
+    }
+
+    #[test]
+    fn overflow_ticks_are_deduplicated() {
+        let scale = Scale { min: 1e16, max: 1e16 + 8.0, step: 5e-324, logarithmic: false, reversed: false };
+        let ticks = scale.ticks();
+        assert!(ticks.len() <= 51, "bounded tick count: {ticks:?}");
+        assert!(ticks.windows(2).all(|pair| pair[0] != pair[1]), "no repeated tick positions: {ticks:?}");
     }
 }

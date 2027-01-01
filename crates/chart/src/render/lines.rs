@@ -387,13 +387,19 @@ pub(super) fn draw_clipped_units(ctx: &mut Ctx, units: &[Option<(f64, f64)>], co
 
 /// Applies series/marker overrides to the primitives emitted since `start`, including legend swatches.
 pub(super) fn style_series(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_model::ChartSeriesFormat>, color: Rgba) {
-    let protected = std::mem::take(&mut ctx.pattern_ranges);
+    let mut protected = std::mem::take(&mut ctx.pattern_ranges);
     let Some(spec) = spec else { return };
+    protected.sort_unstable_by_key(|range| range.0);
     let prims: Vec<_> = ctx.out.drain(start..).collect();
+    let mut protected_at = 0usize;
     for (i, mut prim) in prims.into_iter().enumerate() {
+        let index = start + i;
+        while protected_at < protected.len() && protected[protected_at].1 <= index {
+            protected_at += 1;
+        }
         // Pattern fragments keep their own colours: a pattern whose background happens to equal
         // the series colour is still the pattern, not the solid fill the style replaces.
-        if protected.iter().any(|(from, to)| (start + i) >= *from && (start + i) < *to) {
+        if protected.get(protected_at).is_some_and(|(from, to)| index >= *from && index < *to) {
             ctx.out.push(prim);
             continue;
         }

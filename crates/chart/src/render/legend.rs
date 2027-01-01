@@ -173,13 +173,16 @@ fn legend_surface(ctx: &mut Ctx, rect: Bx, chart: &Chart) {
     let hollow = fill_color.is_none() && surface.picture.is_none();
     ctx.out.extend(effects::backdrop(&shape, backdrop, &surface.effects, &mut ctx.raster, hollow));
     let stroke = (width > 0.0).then_some((surface.border.unwrap_or(GRID), width));
-    let filter_applies = surface.picture.is_none() && surface.pattern.is_none() && surface.gradient.is_none();
+    // Filter eligibility follows the fill that actually renders: an unsupported gradient or
+    // picture falls through to the solid colour just like `legend_fill` and `Ctx::fill_rect`.
+    let picture_applies = surface.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some());
+    let pattern_applies = surface.pattern.as_ref().is_some_and(pattern::renderable);
+    let gradient_applies = surface.gradient.as_ref().is_some_and(fill::renderable);
+    let filter_applies = !picture_applies && !pattern_applies && !gradient_applies;
     let mut soft_edge_applied = false;
     let filtered = filter_applies
         // No solid fill: a transparent blur must not paint a panel the legend never asked for.
-        .then(|| {
-            effects::filtered_fill(&shape, surface.solid_fill().unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster, &mut soft_edge_applied)
-        })
+        .then(|| effects::filtered_fill(&shape, fill_color.unwrap_or([0, 0, 0, 0]), &surface.effects, &mut ctx.raster, &mut soft_edge_applied))
         .flatten();
     let replacement = filter_applies
         .then(|| filtered.is_none().then(|| effects::fallback_fill(&shape, fill_color.unwrap_or([0, 0, 0, 0]), &surface.effects)).flatten())

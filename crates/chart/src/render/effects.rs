@@ -315,6 +315,47 @@ fn inside_outline(p: [f32; 2], pts: &[[f32; 2]]) -> bool {
     inside
 }
 
+/// Most edge-vs-outline containment tests one inset may perform; past it the caller keeps
+/// the crisp fill rather than guessing that a complex outline is contained.
+const INSET_CONTAINMENT_WORK: u64 = 1 << 20;
+
+fn segment_side(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+fn point_on_segment(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> bool {
+    let eps = 1e-5;
+    p[0] >= a[0].min(b[0]) - eps && p[0] <= a[0].max(b[0]) + eps && p[1] >= a[1].min(b[1]) - eps && p[1] <= a[1].max(b[1]) + eps
+}
+
+fn segments_cross(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let (o1, o2, o3, o4) = (segment_side(a, b, c), segment_side(a, b, d), segment_side(c, d, a), segment_side(c, d, b));
+    let eps = 1e-5;
+    let straddle = |x: f32, y: f32| (x > eps && y < -eps) || (x < -eps && y > eps);
+    if straddle(o1, o2) && straddle(o3, o4) {
+        return true;
+    }
+    (o1.abs() <= eps && point_on_segment(a, b, c))
+        || (o2.abs() <= eps && point_on_segment(a, b, d))
+        || (o3.abs() <= eps && point_on_segment(c, d, a))
+        || (o4.abs() <= eps && point_on_segment(c, d, b))
+}
+
+/// Whether a whole offset edge stays inside the original outline. Endpoints are already known
+/// to be inside, so any contact with an original edge means part of the edge leaves the shape.
+fn edge_contained(a: [f32; 2], b: [f32; 2], pts: &[[f32; 2]], work: &mut u64) -> bool {
+    for i in 0..pts.len() {
+        if *work == 0 {
+            return false;
+        }
+        *work -= 1;
+        if segments_cross(a, b, pts[i], pts[(i + 1) % pts.len()]) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Offsets a simple polygon inward by `inset` points along its inward edge miters.
 ///
 /// Returns `None` when an offset vertex or edge would leave the original fill — a concave notch
@@ -368,10 +409,11 @@ fn inset_polygon(pts: &[[f32; 2]], inset: f32) -> Option<Vec<[f32; 2]>> {
     if !inner_area.is_finite() || inner_area * sign <= 0.0 {
         return None;
     }
+    let mut work = INSET_CONTAINMENT_WORK;
     for i in 0..n {
         let a = out[i];
         let b = out[(i + 1) % n];
-        if !inside_outline([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], pts) {
+        if !inside_outline([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], pts) || !edge_contained(a, b, pts, &mut work) {
             return None;
         }
         // A collapsed inset (inset past half the polygon's width/height) inverts its edges while
