@@ -1184,8 +1184,8 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
     }
     let mut reader = Reader::from_str(text);
     let mut root = ConnectionsRoot::default();
-    let spreadsheet_ml = |ns: &str| ns == NS_MAIN || ns == NS_STRICT;
-    // The prefixes the root gives the SpreadsheetML namespace, "" for the default one.
+    // The root's namespace, and the prefixes it gives it ("" for the default one).
+    let mut main = String::new();
     let mut prefixes: HashSet<String> = HashSet::new();
     let mut depth = 0usize;
     loop {
@@ -1215,14 +1215,15 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
             root.tag = (start, usize::try_from(reader.buffer_position()).ok()?);
             root.name = name.to_string();
             let ns = attr(&e, &declaration)?;
-            if !spreadsheet_ml(&ns) {
+            if ns != NS_MAIN && ns != NS_STRICT {
                 return None;
             }
+            main.clone_from(&ns);
             for a in e.attributes().with_checks(false).flatten() {
                 let key: &str = a.key.as_ref();
                 let declared = if key == "xmlns" { Some("") } else { key.strip_prefix("xmlns:") };
                 if let Some(declared) = declared
-                    && spreadsheet_ml(&value(&a))
+                    && value(&a) == main
                 {
                     prefixes.insert(declared.to_string());
                 }
@@ -1235,7 +1236,7 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
             let id = attr(&e, "id").and_then(|v| v.trim().parse().ok());
             root.used.extend(id);
             // One in another namespace is not the workbook's, though it takes its id.
-            let ours = depth == 1 && attr(&e, &declaration).map_or_else(|| prefixes.contains(prefix.unwrap_or_default()), |ns| spreadsheet_ml(&ns));
+            let ours = depth == 1 && attr(&e, &declaration).map_or_else(|| prefixes.contains(prefix.unwrap_or_default()), |ns| ns == main);
             if ours && let Some(name) = attr(&e, "name") {
                 // The name alone could be another source's: type 5 is an OLE DB source, which the
                 // Data Model is, and 102 is worksheet data in the model.
