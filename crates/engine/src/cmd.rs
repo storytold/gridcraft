@@ -513,7 +513,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
             sweep = Some((si, MergeSweep::new(left)));
         }
         if let Some((_, sw)) = sweep.as_mut() {
-            fit_row_height(&mut wb, si, row, sw);
+            fit_row_height(&mut wb, si, row, None, sw);
         }
     }
     if let Some(t0) = t0 {
@@ -796,7 +796,7 @@ fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
 /// a multi-line value shows on one line and AutoFit gives a one-line row.
 pub fn auto_row_height(wb: &mut Workbook, si: usize, row: u32) {
     let mut sweep = MergeSweep::new(MERGE_FIT_WORK);
-    fit_row_height(wb, si, row, &mut sweep);
+    fit_row_height(wb, si, row, None, &mut sweep);
 }
 
 /// Most merge comparisons one auto-fit pass (a commit, or opening a workbook) makes. Past it the
@@ -877,8 +877,9 @@ impl MergeSweep {
     }
 }
 
-/// [`auto_row_height`] with the sheet's merges taken from `sweep`.
-pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut MergeSweep) {
+/// [`auto_row_height`] with the sheet's merges taken from `sweep`. `stated` is the height that a file
+/// being opened gives the row, if any.
+pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, stated: Option<f32>, sweep: &mut MergeSweep) {
     // Out of budget: the row keeps the height it has.
     if sweep.left() == 0 {
         return;
@@ -888,13 +889,14 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         return;
     }
     let default = sh.default_row_height;
-    // Fast path: rows of default-size, unwrapped content keep the default height.
+    // Plain rows keep a stated height on open, but return to the default on edits and AutoFit.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
         st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap
     });
     if plain {
-        if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
+        if stated.is_none()
+            && sh.rows.get(&row).is_some_and(|i| i.size.is_some())
             && let Some(shm) = wb.sheet_mut(si)
             && let Some(e) = shm.rows.get_mut(&row)
         {
@@ -907,7 +909,9 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         }
         return;
     }
-    let mut need: f32 = default;
+    // A row that states no height has the sheet's default (ECMA-376 Part 1, 18.3.1.81).
+    let own = stated.unwrap_or(default);
+    let mut need: f32 = 0.0;
     // The cell loop must not rescan every merge per cell: the merges touching this row are
     // picked out once, and per cell the candidates are re-checked (normally none or a couple;
     // a sheet with many merges and many saved columns would otherwise scan all of them per
@@ -941,12 +945,24 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         } else if st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE {
             continue;
         }
-        let h = if lines > 1.0 { (size * 96.0 / 72.0 * 1.22 * lines + 5.0).ceil() } else { line };
+        let one_line = size * 96.0 / 72.0 * 1.22;
+        // The row's own height holds the line, with the half pixel the grid leaves below it. `line` is
+        // only an estimate and must not replace that height.
+        if lines <= 1.0 && one_line + 0.5 <= own {
+            continue;
+        }
+        let h = if lines > 1.0 { (one_line * lines + 5.0).ceil() } else { line };
         need = need.max(h.min(546.0));
+    }
+    // On open, grow only if the content needs more room. A larger sheet default is not itself a reason
+    // to grow, and rounding a fit to the default must never shrink the row.
+    let size = (need - default >= 0.5).then_some(need);
+    if stated.is_some_and(|height| need <= height || size.unwrap_or(default) <= height) {
+        return;
     }
     let Some(shm) = wb.sheet_mut(si) else { return };
     let e = shm.rows.entry(row).or_default();
-    e.size = if (need - default).abs() < 0.5 { None } else { Some(need) };
+    e.size = size;
     if *e == gridcraft_model::LineInfo::default() {
         shm.rows.remove(&row);
     }

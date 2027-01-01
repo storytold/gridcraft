@@ -118,15 +118,8 @@ fn fit_imported_rows(wb: &mut Workbook) {
         // One sweep over the sheet's merges for all of its rows, in ascending order.
         let mut sweep = crate::cmd::MergeSweep::new(left);
         for row in rows {
-            let before = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
-            crate::cmd::fit_row_height(wb, si, row, &mut sweep);
-            let Some(before) = before else { continue };
-            let after = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
-            if after.is_none_or(|a| before > a + 0.5)
-                && let Some(sh) = wb.sheet_mut(si)
-            {
-                sh.rows.entry(row).or_default().size = Some(before);
-            }
+            let stated = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
+            crate::cmd::fit_row_height(wb, si, row, stated, &mut sweep);
         }
         left = sweep.left();
     }
