@@ -16,6 +16,7 @@ mod parity;
 mod stats;
 mod version;
 mod web_fonts;
+mod widgets;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -24,13 +25,17 @@ const USAGE: &str = "\
 usage: cargo xtask <command>
 
 commands:
-  ci              i18n-report, fmt --check, clippy -D warnings, test, doctest, assets, layers, wasm,
-                  parity --check, keytips --check (stops at the first failure; the parity check runs
-                  only if docs/parity-checklist.md exists)
+  ci              i18n-report, fmt --check, clippy -D warnings, test, doctest, assets, layers, widgets,
+                  wasm, parity --check, keytips --check (stops at the first failure; the parity check
+                  runs only if docs/parity-checklist.md exists)
   test            workspace tests (cargo nextest when installed, else cargo test), then doctests
   assets          check that every icon/image/font/sample file is attributed in ATTRIBUTION.md
   i18n-report     list the interface strings each language doesn't translate yet (always passes)
   layers          enforce the crate dependency layering (AGENTS.md \"Layering\")
+  widgets [--list|--write]
+                  hold the UI's literal sizes, named colours, style changes and stock tooltips at the
+                  counts in design-lint.baseline.toml (--list: print every finding; --write: record
+                  lower counts after removing findings)
   wasm            cargo check --target wasm32-unknown-unknown for the L0-L5 crates (+ gridcraft-web), one call
   parity [--check] [--out PATH]
                   write docs/parity-checklist.md from gridcraft_engine::catalog (implemented vs missing ids)
@@ -55,6 +60,7 @@ fn main() -> ExitCode {
         Some("assets") => assets::run(&root()),
         Some("i18n-report") => i18n_report::run(&root()),
         Some("layers") => cmd_layers(),
+        Some("widgets") => widgets::run(&root(), &rest),
         Some("wasm") => cmd_wasm(),
         Some("test") => cmd_test().and_then(|()| cmd_doctest()),
         Some("ci") => cmd_ci(),
@@ -228,6 +234,7 @@ fn cmd_ci() -> Result<(), String> {
         ("doctest", Box::new(cmd_doctest)),
         ("assets", Box::new(|| assets::run(&root()))),
         ("layers", Box::new(cmd_layers)),
+        ("widgets", Box::new(|| widgets::run(&root(), &[]))),
         ("wasm", Box::new(cmd_wasm)),
         (
             "parity",

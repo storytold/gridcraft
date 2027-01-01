@@ -1,0 +1,8 @@
+# What `cargo xtask widgets` reads with the suite's checker (craft-design-lint): the interface's
+# literal sizes, named colour constants, style changes and stock tooltips. Each file's counts are
+# held at `design-lint.baseline.toml`. A finding that must stay, such as a cell's own colour, can
+# carry a `// design: allow(<reason>)` marker.
+[lint]
+paths = ["crates/ui-egui/src", "apps/gridcraft/src", "apps/gridcraft-web/src"]
+include-tests = false
+deny-unused = true

@@ -71,11 +71,12 @@ Layout:
 - Commands live in `crates/engine/src/cmd/*`; ids follow Excel's ribbon (`home.bold`, `data.sortAscending`) plus primitives (`cell.set`, `range.setValues`). UI-only commands live in `crates/ui-egui`. Panels act through `app.run(id, params)`; colours come from `theme::Tokens`. A command called with empty params runs with defaults or returns an error; only menu-style invocation opens a dialog (`UiRequest::Dialog`).
 - `apps/gridcraft` (desktop), `apps/gridcraft-cli` (headless, MCP), `xtask/`.
 
-Checks for the crates you changed: `cargo test -p <crate>`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo xtask layers`, `cargo xtask assets`, `cargo xtask wasm`, `cargo xtask parity` (regenerates `docs/parity-checklist.md`), `cargo xtask i18n-report`.
+Checks for the crates you changed: `cargo test -p <crate>`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo xtask layers`, `cargo xtask widgets`, `cargo xtask assets`, `cargo xtask wasm`, `cargo xtask parity` (regenerates `docs/parity-checklist.md`), `cargo xtask i18n-report`.
 
 Paths and conventions:
 
 - No crate allows `unsafe` (`unsafe_code = "forbid"` in the workspace).
+- Design lint: `cargo xtask widgets` reads the sources named in `design-lint.toml` with craft-design-lint and holds each file's literal sizes, named colour constants, style changes and stock tooltips at the counts in `design-lint.baseline.toml`, which may fall and never rise (`--list` prints the findings, `--write` records a lower count). Take sizes and colours from theme tokens and tooltips from the shared controls. Content that is not chrome, such as a cell's own colour, keeps its value with a `// design: allow(<reason>)` marker. The clippy entries that refuse stock egui widgets are not adopted yet.
 - Attribution file: `ATTRIBUTION.md` (`cargo xtask assets`). Icons, table styles, themes and sample workbooks are drawn or defined in code (`crates/ui-egui/src/icons.rs`). `docs/brand/` holds ArtCraft brand files under `docs/brand/LICENSE-brand.txt`.
 - Fonts: storytold/craft-fonts through the optional `CRAFT_FONTS_DIR` build input.
 - Test corpora live in a separate corpus repository, pinned and sha256-verified. Test workbooks are built in code.
