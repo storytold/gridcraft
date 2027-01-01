@@ -245,13 +245,29 @@ pub(crate) fn open_read(path: &str) -> Result<std::fs::File, String> {
             root.dir.open(relative).map(cap_std::fs::File::into_std)
         }
         None => {
+            // Checked before opening: opening a FIFO nobody writes to blocks the calling (GUI)
+            // thread. The open itself is non-blocking where the platform's flag is known, so a FIFO
+            // swapped in after this check cannot block it either; the caller checks the handle.
             if !std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.is_file() {
                 return Err(format!("{path}: only regular files can be opened"));
             }
-            std::fs::File::open(path)
+            return map_unconfined_open(path, crate::io::open_nonblocking(Path::new(path)));
         }
     };
     result.map_err(|e| format!("{path}: {e}"))
+}
+
+/// Maps the result of an unconfined non-blocking open into a user-facing error.
+///
+/// A conflicting lease (Samba, NFS) refuses a non-blocking open with `WouldBlock` until its
+/// holder lets go. A plain (blocking) retry would wait on a FIFO swapped in meanwhile, so report
+/// it instead: the refused open has asked the holder to let go, and a later open succeeds.
+#[cfg(not(target_arch = "wasm32"))]
+fn map_unconfined_open(path: &str, result: std::io::Result<std::fs::File>) -> Result<std::fs::File, String> {
+    result.map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock => format!("{path}: another program is using this file; try again"),
+        _ => format!("{path}: {e}"),
+    })
 }
 
 /// Pin the save's parent directory before creating its temporary file. Both creation and
@@ -674,5 +690,21 @@ mod tests {
         assert!(made.as_ref().is_ok_and(|s| s.success()), "mkfifo could not make the fixture: {made:?}");
         let error = confine(Some(&roots), || crate::io::read_file(fifo.to_str().unwrap())).unwrap_err().to_string();
         assert!(error.contains("only regular files"), "{error}");
+    }
+
+    /// A conflicting lease (`WouldBlock`) from the non-blocking open is reported as an in-use
+    /// error rather than retried blocking; other I/O errors keep their underlying message.
+    #[test]
+    fn unconfined_open_reports_would_block_as_in_use_and_preserves_other_results() {
+        let (base, _) = folders("open-error");
+        let file = std::fs::File::open(base.join("in/a.csv")).unwrap();
+        assert!(map_unconfined_open("in/a.csv", Ok(file)).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
+
+        let leased = map_unconfined_open("book.xlsx", Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))).unwrap_err();
+        assert!(leased.starts_with("book.xlsx:") && leased.contains("another program is using this file"), "{leased}");
+
+        let denied = map_unconfined_open("book.xlsx", Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied"))).unwrap_err();
+        assert!(denied.starts_with("book.xlsx:") && denied.contains("access denied"), "{denied}");
     }
 }
