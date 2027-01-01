@@ -39,8 +39,8 @@ use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
-pub(crate) use show::build_params;
 pub use show::show;
+pub(crate) use show::{DialogTabStops, build_params, clear_dialog_tab_state, focus_dialog_on_tab};
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
 
@@ -97,6 +97,8 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Cached one-line previews for the Command Journal dialog.
+    journal_cache: Option<show::JournalCache>,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -296,6 +298,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 
@@ -325,6 +328,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 

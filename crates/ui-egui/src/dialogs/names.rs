@@ -1,5 +1,6 @@
 use super::show::ok_cancel;
 use super::{Dialog, Field, Json, Key, SheetApp, json};
+use crate::controls::EditorUi as _;
 use gridcraft_engine::core::{CellRef, Value};
 
 pub(super) fn open_create_from_selection(app: &SheetApp) -> Option<Dialog> {
@@ -36,10 +37,10 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     let selected = names.get(d.list_index).cloned();
     let field = |n: &Json, k: &str| n.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
-        if ui.button("New…").clicked() {
+        if ui.action("New…").clicked() {
             app.open_dialog("defineName", json!({}));
         }
-        if ui.add_enabled(selected.is_some(), egui::Button::new("Edit…")).clicked()
+        if ui.add_enabled(selected.is_some(), crate::controls::Action::new("Edit…")).clicked()
             && let Some(n) = &selected
         {
             app.open_dialog(
@@ -50,7 +51,7 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
                 }),
             );
         }
-        if ui.add_enabled(selected.is_some(), egui::Button::new("Delete")).clicked()
+        if ui.add_enabled(selected.is_some(), crate::controls::Action::new("Delete")).clicked()
             && let Some(n) = &selected
         {
             app.run_or_alert("formulas.deleteName", json!({"name": field(n, "name"), "scope": field(n, "scope")}));
@@ -59,29 +60,31 @@ pub(super) fn name_manager(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     ui.add_space(4.0);
     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
         egui::Grid::new("names").striped(true).num_columns(4).show(ui, |ui| {
-            ui.strong("Name");
-            ui.strong("Value");
-            ui.strong("Refers To");
-            ui.strong("Scope");
+            ui.caption(egui::RichText::new("Name").strong());
+            ui.caption(egui::RichText::new("Value").strong());
+            ui.caption(egui::RichText::new("Refers To").strong());
+            ui.caption(egui::RichText::new("Scope").strong());
             ui.end_row();
             if names.is_empty() {
-                ui.label(egui::RichText::new("No names defined").italics());
+                ui.caption(egui::RichText::new("No names defined").italics());
                 ui.end_row();
             }
             for (i, n) in names.iter().enumerate() {
-                if ui.selectable_label(i == d.list_index, field(n, "name")).clicked() {
+                if ui.choice(i == d.list_index, field(n, "name")).clicked() {
                     d.list_index = i;
                 }
-                ui.label(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>());
-                ui.label(field(n, "refersTo"));
-                ui.label(field(n, "scope"));
+                ui.add(
+                    egui::Label::new(n.get("value").map(|v| v.to_string()).unwrap_or_default().chars().take(30).collect::<String>()).selectable(true),
+                );
+                ui.add(egui::Label::new(field(n, "refersTo")).selectable(true));
+                ui.caption(field(n, "scope"));
                 ui.end_row();
             }
         });
     });
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button(" Close ").clicked() {
+        if ui.action(" Close ").clicked() {
             *open = false;
         }
     });
@@ -108,56 +111,74 @@ pub(crate) fn insert_name(app: &mut SheetApp, name: &str) {
 /// selected name (`formulas.pasteName` with `name`); Paste List writes every name and what it
 /// refers to from the active cell.
 pub(super) fn paste_name(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
-    let names: Vec<String> =
-        d.result.as_ref().and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).map(str::to_owned).collect()).unwrap_or_default();
-    // The `name` value is the selection, so `ui.dialog.set` can choose one too.
-    if let Some(i) = d.values.get("name").and_then(Json::as_str).and_then(|n| names.iter().position(|x| x == n)) {
-        d.list_index = i;
-    }
-    let (down, up) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)));
-    let last = names.len().saturating_sub(1);
-    if down {
-        d.list_index = (d.list_index + 1).min(last);
-    }
-    if up {
-        d.list_index = d.list_index.saturating_sub(1);
-    }
-    d.list_index = d.list_index.min(last);
-    ui.label(app.ui.language.tr("Paste name"));
-    if names.is_empty() {
-        ui.label(egui::RichText::new(app.ui.language.tr("No names defined")).italics());
-    }
-    // A workbook can hold thousands of names: only the rows in view are laid out.
-    let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
-    let step = row_height + ui.spacing().item_spacing.y;
-    egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, row_height, names.len(), |ui, rows| {
-        let top = ui.cursor().top() - rows.start as f32 * step;
-        for (i, n) in names.iter().enumerate().skip(rows.start).take(rows.len()) {
-            let r = ui.selectable_label(i == d.list_index, n);
-            if r.clicked() {
-                d.list_index = i;
+    use craft_behavior::{Selection, keyed};
+    use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
+    use craft_ui::list::{List, ListRow};
+    use craft_ui::runtime::keys;
+
+    let rows: Vec<_> = d.result.as_ref().and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).enumerate().collect();
+    let label = app.ui.language.tr("Paste name");
+    ui.caption(label);
+    if rows.is_empty() {
+        ui.caption(egui::RichText::new(app.ui.language.tr("No names defined")).italics());
+    } else {
+        let list_id = ui.make_persistent_id("paste_names");
+        // Only a button in this dialog needs to lend its arrows to the list.
+        let focused = craft_ui::runtime::focus::focused_rec(ui.ctx()).map(|rec| rec.stop.id);
+        let button = focused.filter(|&id| ui.ctx().read_response(id).is_some_and(|r| r.layer_id == ui.layer_id()));
+        let arrow = |key, craft_key| {
+            if focused == Some(list_id) || app.message.is_some() {
+                return false;
             }
-            if r.double_clicked() {
-                *confirm = true;
+            if let Some(id) = button {
+                let chord = craft_keymap::Chord::plain(craft_key);
+                keys::claim(ui.ctx(), id, chord);
+                if keys::take_claimed(ui.ctx(), id, chord) {
+                    return true;
+                }
             }
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
+        };
+        let before = d.list_index;
+        let last = rows.len() - 1;
+        // The control channel can also set the selected name.
+        let mut index =
+            d.values.get("name").and_then(Json::as_str).and_then(|n| rows.iter().position(|&(_, name)| name == n)).unwrap_or(before.min(last));
+        if arrow(Key::ArrowDown, craft_keymap::Key::Down) {
+            index = (index + 1).min(last);
         }
-        // The arrow keys can move the selection onto a row that isn't laid out.
-        if down || up {
-            let rect = egui::Rect::from_min_size(egui::pos2(ui.min_rect().left(), top + d.list_index as f32 * step), egui::vec2(1.0, row_height));
-            if !ui.clip_rect().contains_rect(rect) {
-                ui.scroll_to_rect(rect, Some(if down { egui::Align::Max } else { egui::Align::Min }));
-            }
+        if arrow(Key::ArrowUp, craft_keymap::Key::Up) {
+            index = index.saturating_sub(1);
         }
-    });
+        let mut selected = Selection::single(index);
+        let mut lead = Some(index);
+        let mut list = List::new(label)
+            .id(list_id)
+            .listbox()
+            .select(SelectMode::Single)
+            .primary_picks(true)
+            .sizing(Sizing::FillWidth)
+            .max_rows(10)
+            .selection(Bind::bound(&mut selected))
+            .keyboard_lead(Bind::bound(&mut lead));
+        if index != before {
+            list = list.reveal(index);
+        }
+        let source = keyed(&rows, |&(i, _)| i);
+        let out = ui.push_id("paste-names-list", |ui| list.show_items(ui, &source, &mut |i, _| ListRow::new(rows[*i].1.to_owned()).option())).inner;
+        let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+        d.list_index = list.chosen.or(list.keyboard_lead).unwrap_or(index);
+        if list.confirm {
+            *confirm = true;
+        }
+        d.values.insert("name".into(), json!(rows[d.list_index].1));
+    }
     ui.add_space(4.0);
     // Paste List is disabled while a cell is being edited.
-    if ui.add_enabled(!names.is_empty() && app.editor.is_none(), egui::Button::new(app.ui.language.tr("Paste List"))).clicked() {
+    if ui.add_enabled(!rows.is_empty() && app.editor.is_none(), crate::controls::Action::new(app.ui.language.tr("Paste List"))).clicked() {
         app.run_or_alert("formulas.pasteName", json!({"list": true}));
         *open = false;
         return;
-    }
-    if let Some(n) = names.get(d.list_index) {
-        d.values.insert("name".into(), json!(n));
     }
     ok_cancel(ui, confirm, open);
 }

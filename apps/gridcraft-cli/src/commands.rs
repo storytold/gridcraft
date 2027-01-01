@@ -181,16 +181,24 @@ fn info(a: &InfoArgs, io: &mut Io) -> Result<(), CliError> {
 /// link (the same device and inode). An `out` that doesn't exist yet can't be the input.
 fn names_the_same_file(input: &Path, out: &Path) -> bool {
     let (Ok(a), Ok(b)) = (std::fs::canonicalize(input), std::fs::canonicalize(out)) else { return false };
-    if a == b {
-        return true;
+    a == b || same_device_and_inode(&a, &b)
+}
+
+/// Whether two existing paths have the same device and inode, which on Unix means they are hard
+/// links to one file. Always `false` elsewhere, where only the canonical path comparison applies.
+#[cfg(unix)]
+fn same_device_and_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(a), Ok(b)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
-            return (a.dev(), a.ino()) == (b.dev(), b.ino());
-        }
-    }
+}
+
+/// Whether two existing paths share a device and inode. Hard links are a Unix notion, so this is
+/// always `false` on other platforms.
+#[cfg(not(unix))]
+fn same_device_and_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
@@ -406,7 +414,7 @@ fn functions(a: &FunctionsArgs, io: &mut Io) -> Result<(), CliError> {
 /// The stderr line for `mcp --connect`: the flag works for one more release.
 const CONNECT_DEPRECATED: &str = "gridcraft-cli: --connect is deprecated and will be removed in a later release; plain `gridcraft-cli mcp` finds the open GridCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
 
-/// The session a headless `mcp` serves: `--in` (read through the roots when they are given), `--sample`, or a blank one.
+/// Build the session after confinement: open `--in`, load `--sample`, or start with a blank workbook.
 fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
     match (&a.input, &a.sample) {
         (Some(p), _) => open(io, p, a.region),
@@ -416,16 +424,16 @@ fn mcp_session(io: &mut Io, a: &McpArgs) -> Result<Session, CliError> {
 }
 
 /// `mcp`: the open GridCraft window while the person lets agents use it, found through its connection file on every
-/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless` (or `--in`/`--sample`, which name a
-/// headless workbook) always runs headless. `--connect PORT|HOST:PORT` drives an app started with `gridcraft --control
-/// PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
+/// tool call, otherwise a headless session (`gridcraft_mcp::agents`). `--headless`, `--in`, `--sample`, and `--region`
+/// explicitly select headless mode and require both automation roots. `--connect PORT|HOST:PORT` drives an app
+/// started with `gridcraft --control PORT` (deprecated). JSON-RPC on stdin/stdout; logs on stderr.
 fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
     use gridcraft_engine::file_access::{AutomationRoots, confine_process};
     use gridcraft_mcp::agents::{APP_EXE, LiveBackend, LiveConfig, control_window, settings_dir};
     use gridcraft_mcp::{Backend, Headless, Server};
     // The roots are checked before anything is opened or connected to.
     let roots = AutomationRoots::new(a.read_root.as_deref(), a.write_root.as_deref()).map_err(CliError::engine)?;
-    let headless_only = a.headless || a.input.is_some() || a.sample.is_some() || a.region.is_some();
+    let headless_only = a.is_headless();
     let backend: Box<dyn Backend> = match (&a.connect, settings_dir()) {
         (Some(c), _) => {
             errln!(io, "{CONNECT_DEPRECATED}");
@@ -441,27 +449,19 @@ fn mcp(a: &McpArgs, io: &mut Io) -> Result<(), CliError> {
         }
         (None, None) if !headless_only && a.when_closed.is_some() => {
             return Err(CliError::engine(
-                "no settings folder (APPDATA or HOME is not set), so the open GridCraft window can't be found; use --headless for a session without a window",
+                "no settings folder, so the open GridCraft window can't be found. Use --headless with both --automation-read-root and --automation-write-root for a session without a window",
             ));
         }
         (None, _) => {
-            // As in every Craft app: each automation root grants that direction of file access and an omitted one
-            // denies it, so with neither the session opens and saves nothing. With roots, they apply before --in, and to
-            // worker threads as well as calls arriving over MCP; without them, the --in file is opened before that.
-            let (session, roots) = match roots {
-                Some(roots) => {
-                    if !confine_process(roots.clone()) {
-                        return Err(CliError::engine("automation roots were already configured for this process"));
-                    }
-                    (mcp_session(io, a)?, roots)
-                }
-                None => {
-                    let session = mcp_session(io, a)?;
-                    let none = AutomationRoots::none();
-                    confine_process(none.clone());
-                    (session, none)
-                }
-            };
+            // Explicit headless mode is checked by the parser. Plain MCP without a settings folder
+            // also needs both roots, because there is no launcher policy to fall back to.
+            let roots = roots.filter(|roots| roots.read_root().is_some() && roots.write_root().is_some()).ok_or_else(|| {
+                CliError::engine("no settings folder is available. Provide both --automation-read-root and --automation-write-root for headless MCP")
+            })?;
+            if !confine_process(roots.clone()) {
+                return Err(CliError::engine("automation roots were already configured for this process"));
+            }
+            let session = mcp_session(io, a)?;
             Box::new(Headless::with_session(session).with_automation_roots(Some(roots)))
         }
     };

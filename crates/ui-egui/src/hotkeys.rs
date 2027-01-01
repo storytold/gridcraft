@@ -327,16 +327,29 @@ pub(crate) fn menu_action<'a>(action: &'a str, params: &Json) -> &'a str {
     action.strip_prefix("dialog:").and_then(|name| dialog_command(name, params)).unwrap_or(action)
 }
 
-/// Show the same shortcut inline and in the hover text, including user overrides.
+/// Grid menus use Craft actions. Keep the shortcut visible but separate from the accessible label.
+pub(crate) fn context_action(app: &SheetApp, ui: &mut egui::Ui, label: &str, action: &str, width: f32) -> egui::Response {
+    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+    let keys = current_shortcut(&app.ui.command_hotkeys, action, mac);
+    let text = keys.as_ref().map(|keys| format!("{label}    {keys}"));
+    let response = ui.add(crate::controls::Action::new(text.as_deref().unwrap_or(label)).frame(false).min_size(egui::vec2(width, 20.0)));
+    menu_response(ui, response, label, keys)
+}
+
+/// Ribbon menus use egui buttons so key tips can move host focus between rows.
 pub(crate) fn menu_button(app: &SheetApp, ui: &mut egui::Ui, label: &str, action: &str, button: egui::Button<'_>) -> egui::Response {
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let Some(keys) = current_shortcut(&app.ui.command_hotkeys, action, mac) else {
-        return ui.add(button);
-    };
-    let hover = format!("{} ({keys})", app.ui.language.tr(label));
-    let response = ui.add(button.shortcut_text(keys.clone()));
+    let keys = current_shortcut(&app.ui.command_hotkeys, action, mac);
+    let button = if let Some(keys) = &keys { button.shortcut_text(keys.as_str()) } else { button };
+    let response = ui.add(button);
+    menu_response(ui, response, label, keys)
+}
+
+fn menu_response(ui: &egui::Ui, response: egui::Response, label: &str, keys: Option<String>) -> egui::Response {
+    let Some(keys) = keys else { return response };
+    let hover = format!("{label} ({keys})");
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(app.ui.language.tr(label));
+        node.set_label(label);
         node.set_keyboard_shortcut(keys);
     });
     response.on_hover_text(hover)

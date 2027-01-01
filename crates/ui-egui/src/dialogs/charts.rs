@@ -1,5 +1,6 @@
 use super::show::ok_cancel;
 use super::{Color32, Dialog, Icon, Json, Sense, SheetApp, Stroke, StrokeKind, icons, json, vec2};
+use crate::controls::EditorUi as _;
 
 /// Every chart type the All Charts tab offers: `(type, subtype, label)` for `insert.chart`.
 const ALL_CHARTS: [(&str, &str, &str); 24] = [
@@ -63,41 +64,64 @@ fn chart_icon(t: &str) -> Icon {
 pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     ui.horizontal(|ui| {
         for tab in ["Recommended Charts", "All Charts"] {
-            if ui.selectable_label(d.tab == tab, tab).clicked() && d.tab != tab {
+            if ui.choice(d.tab == tab, tab).clicked() && d.tab != tab {
                 d.tab = tab.to_string();
                 select_chart(d, 0);
             }
         }
     });
-    ui.separator();
+    ui.rule();
     let choices = chart_choices(d);
     let t = crate::theme::Tokens::get(ui.ctx());
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
+            use craft_behavior::{Selection, keyed};
+            use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
+            use craft_ui::list::{List, ListRow};
+
             ui.set_width(190.0);
-            egui::ScrollArea::vertical().id_salt("chart_choices").max_height(300.0).show(ui, |ui| {
-                for (i, (kind, _, label)) in choices.iter().enumerate() {
-                    let resp = ui
-                        .horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                            icons::paint(ui.painter(), r.shrink(2.0), chart_icon(kind), t.text);
-                            ui.selectable_label(i == d.list_index, label.as_str())
-                        })
-                        .inner;
-                    if resp.clicked() {
-                        select_chart(d, i);
-                    }
-                    if resp.double_clicked() {
-                        select_chart(d, i);
-                        *confirm = true;
-                    }
+            if !choices.is_empty() {
+                let index = d.list_index.min(choices.len() - 1);
+                let mut selected = Selection::single(index);
+                let mut lead = Some(index);
+                let rows: Vec<usize> = (0..choices.len()).collect();
+                let source = keyed(&rows, |&i| i);
+                let out = ui
+                    .push_id("chart-choices-list", |ui| {
+                        List::new(app.ui.language.tr("Chart types"))
+                            .id(ui.make_persistent_id(("chart_choices", d.tab.as_str())))
+                            .listbox()
+                            .select(SelectMode::Single)
+                            .primary_picks(true)
+                            .sizing(Sizing::FillWidth)
+                            .max_rows(12)
+                            .selection(Bind::bound(&mut selected))
+                            .keyboard_lead(Bind::bound(&mut lead))
+                            .show_items(ui, &source, &mut |&i, _| {
+                                let (kind, _, label) = &choices[i];
+                                let icon = chart_icon(kind);
+                                ListRow::new(label.clone()).option().lead_painter(move |cx, rect| {
+                                    let side = rect.width().min(rect.height());
+                                    let box_rect = egui::Rect::from_center_size(rect.center(), vec2(side, side));
+                                    icons::paint(&cx.painter, box_rect, icon, cx.ink());
+                                })
+                            })
+                    })
+                    .inner;
+                let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+                let next = list.chosen.or(list.keyboard_lead).unwrap_or(index);
+                if list.confirm {
+                    *confirm = true;
                 }
-            });
+                if next != index || *confirm {
+                    select_chart(d, next);
+                }
+            }
         });
         ui.add_space(12.0);
         ui.vertical(|ui| {
             let label = choices.get(d.list_index).map(|c| c.2.clone()).unwrap_or_default();
-            ui.strong(label);
+            ui.caption(egui::RichText::new(label).strong());
             let (rect, _) = ui.allocate_exact_size(vec2(360.0, 216.0), Sense::hover());
             ui.painter().rect_filled(rect, 2.0, Color32::WHITE);
             ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
@@ -129,15 +153,15 @@ pub(super) fn recommended_charts(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut 
 pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     let text = |d: &Dialog, k: &str| d.values.get(k).and_then(Json::as_str).unwrap_or("").to_string();
     let edit = |ui: &mut egui::Ui, d: &mut Dialog, key: &str, label: &str| {
-        let label = ui.label(label);
+        let label = ui.caption(label);
         let mut v = text(d, key);
-        if ui.add(egui::TextEdit::singleline(&mut v).desired_width(420.0)).labelled_by(label.id).changed() {
+        if ui.add(crate::controls::Input::new(&mut v).desired_width(420.0)).labelled_by(label.id).changed() {
             d.values.insert(key.into(), json!(v));
         }
     };
     edit(ui, d, "range", "Chart data range:");
     ui.add_space(6.0);
-    ui.strong("Legend Entries (Series)");
+    ui.caption(egui::RichText::new("Legend Entries (Series)").strong());
     let names: Vec<String> =
         d.values.get("names").and_then(Json::as_array).map(|a| a.iter().map(|n| n.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
     let mut remove: Vec<u64> =
@@ -149,12 +173,12 @@ pub(super) fn select_data(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog,
             let removed = remove.contains(&i);
             ui.horizontal(|ui| {
                 let label = if name.is_empty() { format!("Series{}", i + 1) } else { name.clone() };
-                ui.label(if removed { egui::RichText::new(label).strikethrough().weak() } else { egui::RichText::new(label) });
+                ui.caption(if removed { egui::RichText::new(label).strikethrough().weak() } else { egui::RichText::new(label) });
                 if removed {
-                    if ui.small_button("Keep").clicked() {
+                    if ui.compact_action("Keep").clicked() {
                         remove.retain(|x| *x != i);
                     }
-                } else if ui.add_enabled(kept > 1, egui::Button::new("Remove").small()).clicked() {
+                } else if ui.add_enabled(kept > 1, crate::controls::Action::new("Remove").small()).clicked() {
                     remove.push(i);
                 }
             });
