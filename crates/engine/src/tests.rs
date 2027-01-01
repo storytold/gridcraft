@@ -1628,6 +1628,27 @@ fn a_default_range_copy_after_a_selection_change_rolls_back_with_its_group() {
     assert_eq!(v(&replay, "C1"), Value::Empty, "the replayed paste is audit-only too");
 }
 
+/// A copy whose `range` is `null` falls back to the selection in `target_ranges`, so it depends on
+/// an open group that moved the selection just like an omitted range does.
+#[test]
+fn a_null_range_copy_depends_on_the_groups_selection_change() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "a"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "b"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    let group = s.group_begin("Select").unwrap();
+    s.execute("selection.set", json!({"range": "B1"})).unwrap();
+    s.execute("edit.copy", json!({"range": null})).unwrap();
+    s.group_rollback(group).unwrap();
+    s.execute("edit.paste", json!({"at": "C1"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::from("b"), "the copy captures the cell selected inside the group");
+    let records = s.journal_records();
+    let copy = records.iter().find(|r| r["command"] == "edit.copy").expect("copy record");
+    assert_eq!(copy["replayable"], json!(false), "the copy depends on the rolled-back selection: {copy}");
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "C1"), Value::Empty, "the replayed paste is audit-only too");
+}
+
 /// The final selection Insert Cut Cells sets is a recorded step of its own: a later edit with no
 /// target writes the cell the live command selected on replay too.
 #[test]
@@ -9178,6 +9199,27 @@ fn a_recorded_macro_run_is_saved_as_the_steps_it_ran() {
     assert_eq!(status["view"]["show_hidden"], json!(false), "the script never runs the model command: {status}");
 }
 
+/// Start Record Actions, run a model command, then stop: the worksheet step is saved, and the
+/// response names the model command it left out so the recording is not reported as complete.
+#[test]
+fn record_actions_reports_model_commands_it_leaves_out() {
+    let mut s = s();
+    s.execute(
+        "dataModel.load",
+        json!({"json": r#"{"tables":[{"name":"Sales","columns":[{"name":"Amount"}],"rows":[[10]]}],"relationships":[],"measures":[]}"#}),
+    )
+    .unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("dataModel.setShowHidden", json!({"show": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "kept"})).unwrap();
+    let r = s.execute("automate.recordActions", json!({"stop": true, "name": "Partial"})).unwrap();
+    assert_eq!(r["partial"], json!(true), "a model command was omitted: {r}");
+    assert_eq!(r["skipped"], json!(["dataModel.setShowHidden"]), "{r}");
+    assert_eq!(r["steps"], json!(1), "only the worksheet step is saved: {r}");
+    let script = s.doc().unwrap().wb.names.iter().find(|n| n.name == "_sc_scripts").map(|n| n.formula.clone()).unwrap();
+    assert!(!script.contains("dataModel"), "the saved script keeps no model command: {script}");
+}
+
 /// The journal byte budget charges retained output-group dependency vectors, so repeated
 /// rollback-and-paste metadata is bounded and evicts old entries like large params do.
 #[test]
@@ -9207,6 +9249,29 @@ fn a_format_painter_pickup_rolled_back_makes_its_apply_audit_only() {
     assert!(
         apply.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
         "the apply inherits the discarded pickup: {apply}"
+    );
+    let replay = replay_journal(&s);
+    assert_eq!(v(&replay, "B1"), v(&s, "B1"), "replay skips the audit-only apply without failing");
+}
+
+/// A format-painter apply recorded before the pickup's group rolls back carries the pickup's source
+/// groups, so the rollback discards the apply record and replay never fails on the missing pickup.
+#[test]
+fn a_format_painter_apply_before_the_rollback_is_discarded_with_its_pickup() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let group = s.group_begin("Paint").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "picked"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.new_workbook();
+    s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+    s.group_rollback(group).unwrap();
+    let records = s.journal_records();
+    let apply = records.iter().rfind(|r| r["command"] == "edit.formatPainter" && r["params"].get("apply").is_some()).expect("apply record");
+    assert_eq!(apply["replayable"], json!(false), "the apply read the pickup of a rolled-back group: {apply}");
+    assert!(
+        apply.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("discarded"))),
+        "the apply inherits the discarded pickup's groups: {apply}"
     );
     let replay = replay_journal(&s);
     assert_eq!(v(&replay, "B1"), v(&s, "B1"), "replay skips the audit-only apply without failing");
@@ -9260,6 +9325,61 @@ fn undoing_a_paste_discarded_by_another_workbooks_rollback_is_not_replayed() {
         let replay = replay_journal(&s);
         assert_eq!(v(&replay, "A1"), Value::from("independent"), "replay keeps B's independent edit (undo_before={undo_before})");
     }
+}
+
+/// Rolling back a source group discards the paste another workbook made from it, but the Undo of
+/// that workbook's own independent edit consumed a step replay still holds and must replay.
+#[test]
+fn an_unrelated_undo_survives_the_rollback_of_another_workbooks_group() {
+    let mut s = s();
+    let group = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "copied"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "independent"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    s.group_rollback(group).unwrap();
+    let records = s.journal_records();
+    let undos: Vec<_> = records.iter().filter(|r| r["command"] == "edit.undo").collect();
+    assert_eq!(undos.len(), 2, "two undos were recorded");
+    assert_eq!(undos[0]["replayable"], json!(false), "the undo of the discarded paste is audit-only: {}", undos[0]);
+    assert_eq!(undos[1]["replayable"], json!(true), "the undo of the independent edit still replays: {}", undos[1]);
+    let replay = replay_journal(&s);
+    assert_eq!(v(&s, "A1"), Value::Empty, "the two undos returned the workbook to empty");
+    assert_eq!(v(&replay, "A1"), v(&s, "A1"), "A1 matches live");
+    assert_eq!(v(&replay, "B1"), v(&s, "B1"), "B1 matches live");
+}
+
+/// A multi-step Undo that consumed the discarded paste together with a replayable edit must be
+/// skipped as a whole, so the export recorded after it carries a replay requirement.
+#[test]
+fn a_skipped_multi_step_undo_makes_later_outputs_audit_only() {
+    let dir = std::env::temp_dir().join(format!("gc-export-multi-undo-discarded-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("out.csv");
+    let mut s = s();
+    let group = s.group_begin("Source").unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "copied"})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.new_workbook();
+    s.execute("cell.set", json!({"cell": "A1", "input": "independent"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B1"})).unwrap();
+    s.execute("edit.undo", json!({"steps": 2})).unwrap();
+    s.execute("file.exportCsv", json!({"path": path.to_string_lossy(), "values": true})).unwrap();
+    s.group_rollback(group).unwrap();
+    let records = s.journal_records();
+    let undo = records.iter().rfind(|r| r["command"] == "edit.undo").expect("undo record");
+    assert_eq!(undo["replayable"], json!(false), "the multi-step undo consumed the discarded paste: {undo}");
+    let export = records.iter().rfind(|r| r["command"] == "file.exportCsv").expect("export record");
+    assert_eq!(export["replayable"], json!(false), "the skipped multi-step undo leaves the document diverged: {export}");
+    assert!(
+        export.get("requires").and_then(serde_json::Value::as_array).is_some_and(|items| items.contains(&json!("history"))),
+        "the export follows the diverged history: {export}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A failed Insert Cut Cells inside an enclosing group leaves no retained remap: the handler

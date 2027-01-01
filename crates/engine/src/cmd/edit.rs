@@ -213,6 +213,8 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
     let mut replayed = false;
+    let mut consumed: Vec<u64> = Vec::new();
+    let mut produced: Vec<u64> = Vec::new();
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
@@ -221,6 +223,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         let mut deps_for_pushed = deps_current;
         for _ in 0..steps {
             let Some(e) = d.undo.pop() else { break };
+            consumed.push(e.id);
             let cur_wb = d.wb.clone();
             // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
             let cur_selection = e.selection.clone();
@@ -231,7 +234,8 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
             super::extra::keep_view_modes(d, &cur_wb);
             super::view::keep_zoom(d, &cur_wb);
             // The redo record is not applied by replay until a redo runs.
-            crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, deps_for_pushed, false);
+            let id = crate::push_history(&mut d.redo, label.clone(), cur_wb, &d.wb, cur_selection, deps_for_pushed, false);
+            produced.push(id);
             deps_for_pushed = e.deps;
             replayed |= e.replay_applied;
             restored = Some(deps_for_pushed.clone());
@@ -240,6 +244,8 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         d.calc.rebuild(&d.wb);
         d.revision += 1;
     }
+    s.pending_history.consumed = consumed;
+    s.pending_history.produced = produced;
     // A cut pending on the document named cells of the workbook the Undo just replaced: the
     // restored cells there are not the ones it cut, so the cut is cancelled. The journal records
     // the cancellation, so a replay drops the cut too.
@@ -288,12 +294,15 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
     let mut label = String::new();
     let mut restored: Option<crate::HistoryDeps> = None;
     let mut pushed: Vec<Pending> = Vec::new();
+    let mut consumed: Vec<u64> = Vec::new();
+    let mut produced: Vec<u64> = Vec::new();
     {
         let d = s.doc_mut()?;
         let now = d.wb.clone();
         let mut deps_for_pushed = deps_current;
         for _ in 0..steps {
             let Some(e) = d.redo.pop() else { break };
+            consumed.push(e.id);
             let cur_wb = d.wb.clone();
             let cur_selection = d.selection.clone();
             label = e.label.clone();
@@ -328,9 +337,12 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
             if !replay_applied && index > 0 {
                 deps.history_unsafe = true;
             }
-            crate::push_history(&mut d.undo, step.label, step.before, &step.after, step.selection, deps, replay_applied);
+            let id = crate::push_history(&mut d.undo, step.label, step.before, &step.after, step.selection, deps, replay_applied);
+            produced.push(id);
         }
     }
+    s.pending_history.consumed = consumed;
+    s.pending_history.produced = produced;
     if let (Some(uid), Some(mut deps)) = (doc_uid, restored) {
         if redo_skipped {
             // Replay skipped the Redo too, so the workbook it restored cannot match the replayed

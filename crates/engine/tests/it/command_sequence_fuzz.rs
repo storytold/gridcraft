@@ -1204,6 +1204,9 @@ fn redo_stops_at_the_oldest_step_its_history_kept() {
     let h = Harness::new("sales");
     let selection = h.s.doc().expect("document").selection.clone();
     let entry = |wb: &Arc<Workbook>| HistoryEntry {
+        // These entries only feed `redo_target`, which reads their workbooks: the id the journal
+        // uses to name an entry is not part of that.
+        id: 0,
         label: String::new(),
         wb: wb.clone(),
         selection: selection.clone(),

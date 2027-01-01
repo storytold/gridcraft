@@ -88,9 +88,19 @@ pub struct HistoryDeps {
     pub history_unsafe: bool,
 }
 
+/// Numbers each undo/redo history entry, so a journal record can name the entries it created and
+/// consumed.
+static NEXT_HISTORY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn fresh_history_id() -> u64 {
+    NEXT_HISTORY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The undo group opened by [`Session::group_begin`].
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
+    /// Unique id of this entry, named by the journal record that created it.
+    pub id: u64,
     pub label: String,
     pub wb: Arc<Workbook>,
     pub selection: Selection,
@@ -107,7 +117,7 @@ pub struct HistoryEntry {
 impl HistoryEntry {
     fn new(label: String, wb: Arc<Workbook>, next: &Workbook, selection: Selection, deps: HistoryDeps, replay_applied: bool) -> Self {
         let retained_bytes = history_retained_bytes(&wb, next);
-        HistoryEntry { label, wb, selection, retained_bytes, deps, replay_applied }
+        HistoryEntry { id: fresh_history_id(), label, wb, selection, retained_bytes, deps, replay_applied }
     }
 }
 
@@ -384,6 +394,7 @@ fn history_retained_bytes(older: &Workbook, newer: &Workbook) -> usize {
     bytes
 }
 
+/// Pushes one step and returns the id of the entry it created.
 fn push_history(
     history: &mut Vec<HistoryEntry>,
     label: String,
@@ -392,8 +403,11 @@ fn push_history(
     selection: Selection,
     deps: HistoryDeps,
     replay_applied: bool,
-) {
-    push_history_with_budget(history, HistoryEntry::new(label, wb, next, selection, deps, replay_applied), UNDO_BYTES_LIMIT);
+) -> u64 {
+    let entry = HistoryEntry::new(label, wb, next, selection, deps, replay_applied);
+    let id = entry.id;
+    push_history_with_budget(history, entry, UNDO_BYTES_LIMIT);
+    id
 }
 
 fn push_history_with_budget(history: &mut Vec<HistoryEntry>, entry: HistoryEntry, byte_budget: usize) {
@@ -403,6 +417,7 @@ fn push_history_with_budget(history: &mut Vec<HistoryEntry>, entry: HistoryEntry
 
 /// Adds a step without applying the limits: inside a command they wait for the outermost
 /// command to collapse its steps (see [`Session::trim_history`]).
+/// Pushes one step without applying the limits; returns the id of the entry it created.
 fn push_entry(
     history: &mut Vec<HistoryEntry>,
     label: String,
@@ -411,8 +426,11 @@ fn push_entry(
     selection: Selection,
     deps: HistoryDeps,
     replay_applied: bool,
-) {
-    history.push(HistoryEntry::new(label, wb, next, selection, deps, replay_applied));
+) -> u64 {
+    let entry = HistoryEntry::new(label, wb, next, selection, deps, replay_applied);
+    let id = entry.id;
+    history.push(entry);
+    id
 }
 
 /// Drops the oldest steps past [`UNDO_LIMIT`] or `byte_budget`, always keeping the latest one
@@ -620,6 +638,17 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 /// unreachable on replay, or `rollback` for a model command the rollback discarded. The
 /// requirements travel with their symbols, so the public read view cannot remove one without the
 /// other.
+/// The history entries a journal record created and consumed, so a rollback that discards a
+/// record also discards the Undo/Redo records that consumed the steps it created.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HistoryRefs {
+    /// Ids of the undo/redo entries this record created (its own step, or the entries an Undo or
+    /// Redo pushed onto the other stack).
+    pub produced: Vec<u64>,
+    /// Ids of the undo/redo entries an Undo or Redo popped while it ran.
+    pub consumed: Vec<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Journal {
     entries: Vec<(String, Json)>,
@@ -631,6 +660,8 @@ pub struct Journal {
     docs: Vec<u64>,
     /// For an external file output, the enclosing edited group ids it depended on.
     output_groups: Vec<Vec<u64>>,
+    /// For each record, the undo/redo history entries it created or consumed.
+    history: Vec<HistoryRefs>,
     next_sequence: u64,
 }
 
@@ -654,6 +685,7 @@ impl Journal {
         self.sequences.push(self.next_sequence);
         self.docs.push(doc);
         self.output_groups.push(Vec::new());
+        self.history.push(HistoryRefs::default());
         self.next_sequence = self.next_sequence.wrapping_add(1);
     }
     fn drain(&mut self, count: usize) {
@@ -663,6 +695,7 @@ impl Journal {
         self.sequences.drain(..count.min(self.sequences.len()));
         self.docs.drain(..count.min(self.docs.len()));
         self.output_groups.drain(..count.min(self.output_groups.len()));
+        self.history.drain(..count.min(self.history.len()));
     }
     fn truncate(&mut self, keep: usize) {
         self.entries.truncate(keep);
@@ -670,6 +703,7 @@ impl Journal {
         self.sequences.truncate(keep);
         self.docs.truncate(keep);
         self.output_groups.truncate(keep);
+        self.history.truncate(keep);
     }
     /// The sequence at `index`, for a group boundary that must survive eviction.
     fn sequence(&self, index: usize) -> Option<u64> {
@@ -680,6 +714,25 @@ impl Journal {
     }
     fn output_groups(&self, index: usize) -> &[u64] {
         self.output_groups.get(index).map(Vec::as_slice).unwrap_or(&[])
+    }
+    fn history(&self, index: usize) -> Option<&HistoryRefs> {
+        self.history.get(index)
+    }
+    /// Records the history entries an Undo/Redo command consumed and produced on the entry it
+    /// just pushed.
+    fn set_last_history(&mut self, consumed: Vec<u64>, produced: Vec<u64>) {
+        if let Some(last) = self.history.last_mut() {
+            last.consumed.extend(consumed);
+            last.produced.extend(produced);
+        }
+    }
+    /// Notes the undo/redo entry a command's own record created.
+    fn add_last_produced(&mut self, id: u64) {
+        if let Some(last) = self.history.last_mut()
+            && !last.produced.contains(&id)
+        {
+            last.produced.push(id);
+        }
     }
     /// Stores `groups` on the last entry and returns the storage they retain, so the journal's
     /// byte budget counts the dependency vectors as well as `(id, params)`.
@@ -716,6 +769,7 @@ impl Journal {
         self.sequences.clear();
         self.docs.clear();
         self.output_groups.clear();
+        self.history.clear();
     }
 }
 
@@ -761,6 +815,9 @@ pub struct Session {
     /// removed edits replay had applied, so the two diverge from there on. The divergence outlives
     /// the Undo that caused it, so a later Undo must not clear the document's unsafe history.
     history_diverged: std::collections::BTreeSet<u64>,
+    /// The undo/redo entries the running command consumed and created: an Undo or Redo fills it,
+    /// and `execute` attaches it to the record it journals.
+    pending_history: HistoryRefs,
     pub prefs: Prefs,
     pub mode: Mode,
     /// Commands run so far, without their passwords ([`cmd::journal_params`]); each entry keeps
@@ -1040,8 +1097,10 @@ impl Session {
         let painter_pickup = id == "edit.formatPainter" && params.get("apply").is_none();
         let painter_apply = id == "edit.formatPainter" && params.get("apply").is_some();
         // A copy or cut with no range reads the selection: a group that moved the selection changed
-        // what it captured, so a rollback discards the copy and the pastes that consume it.
-        let default_range = (copy_captured && params.get("range").is_none() && params.get("cell").is_none()) || painter_pickup;
+        // what it captured, so a rollback discards the copy and the pastes that consume it. A null or
+        // non-string range/cell falls back to the selection in `target_ranges`, so it counts as omitted.
+        let default_range =
+            (copy_captured && cmd::str_param(params, "range").is_none() && cmd::str_param(params, "cell").is_none()) || painter_pickup;
         let mut output_groups: Vec<u64> = if consumes_clipboard {
             self.clipboard_groups.clone()
         } else if copy_captured || is_external_output(id) || id == "range.move" || painter_pickup {
@@ -1081,6 +1140,14 @@ impl Session {
         // is discarded with it and a later apply record inherits the requirement.
         if painter_pickup && let Some(doc) = doc_uid {
             output_groups.extend(self.groups.iter().filter(|group| group.doc == doc).map(|group| group.id));
+            output_groups.sort_unstable();
+            output_groups.dedup();
+        }
+        // An apply reads the pickup's source snapshot: the groups the pickup depended on travel with
+        // the apply record, so a rollback of one discards the apply too and later edits on the
+        // destination inherit the dependency.
+        if painter_apply && !self.format_painter_groups.is_empty() {
+            output_groups.extend(self.format_painter_groups.iter().copied());
             output_groups.sort_unstable();
             output_groups.dedup();
         }
@@ -1148,6 +1215,15 @@ impl Session {
         {
             let derived = self.derived_groups.entry(doc).or_default();
             derived.extend(self.clipboard_groups.iter().copied());
+            derived.sort_unstable();
+            derived.dedup();
+        }
+        if painter_apply
+            && !self.format_painter_groups.is_empty()
+            && let Some(doc) = doc_uid
+        {
+            let derived = self.derived_groups.entry(doc).or_default();
+            derived.extend(self.format_painter_groups.iter().copied());
             derived.sort_unstable();
             derived.dedup();
         }
@@ -1385,6 +1461,7 @@ impl Session {
         let doc_uid = before.as_ref().map(|(uid, ..)| *uid);
         let requests_before = self.ui_requests.len();
         let marked = self.push_command_mark(doc_uid, start);
+        self.pending_history = HistoryRefs::default();
         self.depth = self.depth.saturating_add(1);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
         self.depth = self.depth.saturating_sub(1);
@@ -1457,6 +1534,8 @@ impl Session {
                 }
             }
         }
+        let mut journal_pushed = false;
+        let mut step_history: Vec<u64> = Vec::new();
         if spec.journal && result.is_ok() {
             // A command that started recording is not part of the recording; one that stopped it
             // finds no recorder. A menu-style call that only opened a dialog (`file.open` with no
@@ -1475,7 +1554,14 @@ impl Session {
                     doc_uid,
                     JournalFlags { consumes_clipboard, paste_uses_discarded_clipboard, changed, history_before: deps_before.history_unsafe },
                 );
+                journal_pushed = true;
             }
+        }
+        // An Undo/Redo names the history entries it popped and the ones it pushed onto the other
+        // stack, so a rollback that discards a record can tell which inverses still replay.
+        let pending_history = std::mem::take(&mut self.pending_history);
+        if journal_pushed {
+            self.journal.set_last_history(pending_history.consumed, pending_history.produced);
         }
         if result.is_ok() && self.clipboard.is_none() {
             self.clipboard_groups.clear();
@@ -1517,7 +1603,8 @@ impl Session {
                     && (d.undo.len() > step.len || !Arc::ptr_eq(&step.after, &d.wb))
                 {
                     d.undo.truncate(step.len);
-                    push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), deps_before.clone(), journal_replayed);
+                    let id = push_entry(&mut d.undo, label, step.after.clone(), &d.wb, step.selection.clone(), deps_before.clone(), journal_replayed);
+                    step_history.push(id);
                     d.redo.clear();
                 }
             } else {
@@ -1546,12 +1633,18 @@ impl Session {
                 if let Some(before) = replay_seq_before {
                     replay_applied |= d.replay_seq != before;
                 }
-                push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone(), replay_applied);
+                let id = push_entry(&mut d.undo, label, wb, &d.wb, sel, deps_before.clone(), replay_applied);
+                step_history.push(id);
                 d.redo.clear();
             }
             // Inside a group the redo history waits for the group: `group_end` clears it when the
             // group becomes a step, and `group_rollback` puts it back as it was.
             d.revision += 1;
+        }
+        if journal_pushed {
+            for id in step_history {
+                self.journal.add_last_produced(id);
+            }
         }
         // The history limit applies once the outermost command has collapsed its steps, so the
         // lengths it compared stay true. Meanwhile the steps made inside it are bounded on their own.
@@ -1831,6 +1924,9 @@ impl Session {
             self.format_painter_discarded = true;
         }
         let mut retrospectively_discarded = Vec::new();
+        // History entries created by records this rollback makes audit-only vanish from replay's
+        // undo/redo stacks; an inverse that consumed one cannot replay over the missing step.
+        let mut dead_history: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
         for index in 0..self.journal.len() {
             let in_group = self.journal.sequence(index).is_some_and(|sequence| sequence >= start) && self.journal.doc(index) == Some(doc);
             let id = self.journal.get(index).map(|(id, _)| id.clone()).unwrap_or_default();
@@ -1843,25 +1939,62 @@ impl Session {
                     || crate::find_command(&id).is_some_and(|spec| spec.undoable));
             if discarded {
                 self.journal.add_requirement(index, "rollback");
+                if let Some(history) = self.journal.history(index) {
+                    dead_history.extend(history.produced.iter().copied());
+                }
             } else if depends {
                 self.journal.add_requirement(index, "discarded");
+                if let Some(history) = self.journal.history(index) {
+                    dead_history.extend(history.produced.iter().copied());
+                }
                 if crate::find_command(&id).is_some_and(|spec| spec.undoable) {
                     retrospectively_discarded.push(index);
                 }
             }
         }
-        // A paste recorded before the rollback that depends on the rolled-back group is skipped by
-        // replay from now on. The document's history can no longer reproduce that step, and any
-        // Undo/Redo already recorded for it must not replay over the missing step either.
+        // A record that depended on the rolled-back group is skipped by replay from now on. The
+        // document's history can no longer reproduce its step, so the Undo/Redo records that
+        // consumed that step are audit-only too; an unrelated Undo (whose step still exists in
+        // replay) stays replayable.
         for index in retrospectively_discarded {
+            if let Some(target) = self.journal.doc(index) {
+                self.history_unsafe.insert(target);
+            }
+        }
+        for index in 0..self.journal.len() {
+            let undo_or_redo = self.journal.get(index).is_some_and(|(id, _)| matches!(id.as_str(), "edit.undo" | "edit.redo"));
+            if !undo_or_redo {
+                continue;
+            }
+            let Some(history) = self.journal.history(index) else { continue };
+            let (consumed, produced) = (history.consumed.clone(), history.produced.clone());
+            if consumed.is_empty() || !consumed.iter().any(|id| dead_history.contains(id)) {
+                continue;
+            }
+            self.journal.add_requirement(index, "discarded");
+            for id in &produced {
+                dead_history.insert(*id);
+            }
+            // Skipping an inverse that also reverted a step replay still holds leaves that step
+            // applied in replay: the divergence must reach the outputs that read the document.
+            let divergent = consumed.iter().any(|id| !dead_history.contains(id));
             let Some(target) = self.journal.doc(index) else { continue };
             self.history_unsafe.insert(target);
+            if !divergent {
+                continue;
+            }
             for later in index + 1..self.journal.len() {
                 if self.journal.doc(later) != Some(target) {
                     continue;
                 }
-                if self.journal.get(later).is_some_and(|(id, _)| matches!(id.as_str(), "edit.undo" | "edit.redo")) {
-                    self.journal.add_requirement(later, "discarded");
+                let id = self.journal.get(later).map(|(id, _)| id.clone()).unwrap_or_default();
+                if matches!(id.as_str(), "edit.undo" | "edit.redo") {
+                    self.journal.add_requirement(later, "history");
+                    if let Some(history) = self.journal.history(later) {
+                        dead_history.extend(history.produced.iter().copied());
+                    }
+                } else if is_external_output(&id) || matches!(id.as_str(), "edit.copy" | "edit.cut" | "range.move") {
+                    self.journal.add_requirement(later, "history");
                 }
             }
         }

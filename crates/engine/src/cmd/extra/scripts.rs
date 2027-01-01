@@ -7,21 +7,23 @@ pub(super) fn record(s: &mut Session, p: &Json) -> Result<Json> {
         // record (the wrapper is audit-only for replay), so the `macro.run` wrapper is dropped —
         // once for running the macro a second time, and it would reach model steps a stored script
         // refuses.
-        let cmds: Vec<Json> = s
-            .journal
-            .iter()
-            .skip(start)
-            .filter(|(id, _)| {
-                !id.starts_with("automate.")
-                    && !id.starts_with("dataModel.")
-                    && id != "macro.run"
-                    && !crate::record::NOT_RECORDED.contains(&id.as_str())
-            })
-            .map(|(id, p)| json!({"command": id, "params": p}))
-            .collect();
+        let mut cmds: Vec<Json> = Vec::new();
+        // Model commands are session-wide, so a stored script refuses them: leave them out and
+        // report which ones were dropped, so a partial recording is not presented as complete.
+        let mut skipped: Vec<String> = Vec::new();
+        for (id, p) in s.journal.iter().skip(start) {
+            if id.starts_with("automate.") || id == "macro.run" || crate::record::NOT_RECORDED.contains(&id.as_str()) {
+                continue;
+            }
+            if id.starts_with("dataModel.") {
+                skipped.push(id.clone());
+                continue;
+            }
+            cmds.push(json!({"command": id, "params": p}));
+        }
         let name = str_param(p, "name").map(str::to_string).unwrap_or_else(|| format!("Script {}", start));
         s.execute("automate.newScript", json!({"name": name, "commands": cmds}))?;
-        return Ok(json!({"recording": false, "saved": name, "steps": cmds.len()}));
+        return Ok(json!({"recording": false, "saved": name, "steps": cmds.len(), "partial": !skipped.is_empty(), "skipped": skipped}));
     }
     s.recording = Some(s.journal.len());
     Ok(json!({"recording": true}))

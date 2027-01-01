@@ -632,6 +632,20 @@ fn power_pivot_guarded(d: &Dialog, id: &str, params: &mut Json) {
     }
 }
 
+/// Adopts a model status returned by an edit: caches it, and when its revision differs from the
+/// cached model's, clears any displayed evaluation of the old revision so a later refresh cannot
+/// keep showing it as current.
+fn power_pivot_adopt_status(d: &mut Dialog, status: Json) {
+    let previous_revision = d.values.get("model").and_then(|model| model.get("revision")).and_then(Json::as_u64);
+    let revision_changed = previous_revision != status.get("revision").and_then(Json::as_u64);
+    d.values.insert("model".into(), status);
+    if revision_changed {
+        d.values.insert("resultKind".into(), json!(""));
+        d.values.insert("resultText".into(), json!(""));
+        d.result = None;
+    }
+}
+
 /// Runs a `dataModel.*` command from the window and caches the status it returns. A failed
 /// command stays in the window as its error, like the other dialogs.
 fn power_pivot_run(app: &mut SheetApp, d: &mut Dialog, id: &str, params: Json) -> bool {
@@ -3059,7 +3073,7 @@ fn power_pivot_manage_relationships(ui: &mut egui::Ui, app: &mut SheetApp, d: &m
         }
         match app.session.run("dataModel.deleteRelationship", params) {
             Ok(status) => {
-                d.values.insert("model".into(), status);
+                power_pivot_adopt_status(d, status);
                 d.values.insert("error".into(), json!(""));
                 d.values.insert("relIndex".into(), json!(-1));
                 let index = d.values.get("tableIndex").and_then(Json::as_u64).unwrap_or(0) as usize;
@@ -3171,7 +3185,7 @@ fn power_pivot_create_relationship(ui: &mut egui::Ui, app: &mut SheetApp, d: &mu
         }
         match app.session.run("dataModel.addRelationship", params) {
             Ok(status) => {
-                d.values.insert("model".into(), status);
+                power_pivot_adopt_status(d, status);
                 d.values.insert("error".into(), json!(""));
                 d.values.insert("relIndex".into(), json!(-1));
                 *close = true;

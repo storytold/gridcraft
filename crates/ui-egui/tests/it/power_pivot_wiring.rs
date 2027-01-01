@@ -885,6 +885,44 @@ fn a_revision_changing_model_edit_clears_the_stale_evaluation() {
 }
 
 #[test]
+fn relationship_edits_clear_a_stale_evaluation() {
+    let mut h = open();
+    enter_formula(&mut h, "[Total Sales]");
+    assert_eq!(values(&h)["resultKind"], json!("Measure"));
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    assert!(click(&mut h, "Sales[Region]"), "select the relationship row");
+    assert!(click(&mut h, "Delete"));
+    let v = values(&h);
+    assert_eq!(v["resultKind"], json!(""), "deleting a relationship clears the displayed result kind: {v}");
+    assert_eq!(v["resultText"], json!(""), "deleting a relationship clears the displayed result text: {v}");
+    assert!(h.state().dialog.as_ref().expect("dialog").result.is_none(), "the stale evaluation result is cleared");
+
+    let mut h = open();
+    assert!(
+        h.state_mut()
+            .session
+            .run(
+                "dataModel.deleteRelationship",
+                json!({"from_table": "Sales", "from_column": "Region", "to_table": "Regions", "to_column": "Region"})
+            )
+            .is_ok()
+    );
+    assert!(click(&mut h, "Refresh"), "the window adopts the replacement status");
+    enter_formula(&mut h, "[Total Sales]");
+    assert_eq!(values(&h)["resultKind"], json!("Measure"));
+    assert!(click(&mut h, "Design"));
+    assert!(click(&mut h, "Manage Relationships"));
+    assert!(click(&mut h, "Create Relationship…"));
+    assert!(click(&mut h, "Create"));
+    let v = values(&h);
+    assert_eq!(v["model"]["relationships"].as_array().map(Vec::len), Some(1), "the new relationship was created: {v}");
+    assert_eq!(v["resultKind"], json!(""), "creating a relationship clears the displayed result kind: {v}");
+    assert_eq!(v["resultText"], json!(""), "creating a relationship clears the displayed result text: {v}");
+    assert!(h.state().dialog.as_ref().expect("dialog").result.is_none(), "the stale evaluation result is cleared");
+}
+
+#[test]
 fn escape_with_the_function_picker_open_leaves_the_model_file_overlay_open() {
     let mut h = open();
     set_value(&mut h, "overlay", json!("existingConnections"));
