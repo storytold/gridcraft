@@ -2,6 +2,7 @@ use super::{
     CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, outline, parse_lines,
     str_param, target_sheet,
 };
+use gridcraft_model::{Sheet, Workbook};
 
 // ---------------------------------------------------------------- outline
 
@@ -212,6 +213,18 @@ pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// What a subtotal row calls the group whose first cell is `at`: a number as its format shows it
+/// (`1/5/2026`, not the date's serial number), and anything else, a General number included, in full.
+fn group_caption(wb: &Workbook, sh: &Sheet, at: CellRef) -> String {
+    let value = sh.value(at);
+    let code = wb.styles.get(sh.style_id(at)).num_fmt.as_str();
+    if value.is_number() && !crate::display::parsed(code).is_general() {
+        // Accounting formats pad the number with spaces.
+        return crate::display::value_text_as(wb, &value, code).trim().to_string();
+    }
+    value.display()
+}
+
 pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.subtotal")?;
     let header = bool_param(p, "header").unwrap_or(true);
@@ -248,7 +261,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         let cur = sh.value(CellRef::new(row, group_col)).display();
         let prev = sh.value(CellRef::new(start, group_col)).display();
         if row > r.end.row || cur != prev {
-            groups.push((start, row - 1, prev));
+            groups.push((start, row - 1, group_caption(&d.wb, sh, CellRef::new(start, group_col))));
             start = row;
         }
     }

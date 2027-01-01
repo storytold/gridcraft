@@ -32,6 +32,24 @@ fn subtotal_honours_header_false() {
 }
 
 #[test]
+fn subtotal_captions_show_a_group_of_dates_as_the_cells_do() {
+    // The caption used to hold the date's serial number: `46027 Total`.
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Day", "Amount"], ["1/5/2026", 10], ["1/5/2026", 20], ["1/6/2026", 30], [124412140710u64, 40]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("data.subtotal", json!({"range": "A1:B5", "groupBy": "A", "columns": ["B"]})).unwrap();
+    let text = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap()["text"].as_str().unwrap().to_string();
+    for (first, caption) in [("A2", "A4"), ("A5", "A6")] {
+        let day = text(&mut s, first);
+        assert!(day.contains('/'), "{day}");
+        assert_eq!(text(&mut s, caption), format!("{day} Total"));
+    }
+    // A plain number keeps every digit, though its cell shows `1.24412E+11`.
+    assert_eq!(text(&mut s, "A8"), "124412140710 Total");
+}
+
+#[test]
 fn subtotal_of_the_grouping_field_keeps_its_captions() {
     // #4264: counting the grouping field wrote its formulas over the "A Count", "B Count" and
     // "Grand Count" captions. Excel inserts a caption column and shifts the list right instead.
