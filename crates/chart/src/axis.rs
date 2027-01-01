@@ -54,7 +54,7 @@ impl Scale {
         if !intervals.is_finite() {
             // A finite span with a tiny step can overflow the interval count; sample the range
             // directly instead of dropping every interior tick, then drop repeated positions.
-            let mut ticks: Vec<f64> = (0..=50).map(|i| self.min + span * i as f64 / 50.0).collect();
+            let mut ticks: Vec<f64> = (0..=50).map(|i| self.min + span * (i as f64 / 50.0)).collect();
             ticks.dedup();
             return ticks;
         }
@@ -405,6 +405,18 @@ mod override_tests {
         assert!(scale.min > 0.0 && scale.min <= 1e-200, "minimum: {}", scale.min);
         assert!(scale.max >= 2e-200 && scale.max < 1e-100, "maximum: {}", scale.max);
         assert!(scale.ticks().iter().all(|tick| *tick > 0.0));
+    }
+
+    #[test]
+    fn overflow_ticks_stay_finite_for_extreme_public_scales() {
+        for (min, max) in [(0.0, 1e308), (-1e308, 0.0), (1e16, 1e16 + 8.0)] {
+            let scale = Scale { min, max, step: 5e-324, logarithmic: false, reversed: false };
+            let ticks = scale.ticks();
+            assert!(ticks.len() <= 51, "bounded tick count: {ticks:?}");
+            assert!(ticks.iter().all(|tick| tick.is_finite()), "no infinite tick escapes the overflow recovery: {ticks:?}");
+            assert!(ticks.iter().all(|tick| *tick >= min && *tick <= max), "ticks stay inside the range: {ticks:?}");
+            assert_eq!(ticks.last().copied(), Some(max), "the upper endpoint is kept: {ticks:?}");
+        }
     }
 
     #[test]

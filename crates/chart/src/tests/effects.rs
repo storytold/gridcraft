@@ -284,6 +284,42 @@ fn reflection_on_an_area_polygon_emits_mirrored_strips_below_it() {
 }
 
 #[test]
+fn an_area_reflection_keeps_its_strips_clear_of_the_series_border() {
+    let kind = ChartKind::Area;
+    let series_color = [20, 96, 130, 255];
+    let border = [0, 0, 0, 255];
+    let mut with = chart(kind);
+    with.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            border_width: Some(2.0),
+            line_color: Some(border),
+            effects: ChartEffects {
+                reflection: Some(ChartReflection {
+                    distance: Some(4.0),
+                    size_y: Some(50.0),
+                    start_alpha: Some(100),
+                    end_alpha: Some(100),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let prims = rendered(&with, kind);
+    let filled: Vec<_> = prims.iter().filter(|p| matches!(p, Prim::Polygon { fill, .. } if *fill == series_color)).collect();
+    assert!(filled.len() > 1, "the area fill and its reflection strips share the series colour: {}", filled.len());
+    for p in filled {
+        assert!(matches!(p, Prim::Polygon { stroke: None, .. }), "the series restyling does not stroke the fill or reflection strips: {p:?}");
+    }
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Line { color, width, .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the configured area border is still its own contour run"
+    );
+}
+
+#[test]
 fn reflection_on_a_pie_wedge_emits_mirrored_polygons() {
     let kind = ChartKind::Pie;
     let plain = chart(kind);
@@ -343,6 +379,30 @@ fn a_gradient_filled_surface_gets_no_solid_soft_edge_bands() {
     crisp.format.chart_area.effects = ChartEffects::default();
     let prims = rendered(&with, kind);
     assert_eq!(prims, rendered(&crisp, kind), "a gradient fill skips the soft-edge bands instead of painting solid colour over it");
+}
+
+#[test]
+fn an_unfilled_plot_area_with_blur_emits_no_transparent_image() {
+    let kind = ChartKind::ColumnClustered;
+    let mut with = chart(kind);
+    with.format.plot_area.effects.blur = Some(ChartBlur { radius: 4.0 });
+    let prims = rendered(&with, kind);
+    assert!(
+        !prims.iter().any(|p| matches!(p, Prim::Image { .. })),
+        "a blurred unfilled plot area must not rasterise a transparent replacement image: {:?}",
+        prims.iter().filter(|p| matches!(p, Prim::Image { .. })).collect::<Vec<_>>()
+    );
+
+    let border = [12, 34, 56, 255];
+    let mut bordered = with;
+    bordered.format.plot_area.border = Some(border);
+    bordered.format.plot_area.border_width = Some(2.0);
+    let prims = rendered(&bordered, kind);
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Image { .. })), "the blur is still skipped for the unfilled plot");
+    assert!(
+        prims.iter().any(|p| matches!(p, Prim::Rect { fill: None, stroke: Some((color, width)), .. } if *color == border && (*width - 2.0).abs() < 1e-3)),
+        "the configured plot border stays drawn"
+    );
 }
 
 #[test]

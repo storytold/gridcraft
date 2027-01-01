@@ -161,14 +161,15 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     } else {
         Color::Theme(4, -250)
     });
+    let offset = |name: &str| f64_param(p, name).filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-MAX_OBJECT_OFFSET, MAX_OBJECT_OFFSET) as f32);
     let shape = Shape {
         id,
         kind,
         preset,
         anchor: Anchor {
             cell: at,
-            dx: 0.0,
-            dy: 0.0,
+            dx: offset("dx"),
+            dy: offset("dy"),
             width: f64_param(p, "width").unwrap_or(144.0) as f32,
             height: f64_param(p, "height").unwrap_or(match (kind, preset) {
                 // A plain horizontal line has no height; diagonal/straight connectors and arrows

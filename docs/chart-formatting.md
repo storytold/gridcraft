@@ -13,8 +13,10 @@ inherit the whole-chart text style, with axis roles resolved independently.
 
 General-format logarithmic labels preserve fractional decades rather than
 rounding them with a linear step. Newly inserted charts use native theme-color
-style 2, while explicit style choices remain intact. Stock exports preserve a
-native dash marker on the close series through repeated saves.
+style 2; explicit styles 1 through 16 remain intact, and `insert.chart` and
+`chart.set` clamp larger explicit values to 16 (XLSX import accepts a native
+style up to 48, such as style 20, as written). Stock exports preserve a native
+dash marker on the close series through repeated saves.
 
 Rendering applies the same model to drawing primitives consumed by the UI and
 print/HTML/PDF paths. Tick sampling is bounded for hostile or dense intervals;

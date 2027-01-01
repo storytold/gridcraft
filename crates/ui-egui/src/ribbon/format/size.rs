@@ -168,8 +168,9 @@ fn field(ui: &mut Ui, spec: FieldSpec<'_>, value: &mut f32, edited: &mut bool, r
         if typed || (resp.changed() && (resp.has_focus() || resp.dragged())) {
             *edited = true;
         }
-        if resp.changed() && !resp.has_focus() && !resp.dragged() && !resp.lost_focus() {
-            // AccessKit Increment/Decrement/SetValue adjust the value without keyboard focus.
+        if resp.changed() && !resp.has_focus() && !resp.dragged() {
+            // AccessKit Increment/Decrement/SetValue adjust the value without keyboard focus,
+            // and a typed value committed by Enter in the same frame must not be lost.
             *edited = true;
             edit.commit = true;
         }

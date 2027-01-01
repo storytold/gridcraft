@@ -148,6 +148,11 @@ pub(super) fn filtered_fill(
     soft_edge_applied: &mut bool,
 ) -> Option<Prim> {
     *soft_edge_applied = false;
+    // An unfilled (fully transparent) shape has no body to filter: rasterising it would emit a
+    // transparent image that still consumes the export image budget.
+    if fill[3] == 0 {
+        return None;
+    }
     // A blur and a soft edge compose into one filtered mask; returning after the blur would let
     // the vector soft-edge bands paint sharp edges back over it.
     if let (Some(blur), Some(soft)) = (&effects.blur, &effects.soft_edge)
@@ -780,6 +785,9 @@ fn soft_edge(shape: &Shape<'_>, fill: Rgba, soft: &ChartSoftEdge, out: &mut Vec<
 /// interior inside `radius` is opaque and the feathered ring outside it is painted with quads whose
 /// alpha falls towards the boundary, so the edge can be translucent instead of being painted over.
 pub(super) fn fallback_fill(shape: &Shape<'_>, fill: Rgba, effects: &ChartEffects) -> Option<Vec<Prim>> {
+    if fill[3] == 0 {
+        return None;
+    }
     let soft = effects.soft_edge.as_ref()?;
     let radius = length(Some(soft.radius));
     // `filtered_fill` treats radius 0 as inactive; the fallback must not replace the fill then.

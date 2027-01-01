@@ -168,6 +168,20 @@ struct CacheEntry {
 /// convolution budget spent in the current frame. Entries still used in the current frame are not
 /// evicted when a new label misses: the layer is drawn without being stored, so the set of labels
 /// drawn with effects stays stable across repaints with unchanged inputs.
+/// Work reserved for one cache key: the per-occurrence work and how many occurrences of the
+/// label drew uncached. Identical labels share a cache key but keep their own reservation.
+#[derive(Clone, Copy, Default)]
+struct Reservation {
+    work: u64,
+    count: u32,
+}
+
+impl Reservation {
+    fn total(&self) -> u64 {
+        self.work.saturating_mul(u64::from(self.count))
+    }
+}
+
 #[derive(Default, Clone)]
 struct Cache {
     entries: HashMap<u64, CacheEntry>,
@@ -175,18 +189,28 @@ struct Cache {
     spent: u64,
     /// Work of labels drawn this frame without a cache entry; their budget is reserved for them
     /// on the next frame so they keep their effect.
-    pending: HashMap<u64, u64>,
+    pending: HashMap<u64, Reservation>,
     /// Work reserved this frame for labels drawn last frame without a cache entry.
-    reserved: HashMap<u64, u64>,
+    reserved: HashMap<u64, Reservation>,
     /// Sum of the reserved work, kept up to date so a budget check never scans the map.
     reserved_total: u64,
 }
 
 impl Cache {
-    /// Releases the reservation held for `key`, keeping the running total in step.
+    /// Reserves one uncached occurrence's work for `key` on the next frame.
+    fn reserve(&mut self, key: u64, work: u64) {
+        let entry = self.pending.entry(key).or_default();
+        entry.work = entry.work.max(work);
+        entry.count = entry.count.saturating_add(1);
+    }
+
+    /// Releases the reservation for one occurrence of `key`, keeping the running total in step.
     fn release_reservation(&mut self, key: u64) {
-        if let Some(work) = self.reserved.remove(&key) {
-            self.reserved_total = self.reserved_total.saturating_sub(work);
+        let Some(reservation) = self.reserved.get_mut(&key) else { return };
+        self.reserved_total = self.reserved_total.saturating_sub(reservation.work);
+        reservation.count = reservation.count.saturating_sub(1);
+        if reservation.count == 0 {
+            self.reserved.remove(&key);
         }
     }
 
@@ -196,7 +220,7 @@ impl Cache {
         }
         if frame == self.frame + 1 {
             self.reserved = std::mem::take(&mut self.pending);
-            self.reserved_total = self.reserved.values().copied().fold(0u64, u64::saturating_add);
+            self.reserved_total = self.reserved.values().map(Reservation::total).fold(0u64, u64::saturating_add);
         } else {
             self.pending.clear();
             self.reserved.clear();
@@ -544,9 +568,8 @@ fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: 
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
     cache.advance(frame);
-    cache.release_reservation(key);
     if pixels > MAX_CACHE_PIXELS {
-        cache.pending.insert(key, work);
+        cache.reserve(key, work);
         p.ctx().data_mut(|data| data.insert_persisted(id, cache));
         return;
     }
@@ -581,7 +604,7 @@ fn store_cached_layers(p: &Painter, key: u64, layers: Vec<CachedLayer>, pixels: 
     } else {
         // Drawn but not stored: reserve its budget next frame so an earlier miss cannot push it
         // out of the effect set on an identical repaint.
-        cache.pending.insert(key, work);
+        cache.reserve(key, work);
     }
     p.ctx().data_mut(|data| data.insert_persisted(id, cache));
 }
@@ -695,9 +718,8 @@ fn spend_frame_budget(p: &Painter, frame: u64, key: u64, work: u64) -> bool {
     let id = cache_id(p);
     let mut cache = p.ctx().data_mut(|data| data.get_persisted::<Cache>(id)).unwrap_or_default();
     cache.advance(frame);
-    // The label's own reservation is for this key; other pending labels keep theirs so an earlier
-    // miss cannot spend the budget they need on an identical frame.
-    cache.release_reservation(key);
+    // `cached_layers` already released this occurrence's own reservation; the other occurrences
+    // and labels keep theirs so an earlier miss cannot spend the budget they need.
     let reserved_other = cache.reserved_total;
     let allowed = cache.spent.checked_add(work).and_then(|total| total.checked_add(reserved_other)).is_some_and(|total| total <= MAX_FRAME_WORK);
     if allowed {
@@ -1282,6 +1304,48 @@ mod tests {
         assert_eq!(frames[2], frames[3], "identical frames draw the same label set");
         assert!(frames.iter().all(|frame| frame[l_index]), "L keeps its effect");
         assert!(frames.iter().all(|frame| !frame[e_index]), "E stays rejected while L is reserved");
+    }
+
+    #[test]
+    fn duplicate_uncached_labels_keep_their_own_reservation() {
+        // Two identical labels L share a key and each need w; X needs x; a new label Y appears on
+        // the next frame. Per-occurrence reservations keep both L effects drawn and reject Y.
+        let ctx = egui::Context::default();
+        let (l, x, y, w, xw, yw) = (0x6d01u64, 0x6d02u64, 0x6d03u64, 20_000_000u64, 10_000_000u64, 20_000_000u64);
+        let oversized = MAX_CACHE_PIXELS + 1;
+        let mut frames: Vec<Vec<bool>> = Vec::new();
+        for frame_index in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let p = ui.painter().clone();
+                let frame = p.ctx().cumulative_frame_nr();
+                let specs: &[(u64, u64)] = if frame_index == 0 {
+                    &[(l, w), (l, w), (x, xw)]
+                } else {
+                    &[(l, w), (y, yw), (l, w), (x, xw)]
+                };
+                let mut drawn = Vec::new();
+                for (key, work) in specs {
+                    if cached_layers(&p, *key, frame).is_some() {
+                        drawn.push(true);
+                    } else if spend_frame_budget(&p, frame, *key, *work) {
+                        store_cached_layers(&p, *key, Vec::new(), oversized, *work, frame);
+                        drawn.push(true);
+                    } else {
+                        drawn.push(false);
+                    }
+                }
+                frames.push(drawn);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(frames[0], vec![true, true, true], "both identical labels and X draw on the first frame");
+        assert_eq!(
+            frames[1],
+            vec![true, false, true, true],
+            "the second identical label keeps its reserved budget while the new label stays rejected"
+        );
+        assert_eq!(frames[2], frames[1], "identical frames draw the same labels with effects");
     }
 
     #[test]

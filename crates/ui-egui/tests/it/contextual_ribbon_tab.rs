@@ -524,6 +524,36 @@ fn size_fields_read_and_write_inches() {
     assert_eq!(anchor.height, 200.0, "the stored Height is unchanged");
 }
 
+/// Enter in the same frame as the typed text still commits the new Width; focus loss without a
+/// value change leaves the chart untouched.
+#[test]
+fn typing_a_width_and_pressing_enter_in_one_frame_commits_it() {
+    use egui::{Event, Key};
+
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("5.91".into()));
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert!((anchor.width - 5.91 * 72.0).abs() < 1e-3, "the typed width is committed: {}", anchor.width);
+
+    h.state_mut().session.journal.clear();
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    let edits: Vec<_> = h.state().session.journal.iter().filter(|(cmd, _)| cmd == "chart.set").collect();
+    assert!(edits.is_empty(), "focus loss without a value change sends no chart.set: {edits:?}");
+}
+
 #[test]
 fn a_pristine_size_field_does_not_overwrite_an_external_resize_on_focus_loss() {
     use egui::Key;

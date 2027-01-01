@@ -142,7 +142,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shapes",
             ["Insert", "Illustrations"],
             None,
-            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, preset?: <ECMA-376 preset name, e.g. roundRect|star5|flowChartDecision>, at?, width?, height?, text?, fill?, line?}",
+            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, preset?: <ECMA-376 preset name, e.g. roundRect|star5|flowChartDecision>, at?, dx?, dy?, width?, height?, text?, fill?, line?}",
             has_doc,
             insert_shape
         ),

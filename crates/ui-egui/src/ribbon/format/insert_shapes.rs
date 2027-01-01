@@ -44,8 +44,14 @@ const GALLERY_WIDTH: f32 = GALLERY_TILE * GALLERY_COLUMNS as f32 + 2.0 * (GALLER
 
 const RECENT_KEY: &str = "gridcraft_insert_shapes_recent";
 
+/// Gap in points between the chart's right edge and a shape inserted from its toolbar.
+const SHAPE_GAP: f32 = 8.0;
+
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, chart: &Chart) {
     let at = chart.anchor.cell.a1();
+    // Place the new shape clear of the chart's right edge in the same anchor cell: an opaque
+    // chart paints over shapes, so zero offsets would hide the insertion completely.
+    let offset = (chart.anchor.dx + chart.anchor.width + SHAPE_GAP, chart.anchor.dy);
     ui.add_space(10.0);
     let mut clicked = None;
     let more = ui
@@ -72,10 +78,10 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, chart: &Chart) {
         })
         .inner;
     if let Some(preset) = clicked {
-        insert(app, ui, preset, &at);
+        insert(app, ui, preset, &at, offset);
     }
     if let Some(anchor) = more {
-        egui::Popup::menu(&anchor).show(|ui| gallery(app, ui, &at));
+        egui::Popup::menu(&anchor).show(|ui| gallery(app, ui, &at, offset));
     }
     ui.allocate_ui_with_layout(vec2(60.0, 77.0), Layout::left_to_right(egui::Align::Min), |ui| {
         disabled_big(ui, Icon::Shapes, "Change\nShape", "Change Shape", "Change Shape is not available for a chart");
@@ -83,7 +89,7 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, chart: &Chart) {
 }
 
 /// The full gallery: the session's recent picks, then Excel's eight preset sections in order.
-fn gallery(app: &mut SheetApp, ui: &mut Ui, at: &str) {
+fn gallery(app: &mut SheetApp, ui: &mut Ui, at: &str, offset: (f32, f32)) {
     let recent = recent(ui.ctx());
     let mut picked = None;
     ui.set_min_width(GALLERY_WIDTH + 16.0);
@@ -99,7 +105,7 @@ fn gallery(app: &mut SheetApp, ui: &mut Ui, at: &str) {
         }
     });
     if let Some(preset) = picked {
-        insert(app, ui, preset, at);
+        insert(app, ui, preset, at, offset);
         ui.close();
     }
 }
@@ -206,8 +212,8 @@ fn more_tile(ui: &mut Ui) -> Response {
 }
 
 /// Runs the insertion and, when it succeeded, moves the preset to the front of the Recent list.
-fn insert(app: &mut SheetApp, ui: &Ui, preset: ShapePreset, at: &str) {
-    let params = json!({"preset": preset.xml_name(), "at": at});
+fn insert(app: &mut SheetApp, ui: &Ui, preset: ShapePreset, at: &str, offset: (f32, f32)) {
+    let params = json!({"preset": preset.xml_name(), "at": at, "dx": offset.0, "dy": offset.1});
     match app.run("insert.shape", params) {
         Ok(out) => {
             remember_recent(ui.ctx(), preset);

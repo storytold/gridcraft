@@ -585,7 +585,14 @@ pub(super) fn draw_area_run(ctx: &mut Ctx, mut top: Vec<[f32; 2]>, mut base: Vec
     let bands = gradient.and_then(|g| fill::area_bands(&top, &base, g));
     let effect_color = if bands.is_some() { gradient.map_or(color, fill::mid_color) } else { color };
     if let Some(fx) = fx {
+        // Resolved backdrop primitives (outer shadow, glow, reflection strips) keep their own
+        // colours and strokes: restyling them would recolour reflection strips and stroke each
+        // band with the series border.
+        let from = ctx.out.len();
         ctx.out.extend(effects::backdrop(&shape, effect_color, fx, &mut ctx.raster, false));
+        if ctx.out.len() > from {
+            ctx.pattern_ranges.push((from, ctx.out.len()));
+        }
     }
     if let Some(bands) = bands {
         // The bands are the fill and the border is its own contour runs: the series style pass

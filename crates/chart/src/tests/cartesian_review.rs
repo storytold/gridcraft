@@ -414,6 +414,48 @@ fn bubble_label_keys_follow_the_rendered_bubble_fill() {
     assert!(prims.iter().any(|p| matches!(p, Prim::Rect { fill: Some(f), .. } if *f == key)), "the bubble label key is the rendered bubble fill");
 }
 
+/// Bubble legend keys follow the rendered bubble: the source colour at bubble alpha with the
+/// bubble outline, ignoring marker overrides that the bubble renderer never applies.
+#[test]
+fn bubble_legend_keys_match_the_rendered_bubbles() {
+    let red = Rgba::from([255, 0, 0, 255]);
+    let outline = Rgba::from([0, 128, 0, 255]);
+    let mut c = chart(ChartKind::Bubble);
+    c.title = None;
+    c.legend = LegendPos::Bottom;
+    c.format.series.insert(
+        0,
+        ChartSeriesFormat {
+            marker_fill: Some(red),
+            marker: Some("square".into()),
+            marker_size: Some(12.0),
+            line_color: Some(outline),
+            line_width: Some(2.0),
+            ..Default::default()
+        },
+    );
+    let mut d = data(ChartKind::Bubble, &[]);
+    d.series[0].x = Some(vec![]);
+    d.series[0].sizes = Some(vec![]);
+    let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
+    let circles: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Circle { fill, stroke, .. } => Some((*fill, *stroke)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(circles.len(), 1, "an empty bubble series draws only its legend key: {circles:?}");
+    assert_eq!(circles[0].0, Some([SERIES[0], SERIES[1], SERIES[2], 0xC0]), "the key uses the rendered bubble fill, not marker_fill");
+    assert!(
+        matches!(circles[0].1, Some((color, width)) if color == outline && (width - 2.0).abs() < 0.01),
+        "the key uses the bubble outline: {:?}",
+        circles[0].1
+    );
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Polygon { .. })), "a marker shape override does not reshape the bubble key");
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Circle { fill: Some(fill), .. } if *fill == red)), "no legend key turns marker_fill red");
+}
+
 #[test]
 fn bubble_outlines_honor_the_series_line_settings() {
     let red = Rgba::from([255, 0, 0, 255]);

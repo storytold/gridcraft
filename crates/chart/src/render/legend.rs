@@ -2,7 +2,7 @@ use super::frame::{Bx, on};
 use super::lines::style_series;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign,
+    Chart, ChartData, ChartKind, Ctx, DOWN, GRID, HAlign, LABEL_SIZE, MAX_CATS, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, WHITE,
     auto_name, effects, fill, pattern, series_color,
 };
 use gridcraft_model::LegendPos;
@@ -142,6 +142,28 @@ pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, co
 /// The legend's own painted colour, following `Ctx::fill_rect`'s order and renderability checks:
 /// a renderable picture paints the image (no colour fill), then a renderable pattern or gradient
 /// contributes its midpoint, and anything unrenderable falls through to the stored solid fill.
+/// Recolours a bubble series' legend key to match the bubble the plot draws: the source colour
+/// at bubble alpha with the outline fields the bubble renderer consumes. Marker overrides do not
+/// reach bubbles, so they must not change only the legend key.
+fn style_bubble_key(ctx: &mut Ctx, start: usize, spec: Option<&gridcraft_model::ChartSeriesFormat>, color: Rgba) {
+    let fill: Rgba = [color[0], color[1], color[2], 0xC0];
+    let stroke = if spec.is_some_and(|f| f.no_line) {
+        None
+    } else {
+        let color = spec.and_then(|f| f.line_color).unwrap_or(WHITE);
+        let width = spec.and_then(|f| f.line_width).unwrap_or(0.75);
+        (width > 0.0).then_some((color, width))
+    };
+    for prim in &mut ctx.out[start..] {
+        if let Prim::Circle { fill: Some(current), stroke: outline, .. } = prim
+            && *current == color
+        {
+            *current = fill;
+            *outline = stroke;
+        }
+    }
+}
+
 fn legend_fill(chart: &Chart) -> Option<Rgba> {
     let surface = &chart.format.legend;
     if surface.picture.as_ref().is_some_and(|picture| picture.clone().sanitized().is_some()) {
@@ -274,19 +296,23 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                         draw_swatch(ctx, e.2, x, yc, s, e.1);
                         if i < series_count {
                             let spec = chart.format.series.get(&i);
-                            style_series(ctx, start, spec, e.1);
-                            if matches!(e.2, Swatch::Box)
-                                && let Some(mid) = spec.and_then(|s| {
-                                    s.pattern
-                                        .as_ref()
-                                        .filter(|p| pattern::renderable(p))
-                                        .and_then(pattern::mid_color)
-                                        .or_else(|| s.gradient.as_ref().filter(|g| fill::renderable(g)).map(fill::mid_color))
-                                })
-                                && let Some(Prim::Rect { fill: Some(fill), .. }) =
-                                    ctx.out[start..].iter_mut().find(|p| matches!(p, Prim::Rect { .. }))
-                            {
-                                *fill = mid;
+                            if chart.kind == ChartKind::Bubble {
+                                style_bubble_key(ctx, start, spec, e.1);
+                            } else {
+                                style_series(ctx, start, spec, e.1);
+                                if matches!(e.2, Swatch::Box)
+                                    && let Some(mid) = spec.and_then(|s| {
+                                        s.pattern
+                                            .as_ref()
+                                            .filter(|p| pattern::renderable(p))
+                                            .and_then(pattern::mid_color)
+                                            .or_else(|| s.gradient.as_ref().filter(|g| fill::renderable(g)).map(fill::mid_color))
+                                    })
+                                    && let Some(Prim::Rect { fill: Some(fill), .. }) =
+                                        ctx.out[start..].iter_mut().find(|p| matches!(p, Prim::Rect { .. }))
+                                {
+                                    *fill = mid;
+                                }
                             }
                         }
                         let sx = swatch_w(e.2, s) + gap;
@@ -321,7 +347,12 @@ pub(super) fn draw_legend(ctx: &mut Ctx, entries: &[(String, Rgba, Swatch)], pos
                 let start = ctx.out.len();
                 draw_swatch(ctx, e.2, x0, yc, s, e.1);
                 if i < series_count {
-                    style_series(ctx, start, chart.format.series.get(&i), e.1);
+                    let spec = chart.format.series.get(&i);
+                    if chart.kind == ChartKind::Bubble {
+                        style_bubble_key(ctx, start, spec, e.1);
+                    } else {
+                        style_series(ctx, start, spec, e.1);
+                    }
                 }
                 let sx = swatch_w(e.2, s) + gap;
                 let t = ctx.fit_weight_font(&drawn(&e.0), size, (colw - sx).max(0.0) + 0.5, bold, style.name.as_deref());

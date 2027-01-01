@@ -534,10 +534,21 @@ fn text_bounds(p: &gridcraft_chart::Prim) -> Option<Bounds> {
         gridcraft_chart::VAlign::Bottom => (*y - *size * 1.15, *y + *size * 0.1),
     };
     if rotation.is_finite() && rotation.abs() > 1e-3 {
-        let cx = (x0 + x1) * 0.5;
-        let cy = (y0 + y1) * 0.5;
-        let r = ((x1 - x0).hypot(y1 - y0)) * 0.5 + 1.0;
-        return Some((cx - r, cy - r, cx + r, cy + r));
+        // Rotate the unrotated box around the anchor with the same matrix painting uses
+        // (`draw_prims` turns each offset by `rotation` about `(x, y)`), then take the
+        // axis-aligned box around the four rotated corners.
+        let (sn, cs) = rotation.sin_cos();
+        let corners = [(x0 - x, y0 - y), (x1 - x, y0 - y), (x1 - x, y1 - y), (x0 - x, y1 - y)];
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (dx, dy) in corners {
+            let rx = x + dx * cs - dy * sn;
+            let ry = y + dx * sn + dy * cs;
+            min_x = min_x.min(rx);
+            min_y = min_y.min(ry);
+            max_x = max_x.max(rx);
+            max_y = max_y.max(ry);
+        }
+        return Some((min_x, min_y, max_x, max_y));
     }
     Some((x0, y0, x1, y1))
 }
@@ -667,27 +678,22 @@ fn build_fallback_ops(
         }
     }
     let mut ops = Vec::with_capacity(plan.len());
-    let mut first_layer = true;
-    let mut text_seen = false;
     for step in plan {
         match step {
             PlanStep::Shapes(shapes) => {
                 let scaled = scale_prims(&shapes, sx, sy);
-                // The first layer carries the chart's white backing as the single-layer fallback
-                // does; later layers are transparent so they cover only their own shapes and let
-                // earlier text and layers show through.
-                let background = if first_layer && !text_seen { [255, 255, 255, 255] } else { [0, 0, 0, 0] };
-                let (rgba, complete) = gridcraft_chart::rasterize_checked(&scaled, wpx, hpx, background);
+                // Every layer starts transparent: the renderer emits the configured chart-area
+                // fill (normally white), so a transparent chart stays transparent instead of
+                // gaining an opaque white backing in the raster fallback.
+                let (rgba, complete) = gridcraft_chart::rasterize_checked(&scaled, wpx, hpx, [0, 0, 0, 0]);
                 if !complete {
                     log::warn!("chart fallback raster exhausted its scan-work allowance; leaving the chart out instead of a partial image");
                     return None;
                 }
                 ops.push(FallbackOp::Image((rgba, wpx, hpx)));
-                first_layer = false;
             }
             PlanStep::Text(text) => {
                 if !text.is_empty() {
-                    text_seen = true;
                     ops.push(FallbackOp::Text(text));
                 }
             }
@@ -993,10 +999,10 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
 #[cfg(test)]
 mod tests {
     use super::{
-        FallbackOp, MAX_CHART_FALLBACKS, MAX_FALLBACK_BYTES, PicCache, PlanStep, fallback_charge, fallback_plan, fallback_plan_with_work,
-        scale_prims, simple_fallback_plan,
+        FallbackOp, MAX_CHART_FALLBACKS, MAX_FALLBACK_BYTES, PdfMeasure, PicCache, PlanStep, build_fallback_ops, fallback_charge, fallback_plan,
+        fallback_plan_with_work, scale_prims, simple_fallback_plan, text_bounds,
     };
-    use gridcraft_chart::{HAlign, Prim, VAlign};
+    use gridcraft_chart::{HAlign, Measure, Prim, VAlign};
     use gridcraft_model::ChartTextFormat;
 
     fn text_at(x: f32, y: f32, text: &str) -> Prim {
@@ -1017,6 +1023,53 @@ mod tests {
 
     fn rect_at(x: f32, y: f32, w: f32, h: f32) -> Prim {
         Prim::Rect { x, y, w, h, fill: Some([1, 2, 3, 255]), stroke: None, radius: 0.0 }
+    }
+
+    #[test]
+    fn rotated_title_bounds_cover_the_rotated_text_end() {
+        let text = "Gross Revenue";
+        let size = 10.0_f32;
+        let (x, y) = (100.0_f32, 140.0_f32);
+        let w = Measure::text_width_font(&PdfMeasure, text, size, false, None);
+        let title = Prim::Text {
+            role: "y_axis_title".into(),
+            format: Box::new(ChartTextFormat::default()),
+            x,
+            y,
+            text: text.into(),
+            size,
+            color: [0, 0, 0, 255],
+            bold: false,
+            align: HAlign::Center,
+            valign: VAlign::Top,
+            rotation: -std::f32::consts::FRAC_PI_2,
+        };
+        let b = text_bounds(&title).expect("a finite rotated title has bounds");
+        // Rotated -90° about the anchor: the unrotated box (x - w/2..x + w/2, y - 0.1s..y + 1.15s)
+        // maps to x - 0.1s..x + 1.15s across and y - w/2..y + w/2 down.
+        let close = |a: f32, e: f32, what: &str| assert!((a - e).abs() < 0.02, "{what}: {a} vs {e}");
+        close(b.0, x - 0.1 * size, "left edge");
+        close(b.2, x + 1.15 * size, "right edge");
+        close(b.1, y - w / 2.0, "top edge reaches the title's top end");
+        close(b.3, y + w / 2.0, "bottom edge reaches the title's bottom end");
+        assert!(b.1 <= y - w / 2.0 + 0.001, "a later shape in the top strip overlaps the rotated title");
+
+        let mut upright = title;
+        upright.rotation = 0.0;
+        let u = text_bounds(&upright).expect("unrotated bounds");
+        assert!((u.0 - (x - w / 2.0)).abs() < 0.01 && (u.2 - (x + w / 2.0)).abs() < 0.01, "unrotated horizontal bounds: {u:?}");
+        assert!((u.1 - (y - 0.1 * size)).abs() < 0.01 && (u.3 - (y + 1.15 * size)).abs() < 0.01, "unrotated vertical bounds: {u:?}");
+    }
+
+    #[test]
+    fn raster_fallback_layers_start_transparent() {
+        let prims = vec![rect_at(0.0, 0.0, 50.0, 50.0)];
+        let ops = build_fallback_ops(&prims, 100, 100, 1.0, 1.0, 8, 1_000_000, false).expect("one layer fits");
+        let FallbackOp::Image((rgba, w, h)) = &ops[0] else { panic!("expected a raster layer") };
+        assert_eq!((*w, *h), (100, 100));
+        let alpha = |x: usize, y: usize| rgba[(y * 100 + x) * 4 + 3];
+        assert_eq!(alpha(99, 99), 0, "the area outside the chart's shapes stays transparent");
+        assert_eq!(alpha(10, 10), 255, "the drawn shape keeps its own pixels");
     }
 
     #[test]
