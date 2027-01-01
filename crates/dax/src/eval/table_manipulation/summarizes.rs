@@ -660,6 +660,14 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
     for (name, _) in &parsed.expressions {
         columns.push(TableColumn { name: name.clone() });
     }
+    // Group-key columns keep their source model column so an iterator over the result transitions
+    // context into the model. Extension columns are computed, and rolled-up rows deactivate some
+    // keys (their blank value would otherwise filter the model), so a ROLLUP result stays unbound.
+    let column_lineage = layout.levels.is_empty().then(|| {
+        let mut sources: Vec<Option<(usize, usize)>> = layout.columns.iter().map(|column| Some((column.table, column.column))).collect();
+        sources.resize(columns.len(), None);
+        sources
+    });
     let mut output = Vec::with_capacity(rows.len());
     for (values, active, group_rows) in rows {
         let mut row = values.clone();
@@ -678,7 +686,7 @@ fn summarize(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
         }
         output.push(row);
     }
-    Ok(TableValue::new(columns, output))
+    Ok(TableValue::new(columns, output).with_column_lineage_if(column_lineage))
 }
 
 fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -711,7 +719,9 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
     let active = vec![true; columns.len()];
     let mut rows = Vec::with_capacity(details.len());
     for (values, group_rows) in &details {
-        let current = TableValue::new(table.columns.clone(), group_rows.clone()).with_lineage_if(table.lineage);
+        let current = TableValue::new(table.columns.clone(), group_rows.clone())
+            .with_lineage_if(table.lineage)
+            .with_column_lineage_if(table.column_lineage.clone());
         let mut row = values.clone();
         {
             let _guard = CurrentGroupGuard::push(current);
@@ -723,7 +733,10 @@ fn group_by(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result
         }
         rows.push(row);
     }
-    Ok(TableValue::new(output_columns, rows))
+    // The group-key columns keep their model source; the added expression columns are computed.
+    let mut column_lineage: Vec<Option<(usize, usize)>> = columns.iter().map(|column| Some((column.table, column.column))).collect();
+    column_lineage.resize(output_columns.len(), None);
+    Ok(TableValue::new(output_columns, rows).with_column_lineage(column_lineage))
 }
 
 fn parse_summarize_columns<'a>(ev: &Evaluator<'_>, args: &'a [BoundExpr]) -> Result<SummarizeColumnsArgs<'a>, EvalError> {
@@ -1209,7 +1222,14 @@ fn summarize_columns(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     rows.sort_by(|left, right| compare_values(left, right));
     let mut seen: BTreeSet<Vec<ScalarKey>> = BTreeSet::new();
     rows.retain(|row| seen.insert(row.iter().map(distinct_key).collect()));
-    Ok(TableValue::new(columns, rows))
+    // Ordinary group-by columns keep their source model column; subtotal indicator and extension
+    // columns are computed. Rolled-up rows deactivate keys, so a rollup result stays unbound.
+    let column_lineage = parsed.dimensions.is_empty().then(|| {
+        let mut sources: Vec<Option<(usize, usize)>> = parsed.columns.iter().map(|column| Some((column.table, column.column))).collect();
+        sources.resize(columns.len(), None);
+        sources
+    });
+    Ok(TableValue::new(columns, rows).with_column_lineage_if(column_lineage))
 }
 
 #[allow(clippy::cognitive_complexity)]
@@ -1348,7 +1368,7 @@ fn add_missing_items(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) 
     missing.sort_by(|left, right| compare_values(left, right));
     let mut rows = table.rows.clone();
     rows.extend(missing);
-    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns.clone(), rows).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage.clone()))
 }
 
 fn number_arg(ev: &Evaluator<'_>, expr: &BoundExpr, ctx: &mut Context, what: &str) -> Result<f64, EvalError> {
@@ -1400,7 +1420,9 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
         return Err(EvalError::new("TOPNSKIP with a non-zero skip needs a table with data lineage"));
     }
     if rows == 0 {
-        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns.clone(), Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_lineage_if(table.column_lineage.clone()));
     }
     let mut keys: Vec<(&BoundExpr, bool)> = Vec::new();
     let mut index = 3usize;
@@ -1439,7 +1461,9 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
     let start = skip.min(scored.len());
     let remaining = scored.len().saturating_sub(start);
     if remaining == 0 || rows == 0 {
-        return Ok(TableValue::new(table.columns.clone(), Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns.clone(), Vec::new())
+            .with_lineage_if(table.lineage)
+            .with_column_lineage_if(table.column_lineage.clone()));
     }
     let boundary = scored[start + rows.min(remaining) - 1].0.clone();
     let mut selected = Vec::new();
@@ -1450,7 +1474,7 @@ fn top_n_skip(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resu
             break;
         }
     }
-    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns.clone(), selected).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage.clone()))
 }
 
 fn top_n_per_level(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {

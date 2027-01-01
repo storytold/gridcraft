@@ -774,7 +774,7 @@ fn sample(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<T
             }
         }
     }
-    Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage))
+    Ok(TableValue::from_rows(table.columns.clone(), rows, table.lineage).with_column_lineage_if(table.column_lineage.clone()))
 }
 
 /// Reads a literal Order argument without evaluating arbitrary expressions, so a column-valued

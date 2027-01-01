@@ -636,6 +636,19 @@ fn groupby_aggregates_the_current_group() {
 }
 
 #[test]
+fn grouped_results_keep_group_key_lineage_for_context_transition() {
+    // Each grouped row filters the model by its own group keys, so iterating the result adds up
+    // every group's total once: 45 + 20 + 50 + 7 = 122, not one unfiltered 122 per group.
+    assert_eq!(eval("SUMX(SUMMARIZE(Sales, Sales[Region]), [Total Sales])"), Ok(money(122.0)), "SUMMARIZE keeps the lineage of its group-by columns");
+    assert_eq!(eval("SUMX(GROUPBY(Sales, Sales[Region]), [Total Sales])"), Ok(money(122.0)), "GROUPBY keeps the lineage of its group-by columns");
+    assert_eq!(
+        eval("SUMX(SUMMARIZECOLUMNS(Sales[Region]), [Total Sales])"),
+        Ok(money(122.0)),
+        "SUMMARIZECOLUMNS keeps the lineage of its group-by columns"
+    );
+}
+
+#[test]
 fn summarize_columns_performs_context_transition() {
     // Inside the row context of Sales each row filters all its columns, so only its own product
     // remains in a nested SUMMARIZECOLUMNS. Without context transition every row would see two.

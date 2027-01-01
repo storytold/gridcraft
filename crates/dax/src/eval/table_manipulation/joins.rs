@@ -7,7 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::support::{eval_all, frame_for, total_order};
+use super::support::{eval_all, frame_for, table_column_sources, total_order};
 use super::*;
 use crate::ast::Literal;
 
@@ -331,6 +331,12 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
 
     let mut columns = left.columns.clone();
     columns.extend(right_only.iter().map(|index| right.columns[*index].clone()));
+    // Every surviving column keeps its source model column, so an iterator over the join result
+    // still transitions context into the right tables. Common columns keep the left source.
+    let left_sources = table_column_sources(ev, &left);
+    let right_sources = table_column_sources(ev, &right);
+    let mut column_lineage = left_sources;
+    column_lineage.extend(right_only.iter().map(|index| right_sources.get(*index).copied().flatten()));
 
     let mut matches: BTreeMap<Vec<ScalarKey>, Vec<usize>> = BTreeMap::new();
     for (index, row) in right.rows.iter().enumerate() {
@@ -365,7 +371,7 @@ fn natural_join(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context, outer
             None => {}
         }
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_lineage(column_lineage))
 }
 
 /// `NATURALJOINUSAGE(<Table>)` only has meaning as a value filter of `SUMMARIZECOLUMNS`, where it
@@ -549,7 +555,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     }
     let groups: Vec<Vec<AxisPoint>> = groups.into_iter().map(|(_, points)| points).collect();
     if groups.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage.clone()));
     }
     if max_resolution.is_some_and(|limit| limit < min_resolution) {
         return Err(EvalError::new("SAMPLEAXISWITHLOCALMINMAX MaxResolution cannot be lower than MinResolution"));
@@ -558,7 +564,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     let (Some(min_axis), Some(max_axis)) =
         (groups.iter().flatten().map(|point| point.axis).reduce(f64::min), groups.iter().flatten().map(|point| point.axis).reduce(f64::max))
     else {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage.clone()));
     };
 
     let row_total: usize = groups.iter().map(Vec::len).sum();
@@ -585,7 +591,7 @@ fn sample_axis_with_local_min_max(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &
     rows.sort_unstable();
     rows.dedup();
     let rows = rows.into_iter().filter_map(|index| table.rows.get(index).cloned()).collect();
-    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage.clone()))
 }
 
 /// `SUBSTITUTEWITHINDEX(<Table>, <Name>, <SemiJoinIndexTable>, <Expression> [, <Order>] ...)`.
@@ -657,6 +663,12 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
     let mut columns: Vec<TableColumn> =
         table.columns.iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, column)| column.clone()).collect();
     columns.push(TableColumn { name });
+    // Surviving model columns keep their source; the generated index column is computed and
+    // stays unbound.
+    let sources = table_column_sources(ev, &table);
+    let mut column_lineage: Vec<Option<(usize, usize)>> =
+        sources.into_iter().enumerate().filter(|(column, _)| !dropped.contains(column)).map(|(_, source)| source).collect();
+    column_lineage.push(None);
 
     let mut rows = Vec::new();
     for row in &table.rows {
@@ -673,5 +685,5 @@ fn substitute_with_index(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Conte
         output.push(Scalar::Integer(*position as i64));
         rows.push(output);
     }
-    Ok(TableValue::new(columns, rows))
+    Ok(TableValue::new(columns, rows).with_column_lineage(column_lineage))
 }

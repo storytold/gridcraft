@@ -498,11 +498,15 @@ pub struct TableValue {
     /// The model table this value came from, when known. It lets row-context evaluation avoid
     /// guessing from column names.
     pub lineage: Option<usize>,
+    /// Per-column model source `(table, column)` when the columns come from more than one model
+    /// table or from a projection whose `lineage` cannot answer by name (joins, group-by
+    /// results). `None` leaves `lineage` to answer by column name.
+    pub column_lineage: Option<Vec<Option<(usize, usize)>>>,
 }
 
 impl TableValue {
     pub fn new(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>) -> Self {
-        TableValue { columns, rows, lineage: None }
+        TableValue { columns, rows, lineage: None, column_lineage: None }
     }
 
     pub fn with_lineage(mut self, lineage: usize) -> Self {
@@ -516,9 +520,21 @@ impl TableValue {
         self
     }
 
+    /// Attaches the model source of every column, in column order.
+    pub fn with_column_lineage(mut self, column_lineage: Vec<Option<(usize, usize)>>) -> Self {
+        self.column_lineage = Some(column_lineage);
+        self
+    }
+
+    /// Keeps the existing per-column lineage when the input had one.
+    pub fn with_column_lineage_if(mut self, column_lineage: Option<Vec<Option<(usize, usize)>>>) -> Self {
+        self.column_lineage = column_lineage;
+        self
+    }
+
     /// Builds a table from rows whose column names are given.
     pub fn from_rows(columns: Vec<TableColumn>, rows: Vec<Vec<Scalar>>, lineage: Option<usize>) -> Self {
-        TableValue { columns, rows, lineage }
+        TableValue { columns, rows, lineage, column_lineage: None }
     }
 
     pub fn column_index(&self, name: &str) -> Option<usize> {
@@ -538,7 +554,7 @@ impl TableValue {
                 rows.push(row.clone());
             }
         }
-        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage }
+        TableValue { columns: self.columns.clone(), rows, lineage: self.lineage, column_lineage: self.column_lineage.clone() }
     }
 }
 

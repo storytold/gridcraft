@@ -2018,8 +2018,7 @@ mod tests {
         let second = scope("second");
         mark_draft_agent_roots(&ctx, window, first.clone());
         assert!(load(&ctx, window).draft_roots.is_empty(), "a binding-only change claims no scope");
-        let mut state = State::default();
-        state.draft = Some(Draft::default());
+        let state = State { draft: Some(Draft::default()), ..State::default() };
         store(&ctx, window, &state);
         mark_draft_agent_roots(&ctx, window, first.clone());
         mark_draft_agent_roots(&ctx, window, second.clone());

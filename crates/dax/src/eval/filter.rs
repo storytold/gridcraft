@@ -122,7 +122,7 @@ fn index_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Res
             }
         }
     }
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_lineage_if(relation.column_lineage))
 }
 
 fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -142,7 +142,7 @@ fn offset_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
     let index = (found - range.start) as i64;
     let index = index.saturating_add(delta);
     let rows = if index >= 0 && index < length { vec![entries[range.start + index as usize].row.clone()] } else { Vec::new() };
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_lineage_if(relation.column_lineage))
 }
 
 fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Result<TableValue, EvalError> {
@@ -201,7 +201,7 @@ fn window_table(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Re
             rows.push(entry.row.clone());
         }
     }
-    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage))
+    Ok(TableValue::new(relation.columns, rows).with_lineage_if(relation.lineage).with_column_lineage_if(relation.column_lineage))
 }
 
 /// Ceiling for the cross-joined scan rows of `GROUPCROSSAPPLYTABLE`/`FILTERCLUSTER`, the same one
@@ -930,7 +930,8 @@ fn depend_on(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             rows.push(row[width..].to_vec());
         }
     }
-    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage))
+    let column_lineage = table.column_lineage.clone().map(|sources| sources.into_iter().skip(width).collect());
+    Ok(TableValue::new(table.columns[width..].to_vec(), rows).with_lineage_if(table.lineage).with_column_lineage_if(column_lineage))
 }
 
 /// Whether a filter-table argument is wrapped in `NONFILTER`, whose lineage stays out of the

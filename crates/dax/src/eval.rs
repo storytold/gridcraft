@@ -215,13 +215,15 @@ impl FilterContext {
 /// unqualified `[Column]` references can find columns added by `ADDCOLUMNS`/`SELECTCOLUMNS`.
 /// `model_columns` maps a value back to its model column in `lineage` (`None` for computed
 /// columns), which lets a measure's context transition turn the row back into filters without
-/// guessing from positions.
+/// guessing from positions. `model_tables` carries the same mapping per column across model
+/// tables, so rows from a join or a group-by result resolve each column to its own source.
 #[derive(Clone, Debug)]
 pub(crate) struct RowFrame {
     pub(crate) lineage: Option<usize>,
     pub(crate) names: Vec<String>,
     pub(crate) values: Vec<Scalar>,
     pub(crate) model_columns: Vec<Option<usize>>,
+    pub(crate) model_tables: Vec<Option<(usize, usize)>>,
     /// Position of this row in the iteration that pushed the frame, when known. Visual
     /// calculations use it to distinguish duplicate rows that have identical cell values.
     pub(crate) row_index: Option<usize>,
@@ -234,6 +236,16 @@ impl RowFrame {
 
     fn get_name(&self, name: &str) -> Option<Scalar> {
         self.names.iter().position(|candidate| candidate.eq_ignore_ascii_case(name)).and_then(|index| self.values.get(index)).cloned()
+    }
+
+    /// The value of a model column from this row, whichever table it belongs to.
+    fn get_from(&self, table: usize, column: usize) -> Option<&Scalar> {
+        self.model_tables.iter().position(|candidate| *candidate == Some((table, column))).and_then(|index| self.values.get(index))
+    }
+
+    /// Whether any column of this row maps back to `table`.
+    fn covers_table(&self, table: usize) -> bool {
+        self.lineage == Some(table) || self.model_tables.iter().any(|candidate| matches!(candidate, Some((source, _)) if *source == table))
     }
 }
 
@@ -513,13 +525,14 @@ impl<'a> Evaluator<'a> {
     /// carry no model column, so they contribute no filter.
     pub(crate) fn transitioned_filters(&self, ctx: &Context) -> FilterContext {
         let mut filters = ctx.filters.clone();
-        if let Some(frame) = ctx.rows.last()
-            && let Some(table) = frame.lineage
-            && self.model.tables.get(table).is_some()
-        {
-            for (index, column) in frame.model_columns.iter().enumerate() {
-                if let (Some(column), Some(value)) = (column, frame.values.get(index)) {
-                    filters.set(table, *column, [ScalarKey::from(value)]);
+        if let Some(frame) = ctx.rows.last() {
+            for (index, source) in frame.model_tables.iter().enumerate() {
+                let Some((table, column)) = source else { continue };
+                if self.model.tables.get(*table).is_none() {
+                    continue;
+                }
+                if let Some(value) = frame.values.get(index) {
+                    filters.set(*table, *column, [ScalarKey::from(value)]);
                 }
             }
         }
@@ -535,8 +548,8 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn column_value(&self, table: usize, column: usize, ctx: &mut Context) -> Result<Scalar, EvalError> {
-        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.lineage == Some(table)) {
-            return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+        if let Some(frame) = ctx.rows.iter().rev().find(|frame| frame.covers_table(table)) {
+            return frame.get_from(table, column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
         }
         if let Some(values) = ctx.filters.filters.get(&(table, column))
             && values.len() == 1
@@ -551,10 +564,10 @@ impl<'a> Evaluator<'a> {
             if let Some(value) = frame.get_name(name) {
                 return Ok(value);
             }
-            if let Some(table) = frame.lineage
-                && let Some(column) = self.model.column_index(table, name)
-            {
-                return frame.get(column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+            for table in frame.model_tables.iter().flatten().map(|(table, _)| *table) {
+                if let Some(column) = self.model.column_index(table, name) {
+                    return frame.get_from(table, column).cloned().ok_or_else(|| EvalError::new("row is out of range"));
+                }
             }
         }
         let tables = self.model.tables_with_column(name);
@@ -1052,7 +1065,7 @@ impl<'a> Evaluator<'a> {
                 }
                 // Keep the source lineage: CALCULATE table filters and downstream iterators need
                 // to know which model table these rows came from.
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage))
             }
             "CALCULATETABLE" => {
                 let mut filters = self.transitioned_filters(ctx);
@@ -1240,8 +1253,16 @@ impl<'a> Evaluator<'a> {
                     rows.push(out);
                 }
                 // A projected table's columns are new names, so it loses the source lineage; the
-                // added-columns form keeps it.
-                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }))
+                // added-columns form keeps it, with the computed columns left unbound.
+                let column_lineage = if select {
+                    None
+                } else {
+                    table.column_lineage.clone().map(|mut sources| {
+                        sources.resize(columns.len(), None);
+                        sources
+                    })
+                };
+                Ok(TableValue::new(columns, rows).with_lineage_if(if select { None } else { table.lineage }).with_column_lineage_if(column_lineage))
             }
             "UNION" => {
                 let tables = args.iter().map(|arg| self.eval_table(arg, ctx)).collect::<Result<Vec<_>, _>>()?;
@@ -1331,7 +1352,7 @@ impl<'a> Evaluator<'a> {
                         rows.push(row.clone());
                     }
                 }
-                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage))
+                Ok(TableValue::new(table.columns, rows).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage))
             }
             "DATATABLE" => {
                 // The final argument is a table constructor of rows; earlier pairs describe columns.

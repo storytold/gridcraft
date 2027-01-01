@@ -955,7 +955,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
         points.push((index, x, y, radius));
     }
     if points.is_empty() {
-        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage));
+        return Ok(TableValue::new(table.columns, Vec::new()).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage));
     }
 
     let x_min = points.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
@@ -992,7 +992,7 @@ fn sample_cartesian(ev: &Evaluator<'_>, name: &str, exprs: &[BoundExpr], ctx: &m
             kept.push(source.clone());
         }
     }
-    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage))
+    Ok(TableValue::new(table.columns, kept).with_lineage_if(table.lineage).with_column_lineage_if(table.column_lineage))
 }
 
 fn coordinate(value: &Scalar) -> Option<f64> {

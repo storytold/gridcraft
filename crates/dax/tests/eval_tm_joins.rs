@@ -222,6 +222,26 @@ fn natural_join_resolves_expanded_table_key_lineage() {
 }
 
 #[test]
+fn join_results_keep_source_lineage_for_context_transition() {
+    // Every row of the join still maps its surviving model columns back to Sales, so the
+    // measure sees only that row's amount: 10 + 20 + 30 + 40. Without lineage each row would
+    // contribute the unfiltered total 100.
+    assert_eq!(
+        eval("SUMX(NATURALINNERJOIN(Sales, VALUES(Sales[Region])), [Sales Amount])"),
+        Ok(Scalar::Decimal(100.0)),
+        "a natural join keeps the lineage of its model columns"
+    );
+
+    // SUBSTITUTEWITHINDEX keeps the surviving Sales columns bound and leaves the generated index
+    // column unbound, so the measure still filters Sales by each row's own values.
+    assert_eq!(
+        eval("SUMX(SUBSTITUTEWITHINDEX(Sales, \"Idx\", VALUES(Sales[Region]), Sales[Region]), [Sales Amount])"),
+        Ok(Scalar::Decimal(100.0)),
+        "SUBSTITUTEWITHINDEX keeps the lineage of its surviving model columns"
+    );
+}
+
+#[test]
 fn natural_join_usage_returns_its_table() {
     assert_eq!(eval("COUNTROWS ( NATURALJOINUSAGE ( Product ) )"), Ok(Scalar::Integer(3)));
     let result = table("NATURALJOINUSAGE ( Product )");
