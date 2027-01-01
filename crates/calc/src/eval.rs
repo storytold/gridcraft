@@ -295,14 +295,20 @@ pub trait Host {
     /// Called when a formula's evaluation runs past the stack budget.
     fn stack_exhausted(&mut self) {}
     /// Reads `c` for a deferred range access inside `within`, ensuring any pending cell in
-    /// `within` that could spill onto `c` is calculated first.
-    fn cell_value_in_range(&mut self, sheet: usize, _within: RangeRef, c: CellRef) -> Value {
+    /// `within` that could spill onto `c` is calculated first. Any candidate-probe work performed
+    /// is added to `probes`; if `probes` would exceed `work_budget`, stops early and returns
+    /// `#CALC!`.
+    fn cell_value_in_range(&mut self, sheet: usize, _within: RangeRef, c: CellRef, _work_budget: u64, _probes: &mut u64) -> Value {
         self.cell_value(sheet, c)
     }
     /// Whether the host has suspended the current formula evaluation (e.g. at `MAX_NESTED`) and is
     /// unwinding to collect remaining pending formulas.
     fn is_suspended(&self) -> bool {
         false
+    }
+    /// Monotonic counter incremented whenever a new unblocked spill is produced during the pass.
+    fn spill_epoch(&self) -> u64 {
+        0
     }
 }
 
@@ -436,10 +442,22 @@ impl Ctx for FnCtx<'_, '_> {
         }
         let r = range.start.row.checked_add(u32::try_from(row).ok()?)?;
         let c = range.start.col.checked_add(u32::try_from(col).ok()?)?;
-        Some(self.ev.host.cell_value_in_range(sheet, range, CellRef::new(r, c)))
+        let mut probes = 0u64;
+        let budget = self.ev.work;
+        let v = self.ev.host.cell_value_in_range(sheet, range, CellRef::new(r, c), budget, &mut probes);
+        if probes > 0 && !self.ev.spend(probes) {
+            return Some(Value::Error(CellError::Calc));
+        }
+        Some(v)
     }
     fn is_suspended(&self) -> bool {
         self.ev.host.is_suspended()
+    }
+    fn spill_epoch(&self) -> u64 {
+        self.ev.host.spill_epoch()
+    }
+    fn spend_work(&mut self, units: u64) -> bool {
+        self.ev.spend(units)
     }
 }
 
@@ -474,6 +492,11 @@ impl<'h> Evaluator<'h> {
     /// Whether a spend found too little work left (the formula stopped with `#CALC!`).
     pub fn is_exhausted(&self) -> bool {
         self.exhausted
+    }
+
+    #[cfg(test)]
+    pub(crate) fn work_left(&self) -> u64 {
+        self.work
     }
 
     /// Spends `units` of this cell's work; `false` (and nothing left) when there isn't enough.

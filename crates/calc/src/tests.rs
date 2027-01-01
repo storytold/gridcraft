@@ -622,6 +622,125 @@ fn criteria_ifs_and_lifted_lazy_range_reads() {
     assert_eq!(th2.num("B2"), 1.0);
     assert_eq!(th2.num("C2"), 2.0);
     assert_eq!(th2.num("A10"), 0.0);
+    assert!(th2.calc.circular.is_empty(), "non-reaching horizontal spill must not be reported circular: {:?}", th2.calc.circular);
+}
+
+#[test]
+fn criteria_lazy_reads_resolve_dependency_spills_and_avoid_false_cycles() {
+    // Active lookup anchor whose scalar result never spills onto a matched blank cell must not
+    // be recorded in Calc.circular (non-iterative mode).
+    let mut tidx = T::new();
+    tidx.set("E1", "7");
+    tidx.set("A5", "x");
+    tidx.set("C2", "=INDEX(E1:E3,1)+SUMIF(A2:A6,\"x\",C2:C6)");
+    tidx.calc.recalc_all(&mut tidx.wb);
+    assert_eq!(tidx.num("C2"), 7.0);
+    assert!(tidx.calc.circular.is_empty(), "scalar INDEX+SUMIF must not be reported circular: {:?}", tidx.calc.circular);
+
+    // True active spill cycle on a self-referencing formula (C2 spills onto matched blank C5)
+    // still records C2 in Calc.circular.
+    let mut tself = T::new();
+    {
+        let sh = tself.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A5"), Cell::value(Value::from("x")));
+        sh.cells.set(c("C2"), Cell::formula(Formula::new("=SEQUENCE(4,1,SUMIF(A2:A6,\"x\",C2:C6)+1,1)")));
+    }
+    tself.calc.recalc_all(&mut tself.wb);
+    assert!(!tself.calc.circular.is_empty(), "self-spilling cycle must still be recorded circular");
+
+    // Matched formula cell C3 triggers spill from B2 (left of C2:C3) into earlier matched blank C2
+    // on a fresh workbook (no prior spill stored): SUMIF must collect the resolved spilled value 20
+    // so D1 evaluates to 99 without #SPILL!.
+    let mut tdep = T::new();
+    {
+        let sh = tdep.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(SUMIF(A2:A3,\"hit\",C2:C3)=0,SEQUENCE(2,1),99)")));
+    }
+    tdep.calc.recalc_all(&mut tdep.wb);
+    assert_eq!(tdep.num("D1"), 99.0);
+    assert_eq!(tdep.num("B2"), 10.0);
+    assert_eq!(tdep.num("C2"), 20.0);
+    assert_eq!(tdep.num("D2"), 30.0);
+    assert_eq!(tdep.num("C3"), 0.0);
+    assert!(tdep.calc.circular.is_empty());
+
+    // Secondary lazy criteria range in SUMIFS/COUNTIFS: later matched formula triggers spill from
+    // outside within into an earlier matched blank in the lazy criteria range.
+    let mut tdep_ifs = T::new();
+    {
+        let sh = tdep_ifs.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("E2"), Cell::value(Value::Number(100.0)));
+        sh.cells.set(c("E3"), Cell::value(Value::Number(1.0)));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=SUMIFS(E2:E3,A2:A3,\"hit\",C2:C3,20)")));
+        sh.cells.set(c("F1"), Cell::formula(Formula::new("=COUNTIFS(A2:A3,\"hit\",C2:C3,20)")));
+    }
+    tdep_ifs.calc.recalc_all(&mut tdep_ifs.wb);
+    assert_eq!(tdep_ifs.num("D1"), 100.0);
+    assert_eq!(tdep_ifs.num("F1"), 1.0);
+    assert!(tdep_ifs.calc.circular.is_empty());
+
+    // Error-order preservation when a later matched formula triggers a spill that lands an error
+    // in an earlier matched blank cell: row-major earlier error (#N/A in C2) wins over C3 (#DIV/0!).
+    let mut tdep_err = T::new();
+    {
+        let sh = tdep_err.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A4"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=IF({TRUE,TRUE},NA(),0)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=1/0")));
+        sh.cells.set(c("C4"), Cell::formula(Formula::new("=IFERROR(SUM(B2#),0)")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=SUMIF(A2:A4,\"hit\",C2:C4)")));
+    }
+    tdep_err.calc.recalc_all(&mut tdep_err.wb);
+    assert_eq!(tdep_err.get("D1"), Value::Error(CellError::NA));
+
+    // Lifted SUMIF and SUMIFS across array criteria: a later lifted element triggering an outside
+    // spill into an earlier lifted element's matched blank cell must retry the lifted call so the
+    // earlier element sees the resolved spill instead of staying stale 0 and causing `#SPILL!`.
+    let mut tlifted_if = T::new();
+    {
+        let sh = tlifted_if.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit1")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit2")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(INDEX(SUMIF(A2:A3,{\"hit1\",\"hit2\"},C2:C3),1)=0,SEQUENCE(2,1),99)")));
+    }
+    tlifted_if.calc.recalc_all(&mut tlifted_if.wb);
+    assert_eq!(tlifted_if.num("D1"), 99.0);
+    assert_eq!(tlifted_if.num("B2"), 10.0);
+    assert_eq!(tlifted_if.num("C2"), 20.0);
+    assert_eq!(tlifted_if.num("D2"), 30.0);
+    assert_eq!(tlifted_if.num("C3"), 0.0);
+    assert!(tlifted_if.calc.circular.is_empty());
+
+    let mut tlifted_ifs = T::new();
+    {
+        let sh = tlifted_ifs.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit1")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit2")));
+        sh.cells.set(c("E2"), Cell::value(Value::Number(100.0)));
+        sh.cells.set(c("E3"), Cell::value(Value::Number(1.0)));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(INDEX(SUMIFS(E2:E3,A2:A3,{\"hit1\",\"hit2\"},C2:C3,{20,0}),1)=0,SEQUENCE(2,1),99)")));
+    }
+    tlifted_ifs.calc.recalc_all(&mut tlifted_ifs.wb);
+    assert_eq!(tlifted_ifs.num("D1"), 99.0);
+    assert_eq!(tlifted_ifs.num("B2"), 10.0);
+    assert_eq!(tlifted_ifs.num("C2"), 20.0);
+    assert_eq!(tlifted_ifs.num("D2"), 30.0);
+    assert_eq!(tlifted_ifs.num("C3"), 0.0);
+    assert!(tlifted_ifs.calc.circular.is_empty());
 }
 
 #[test]

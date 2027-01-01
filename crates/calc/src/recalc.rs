@@ -1713,6 +1713,171 @@ pub(crate) mod tests {
         assert!(host.pending_spillers.as_ref().is_some_and(|m| m.is_empty()), "scalar pending formulas must not populate pending_spillers");
     }
 
+    /// Blocked pending lookup/spill-capable anchors must not be rescanned quadratically for every
+    /// matched blank cell, and remaining candidate-probe work must be charged to the work budget.
+    #[test]
+    fn deferred_blank_reads_prune_blocked_spill_anchors_and_respect_work_budget() {
+        // Vertical blocked column: B1:B10000 = INDEX($Z$1, 1), C10001:C20000 = "ok",
+        // A1 = SUMIF(C1:C20000, "ok", B1:B20000). Only B10000 can reach B10001:B20000; once
+        // B10000 resolves, subsequent blanks do O(1) root-pruned work instead of 100M probes.
+        {
+            const HALF: u32 = 10_000;
+            const TOTAL: u32 = HALF * 2;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: CellRef, text: &str| {
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+            let a1 = CellRef::parse("A1").unwrap();
+            put_formula(&mut wb, a1, &format!("=SUMIF(C1:C{TOTAL},\"ok\",B1:B{TOTAL})"));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($Z$1,1)").unwrap());
+            for r in 0..HALF {
+                let at = CellRef::new(r, 1);
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($Z$1,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+            }
+            for r in HALF..TOTAL {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, 2), Cell::value(Value::from("ok")));
+            }
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+            assert!(host.spill_probe_visits < 100, "blocked vertical anchors should prune in O(log N), saw {} probes", host.spill_probe_visits);
+        }
+
+        // Multi-column range where column D has no blocker above D2001:D4000, while B1:B2000 are
+        // vertically blocked by their immediate neighbors: segment-tree max_row pruning skips all
+        // blocked B anchors in O(log N).
+        {
+            const HALF: u32 = 2_000;
+            const TOTAL: u32 = HALF * 2;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            let mut put_formula = |wb: &mut Workbook, at: CellRef, text: &str| {
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new(text)));
+                exprs.insert((0, at), std::sync::Arc::new(gridcraft_formula::parse(&text[1..]).unwrap()));
+            };
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("Z1").unwrap(), Cell::value(Value::Number(1.0)));
+            let a1 = CellRef::parse("A1").unwrap();
+            put_formula(&mut wb, a1, &format!("=SUMIF(E1:G{TOTAL},\"ok\",B1:D{TOTAL})"));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($Z$1,1)").unwrap());
+            for r in 0..HALF {
+                let at = CellRef::new(r, 1);
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($Z$1,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+            }
+            for r in HALF..TOTAL {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, 6), Cell::value(Value::from("ok")));
+            }
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, a1));
+            assert_eq!(host.results.get(&(0, a1)), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+            assert!(host.spill_probe_visits < 200, "multi-col blocked anchors should prune via max_row, saw {} probes", host.spill_probe_visits);
+        }
+
+        // Remaining candidate-probe work (a 2D anti-diagonal of unblocked-axis lookup anchors behind
+        // one interior blocker cell) is accounted against Evaluator's work budget and stops cleanly
+        // with `#CALC!` when exhausted.
+        {
+            const N: u32 = 120;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("ZZ1").unwrap(), Cell::value(Value::Number(1.0)));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($ZZ$1,1)").unwrap());
+            for i in 0..N {
+                let at = CellRef::new(N - 1 - i, i);
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($ZZ$1,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+            }
+            // Single interior blocker at (N, N) blocks every anti-diagonal anchor from reaching
+            // blanks at (N+1..N+40, N+1).
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::new(N, N), Cell::value(Value::Number(1.0)));
+            let crit_col = N + 5;
+            for r in (N + 1)..(N + 41) {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(r, crit_col), Cell::value(Value::from("ok")));
+            }
+            let sum_end = CellRef::new(N + 40, N + 1).a1();
+            let crit_start = CellRef::new(0, crit_col - (N + 1)).a1();
+            let crit_end = CellRef::new(N + 40, crit_col).a1();
+            let formula = format!("SUMIF({crit_start}:{crit_end},\"ok\",A1:{sum_end})");
+            let expr = gridcraft_formula::parse(&formula).unwrap();
+
+            // Generous budget completes and records candidate-probe visits against Evaluator::work.
+            let mut rng = 1u64;
+            let mut host_ok = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let generous = 500_000u64;
+            let mut ev_ok = super::Evaluator::new(&mut host_ok, 0, CellRef::new(0, crit_col + 2)).with_work(generous);
+            let v_ok = ev_ok.value(&expr);
+            let used = generous - ev_ok.work_left();
+            assert_eq!(v_ok, Value::Number(0.0));
+            assert!(!ev_ok.is_exhausted());
+            assert!(host_ok.spill_probe_visits > 0, "expected 2D anti-diagonal to perform candidate probes");
+
+            // Trimming half of the probe work from the observed total budget must stop cleanly
+            // with `#CALC!` and mark the evaluator exhausted (proving probes are budget-accounted).
+            let tight = used.saturating_sub((host_ok.spill_probe_visits as u64 / 2).max(1));
+            let mut host_tight = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let mut ev_tight = super::Evaluator::new(&mut host_tight, 0, CellRef::new(0, crit_col + 2)).with_work(tight);
+            let v_tight = ev_tight.value(&expr);
+            assert_eq!(v_tight, Value::Error(gridcraft_core::CellError::Calc));
+            assert!(ev_tight.is_exhausted(), "candidate probes must charge and exhaust the cell work budget");
+            let tight_probes = host_tight.spill_probe_visits;
+
+            // Lifted criteria aggregate short-circuits immediately when an early lifted element
+            // exhausts the work budget instead of scanning all remaining lifted elements.
+            let lifted_formula = format!("SUMIF({crit_start}:{crit_end},{{\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\",\"ok\"}},A1:{sum_end})");
+            let lifted_expr = gridcraft_formula::parse(&lifted_formula).unwrap();
+            let mut host_lifted = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            let mut ev_lifted = super::Evaluator::new(&mut host_lifted, 0, CellRef::new(0, crit_col + 2)).with_work(tight);
+            let v_lifted = ev_lifted.value(&lifted_expr);
+            assert_eq!(v_lifted, Value::Error(gridcraft_core::CellError::Calc));
+            assert!(ev_lifted.is_exhausted());
+            assert!(
+                host_lifted.spill_probe_visits <= tight_probes + 50,
+                "lifted call must stop after budget exhaustion (saw {} vs single-call {})",
+                host_lifted.spill_probe_visits,
+                tight_probes
+            );
+        }
+
+        // Horizontal blocked row: row 1 cols 0..1000 = INDEX($Z$1, 1), row 2 cols 1000..2000 blank
+        // inside a 2-row range -> segment-tree max_col pruning skips blocked anchors in O(log N).
+        {
+            const HALF: u32 = 1_000;
+            const TOTAL: u32 = HALF * 2;
+            let mut wb = Workbook::new();
+            let mut exprs = HashMap::default();
+            wb.sheet_mut(0).unwrap().cells.set(CellRef::parse("A10").unwrap(), Cell::value(Value::Number(1.0)));
+            let idx_expr = std::sync::Arc::new(gridcraft_formula::parse("INDEX($A$10,1)").unwrap());
+            for col in 0..HALF {
+                let at = CellRef::new(0, col);
+                wb.sheet_mut(0).unwrap().cells.set(at, Cell::formula(Formula::new("=INDEX($A$10,1)")));
+                exprs.insert((0, at), std::sync::Arc::clone(&idx_expr));
+            }
+            for col in HALF..TOTAL {
+                wb.sheet_mut(0).unwrap().cells.set(CellRef::new(3, col), Cell::value(Value::from("ok")));
+            }
+            let end_crit = CellRef::new(3, TOTAL - 1).a1();
+            let end_sum = CellRef::new(1, TOTAL - 1).a1();
+            let target_cell = CellRef::parse("A5").unwrap();
+            let f = format!("=SUMIF(A3:{end_crit},\"ok\",A1:{end_sum})");
+            wb.sheet_mut(0).unwrap().cells.set(target_cell, Cell::formula(Formula::new(&f)));
+            exprs.insert((0, target_cell), std::sync::Arc::new(gridcraft_formula::parse(&f[1..]).unwrap()));
+            let mut rng = 1u64;
+            let mut host = PassHost::new(&wb, &exprs, &mut rng, 0.0);
+            host.calculate((0, target_cell));
+            assert_eq!(host.results.get(&(0, target_cell)), Some(&Value::Number(0.0)));
+            assert!(host.cycles.is_empty());
+            assert!(host.spill_probe_visits < 200, "horizontal blocked anchors should prune via max_col, saw {} probes", host.spill_probe_visits);
+        }
+    }
+
     /// For tests of `PassHost::visit_range`, which can't be reached from outside this module: the
     /// values it hands over for `range` while the formulas in `pending` (cell, formula) have not been
     /// calculated yet, or `None` when it declines the block.

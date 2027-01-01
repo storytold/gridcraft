@@ -464,11 +464,12 @@ impl<'h> Evaluator<'h> {
             return err(CellError::Calc);
         }
         let database = criteria.is_some();
+        let has_lazy = !lazy_ranges.is_empty();
         let mut ctx = FnCtx { ev: self, criteria, lambda, lazy_ranges };
         let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
-        // A computed criterion that ran out of work counted as not met: the result leaves
-        // records out.
-        if database && self.exhausted {
+        // A computed criterion or lazy criteria-aggregate probe that ran out of work must stop
+        // with `#CALC!` instead of returning a partial result.
+        if (database || has_lazy) && self.exhausted {
             return err(CellError::Calc);
         }
         Ev::V(v)

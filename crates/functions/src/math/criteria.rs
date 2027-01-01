@@ -12,48 +12,65 @@ fn criteria_mask(a: &[Arg], first_pair: usize, rows: usize, cols: usize, ctx: &m
     // A text criterion over 255 characters is `#VALUE!` only when there is a single criteria
     // pair. With two or more pairs Excel matches its first 255 characters instead.
     let single_pair = rest.len() == 2;
-    let mut mask = vec![true; rows.saturating_mul(cols)];
-    for (pair_idx, pair) in rest.chunks(2).enumerate() {
-        let (Some(range), Some(crit)) = (pair.first(), pair.get(1)) else { return Err(CellError::Value) };
-        let range_arg = first_pair + pair_idx * 2;
-        if let Some((r_rows, r_cols)) = ctx.lazy_range_shape(range_arg) {
-            if r_rows != rows || r_cols != cols {
+    let has_lazy = rest.chunks(2).enumerate().any(|(pair_idx, _)| ctx.lazy_range_shape(first_pair + pair_idx * 2).is_some());
+    let mut epoch = ctx.spill_epoch();
+    loop {
+        let mut mask = vec![true; rows.saturating_mul(cols)];
+        for (pair_idx, pair) in rest.chunks(2).enumerate() {
+            let (Some(range), Some(crit)) = (pair.first(), pair.get(1)) else { return Err(CellError::Value) };
+            let range_arg = first_pair + pair_idx * 2;
+            if let Some((r_rows, r_cols)) = ctx.lazy_range_shape(range_arg) {
+                if r_rows != rows || r_cols != cols {
+                    return Err(CellError::Value);
+                }
+                let scalar = crit.value.scalar();
+                let c = if single_pair { Criterion::parse_arg(&scalar)? } else { Criterion::parse_arg_truncated(&scalar) };
+                let mut suspended = false;
+                for r in 0..rows {
+                    for col in 0..cols {
+                        let Some(m) = mask.get_mut(r * cols + col) else { continue };
+                        if *m {
+                            let v = ctx.lazy_cell(range_arg, r, col).unwrap_or(Value::Empty);
+                            if ctx.exhausted() {
+                                return Err(CellError::Calc);
+                            }
+                            if ctx.is_suspended() {
+                                suspended = true;
+                            } else if !c.matches(&v) {
+                                *m = false;
+                            }
+                        }
+                    }
+                }
+                if suspended {
+                    return Err(CellError::Calc);
+                }
+                continue;
+            }
+            let r = as_array(&range.value);
+            if r.rows != rows || r.cols != cols {
                 return Err(CellError::Value);
             }
             let scalar = crit.value.scalar();
             let c = if single_pair { Criterion::parse_arg(&scalar)? } else { Criterion::parse_arg_truncated(&scalar) };
-            let mut suspended = false;
-            for r in 0..rows {
-                for col in 0..cols {
-                    let Some(m) = mask.get_mut(r * cols + col) else { continue };
-                    if *m {
-                        let v = ctx.lazy_cell(range_arg, r, col).unwrap_or(Value::Empty);
-                        if ctx.is_suspended() {
-                            suspended = true;
-                        } else if !c.matches(&v) {
-                            *m = false;
-                        }
-                    }
+            for (m, v) in mask.iter_mut().zip(r.iter()) {
+                if *m && !c.matches(v) {
+                    *m = false;
                 }
             }
-            if suspended {
-                return Err(CellError::Calc);
-            }
-            continue;
         }
-        let r = as_array(&range.value);
-        if r.rows != rows || r.cols != cols {
-            return Err(CellError::Value);
+        if !has_lazy {
+            return Ok(mask);
         }
-        let scalar = crit.value.scalar();
-        let c = if single_pair { Criterion::parse_arg(&scalar)? } else { Criterion::parse_arg_truncated(&scalar) };
-        for (m, v) in mask.iter_mut().zip(r.iter()) {
-            if *m && !c.matches(v) {
-                *m = false;
-            }
+        let now_epoch = ctx.spill_epoch();
+        if now_epoch == epoch {
+            return Ok(mask);
         }
+        if !ctx.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
+            return Err(CellError::Calc);
+        }
+        epoch = now_epoch;
     }
-    Ok(mask)
 }
 
 /// Numbers in `target` where `mask` is set (errors at matched positions propagate).
@@ -81,31 +98,53 @@ pub(super) fn countifs(a: &[Arg], c: &mut dyn Ctx) -> R<Value> {
 /// The values of the `*IFS` target range with the mask from its pairs.
 fn ifs_numbers(a: &[Arg], c: &mut dyn Ctx) -> R<Vec<f64>> {
     if let Some((rows, cols)) = c.lazy_range_shape(0) {
-        let mask = criteria_mask(a, 1, rows, cols, c)?;
-        let mut out = Vec::new();
-        let mut suspended = false;
-        for r in 0..rows {
-            for col in 0..cols {
-                if !mask.get(r * cols + col).copied().unwrap_or(false) {
-                    continue;
-                }
-                match c.lazy_cell(0, r, col) {
-                    Some(Value::Number(n)) if !suspended => out.push(n),
-                    Some(Value::Error(e)) => {
-                        if c.is_suspended() {
-                            suspended = true;
-                        } else if !suspended {
-                            return Err(e);
+        let mut mask = criteria_mask(a, 1, rows, cols, c)?;
+        let has_lazy_criteria = a.get(1..).unwrap_or(&[]).chunks(2).enumerate().any(|(pair_idx, _)| c.lazy_range_shape(1 + pair_idx * 2).is_some());
+        let mut epoch = c.spill_epoch();
+        loop {
+            let mut out = Vec::new();
+            let mut suspended = false;
+            let mut first_err = None;
+            for r in 0..rows {
+                for col in 0..cols {
+                    if !mask.get(r * cols + col).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let val = c.lazy_cell(0, r, col);
+                    if c.exhausted() {
+                        return Err(CellError::Calc);
+                    }
+                    if c.is_suspended() {
+                        suspended = true;
+                        continue;
+                    }
+                    if first_err.is_none() && !suspended {
+                        match val {
+                            Some(Value::Number(n)) => out.push(n),
+                            Some(Value::Error(e)) => first_err = Some(e),
+                            _ => {}
                         }
                     }
-                    _ => {}
                 }
             }
+            if suspended || c.exhausted() {
+                return Err(CellError::Calc);
+            }
+            let now_epoch = c.spill_epoch();
+            if now_epoch == epoch {
+                if let Some(e) = first_err {
+                    return Err(e);
+                }
+                return Ok(out);
+            }
+            if !c.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
+                return Err(CellError::Calc);
+            }
+            if has_lazy_criteria {
+                mask = criteria_mask(a, 1, rows, cols, c)?;
+            }
+            epoch = c.spill_epoch();
         }
-        if suspended {
-            return Err(CellError::Calc);
-        }
-        return Ok(out);
     }
     let target = as_array(&crate::util::arg(a, 0)?.value);
     let mask = criteria_mask(a, 1, target.rows, target.cols, c)?;
@@ -147,29 +186,59 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
     let range = as_array(&crate::util::arg(a, 0)?.value);
     let c = Criterion::parse_arg(&crate::util::arg(a, 1)?.value.scalar())?;
     let lazy_sum = if has(a, 2) { ctx.lazy_range_shape(2) } else { None };
-    let sum_range = if lazy_sum.is_none() && has(a, 2) { Some(as_array(&crate::util::arg(a, 2)?.value)) } else { None };
+    if let Some((sum_rows, sum_cols)) = lazy_sum {
+        let mut epoch = ctx.spill_epoch();
+        loop {
+            let mut out = Vec::new();
+            let mut suspended = false;
+            let mut first_err = None;
+            for r in 0..range.rows {
+                for col in 0..range.cols {
+                    let Some(v) = range.get(r, col) else { continue };
+                    if !c.matches(v) {
+                        continue;
+                    }
+                    if r < sum_rows && col < sum_cols {
+                        let val = ctx.lazy_cell(2, r, col);
+                        if ctx.exhausted() {
+                            return Err(CellError::Calc);
+                        }
+                        if ctx.is_suspended() {
+                            suspended = true;
+                            continue;
+                        }
+                        if first_err.is_none() && !suspended {
+                            match val {
+                                Some(Value::Number(n)) => out.push(n),
+                                Some(Value::Error(e)) => first_err = Some(e),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            if suspended || ctx.exhausted() {
+                return Err(CellError::Calc);
+            }
+            let now_epoch = ctx.spill_epoch();
+            if now_epoch == epoch {
+                if let Some(e) = first_err {
+                    return Err(e);
+                }
+                return Ok(out);
+            }
+            if !ctx.spend_work((range.rows as u64).saturating_mul(range.cols as u64).max(1)) {
+                return Err(CellError::Calc);
+            }
+            epoch = now_epoch;
+        }
+    }
+    let sum_range = if has(a, 2) { Some(as_array(&crate::util::arg(a, 2)?.value)) } else { None };
     let mut out = Vec::new();
-    let mut suspended = false;
     for r in 0..range.rows {
         for col in 0..range.cols {
             let Some(v) = range.get(r, col) else { continue };
             if !c.matches(v) {
-                continue;
-            }
-            if let Some((sum_rows, sum_cols)) = lazy_sum {
-                if r < sum_rows && col < sum_cols {
-                    match ctx.lazy_cell(2, r, col) {
-                        Some(Value::Number(n)) if !suspended => out.push(n),
-                        Some(Value::Error(e)) => {
-                            if ctx.is_suspended() {
-                                suspended = true;
-                            } else if !suspended {
-                                return Err(e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
                 continue;
             }
             let target = match &sum_range {
@@ -182,9 +251,6 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
                 _ => {}
             }
         }
-    }
-    if suspended {
-        return Err(CellError::Calc);
     }
     Ok(out)
 }

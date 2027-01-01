@@ -62,8 +62,17 @@ pub(super) struct PassHost<'a> {
     /// Number of value slots allocated by dense range reads.
     #[cfg(test)]
     pub(super) materialized_range_cells: usize,
+    /// Candidate/tree probe steps performed by deferred blank-cell spill lookups.
+    #[cfg(test)]
+    pub(super) spill_probe_visits: usize,
     /// The formulas in `cycles`.
     cycle_seen: HashSet<Key>,
+    /// Active spill candidates with uncertain coverage skipped while computing another cell in
+    /// non-iterative mode: `anchor -> target blank cells`. Checked when `anchor` finishes so it is
+    /// added to `cycles` only if its final spill actually covers one of those targets.
+    deferred_spill_cycles: HashMap<Key, HashSet<CellRef>>,
+    /// Monotonic counter incremented whenever a new unblocked spill is added to `self.spills`.
+    spill_epoch: u64,
     /// Iterative calculation: a circular reference reads the cell's previous value instead of
     /// giving `#CIRC!`.
     pub(super) iterate: bool,
@@ -94,9 +103,10 @@ pub(super) struct PassHost<'a> {
     python: HashMap<Key, Value>,
     /// Finds the workbook's names for the round (see [`NameLookup`]); built again in each round.
     name_lookup: NameLookup,
-    /// Pending cells that may spill (or hold a stored/legacy/Python spill), indexed once per sheet
-    /// on the first unoccupied deferred range read and sorted row-major.
-    pub(super) pending_spillers: Option<HashMap<usize, Vec<CellRef>>>,
+    /// Pending cells that may spill (or hold a stored/legacy/Python spill), indexed per sheet
+    /// with fixed-area spatial lookup and reachability-pruned dynamic bounds on the first
+    /// unoccupied deferred range read.
+    pub(super) pending_spillers: Option<HashMap<usize, SheetPendingSpillers>>,
     /// Set for a one-shot evaluation by `evaluate_expr_at` (behind `evaluate_expr` and
     /// `evaluate_inner_expr`: a conditional format per painted cell, a validation, a filter
     /// criterion per row) and by `evaluate_bounded` (a validation list's search source), which get a
@@ -135,7 +145,11 @@ impl<'a> PassHost<'a> {
             spill_visits: 0,
             #[cfg(test)]
             materialized_range_cells: 0,
+            #[cfg(test)]
+            spill_probe_visits: 0,
             cycle_seen: HashSet::default(),
+            deferred_spill_cycles: HashMap::default(),
+            spill_epoch: 0,
             iterate: false,
             prev: HashMap::default(),
             stack: Vec::new(),
@@ -428,6 +442,7 @@ impl PassHost<'_> {
         self.depth -= 1;
         self.in_progress.remove(&k);
         self.pending.remove(&k);
+        self.mark_spiller_resolved(k);
         if self.iterate {
             self.stack.pop();
             if self.taint {
@@ -488,10 +503,29 @@ impl PassHost<'_> {
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
-            _ => v,
+            Some(_) => {
+                self.spill_epoch = self.spill_epoch.saturating_add(1);
+                v
+            }
+            None => v,
         };
+        self.record_deferred_spill_cycle(k);
         self.results.insert(k, v.clone());
         v
+    }
+
+    /// Records `k` as circular if an active-anchor blank-cell read deferred a cycle check for `k`
+    /// and `k`'s final unblocked spill actually covers one of those target cells.
+    fn record_deferred_spill_cycle(&mut self, k: Key) {
+        if let Some(targets) = self.deferred_spill_cycles.remove(&k)
+            && let Some(arr) = self.spills.get(&k)
+            && targets.iter().any(|&target| spill_covers(k.1, arr, target))
+        {
+            self.cycle = true;
+            if self.cycle_seen.insert(k) {
+                self.cycles.push(k);
+            }
+        }
     }
 
     /// A Python cell's kept result as its value: an array spills from the cell unless it is
@@ -499,6 +533,7 @@ impl PassHost<'_> {
     /// crafted file holds one), which shows `#SPILL!`.
     fn python_result(&mut self, k: Key, result: Value) -> Value {
         self.pending.remove(&k);
+        self.mark_spiller_resolved(k);
         let v = match result {
             Value::Array(a) => {
                 let sane = a.rows >= 1
@@ -520,10 +555,23 @@ impl PassHost<'_> {
                 self.spill_index.remove(k);
                 Value::Error(CellError::Spill)
             }
-            _ => v,
+            Some(_) => {
+                self.spill_epoch = self.spill_epoch.saturating_add(1);
+                v
+            }
+            None => v,
         };
         self.results.insert(k, v.clone());
         v
+    }
+
+    /// Marks `k` resolved in `pending_spillers` so future blank-cell queries skip it in O(log S).
+    fn mark_spiller_resolved(&mut self, k: Key) {
+        if let Some(by_sheet) = self.pending_spillers.as_mut()
+            && let Some(sp) = by_sheet.get_mut(&k.0)
+        {
+            sp.mark_resolved(k.0, k.1);
+        }
     }
 
     /// A formula's previous value for iterative calculation: from the last iteration, else the
@@ -565,6 +613,7 @@ impl PassHost<'_> {
             self.prev = again.iter().filter_map(|k| self.results.remove(k).map(|v| (*k, v))).collect();
             self.pending = set.clone();
             self.pending_spillers = None;
+            self.deferred_spill_cycles.clear();
             let gone: Vec<Key> = self.spills.keys().filter(|a| set.contains(a)).copied().collect();
             for a in gone {
                 self.spills.remove(&a);
@@ -631,7 +680,10 @@ impl Host for PassHost<'_> {
     fn is_suspended(&self) -> bool {
         self.suspend.is_some()
     }
-    fn cell_value_in_range(&mut self, sheet: usize, within: RangeRef, c: CellRef) -> Value {
+    fn spill_epoch(&self) -> u64 {
+        self.spill_epoch
+    }
+    fn cell_value_in_range(&mut self, sheet: usize, within: RangeRef, c: CellRef, work_budget: u64, probes: &mut u64) -> Value {
         let k = (sheet, c);
         if self.pending.contains(&k) || self.results.contains_key(&k) {
             return self.compute(k);
@@ -639,62 +691,38 @@ impl Host for PassHost<'_> {
         if !self.pending.is_empty()
             && let Some(sh) = self.wb.sheet(sheet)
         {
-            let occupied = sh.cells.get(c).is_some_and(|cell| cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty());
+            let occupied = sh.cells.get(c).is_some_and(cell_is_occupied);
             if !occupied {
-                // Build a per-sheet sorted index of pending spill-capable anchors once per pass so
-                // sheets without spills (or blank matched cells outside spill rows) stay O(1)/O(log S).
                 if self.pending_spillers.is_none() {
-                    let mut by_sheet: HashMap<usize, Vec<CellRef>> = HashMap::default();
-                    for &(s, anchor) in &self.pending {
-                        let Some(sheet_ref) = self.wb.sheet(s) else { continue };
-                        let ak = (s, anchor);
-                        let stored = sheet_ref.spill_ranges.contains_key(&anchor);
-                        let legacy = sheet_ref.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array).is_some();
-                        let py_arr = matches!(self.python.get(&ak), Some(Value::Array(_)));
-                        let may_spill = stored || legacy || py_arr || self.exprs.get(&ak).is_some_and(|e| expr_may_spill(e));
-                        if may_spill {
-                            by_sheet.entry(s).or_default().push(anchor);
-                        }
-                    }
-                    for anchors in by_sheet.values_mut() {
-                        anchors.sort_by_key(|a| (a.row, a.col));
-                    }
-                    self.pending_spillers = Some(by_sheet);
+                    self.pending_spillers = Some(build_pending_spillers(self.wb, &self.pending, self.exprs, &self.python));
                 }
                 let mut candidates: Vec<(Key, bool)> = Vec::new();
-                if let Some(anchors) = self.pending_spillers.as_ref().and_then(|m| m.get(&sheet)) {
-                    let lo = anchors.partition_point(|a| a.row < within.start.row);
-                    let hi = anchors.partition_point(|a| a.row <= c.row);
-                    for &anchor in anchors.get(lo..hi).unwrap_or(&[]) {
-                        if anchor == c || anchor.col < within.start.col || anchor.col > c.col {
-                            continue;
-                        }
-                        let ak = (sheet, anchor);
-                        if !self.pending.contains(&ak) {
-                            continue;
-                        }
-                        let stored_covers = sh.spill_ranges.get(&anchor).is_some_and(|r| r.contains(c));
-                        let legacy_covers = sh.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array).map(|r| r.contains(c));
-                        let (may_reach, certain_cover) = if let Some(covers) = legacy_covers {
-                            (covers, covers)
-                        } else if stored_covers {
-                            (true, false)
-                        } else if let Some(py_val) = self.python.get(&ak) {
-                            let covers = matches!(py_val, Value::Array(arr) if spill_covers(anchor, arr, c));
-                            (covers, covers)
-                        } else if self.exprs.get(&ak).is_some_and(|e| expr_may_spill(e)) {
-                            (!spill_path_blocked(sh, anchor, c), false)
-                        } else {
-                            (false, false)
-                        };
-                        if may_reach {
-                            candidates.push((ak, certain_cover));
-                        }
+                let mut exhausted = false;
+                if let Some(sp) = self.pending_spillers.as_mut().and_then(|m| m.get_mut(&sheet)) {
+                    let before = *probes;
+                    let query = CandidateQuery { sheet, sh, pending: &self.pending, within, c, work_budget };
+                    exhausted = sp.query_candidates(&query, probes, &mut candidates);
+                    #[cfg(test)]
+                    {
+                        self.spill_probe_visits = self.spill_probe_visits.saturating_add((*probes - before) as usize);
                     }
+                    let _ = before;
+                }
+                if exhausted {
+                    return Value::Error(CellError::Calc);
                 }
                 let mut cycle_err = false;
                 for (ak, certain_cover) in candidates {
+                    if !self.pending.contains(&ak) {
+                        continue;
+                    }
                     let active = self.in_progress.contains(&ak) || self.waiting.contains(&ak);
+                    if active && !certain_cover && !self.iterate {
+                        if self.suspend.is_none() {
+                            self.deferred_spill_cycles.entry(ak).or_default().insert(c);
+                        }
+                        continue;
+                    }
                     let v = self.compute(ak);
                     if self.suspend.is_some() {
                         continue;
@@ -1030,9 +1058,416 @@ fn expr_may_spill(expr: &Expr) -> bool {
     false
 }
 
-/// Whether a spill anchored at `anchor` would necessarily be blocked before reaching `target`.
-fn spill_path_blocked(sh: &gridcraft_model::Sheet, anchor: CellRef, target: CellRef) -> bool {
+/// Whether a stored cell blocks a dynamic spill (or is itself occupied).
+fn cell_is_occupied(cell: &gridcraft_model::Cell) -> bool {
+    cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty()
+}
+
+#[derive(Clone, Copy)]
+struct DynamicSpiller {
+    anchor: CellRef,
+    max_row: u32,
+    max_col: u32,
+    /// Most recent strictly down-right occupied cell observed blocking a 2D path from `anchor`.
+    blocked_corner: Option<CellRef>,
+}
+
+#[derive(Clone, Copy)]
+struct SpillerNode {
+    /// `max(max_row + 1)` over live (still-pending) spillers in this subtree; `0` means none live.
+    max_row_p1: u32,
+    /// `max(max_col + 1)` over live spillers in this subtree; `0` means none live.
+    max_col_p1: u32,
+    /// `min(anchor.col)` over live spillers in this subtree; `u32::MAX` means none live.
+    min_col: u32,
+    /// `max(anchor.col + 1)` over live spillers in this subtree; `0` means none live.
+    max_anchor_col_p1: u32,
+}
+
+impl SpillerNode {
+    const EMPTY: Self = Self { max_row_p1: 0, max_col_p1: 0, min_col: u32::MAX, max_anchor_col_p1: 0 };
+
+    fn from_spiller(d: &DynamicSpiller) -> Self {
+        Self {
+            max_row_p1: d.max_row.saturating_add(1),
+            max_col_p1: d.max_col.saturating_add(1),
+            min_col: d.anchor.col,
+            max_anchor_col_p1: d.anchor.col.saturating_add(1),
+        }
+    }
+
+    fn merge(a: Self, b: Self) -> Self {
+        Self {
+            max_row_p1: a.max_row_p1.max(b.max_row_p1),
+            max_col_p1: a.max_col_p1.max(b.max_col_p1),
+            min_col: a.min_col.min(b.min_col),
+            max_anchor_col_p1: a.max_anchor_col_p1.max(b.max_anchor_col_p1),
+        }
+    }
+}
+
+/// Per-sheet index of pending spill-capable cells for deferred range reads.
+pub(super) struct SheetPendingSpillers {
+    /// Fixed-area pending spillers (legacy CSE arrays, Python arrays, and stored spill ranges).
+    fixed: SpillIndex,
+    /// Whether each fixed-area anchor has certain coverage (true for legacy/Python, false for stored).
+    fixed_certain: HashMap<CellRef, bool>,
+    /// Sorted occupied row numbers per column (only built when `dynamic` is non-empty).
+    occ_by_col: HashMap<u32, Vec<u32>>,
+    /// Sorted occupied column numbers per row (only built when `dynamic` is non-empty).
+    occ_by_row: HashMap<u32, Vec<u32>>,
+    /// Dynamic spill-capable pending formulas sorted row-major, each with precomputed 1D reach bounds.
+    dynamic: Vec<DynamicSpiller>,
+    /// Index of each dynamic anchor in `dynamic`, for O(log S) removal when resolved.
+    dynamic_pos: HashMap<CellRef, usize>,
+    /// Power-of-two leaf capacity of `tree`.
+    cap: usize,
+    /// Iterative segment tree over `dynamic` pruning unreachable and resolved anchors in O(log S).
+    tree: Vec<SpillerNode>,
+}
+
+enum SpillPathCheck {
+    Clear,
+    BlockedCell(CellRef),
+    BlockedMerge,
+    Exhausted,
+}
+
+fn find_spill_path_blocker(sh: &gridcraft_model::Sheet, anchor: CellRef, target: CellRef, work_budget: u64, probes: &mut u64) -> SpillPathCheck {
     let rect = RangeRef::new(anchor, target);
-    sh.cells.iter_range(rect).any(|(pos, cell)| pos != anchor && (cell.formula.is_some() || cell.py.is_some() || !cell.value.is_empty()))
-        || sh.merges.iter().any(|m| m.intersects(&rect))
+    for (pos, cell) in sh.cells.iter_range(rect) {
+        *probes = probes.saturating_add(1);
+        if *probes > work_budget {
+            return SpillPathCheck::Exhausted;
+        }
+        if pos != anchor && cell_is_occupied(cell) {
+            return SpillPathCheck::BlockedCell(pos);
+        }
+    }
+    for m in &sh.merges {
+        *probes = probes.saturating_add(1);
+        if *probes > work_budget {
+            return SpillPathCheck::Exhausted;
+        }
+        if m.intersects(&rect) {
+            return SpillPathCheck::BlockedMerge;
+        }
+    }
+    SpillPathCheck::Clear
+}
+
+fn build_pending_spillers(
+    wb: &Workbook,
+    pending: &HashSet<Key>,
+    exprs: &HashMap<Key, std::sync::Arc<Expr>>,
+    python: &HashMap<Key, Value>,
+) -> HashMap<usize, SheetPendingSpillers> {
+    let mut fixed_by_sheet: HashMap<usize, Vec<(CellRef, RangeRef, bool)>> = HashMap::default();
+    let mut dyn_by_sheet: HashMap<usize, Vec<CellRef>> = HashMap::default();
+
+    for &(s, anchor) in pending {
+        let Some(sh) = wb.sheet(s) else { continue };
+        let ak = (s, anchor);
+        if let Some(legacy_rect) = sh.cells.get(anchor).and_then(|cell| cell.formula.as_ref()).and_then(|f| f.array) {
+            fixed_by_sheet.entry(s).or_default().push((anchor, legacy_rect, true));
+            continue;
+        }
+        if let Some(py_val) = python.get(&ak) {
+            if let Value::Array(arr) = py_val
+                && arr.rows > 0
+                && arr.cols > 0
+            {
+                let end = CellRef::new(
+                    anchor.row.saturating_add((arr.rows as u32).saturating_sub(1)),
+                    anchor.col.saturating_add((arr.cols as u32).saturating_sub(1)),
+                );
+                fixed_by_sheet.entry(s).or_default().push((anchor, RangeRef::new(anchor, end), true));
+            }
+            continue;
+        }
+        if let Some(&stored_rect) = sh.spill_ranges.get(&anchor) {
+            fixed_by_sheet.entry(s).or_default().push((anchor, stored_rect, false));
+        }
+        if exprs.get(&ak).is_some_and(|e| expr_may_spill(e)) {
+            dyn_by_sheet.entry(s).or_default().push(anchor);
+        }
+    }
+
+    let mut sheets: HashSet<usize> = HashSet::default();
+    sheets.extend(fixed_by_sheet.keys().copied());
+    sheets.extend(dyn_by_sheet.keys().copied());
+
+    let mut out: HashMap<usize, SheetPendingSpillers> = HashMap::default();
+    for s in sheets {
+        let Some(sh) = wb.sheet(s) else { continue };
+        let mut fixed = SpillIndex::default();
+        let mut fixed_certain: HashMap<CellRef, bool> = HashMap::default();
+        if let Some(items) = fixed_by_sheet.remove(&s) {
+            for (anchor, rect, certain) in items {
+                fixed.insert_rect((s, anchor), rect, false);
+                fixed_certain.entry(anchor).and_modify(|c| *c |= certain).or_insert(certain);
+            }
+        }
+
+        let mut occ_by_col: HashMap<u32, Vec<u32>> = HashMap::default();
+        let mut occ_by_row: HashMap<u32, Vec<u32>> = HashMap::default();
+        let dynamic = match dyn_by_sheet.remove(&s) {
+            Some(raw_dyn) if !raw_dyn.is_empty() => build_dynamic_spillers(sh, raw_dyn, &mut occ_by_col, &mut occ_by_row),
+            _ => Vec::new(),
+        };
+
+        if fixed_certain.is_empty() && dynamic.is_empty() {
+            continue;
+        }
+
+        let mut dynamic_pos: HashMap<CellRef, usize> = HashMap::with_capacity_and_hasher(dynamic.len(), Default::default());
+        for (i, d) in dynamic.iter().enumerate() {
+            dynamic_pos.insert(d.anchor, i);
+        }
+        let (cap, tree) = if dynamic.is_empty() {
+            (0, Vec::new())
+        } else {
+            let cap = dynamic.len().next_power_of_two();
+            let mut tree = vec![SpillerNode::EMPTY; cap * 2];
+            for (i, d) in dynamic.iter().enumerate() {
+                if let Some(slot) = tree.get_mut(cap + i) {
+                    *slot = SpillerNode::from_spiller(d);
+                }
+            }
+            for node in (1..cap).rev() {
+                let left = tree.get(node * 2).copied().unwrap_or(SpillerNode::EMPTY);
+                let right = tree.get(node * 2 + 1).copied().unwrap_or(SpillerNode::EMPTY);
+                if let Some(slot) = tree.get_mut(node) {
+                    *slot = SpillerNode::merge(left, right);
+                }
+            }
+            (cap, tree)
+        };
+
+        out.insert(s, SheetPendingSpillers { fixed, fixed_certain, occ_by_col, occ_by_row, dynamic, dynamic_pos, cap, tree });
+    }
+    out
+}
+
+fn build_dynamic_spillers(
+    sh: &gridcraft_model::Sheet,
+    raw_dyn: Vec<CellRef>,
+    occ_by_col: &mut HashMap<u32, Vec<u32>>,
+    occ_by_row: &mut HashMap<u32, Vec<u32>>,
+) -> Vec<DynamicSpiller> {
+    // `sh.cells.iter()` yields stored cells in strictly ascending (row, col) order.
+    for (pos, cell) in sh.cells.iter() {
+        if cell_is_occupied(cell) {
+            occ_by_col.entry(pos.col).or_default().push(pos.row);
+            occ_by_row.entry(pos.row).or_default().push(pos.col);
+        }
+    }
+    let mut dynamic = Vec::with_capacity(raw_dyn.len());
+    for anchor in raw_dyn {
+        if sh.merges.iter().any(|m| m.contains(anchor)) {
+            continue;
+        }
+        let max_row = max_reach_row(sh, occ_by_col, anchor);
+        let max_col = max_reach_col(sh, occ_by_row, anchor);
+        // Blocked immediately both below and to the right: cannot spill onto any other cell.
+        if max_row == anchor.row && max_col == anchor.col {
+            continue;
+        }
+        dynamic.push(DynamicSpiller { anchor, max_row, max_col, blocked_corner: None });
+    }
+    dynamic.sort_by_key(|d| (d.anchor.row, d.anchor.col));
+    dynamic
+}
+
+fn max_reach_row(sh: &gridcraft_model::Sheet, occ_by_col: &HashMap<u32, Vec<u32>>, anchor: CellRef) -> u32 {
+    let mut max_row = gridcraft_core::MAX_ROWS - 1;
+    if let Some(rows) = occ_by_col.get(&anchor.col) {
+        let next = rows.partition_point(|&r| r <= anchor.row);
+        if let Some(&r) = rows.get(next) {
+            max_row = max_row.min(r.saturating_sub(1));
+        }
+    }
+    for m in &sh.merges {
+        if m.start.col <= anchor.col && anchor.col <= m.end.col && m.start.row > anchor.row {
+            max_row = max_row.min(m.start.row.saturating_sub(1));
+        }
+    }
+    max_row
+}
+
+fn max_reach_col(sh: &gridcraft_model::Sheet, occ_by_row: &HashMap<u32, Vec<u32>>, anchor: CellRef) -> u32 {
+    let mut max_col = gridcraft_core::MAX_COLS - 1;
+    if let Some(cols) = occ_by_row.get(&anchor.row) {
+        let next = cols.partition_point(|&col| col <= anchor.col);
+        if let Some(&col) = cols.get(next) {
+            max_col = max_col.min(col.saturating_sub(1));
+        }
+    }
+    for m in &sh.merges {
+        if m.start.row <= anchor.row && anchor.row <= m.end.row && m.start.col > anchor.col {
+            max_col = max_col.min(m.start.col.saturating_sub(1));
+        }
+    }
+    max_col
+}
+
+struct CandidateQuery<'a> {
+    sheet: usize,
+    sh: &'a gridcraft_model::Sheet,
+    pending: &'a HashSet<Key>,
+    within: RangeRef,
+    c: CellRef,
+    work_budget: u64,
+}
+
+impl SheetPendingSpillers {
+    fn mark_resolved(&mut self, sheet: usize, anchor: CellRef) {
+        if self.fixed_certain.remove(&anchor).is_some() {
+            self.fixed.remove((sheet, anchor));
+        }
+        if let Some(&idx) = self.dynamic_pos.get(&anchor)
+            && self.cap > 0
+        {
+            let mut pos = self.cap + idx;
+            if let Some(slot) = self.tree.get_mut(pos) {
+                *slot = SpillerNode::EMPTY;
+            }
+            pos /= 2;
+            while pos >= 1 {
+                let left = self.tree.get(pos * 2).copied().unwrap_or(SpillerNode::EMPTY);
+                let right = self.tree.get(pos * 2 + 1).copied().unwrap_or(SpillerNode::EMPTY);
+                if let Some(slot) = self.tree.get_mut(pos) {
+                    *slot = SpillerNode::merge(left, right);
+                }
+                pos /= 2;
+            }
+        }
+    }
+
+    /// Collects pending spillers inside `within` that may cover `c`, charging probes against
+    /// `work_budget`. Returns `true` if `work_budget` was exhausted.
+    fn query_candidates(&mut self, q: &CandidateQuery<'_>, probes: &mut u64, out: &mut Vec<(Key, bool)>) -> bool {
+        let (sheet, sh, pending, within, c, work_budget) = (q.sheet, q.sh, q.pending, q.within, q.c, q.work_budget);
+        if !self.fixed_certain.is_empty() {
+            let mut hits = Vec::new();
+            self.fixed.meeting(sheet, RangeRef::cell(c), &mut hits);
+            for anchor in hits {
+                *probes = probes.saturating_add(1);
+                if *probes > work_budget {
+                    return true;
+                }
+                if anchor == c || anchor.row < within.start.row || anchor.col < within.start.col {
+                    continue;
+                }
+                let ak = (sheet, anchor);
+                if !pending.contains(&ak) {
+                    continue;
+                }
+                let certain = self.fixed_certain.get(&anchor).copied().unwrap_or(false);
+                out.push((ak, certain));
+            }
+        }
+
+        let root = self.tree.get(1).copied().unwrap_or(SpillerNode::EMPTY);
+        if self.dynamic.is_empty() || self.cap == 0 || root.max_row_p1 <= c.row || root.max_col_p1 <= c.col {
+            return false;
+        }
+
+        // Nearest occupied cell strictly above `c` in `c.col`, and strictly left of `c` in `c.row`.
+        let r_up = self.occ_by_col.get(&c.col).and_then(|rows| {
+            let idx = rows.partition_point(|&r| r < c.row);
+            idx.checked_sub(1).and_then(|i| rows.get(i).copied())
+        });
+        let c_left = self.occ_by_row.get(&c.row).and_then(|cols| {
+            let idx = cols.partition_point(|&col| col < c.col);
+            idx.checked_sub(1).and_then(|i| cols.get(i).copied())
+        });
+
+        let mut r_min = within.start.row.max(r_up.unwrap_or(0));
+        let mut c_min = within.start.col.max(c_left.unwrap_or(0));
+        for m in &sh.merges {
+            *probes = probes.saturating_add(1);
+            if *probes > work_budget {
+                return true;
+            }
+            if m.contains(c) {
+                return false;
+            }
+            if m.start.col <= c.col && c.col <= m.end.col && m.end.row < c.row {
+                r_min = r_min.max(m.end.row.saturating_add(1));
+            }
+            if m.start.row <= c.row && c.row <= m.end.row && m.end.col < c.col {
+                c_min = c_min.max(m.end.col.saturating_add(1));
+            }
+        }
+        if r_min > c.row || c_min > c.col {
+            return false;
+        }
+
+        let lo = self.dynamic.partition_point(|d| d.anchor.row < r_min);
+        let hi = self.dynamic.partition_point(|d| d.anchor.row <= c.row);
+        if lo >= hi {
+            return false;
+        }
+
+        let fixed_len = out.len();
+        let mut stack: Vec<(usize, usize, usize)> = Vec::with_capacity(32);
+        stack.push((1, 0, self.cap));
+        while let Some((node, l, r)) = stack.pop() {
+            if r <= lo || l >= hi {
+                continue;
+            }
+            let info = self.tree.get(node).copied().unwrap_or(SpillerNode::EMPTY);
+            if info.max_row_p1 <= c.row || info.max_col_p1 <= c.col || info.min_col > c.col || info.max_anchor_col_p1 <= c_min {
+                continue;
+            }
+            *probes = probes.saturating_add(1);
+            if *probes > work_budget {
+                return true;
+            }
+            if r - l == 1 {
+                let idx = l;
+                let Some(d) = self.dynamic.get_mut(idx) else { continue };
+                let anchor = d.anchor;
+                if anchor == c || anchor.col < c_min || anchor.col > c.col || d.max_row < c.row || d.max_col < c.col {
+                    continue;
+                }
+                if r_up.is_some_and(|ru| anchor.row == ru && anchor.col != c.col) || c_left.is_some_and(|cl| anchor.col == cl && anchor.row != c.row)
+                {
+                    continue;
+                }
+                let ak = (sheet, anchor);
+                if !pending.contains(&ak) {
+                    continue;
+                }
+                if d.blocked_corner.is_some_and(|b| b.row <= c.row && b.col <= c.col) {
+                    continue;
+                }
+                // 1D vertical or horizontal paths are already guaranteed clear by max_row/max_col.
+                if anchor.row < c.row && anchor.col < c.col {
+                    match find_spill_path_blocker(sh, anchor, c, work_budget, probes) {
+                        SpillPathCheck::Clear => {}
+                        SpillPathCheck::BlockedCell(pos) => {
+                            if pos.row > anchor.row && pos.col > anchor.col {
+                                d.blocked_corner = Some(pos);
+                            }
+                            continue;
+                        }
+                        SpillPathCheck::BlockedMerge => continue,
+                        SpillPathCheck::Exhausted => return true,
+                    }
+                }
+                if fixed_len > 0 && out.get(..fixed_len).is_some_and(|prev| prev.iter().any(|(k, _)| *k == ak)) {
+                    continue;
+                }
+                out.push((ak, false));
+            } else {
+                let mid = l + (r - l) / 2;
+                // Push right before left so leaves are visited in row-major order.
+                stack.push((node * 2 + 1, mid, r));
+                stack.push((node * 2, l, mid));
+            }
+        }
+        false
+    }
 }

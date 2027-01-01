@@ -209,22 +209,42 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
             }
         }
     }
+    let has_lazy = (0..args.len()).any(|i| ctx.lazy_range_shape(i).is_some());
+    let mut epoch = if has_lazy { ctx.spill_epoch() } else { 0 };
     let mut data = Vec::with_capacity(rows * cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            element_args(spec, args, r, c, &mut cell_args);
-            let out = (spec.imp)(&cell_args, ctx);
-            data.push(match out {
-                Value::Array(a) => {
-                    spent = spent.saturating_add(a.data.len());
-                    if spent > budget {
-                        return Value::Error(CellError::Num);
-                    }
-                    a.data.first().cloned().unwrap_or(Value::Empty)
+    loop {
+        data.clear();
+        for r in 0..rows {
+            for c in 0..cols {
+                element_args(spec, args, r, c, &mut cell_args);
+                let out = (spec.imp)(&cell_args, ctx);
+                if has_lazy && ctx.exhausted() {
+                    return Value::Error(CellError::Calc);
                 }
-                v => v,
-            });
+                data.push(match out {
+                    Value::Array(a) => {
+                        spent = spent.saturating_add(a.data.len());
+                        if spent > budget {
+                            return Value::Error(CellError::Num);
+                        }
+                        a.data.first().cloned().unwrap_or(Value::Empty)
+                    }
+                    v => v,
+                });
+            }
         }
+        if !has_lazy || needles <= 1 || ctx.is_suspended() || ctx.exhausted() {
+            break;
+        }
+        let now_epoch = ctx.spill_epoch();
+        if now_epoch == epoch {
+            break;
+        }
+        let retry_cost = (needles as u64).saturating_mul(per_call as u64).max(1);
+        if !ctx.spend_work(retry_cost) {
+            return Value::Error(CellError::Calc);
+        }
+        epoch = now_epoch;
     }
     if rows == 1 && cols == 1 {
         return data.pop().unwrap_or(Value::Empty);

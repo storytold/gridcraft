@@ -158,6 +158,16 @@ pub trait Ctx {
     fn is_suspended(&self) -> bool {
         false
     }
+    /// Monotonic counter incremented when the host lays out a new spill during the current pass,
+    /// so lazy criteria-aggregate scans know to re-read if a later matched formula spilled into
+    /// an earlier matched cell.
+    fn spill_epoch(&self) -> u64 {
+        0
+    }
+    /// Charges `units` against the calling formula's work budget (`false` when exhausted).
+    fn spend_work(&mut self, _units: u64) -> bool {
+        true
+    }
 }
 
 pub type FnImpl = fn(&[Arg], &mut dyn Ctx) -> Value;
