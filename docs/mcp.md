@@ -147,9 +147,10 @@ host.
 ## Data from the web
 
 `data.fromWeb`, `data.refreshConnection` and `data.refreshAll` queue a fetch and answer at once;
-`data.webConnections` says when a connection's data arrived or why its refresh failed. An import
-that fails adds no connection, and only the window says why. Only the desktop app fetches; a session
-without a window answers that it can't. An agent can refresh from the sites the person has
+`data.webConnections` says when a connection's data arrived or why its refresh failed. A command
+that is refused at once, such as an import with an unknown `format`, returns its error. An import
+that fails after its fetch was queued adds no connection, and only the window says why. Only the
+desktop app fetches; a session without a window answers that it can't. An agent can refresh from the sites the person has
 allowed for the open workbook, and can't allow one itself: the person does that by importing from
 the site or allowing it in the window. An address an agent puts into the From Web dialog
 (`ui.dialog`, `ui.dialog.set`, or typed input) is looked up when the person clicks OK with the
