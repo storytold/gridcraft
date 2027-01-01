@@ -130,6 +130,46 @@ fn arrow_keys_choose_the_name_and_leave_the_active_cell() {
 }
 
 #[test]
+fn tab_down_and_enter_insert_a_name_beyond_the_first_visible_rows() {
+    use egui::accesskit::Role;
+    let mut h = harness(false);
+    for i in 1..=15 {
+        h.state_mut().session.execute("formulas.defineName", json!({"name": format!("Name{i:02}"), "refersTo": "=1"})).unwrap();
+    }
+    press(&mut h, Key::F3);
+    assert!(h.query_by_label("Name15").is_none());
+    press(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Name01").is_focused());
+    for _ in 1..15 {
+        press(&mut h, Key::ArrowDown);
+    }
+    let list = h.get_by_role_and_label(Role::ListBox, "Paste name").rect();
+    let last = h.get_by_role_and_label(Role::ListBoxOption, "Name15");
+    assert!(last.is_focused());
+    assert!(list.contains(last.rect().center()));
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Name15"));
+}
+
+#[test]
+fn paste_name_buttons_lend_arrows_to_the_list_and_keep_focus() {
+    use egui::accesskit::Role;
+    let mut h = harness(true);
+    press(&mut h, Key::F3);
+    press(&mut h, Key::Tab);
+    press(&mut h, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::Button, "Paste List").is_focused());
+    for (button, key, name) in [("Paste List", Key::ArrowDown, "Sales"), ("   OK   ", Key::ArrowUp, "Rate"), (" Cancel ", Key::ArrowDown, "Sales")] {
+        h.get_by_role_and_label(Role::Button, button).focus();
+        h.run_steps(2);
+        press(&mut h, key);
+        assert!(h.get_by_role_and_label(Role::Button, button).is_focused());
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!(name));
+    }
+}
+
+#[test]
 fn while_editing_the_name_goes_in_at_the_caret_and_the_edit_goes_on() {
     let mut h = harness(true);
     h.state_mut().begin_edit(Some("=SUM(".into()), false);
@@ -173,6 +213,41 @@ fn cancel_leaves_the_selected_text_selected() {
 }
 
 #[test]
+fn accessibility_focus_on_second_name_then_enter_inserts_it() {
+    use egui::accesskit::{Action, ActionRequest, Role};
+    use egui_kittest::kittest::NodeT as _;
+
+    let mut h = harness(true);
+    press(&mut h, Key::F3);
+    assert_eq!(dialog(&h), Some("pasteName"));
+    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"));
+
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sales").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sales").is_focused(), "screen-reader focus stays on the second name");
+    // Space selects only without confirming.
+    press(&mut h, Key::Space);
+    assert_eq!(dialog(&h), Some("pasteName"), "Space keeps Paste Name open");
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"), "Enter inserts the focused second name");
+
+    // Reopen and verify direct Action::Focus followed immediately by Enter inserts the second name.
+    h.state_mut().editor = None;
+    h.run_steps(2);
+    press(&mut h, Key::F3);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::ListBoxOption, "Sales").accesskit_node().locate();
+    h.input_mut().events.push(Event::AccessKitActionRequest(ActionRequest { action: Action::Focus, target_node, target_tree, data: None }));
+    h.run_steps(4);
+    assert!(h.get_by_role_and_label(Role::ListBoxOption, "Sales").is_focused());
+    press(&mut h, Key::Enter);
+    assert_eq!(dialog(&h), None);
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"));
+}
+
+#[test]
 fn paste_list_writes_the_names_from_the_active_cell() {
     let mut h = harness(true);
     h.state_mut().run("selection.set", json!({"range": "C2"})).unwrap();
@@ -186,4 +261,92 @@ fn paste_list_writes_the_names_from_the_active_cell() {
     assert_eq!(value(&h, "C3"), Value::text("Sales"));
     assert_eq!(value(&h, "D3"), Value::text("=Sheet1!$A$1:$A$3"));
     assert_eq!(editor_text(&h), None);
+}
+
+#[test]
+fn paste_name_drag_away_and_right_click_do_not_change_the_choice_ok_inserts() {
+    use egui::{Modifiers, PointerButton, accesskit::Role};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Gesture {
+        DragOff(Modifiers),
+        DragToOtherRow(Modifiers),
+        RightClick,
+    }
+
+    for gesture in [
+        Gesture::DragOff(Modifiers::NONE),
+        Gesture::DragOff(Modifiers::SHIFT),
+        Gesture::DragOff(Modifiers::COMMAND),
+        Gesture::DragToOtherRow(Modifiers::SHIFT),
+        Gesture::RightClick,
+    ] {
+        let mut h = harness(true);
+        press(&mut h, Key::F3);
+        assert_eq!(dialog(&h), Some("pasteName"));
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"));
+
+        let list_rect = h.get_by_role_and_label(Role::ListBox, "Paste name").rect();
+        let sales_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sales").rect().center();
+        let rate_pos = h.get_by_role_and_label(Role::ListBoxOption, "Rate").rect().center();
+        match gesture {
+            Gesture::RightClick => {
+                for pressed in [true, false] {
+                    h.input_mut().events.extend([
+                        Event::PointerMoved(sales_pos),
+                        Event::PointerButton { pos: sales_pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+                    ]);
+                    h.step();
+                }
+                h.run_steps(3);
+            }
+            Gesture::DragOff(mods) | Gesture::DragToOtherRow(mods) => {
+                let release_pos = match gesture {
+                    Gesture::DragOff(_) => egui::pos2(list_rect.right() + 40.0, sales_pos.y),
+                    Gesture::DragToOtherRow(_) => rate_pos,
+                    Gesture::RightClick => unreachable!(),
+                };
+                crate::support::primary_gesture_with_modifiers(&mut h, sales_pos, mods, |h| {
+                    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: held press must keep Rate");
+                    h.input_mut().events.push(Event::PointerMoved(release_pos));
+                    h.step();
+                    assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?}: mid-drag must keep Rate");
+                    vec![Event::PointerButton { pos: release_pos, button: PointerButton::Primary, pressed: false, modifiers: mods }]
+                });
+            }
+        }
+        assert_eq!(h.state().dialog.as_ref().unwrap().values["name"], json!("Rate"), "{gesture:?} must not switch Paste Name from Rate to Sales");
+        h.get_by_role_and_label(Role::Button, "   OK   ").click();
+        h.run_steps(3);
+        assert_eq!(dialog(&h), None);
+        assert_eq!(editor_text(&h).as_deref(), Some("=Rate"), "{gesture:?}: OK inserts Rate, not Sales");
+    }
+
+    // Double-clicking Sales still confirms and inserts Sales.
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("formulas.defineName", json!({"name": "Sales", "refersTo": "=Sheet1!$A$1:$A$3"})).unwrap();
+    session.execute("formulas.defineName", json!({"name": "Rate", "refersTo": "=0.07"})).unwrap();
+    let mut h = crate::common::builder().with_step_dt(1.0 / 60.0).with_size(vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    press(&mut h, Key::F3);
+    let sales_pos = h.get_by_role_and_label(Role::ListBoxOption, "Sales").rect().center();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.input_mut().events.extend([
+                Event::PointerMoved(sales_pos),
+                Event::PointerButton { pos: sales_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            ]);
+            h.step();
+        }
+    }
+    h.run_steps(3);
+    assert_eq!(dialog(&h), None, "double-click confirms Paste Name");
+    assert_eq!(editor_text(&h).as_deref(), Some("=Sales"));
 }

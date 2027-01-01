@@ -49,3 +49,39 @@ pub fn frames(h: &mut Harness, n: usize) {
         h.step();
     }
 }
+
+/// Whether the harness has a face for an Indian interface language; true for every other language.
+/// It never uses the host's fonts, and the pinned craft-fonts may lack a script's face even when
+/// they are loaded.
+pub fn indian_script_drawable(language: gridcraft_ui_egui::i18n::Language) -> bool {
+    !gridcraft_ui_egui::i18n::Language::INDIAN.contains(&language) || gridcraft_ui_egui::theme::craft_fonts_cover(language.name())
+}
+
+/// Runs a primary pointer press-and-release gesture while holding `modifiers`: announces
+/// `Event::ModifiersChanged(modifiers)` before the press and `Event::ModifiersChanged(Modifiers::NONE)`
+/// after the release so Craft widgets observe the held modifiers on press.
+///
+/// `after_press` runs right after the press pass and returns the events for the release pass (or
+/// an empty vec to release in place at `press_pos`).
+pub fn primary_gesture_with_modifiers(
+    h: &mut Harness,
+    press_pos: egui::Pos2,
+    modifiers: egui::Modifiers,
+    after_press: impl FnOnce(&mut Harness) -> Vec<egui::Event>,
+) {
+    h.input_mut().events.extend([
+        egui::Event::ModifiersChanged(modifiers),
+        egui::Event::PointerMoved(press_pos),
+        egui::Event::PointerButton { pos: press_pos, button: egui::PointerButton::Primary, pressed: true, modifiers },
+    ]);
+    h.step();
+    let release = after_press(h);
+    if release.is_empty() {
+        h.input_mut().events.push(egui::Event::PointerButton { pos: press_pos, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    } else {
+        h.input_mut().events.extend(release);
+    }
+    h.step();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+}

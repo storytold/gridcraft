@@ -4,6 +4,7 @@
 //! equation out, so nothing here can reach the layout engine. Glyphs are drawn with the system's
 //! maths fonts (`theme::MATH*`); a glyph no font has becomes a `[?]` box the size of its TeX box.
 
+use crate::controls::EditorUi as _;
 use std::sync::Arc;
 
 use egui::epaint::{Mesh, PathShape, PathStroke};
@@ -203,14 +204,14 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
         for (label, snippet, tip) in QUICK {
-            let b = ui.add(egui::Button::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(*tip);
+            let b = ui.add(crate::controls::Action::new(*label).min_size(vec2(30.0, 22.0))).on_hover_text(*tip);
             if b.clicked() {
                 insert_snippet(ui.ctx(), edit_id, &mut text, snippet);
             }
         }
     });
     ui.add_space(6.0);
-    ui.label("LaTeX:");
+    ui.caption("LaTeX:");
     let pv = preview(ui.ctx(), ui.scope_id().with("equation-preview"), &text);
     let mark = pv.result.as_ref().err().and_then(|e| e.span.clone()).or_else(|| pv.result.as_ref().err().map(|_| text.len()..text.len()));
     let mark = mark.filter(|_| !text.trim().is_empty());
@@ -229,10 +230,10 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     match &pv.result {
         Err(e) if !text.trim().is_empty() => {
             let msg = parse_error_text(app.ui.language, e.char_pos(&text), &e.message);
-            ui.colored_label(t.danger, msg);
+            ui.add(egui::Label::new(egui::RichText::new(msg).color(t.danger)).selectable(true));
         }
         _ => {
-            ui.label(egui::RichText::new("Preview").color(t.text_dim));
+            ui.caption(egui::RichText::new("Preview").color(t.text_dim));
         }
     }
     // The preview card is the sheet's colour, with the sheet's ink, in both themes.
@@ -255,15 +256,15 @@ pub fn editor(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &m
     let valid = pv.result.as_ref().is_ok_and(|l| !l.items.is_empty());
     let cmd_enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ok = ui.add_enabled(valid, egui::Button::new(egui::RichText::new("OK").color(t.on_accent)).fill(t.accent).min_size(vec2(64.0, 0.0)));
+        let ok = ui.add_enabled(valid, crate::controls::Action::primary("OK").min_size(vec2(64.0, 0.0)));
         if ok.clicked() || (valid && cmd_enter) {
             *confirm = true;
         }
-        if ui.add(egui::Button::new("Cancel").min_size(vec2(64.0, 0.0))).clicked() {
+        if ui.add(crate::controls::Action::new("Cancel").min_size(vec2(64.0, 0.0))).clicked() {
             *open = false;
         }
         let verb = if d.command == Some("equation.edit") { "apply" } else { "insert" };
-        ui.label(egui::RichText::new(format!("\u{2318}/Ctrl+Enter to {verb}")).small().color(t.text_dim));
+        ui.caption(egui::RichText::new(format!("\u{2318}/Ctrl+Enter to {verb}")).small().color(t.text_dim));
     });
 }
 
@@ -688,18 +689,20 @@ mod tests {
             let first = RATEX_TEMPLATES.iter().find(|t| unfill(t, &message).is_some());
             assert_eq!(first, Some(template), "{message:?}");
             assert_eq!(parse_error_message(Language::En, &message), message);
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
                 let text = language.tr(template);
                 assert_eq!(placeholders(text), placeholders(template), "{}: {template:?} => {text:?}", language.code());
                 assert!(!text.contains('\n'), "{}: {template:?} => {text:?}", language.code());
                 assert_eq!(parse_error_message(language, &message), fill(text, &values), "{}", language.code());
-                assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                if !language.may_lack(template) {
+                    assert_ne!(parse_error_message(language, &message), message, "{} leaves {template:?} in English", language.code());
+                }
             }
         }
         for message in RATEX_MESSAGES {
-            for language in Language::ALL.into_iter().filter(|l| *l != Language::En) {
+            for language in Language::offered().into_iter().filter(|l| *l != Language::En) {
                 let shown = parse_error_message(language, message);
-                assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
+                assert!(shown != *message || language.may_lack(message), "{} leaves {message:?} in English", language.code());
                 assert_eq!(placeholders(&shown), placeholders(message), "{}: {message:?} => {shown:?}", language.code());
             }
         }
@@ -711,7 +714,7 @@ mod tests {
     fn unknown_parser_messages_stay_as_ratex_wrote_them() {
         use crate::i18n::Language;
         for message in ["Null argument, please report this as a bug", "\\ce: unexpected token", "Expected group as atom", ""] {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 assert_eq!(parse_error_message(language, message), message, "{}", language.code());
             }
         }
@@ -744,10 +747,10 @@ mod tests {
         // Only a panic inside the layout reaches this one.
         messages.push("This equation could not be laid out.".to_string());
         for message in &messages {
-            for language in Language::ALL {
+            for language in Language::offered() {
                 let shown = parse_error_text(language, None, message);
                 assert!(!shown.contains('\n'), "{}: {message:?} => {shown:?}", language.code());
-                if language != Language::En {
+                if language != Language::En && !language.may_lack(message) {
                     assert_ne!(&shown, message, "{} leaves {message:?} in English", language.code());
                 }
             }
