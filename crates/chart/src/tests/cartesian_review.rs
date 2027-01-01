@@ -446,6 +446,19 @@ fn bubble_outlines_honor_the_series_line_settings() {
         .collect();
     assert!(!strokes.is_empty(), "the bubbles are drawn without outlines");
     assert!(strokes.iter().all(Option::is_none), "No Outline removes the bubble stroke: {strokes:?}");
+
+    let mut zero = c.clone();
+    zero.format.series.insert(0, ChartSeriesFormat { line_color: Some(red), line_width: Some(0.0), ..Default::default() });
+    let prims = render(&zero, &d, 640.0, 400.0, &ApproxMeasure);
+    let strokes: Vec<Option<(Rgba, f32)>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Circle { fill: Some(fill), stroke, .. } if fill[..3] == SERIES[..3] => Some(*stroke),
+            _ => None,
+        })
+        .collect();
+    assert!(!strokes.is_empty(), "the bubbles are drawn with a zero outline width");
+    assert!(strokes.iter().all(Option::is_none), "an explicit zero width suppresses the bubble stroke: {strokes:?}");
 }
 
 /// A line series with a zero endpoint still places the smallest positive value inside a

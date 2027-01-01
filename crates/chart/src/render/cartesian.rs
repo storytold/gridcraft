@@ -1165,8 +1165,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 None
             } else {
                 let color = spec.and_then(|f| f.line_color).unwrap_or(WHITE);
-                let width = spec.and_then(|f| f.line_width).filter(|w| *w > 0.0).unwrap_or(0.75);
-                Some((color, width))
+                let width = spec.and_then(|f| f.line_width).unwrap_or(0.75);
+                (width > 0.0).then_some((color, width))
             };
             for (p, sz) in bubbles {
                 let r = ((sz / smax).sqrt() as f32 * rmax).max(1.0);

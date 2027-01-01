@@ -442,7 +442,22 @@ fn a_clipped_area_border_is_not_closed_along_the_plot_edge() {
         !prims.iter().any(|p| matches!(p, Prim::Polygon { stroke: Some(_), .. })),
         "the area border is not a closed polygon on the clipped outline"
     );
-    assert!(prims.iter().any(|p| matches!(p, Prim::Line { color, .. } if *color == border)), "the border follows the area's contour");
+    let border_lines: Vec<&Vec<[f32; 2]>> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { pts, color, .. } if *color == border => Some(pts),
+            _ => None,
+        })
+        .collect();
+    assert!(!border_lines.is_empty(), "the border follows the area's contour");
+    let top = border_lines.iter().flat_map(|pts| pts.iter()).map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    for pts in border_lines {
+        for pair in pts.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let horizontal = (a[1] - b[1]).abs() < 0.01 && (a[0] - b[0]).abs() > 0.01;
+            assert!(!(horizontal && (a[1] - top).abs() < 0.01), "the clipped border has no horizontal segment along the plot top: {pts:?}");
+        }
+    }
 }
 
 #[test]
