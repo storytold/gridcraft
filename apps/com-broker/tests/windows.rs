@@ -55,7 +55,7 @@ fn run() -> Result<(), String> {
         let available = availability[index];
         if !available {
             let (_, _, reason) = resources[if index < 2 { 0 } else { index - 1 }];
-            println!("SKIP {name}: requires {reason}");
+            eprintln!("SKIP {name}: requires {reason}");
         }
         tests.push(
             Trial::test(name, move || {
