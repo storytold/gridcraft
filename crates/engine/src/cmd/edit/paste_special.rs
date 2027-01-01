@@ -1,4 +1,5 @@
 use super::clipboard::{What, update_pasted_hyperlink};
+use super::paste_charts::{ChartPaste, paste_charts};
 use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
@@ -127,6 +128,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     // paste with an operation keep them, as they keep the cell's format.
     let replace_notes = what == What::All && !link && op == "none";
     let unlocked = s.doc()?.unlocked_ranges.clone();
+    let mut chart_warnings: Vec<String> = Vec::new();
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -535,6 +537,32 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
+        let plain_all = what == What::All && !link && !transpose && op == "none" && !skip_blanks;
+        if cut_move || plain_all {
+            chart_warnings = paste_charts(
+                cx,
+                ChartPaste {
+                    src_wb: &src_wb,
+                    raw_src_wb: clip.raw_wb.as_deref().unwrap_or(&src_wb),
+                    clip_sheet: clip.sheet,
+                    src_sheet,
+                    src_sheet_name: &src_sheet_name,
+                    src_index,
+                    live_src,
+                    same_doc,
+                    cut_move,
+                    src,
+                    charts_packed: clip.charts_packed,
+                    packed_area_shifts: &clip.packed_area_shifts,
+                    chart_pack_shifts: &clip.chart_pack_shifts,
+                    dest_sheet,
+                    dest_name: &dest_name,
+                    at,
+                    tiles: (tiles_r, tiles_c),
+                    skip_rows: &skip_rows,
+                },
+            )?;
+        }
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
@@ -563,7 +591,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     if cut_move {
         s.clipboard = None;
     }
-    Ok(json!({"pasted": s.doc()?.selection.a1()}))
+    let mut out = json!({"pasted": s.doc()?.selection.a1()});
+    if !chart_warnings.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message(chart_warnings.join(" ")));
+        out["warnings"] = json!(chart_warnings);
+    }
+    Ok(out)
 }
 
 /// Most cells one Paste Link writes (it writes a formula into every cell of the copied area,
