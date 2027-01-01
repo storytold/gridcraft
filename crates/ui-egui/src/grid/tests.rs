@@ -151,6 +151,65 @@ fn select_data_removing_an_earlier_series_keeps_the_selected_series() {
 }
 
 #[test]
+fn deleting_a_series_without_a_snapshot_remaps_the_selection() {
+    use super::interact::delete_selected_object;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Q","A","B","C"],["Q1",1,2,3],["Q2",2,3,1],["Q3",3,1,2]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:D4","type":"column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    app.select_object_id(Some(id));
+    // No earlier sync_series_identity call: central reconciliation has no previous identity list.
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(usize::MAX),
+        "the exact planned removal index parks the deleted series selection"
+    );
+}
+
+#[test]
+fn deleting_a_duplicate_series_uses_its_index_not_the_first_identity_match() {
+    use super::interact::delete_selected_object;
+    let mut session = gridcraft_engine::Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range":"A1","values":[["Q","A","B","C"],["Q1",1,2,3],["Q2",2,3,1],["Q3",3,1,2]]})).unwrap();
+    let result = session.execute("insert.chart", json!({"range":"A1:D4","type":"column"})).unwrap();
+    let id = result["chart"].as_u64().unwrap() as u32;
+    // Make series 1 a duplicate of series 0; removing index 1 must not be inferred as index 0.
+    {
+        let d = session.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+        let first = sheet.charts[0].series[0].clone();
+        let duplicate = &mut sheet.charts[0].series[1];
+        duplicate.name = first.name;
+        duplicate.values = first.values;
+        duplicate.categories = first.categories;
+    }
+    let mut app = SheetApp::new(session, Default::default());
+    let ctx = egui::Context::default();
+    app.chart_context = Some(ctx.clone());
+    app.follow_active_window();
+    app.select_object_id(Some(id));
+    crate::chartview::sync_series_identity(&ctx, &app.session.active().unwrap().wb, false);
+    crate::chartview::select_element(&ctx, id, crate::chartview::ChartElement::Series(1));
+    let sh = app.session.active().unwrap().wb.active().unwrap().clone();
+    assert!(delete_selected_object(&mut app, &ctx, &sh));
+    assert_eq!(
+        crate::chartview::selected_element(&ctx, id),
+        crate::chartview::ChartElement::Series(usize::MAX),
+        "duplicate identities still use the exact removed index rather than matching series 0"
+    );
+}
+
+#[test]
 fn a_label_drag_stops_when_its_chart_is_replaced_under_the_same_id() {
     use super::interact::label_drag_target;
     let mut session = gridcraft_engine::Session::new();

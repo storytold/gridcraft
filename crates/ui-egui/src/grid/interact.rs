@@ -1427,17 +1427,26 @@ pub(super) fn delete_selected_object(app: &mut SheetApp, ctx: &egui::Context, sh
                 app.run_or_alert("chart.set", json!({"chart":id,"gridlines":false,"format":format}));
             }
             ChartElement::Series(i) if i < chart.series.len() && chart.series.len() > 1 => {
+                let central = app.chart_context.is_some();
+                if central {
+                    crate::chartview::plan_series_removal(ctx, id, i, chart.series.len());
+                }
                 match app.run("chart.selectData", json!({"chart":id,"removeSeries":[i]})) {
                     Ok(_) => {
-                        // `after_engine` reconciles every window centrally after Select Data:
-                        // surviving series keep their identity and the removed one becomes the
-                        // out-of-range sentinel, so a repeated Delete is consumed there. Without
-                        // an attached chart context (headless callers) apply the same remap here.
-                        if app.chart_context.is_none() {
+                        // `after_engine` reconciles every window centrally with the exact removed
+                        // index, so survivors keep their identity and the removed series becomes
+                        // the out-of-range sentinel without a second shift. Without an attached
+                        // chart context (headless callers) apply that remap here.
+                        if !central {
                             crate::chartview::remap_removed_series(ctx, id, i);
                         }
                     }
-                    Err(e) => app.alert(e), // the command failed: keep the series selected
+                    Err(e) => {
+                        if central {
+                            crate::chartview::cancel_series_removal(ctx, id);
+                        }
+                        app.alert(e); // the command failed: keep the series selected
+                    }
                 }
             }
             ChartElement::Series(i) if i >= chart.series.len() => {

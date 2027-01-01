@@ -197,6 +197,28 @@ fn remap_series_selections(ctx: &egui::Context, wb: u64, id: u32, generation: u6
     });
 }
 
+fn pending_series_removal_key(wb: u64, id: u32, generation: u64) -> egui::Id {
+    egui::Id::unique(("chart_pending_series_removal", wb, id, generation))
+}
+
+/// Tells the next identity sync for chart `id` that series `removed` was deleted at this exact
+/// index from a list of `before_len` series. The deletion path uses this because identity
+/// snapshots may be missing or contain duplicate series.
+pub(crate) fn plan_series_removal(ctx: &egui::Context, id: u32, removed: usize, before_len: usize) {
+    let wb = element_scope(ctx).0;
+    let generation = element_generation(ctx, id);
+    ctx.data_mut(|d| d.insert_temp(pending_series_removal_key(wb, id, generation), (removed, before_len)));
+}
+
+/// Discards a planned removal when the command that was going to apply it failed.
+pub(crate) fn cancel_series_removal(ctx: &egui::Context, id: u32) {
+    let wb = element_scope(ctx).0;
+    let generation = element_generation(ctx, id);
+    ctx.data_mut(|d| {
+        d.remove_temp::<(usize, usize)>(pending_series_removal_key(wb, id, generation));
+    });
+}
+
 /// Remaps every window's selection on chart `id` after series `removed` was deleted: selections
 /// above it shift down with their series, the removed series becomes the non-destructive
 /// out-of-range sentinel, and other elements and workbooks stay untouched.
@@ -273,9 +295,21 @@ pub(crate) fn sync_series_identity(ctx: &egui::Context, wb: &Workbook, invalidat
         for chart in &sheet.charts {
             let generation = chart_generation(ctx, wb_id, chart.id);
             let key = egui::Id::unique(("chart_series_identity", wb_id, chart.id, generation));
+            let pending_key = pending_series_removal_key(wb_id, chart.id, generation);
+            let planned = ctx.data_mut(|d| d.remove_temp::<(usize, usize)>(pending_key));
             let current = series_identity(chart);
             let previous = ctx.data_mut(|d| d.get_temp::<Vec<ChartSeriesIdentity>>(key));
-            if let Some(previous) = previous.as_ref()
+            let mut reconciled = false;
+            if let Some((removed, before_len)) = planned
+                && current.len() + 1 == before_len
+            {
+                // The deletion path knows the exact removed index, even without an earlier
+                // identity snapshot or with duplicate series identities.
+                remap_removed_series(ctx, chart.id, removed);
+                reconciled = true;
+            }
+            if !reconciled
+                && let Some(previous) = previous.as_ref()
                 && *previous != current
             {
                 if invalidate {

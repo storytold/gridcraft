@@ -897,30 +897,8 @@ fn glyph_mask(p: &Painter, galley: &Arc<egui::Galley>, top_left: Pos2, scale: f3
             }
         }
     }
-    if !any {
-        // Guarantee at least one covered sample whenever the mesh holds non-empty ink, even if
-        // every triangle was larger than the coarse-scan gate above.
-        'outer: for placed in &galley.rows {
-            let mesh = &placed.row.visuals.mesh;
-            for tri in mesh.indices.as_chunks::<3>().0 {
-                let Some(v0) = mesh.vertices.get(tri[0] as usize) else { continue };
-                let Some(v1) = mesh.vertices.get(tri[1] as usize) else { continue };
-                let Some(v2) = mesh.vertices.get(tri[2] as usize) else { continue };
-                let pts = [v0, v1, v2].map(|v| {
-                    let chart = top_left + placed.pos.to_vec2() + v.pos.to_vec2();
-                    let local = chart - origin;
-                    pos2(local.x * scale, local.y * scale)
-                });
-                let uvs = [v0, v1, v2].map(|v| v.uv);
-                if let Some((b, cov)) = atlas_ink_in_triangle(&uvs, &atlas.pixels, aw, ah)
-                    && place_glyph_ink(&mut alpha, w, h, &pts, b, cov)
-                {
-                    any = true;
-                    break 'outer;
-                }
-            }
-        }
-    }
+    // If per-triangle sampling found no ink, return no mask so the full label is painted as
+    // plain text instead of showing only a single recovered sample.
     any.then_some((Mask { w, h, alpha }, origin))
 }
 
@@ -1106,6 +1084,22 @@ mod tests {
         out.textures_delta.clear();
         let (mask, _) = mask.expect("a narrow label still produces a mask at the coarsest density");
         assert!(mask.alpha.iter().any(|&alpha| alpha > 0.0), "non-empty ink keeps at least one covered sample");
+    }
+
+    #[test]
+    fn a_multi_glyph_label_keeps_coverage_across_the_run() {
+        let ctx = egui::Context::default();
+        let mut mask = None;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = ui.painter().clone();
+            let galley = p.layout_no_wrap("AB".into(), egui::FontId::proportional(200.0), Color32::WHITE);
+            mask = glyph_mask(&p, &galley, Pos2::ZERO, MIN_SCALE);
+        });
+        out.textures_delta.clear();
+        let (mask, _) = mask.expect("a multi-glyph label keeps its mask at the coarsest density");
+        let columns: Vec<usize> = (0..mask.w).filter(|&x| (0..mask.h).any(|y| mask.alpha[y * mask.w + x] > 0.0)).collect();
+        assert!(columns.len() >= 2, "both glyphs of the run keep covered samples: {columns:?}");
     }
 
     #[test]
