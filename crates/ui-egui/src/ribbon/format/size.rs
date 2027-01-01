@@ -27,6 +27,18 @@ struct Edit {
     cancel: bool,
 }
 
+#[derive(Clone, Copy)]
+struct SizeDraft {
+    id: u32,
+    generation: u64,
+    width: f32,
+    height: f32,
+    width_original: f32,
+    height_original: f32,
+    width_edited: bool,
+    height_edited: bool,
+}
+
 /// A 20 px dimension glyph: a double-headed arrow alongside the edge it measures.
 fn dimension_glyph(ui: &Ui, rect: Rect, horizontal: bool, color: Color32) {
     let c = rect.center();
@@ -66,8 +78,18 @@ fn parse_points(text: &str, current: f64) -> Option<f64> {
     Some(inches * POINTS_PER_INCH)
 }
 
+/// One labelled spinner's identity: its caption, the widget id tag and the chart generation the
+/// draft belongs to.
+struct FieldSpec<'a> {
+    label: &'a str,
+    tag: &'static str,
+    generation: u64,
+    horizontal_glyph: bool,
+}
+
 /// One labelled spinner: 20 px glyph, then Excel's 69 px value box and 21 px stepper column.
-fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, tag: &'static str) -> Edit {
+fn field(ui: &mut Ui, spec: FieldSpec<'_>, value: &mut f32, edited: &mut bool, range: std::ops::RangeInclusive<f32>) -> Edit {
+    let FieldSpec { label, tag, generation, horizontal_glyph } = spec;
     let t = Tokens::get(ui.ctx());
     let mut edit = Edit::default();
     let (lo, hi) = (*range.start(), *range.end());
@@ -83,7 +105,9 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.0, t.input_border), StrokeKind::Inside);
         let split = rect.right() - 21.0;
         let text_rect = Rect::from_min_max(rect.min + vec2(5.0, 0.0), pos2(split - 4.0, rect.bottom()));
-        let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(Layout::left_to_right(Align::Center)));
+        let mut field_ui = ui.new_child(
+            egui::UiBuilder::new().id_salt(("chart_size_field", tag, generation)).max_rect(text_rect).layout(Layout::left_to_right(Align::Center)),
+        );
         // The model stays in points; the field reads and writes inches. Re-entering the displayed
         // hundredths keeps the exact points, so merely focusing the field cannot drift it.
         let current = f64::from(*value);
@@ -105,8 +129,8 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         let dec_rect = Rect::from_min_max(pos2(split, rect.center().y), rect.right_bottom());
         let lang = crate::i18n::current(ui.ctx());
         for (id, r, icon, name, delta) in [
-            (("inc", tag), inc_rect, Icon::ChevronUp, lang.tr_fill("Increase {name}", &[("name", label)]), STEP_POINTS),
-            (("dec", tag), dec_rect, Icon::Chevron, lang.tr_fill("Decrease {name}", &[("name", label)]), -STEP_POINTS),
+            (("inc", tag, generation), inc_rect, Icon::ChevronUp, lang.tr_fill("Increase {name}", &[("name", label)]), STEP_POINTS),
+            (("dec", tag, generation), dec_rect, Icon::Chevron, lang.tr_fill("Decrease {name}", &[("name", label)]), -STEP_POINTS),
         ] {
             let button = ui.interact(r, ui.scope_id().with(id), Sense::click());
             if button.is_pointer_button_down_on() {
@@ -120,6 +144,7 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
             icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(10.0, 10.0)), icon, t.text_dim);
             if button.clicked() {
                 *value = (*value + delta).clamp(lo, hi);
+                *edited = true;
                 edit.commit = true;
             }
             let enabled = ui.is_enabled();
@@ -129,8 +154,23 @@ fn field(ui: &mut Ui, horizontal_glyph: bool, label: &str, value: &mut f32, rang
         if resp.dragged() || resp.has_focus() {
             edit.active = true;
         }
-        if resp.changed() && !resp.has_focus() && !resp.dragged() {
+        let typed = resp.has_focus()
+            && ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Key { key: egui::Key::Backspace | egui::Key::Delete, pressed: true, .. }
+                    )
+                })
+            });
+        if typed || (resp.changed() && (resp.has_focus() || resp.dragged())) {
+            *edited = true;
+        }
+        if resp.changed() && !resp.has_focus() && !resp.dragged() && !resp.lost_focus() {
             // AccessKit Increment/Decrement/SetValue adjust the value without keyboard focus.
+            *edited = true;
             edit.commit = true;
         }
         if resp.drag_stopped() {
@@ -164,16 +204,44 @@ fn size_params(id: u32, current: (f32, f32), (width, height): (f32, f32), commit
 
 pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
     let t = Tokens::get(ui.ctx());
-    let draft = ui.scope_id().with(("ribbon_chart_size", app.ui_window()));
+    let generation = app
+        .session
+        .active_mut()
+        .map(|d| {
+            let sheet = d.wb.active_sheet();
+            d.chart_lifetime(sheet, id).generation
+        })
+        .unwrap_or(0);
+    let draft_key = ui.scope_id().with(("ribbon_chart_size", app.ui_window(), generation));
     let current = (chart.anchor.width, chart.anchor.height);
-    let (mut width, mut height) = match ui.data_mut(|d| d.get_temp::<(u32, f32, f32)>(draft)) {
-        Some((draft_id, width, height)) if draft_id == id => (width, height),
-        Some(_) => {
-            ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
-            current
+    let mut state = match ui.data_mut(|d| d.get_temp::<SizeDraft>(draft_key)) {
+        Some(mut draft) if draft.id == id && draft.generation == generation => {
+            if !draft.width_edited {
+                draft.width = current.0;
+                draft.width_original = current.0;
+            }
+            if !draft.height_edited {
+                draft.height = current.1;
+                draft.height_original = current.1;
+            }
+            draft
         }
-        None => current,
+        _ => {
+            ui.data_mut(|d| d.remove::<SizeDraft>(draft_key));
+            SizeDraft {
+                id,
+                generation,
+                width: current.0,
+                height: current.1,
+                width_original: current.0,
+                height_original: current.1,
+                width_edited: false,
+                height_edited: false,
+            }
+        }
     };
+    let (mut height, mut width) = (state.height, state.width);
+    let (mut height_edited, mut width_edited) = (state.height_edited, state.width_edited);
     let range = |value: f32| 20.0..=value.max(4000.0);
     let height_label = tr(ui, "Height");
     let width_label = tr(ui, "Width");
@@ -183,16 +251,32 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         .allocate_ui_with_layout(vec2(130.0, 77.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(13.0);
-            let height_edit = field(ui, false, height_label, &mut height, range(current.1), "height");
+            let height_edit = field(
+                ui,
+                FieldSpec { label: height_label, tag: "height", generation, horizontal_glyph: false },
+                &mut height,
+                &mut height_edited,
+                range(current.1),
+            );
             ui.add_space(16.0);
-            let width_edit = field(ui, true, width_label, &mut width, range(current.0), "width");
+            let width_edit = field(
+                ui,
+                FieldSpec { label: width_label, tag: "width", generation, horizontal_glyph: true },
+                &mut width,
+                &mut width_edited,
+                range(current.0),
+            );
             (height_edit, width_edit)
         })
         .inner;
+    state.height = height;
+    state.width = width;
+    state.height_edited = height_edited;
+    state.width_edited = width_edited;
 
     // The dialog launcher shares the group's caption line at its right edge, as Excel does.
     let launcher = Rect::from_min_size(pos2(content.left() + 110.0, content.bottom()), vec2(20.0, 15.0));
-    let button = ui.interact(launcher, ui.scope_id().with(("chart_size_launcher", id)), Sense::click());
+    let button = ui.interact(launcher, ui.scope_id().with(("chart_size_launcher", id, generation)), Sense::click());
     if button.is_pointer_button_down_on() {
         ui.painter().rect_filled(launcher.shrink(1.0), 3.0, t.pressed);
     } else if button.hovered() {
@@ -212,20 +296,22 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) {
         app.grid.pane = Some("formatChart".into());
     }
 
+    let _ = (state.width_original, state.height_original);
     if height_edit.cancel || width_edit.cancel {
-        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
+        ui.data_mut(|d| d.remove::<SizeDraft>(draft_key));
     } else if height_edit.commit || width_edit.commit {
-        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
-        // Send only a dimension the user actually changed: the other value in the draft can be
-        // stale after an external `chart.set`, and focus loss after Undo commits the stored size
-        // unchanged, which must not add an undo entry or clear redo.
-        if let Some(params) = size_params(id, current, (width, height), width_edit.commit, height_edit.commit) {
+        ui.data_mut(|d| d.remove::<SizeDraft>(draft_key));
+        // Send only a field the user actually edited: a pristine field refreshing from the model
+        // must not write its stale value back on focus loss.
+        if let Some(params) =
+            size_params(id, current, (state.width, state.height), width_edit.commit && state.width_edited, height_edit.commit && state.height_edited)
+        {
             act(app, "chart.set", params);
         }
-    } else if height_edit.active || width_edit.active {
-        ui.data_mut(|d| d.insert_temp(draft, (id, width, height)));
+    } else if height_edit.active || width_edit.active || state.width_edited || state.height_edited {
+        ui.data_mut(|d| d.insert_temp(draft_key, state));
     } else {
-        ui.data_mut(|d| d.remove::<(u32, f32, f32)>(draft));
+        ui.data_mut(|d| d.remove::<SizeDraft>(draft_key));
     }
 }
 

@@ -21,9 +21,10 @@ pub(super) fn draw(app: &mut SheetApp, ui: &mut Ui, id: u32, chart: &Chart) -> C
     ui.add_space(10.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
+        ui.set_max_width(308.0);
         // Excel's combo spans the group; the label lives under the group, not beside the control.
         let name = tr(ui, "Current Selection");
-        let combo = ComboBox::from_id_salt(("ribbon_chart_element", id)).width(308.0).selected_text(shown).show_ui(ui, |ui| {
+        let combo = ComboBox::from_id_salt(("ribbon_chart_element", id)).width(308.0).truncate().selected_text(shown).show_ui(ui, |ui| {
             for (choice, label) in &choices {
                 ui.selectable_value(&mut element, *choice, label.clone());
             }

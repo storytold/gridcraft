@@ -333,8 +333,9 @@ fn effect_padding(effects: &ChartEffects) -> f32 {
     if let Some(reflection) = &effects.reflection {
         // Same size normalization as `reflection_layer`: a missing or non-finite `size_y` renders
         // at 100%; a zero-sized reflection paints nothing and must not widen the mask padding.
+        // Distance moves the reflected layer during placement and needs no transparent margin.
         if reflection_scale(reflection) > 0.0 {
-            pad = pad.max(reflection.distance.unwrap_or(0.0) + reflection.blur.unwrap_or(0.0));
+            pad = pad.max(reflection.blur.unwrap_or(0.0));
         }
     }
     // Keep the full Gaussian support; `fit_effect_scale` lowers the sampling density until the
@@ -1253,8 +1254,9 @@ mod tests {
             ..Default::default()
         };
         let pad = effect_padding(&effects);
+        assert_eq!(pad, 2.0, "the reflection distance moves the layer during placement and adds no mask padding");
         let (scale, border, _) = fit_effect_scale(&effects, 40.0, 40.0, pad, 4.0, 4.0).expect("a bounded density exists");
-        assert!(scale < 4.0, "the density drops so the enlarged reflection fits: {scale}");
+        assert_eq!(scale, 4.0, "a large reflection distance no longer lowers the source mask density: {scale}");
         let glyph_w = (40.0 * scale).ceil() as usize + 2;
         let glyph_h = (40.0 * scale).ceil() as usize + 2;
         let (w, _, out_w, out_h) = reflection_dims(glyph_w, glyph_h, border, &effects).expect("reflection dims");
@@ -1274,7 +1276,7 @@ mod tests {
             reflection: Some(ChartReflection { blur: Some(90.0), distance: Some(100.0), ..Default::default() }),
             ..Default::default()
         };
-        assert_eq!(effect_padding(&default_size), 2.0 * 190.0 + 2.0, "missing size_y renders at 100% and keeps its padding");
+        assert_eq!(effect_padding(&default_size), 2.0 * 90.0 + 2.0, "missing size_y renders at 100% and keeps its blur padding only");
     }
 
     #[test]

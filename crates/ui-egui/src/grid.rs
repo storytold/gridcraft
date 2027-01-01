@@ -211,6 +211,8 @@ pub enum Drag {
         position: [f32; 2],
         size: [f32; 2],
         edited: bool,
+        /// Undo-stack length owned by this drag, so later drag steps merge only with its own entry.
+        undo_len: usize,
         /// The chart's lifetime when the drag began: a replacement that reuses the id is a new chart.
         lifetime: gridcraft_engine::ChartLifetime,
     },

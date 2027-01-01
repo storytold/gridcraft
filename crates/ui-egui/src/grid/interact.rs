@@ -182,6 +182,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                         .or(stored)
                         .unwrap_or_default();
                     let lifetime = app.session.active_mut().map(|d| d.chart_lifetime(wb.active_sheet(), obj.id)).unwrap_or_default();
+                    let undo_len = app.session.active().map_or(0, |d| d.undo.len());
                     label_drag = Some(Drag::ChartLabel {
                         id: obj.id,
                         legend,
@@ -189,6 +190,7 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
                         position,
                         size: [rect.width().max(1.0), rect.height().max(1.0)],
                         edited: false,
+                        undo_len,
                         lifetime,
                     });
                 }
@@ -869,7 +871,7 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 app.grid.drag = Drag::Move { grab, to: Some(src.start.offset_clamped(dr, dc)) };
                 scroll_by(app, auto);
             }
-            Drag::ChartLabel { id, legend, start, position, size, edited, lifetime } => {
+            Drag::ChartLabel { id, legend, start, position, size, edited, undo_len, lifetime } => {
                 let Some(chart) = label_drag_target(app, wb, sh, id, lifetime) else {
                     app.grid.drag = Drag::None;
                     return;
@@ -886,10 +888,9 @@ fn handle_dragging(app: &mut SheetApp, input: &InteractionInput<'_>) {
                     format.trendline_label_position = Some(new);
                 }
                 if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() {
-                    if edited {
-                        coalesce_last_undo(app);
-                    }
-                    app.grid.drag = Drag::ChartLabel { id, legend, start, position, size, edited: true, lifetime };
+                    let next_undo_len =
+                        if edited { coalesce_drag_undo(app, undo_len) } else { app.session.active().map_or(undo_len, |d| d.undo.len()) };
+                    app.grid.drag = Drag::ChartLabel { id, legend, start, position, size, edited: true, undo_len: next_undo_len, lifetime };
                 }
             }
             Drag::Object { .. } => drag_object(app, geo, sh, p),
@@ -1003,7 +1004,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
             // The release can be the first frame to report the pointer's final position, so the
             // label's last move lands here exactly as the drag frames computed it. Esc already
             // dropped a cancelled drag before this arm is reached.
-            Drag::ChartLabel { id, legend, start, position, size, edited, lifetime } => {
+            Drag::ChartLabel { id, legend, start, position, size, edited, undo_len, lifetime } => {
                 if resp.drag_stopped()
                     && let Some(p) = pos
                     // Escape ends the drag too: cancellation keeps the last preview instead of
@@ -1023,7 +1024,7 @@ fn handle_release(app: &mut SheetApp, input: &InteractionInput<'_>) {
                         format.trendline_label_position = Some(new);
                     }
                     if app.run("chart.set", json!({"chart":id,"format":format})).is_ok() && edited {
-                        coalesce_last_undo(app);
+                        coalesce_drag_undo(app, undo_len);
                     }
                 }
             }
@@ -1197,6 +1198,17 @@ fn coalesce_last_undo(app: &mut SheetApp) {
             d.undo.remove(n - 1);
         }
     }
+}
+
+/// Merges this drag's new step into the entry it owns, provided no intervening command added a
+/// history entry. Returns the undo length the drag now owns for its next frame.
+fn coalesce_drag_undo(app: &mut SheetApp, owned_len: usize) -> usize {
+    let Some(d) = app.session.active_mut() else { return owned_len };
+    let n = d.undo.len();
+    if n == owned_len + 1 && n >= 2 && d.undo[n - 1].label == d.undo[n - 2].label {
+        d.undo.remove(n - 1);
+    }
+    d.undo.len()
 }
 
 /// Starts a header resize drag: remembers the workbook and the redo stack it began with.

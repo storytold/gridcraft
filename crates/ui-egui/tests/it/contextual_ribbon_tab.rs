@@ -524,6 +524,25 @@ fn size_fields_read_and_write_inches() {
     assert_eq!(anchor.height, 200.0, "the stored Height is unchanged");
 }
 
+#[test]
+fn a_pristine_size_field_does_not_overwrite_an_external_resize_on_focus_loss() {
+    use egui::Key;
+
+    let (session, id) = session_with_chart();
+    let mut h = crate::common::harness_with(crate::common::builder().with_size(egui::vec2(1980.0, 800.0)), crate::common::app(session), 4);
+    h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Chart, id));
+    h.state_mut().ui.ribbon_tab = "Format".into();
+    h.run_steps(3);
+
+    h.get_by_role_and_label(Role::SpinButton, "Width").click();
+    h.run_steps(2);
+    h.state_mut().session.execute("chart.set", json!({"chart": id, "width": 400.0})).unwrap();
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    let anchor = h.state().session.doc().unwrap().wb.active().unwrap().charts.iter().find(|c| c.id == id).unwrap().anchor;
+    assert_eq!(anchor.width, 400.0, "focus loss from an unedited field preserves the external model update");
+}
+
 /// Selects a chart element in the ribbon's Current Selection combo.
 fn select_current_selection(h: &mut Harness, label: &str) {
     h.get_all_by_role(Role::ComboBox)

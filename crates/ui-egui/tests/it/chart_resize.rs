@@ -220,6 +220,8 @@ fn an_outside_click_closes_the_chart_menu_with_a_child_menu_open() {
     assert!(h.state().grid.object_menu.is_some());
     h.get_by_label("Change Chart Type").click();
     h.run_steps(3);
+    assert!(h.state().grid.object_menu.is_some(), "the root menu stays open while its child menu is shown");
+    let _ = h.get_by_label("Doughnut");
     let outside = {
         let app = h.state();
         let sh = app.session.doc().unwrap().wb.active().unwrap();

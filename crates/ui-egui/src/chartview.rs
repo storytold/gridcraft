@@ -251,12 +251,20 @@ fn reconcile_series_selections(
     previous: &[ChartSeriesIdentity],
     current: &[ChartSeriesIdentity],
 ) {
-    let single_removal = (previous.len() == current.len() + 1)
-        .then(|| (0..previous.len()).find(|&i| i <= current.len() && previous[..i] == current[..i] && previous[i + 1..] == current[i..]))
-        .flatten();
-    if let Some(removed) = single_removal {
+    let removal_candidates: Vec<usize> = if previous.len() == current.len() + 1 {
+        (0..previous.len()).filter(|&i| i <= current.len() && previous[..i] == current[..i] && previous[i + 1..] == current[i..]).collect()
+    } else {
+        Vec::new()
+    };
+    if let [removed] = removal_candidates.as_slice() {
         // The keyboard-delete path also uses this exact index remap.
-        remap_removed_series(ctx, id, removed);
+        remap_removed_series(ctx, id, *removed);
+        return;
+    }
+    if !removal_candidates.is_empty() {
+        // Duplicate identities make the removed index ambiguous; invalidate the series
+        // selections instead of guessing and letting a second Delete remove a survivor.
+        remap_series_selections(ctx, wb, id, generation, |_| None);
         return;
     }
     remap_series_selections(ctx, wb, id, generation, |index| previous.get(index).and_then(|old| current.iter().position(|new| new == old)));
@@ -698,7 +706,8 @@ pub(crate) fn element_at(ui: &egui::Ui, wb: &Workbook, si: usize, chart: &gridcr
                 return remember(ChartElement::PlotArea);
             }
             Prim::Rect { x, y, w, h, fill, .. }
-                if *w < chart.anchor.width * 0.95 && Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)).contains(p.to_pos2()) =>
+                if (drawing.owner(index).is_some() || *w < chart.anchor.width * 0.95)
+                    && Rect::from_min_size(pos2(*x, *y), vec2(*w, *h)).contains(p.to_pos2()) =>
             {
                 hit = true;
                 *fill
