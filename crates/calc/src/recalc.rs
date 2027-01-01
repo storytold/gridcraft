@@ -287,6 +287,10 @@ impl Calc {
 
     /// Rebuilds the graph from scratch.
     pub fn rebuild(&mut self, wb: &Workbook) {
+        self.rebuild_graph(wb, |_| {});
+    }
+
+    fn rebuild_graph(&mut self, wb: &Workbook, mut missing_result: impl FnMut(Key)) {
         self.saved_formulas.retain(|&key, saved| saved.same_formula(wb, key));
         self.graph = Graph::default();
         self.iterative = wb.calc.iterative;
@@ -308,6 +312,9 @@ impl Calc {
                     // A Python cell lays out its kept result, so it is calculated like a formula
                     // that reads nothing: its spill is blocked and unblocked like a formula's.
                     self.graph.insert((si, c), Node { areas: Vec::new(), dynamic: false });
+                } else if cell.formula.is_some() && cell.value.is_empty() {
+                    // A formula we couldn't parse has no graph node. Keep any result the file supplied.
+                    missing_result((si, c));
                 }
             }
         }
@@ -412,7 +419,14 @@ impl Calc {
     }
 
     fn recalc_all_recording(&mut self, wb: &mut Workbook, retained: Option<&mut HashMap<Key, SavedFormulaReason>>) {
-        self.rebuild(wb);
+        let mut missing = Vec::new();
+        self.rebuild_graph(wb, |key| missing.push(key));
+        // As in cells_changed, set the error before a dependent can read a blank.
+        for (sheet, at) in missing {
+            if let Some(cell) = wb.sheet_mut(sheet).and_then(|sh| sh.cells.get_mut(at)) {
+                cell.value = Value::Error(CellError::Name);
+            }
+        }
         // The layout the sheets hold now decides who keeps cells two arrays both want.
         // (A Python cell that holds a spill counts too, as it does in the incremental pass.)
         let mut areas: HashMap<Key, RangeRef> = HashMap::default();
