@@ -63,7 +63,7 @@ use crate::IoError;
 use crate::ReadReport;
 use crate::package::Package;
 use crate::passthrough::MAX_KEPT_PART;
-use crate::web_conn::{attr, held_ids, kept_part_in};
+use crate::web_conn::{attr, held_ids, kept_part_in, value};
 use crate::write::{NS_MAIN, NS_REL, XML_DECL};
 use crate::xml::{El, esc_attr};
 
@@ -1184,6 +1184,9 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
     }
     let mut reader = Reader::from_str(text);
     let mut root = ConnectionsRoot::default();
+    let spreadsheet_ml = |ns: &str| ns == NS_MAIN || ns == NS_STRICT;
+    // The prefixes the root gives the SpreadsheetML namespace, "" for the default one.
+    let mut prefixes: HashSet<String> = HashSet::new();
     let mut depth = 0usize;
     loop {
         let start = usize::try_from(reader.buffer_position()).ok()?;
@@ -1204,15 +1207,25 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
         let name = e.name();
         let name: &str = name.as_ref();
         let (prefix, local) = name.split_once(':').map_or((None, name), |(p, l)| (Some(p), l));
+        let declaration = prefix.map_or_else(|| "xmlns".to_string(), |p| format!("xmlns:{p}"));
         if depth == 0 {
             if local != "connections" {
                 return None;
             }
             root.tag = (start, usize::try_from(reader.buffer_position()).ok()?);
             root.name = name.to_string();
-            let ns = attr(&e, &prefix.map_or_else(|| "xmlns".to_string(), |p| format!("xmlns:{p}")))?;
-            if ns != NS_MAIN && ns != NS_STRICT {
+            let ns = attr(&e, &declaration)?;
+            if !spreadsheet_ml(&ns) {
                 return None;
+            }
+            for a in e.attributes().with_checks(false).flatten() {
+                let key: &str = a.key.as_ref();
+                let declared = if key == "xmlns" { Some("") } else { key.strip_prefix("xmlns:") };
+                if let Some(declared) = declared
+                    && spreadsheet_ml(&value(&a))
+                {
+                    prefixes.insert(declared.to_string());
+                }
             }
             root.ns = prefix.map(|_| ns);
             if empty {
@@ -1221,9 +1234,9 @@ fn connections_root(text: &str) -> Option<ConnectionsRoot> {
         } else if local == "connection" {
             let id = attr(&e, "id").and_then(|v| v.trim().parse().ok());
             root.used.extend(id);
-            if depth == 1
-                && let Some(name) = attr(&e, "name")
-            {
+            // One in another namespace is not the workbook's, though it takes its id.
+            let ours = depth == 1 && attr(&e, &declaration).map_or_else(|| prefixes.contains(prefix.unwrap_or_default()), |ns| spreadsheet_ml(&ns));
+            if ours && let Some(name) = attr(&e, "name") {
                 // The name alone could be another source's: type 5 is an OLE DB source, which the
                 // Data Model is, and 102 is worksheet data in the model.
                 match attr(&e, "type").as_deref().map(str::trim) {
