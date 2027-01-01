@@ -873,13 +873,14 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, stated: Opt
         return;
     }
     let default = sh.default_row_height;
-    // Fast path: rows of default-size, unwrapped content keep the default height.
+    // Plain rows keep a stated height on open, but return to the default on edits and AutoFit.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
         st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap
     });
     if plain {
-        if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
+        if stated.is_none()
+            && sh.rows.get(&row).is_some_and(|i| i.size.is_some())
             && let Some(shm) = wb.sheet_mut(si)
             && let Some(e) = shm.rows.get_mut(&row)
         {
@@ -894,7 +895,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, stated: Opt
     }
     // A row that states no height has the sheet's default (ECMA-376 Part 1, 18.3.1.81).
     let own = stated.unwrap_or(default);
-    let mut need: f32 = default;
+    let mut need: f32 = 0.0;
     // The cell loop must not rescan every merge per cell: the merges touching this row are
     // picked out once, and per cell the candidates are re-checked (normally none or a couple;
     // a sheet with many merges and many saved columns would otherwise scan all of them per
@@ -937,9 +938,15 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, stated: Opt
         let h = if lines > 1.0 { (one_line * lines + 5.0).ceil() } else { line };
         need = need.max(h.min(546.0));
     }
+    // On open, grow only if the content needs more room. A larger sheet default is not itself a reason
+    // to grow, and rounding a fit to the default must never shrink the row.
+    let size = (need - default >= 0.5).then_some(need);
+    if stated.is_some_and(|height| need <= height || size.unwrap_or(default) <= height) {
+        return;
+    }
     let Some(shm) = wb.sheet_mut(si) else { return };
     let e = shm.rows.entry(row).or_default();
-    e.size = if (need - default).abs() < 0.5 { None } else { Some(need) };
+    e.size = size;
     if *e == gridcraft_model::LineInfo::default() {
         shm.rows.remove(&row);
     }

@@ -133,3 +133,48 @@ fn a_row_opens_at_the_height_it_states_when_that_holds_its_text() {
     assert!((sh.row_height(0) - px(21.0)).abs() < 0.01, "21 points hold 16 point text, the row opened at {} px", sh.row_height(0));
     assert!(sh.row_height(1) > px(18.0) + 1.0, "18 points are too low for 16 point text");
 }
+
+#[test]
+fn opening_grows_only_the_short_automatic_row_to_the_sheet_default() {
+    let mut wb = gridcraft_engine::model::Workbook::new();
+    let style = wb.styles.derive(StyleId::DEFAULT, |s| s.font.size = 18.0);
+    let sh = wb.sheet_mut(0).unwrap();
+    sh.default_row_height = 43.0;
+    // The line fits in 31 px but not 15. Even the taller estimate (about 33 px) is below the default.
+    for row in 0..4 {
+        sh.set_value(CellRef::new(row, 0), Value::text("Kale"));
+        sh.set_style(CellRef::new(row, 0), style);
+    }
+    sh.rows.entry(0).or_default().size = Some(15.0);
+    sh.rows.entry(1).or_default().size = Some(31.0);
+    let custom = sh.rows.entry(3).or_default();
+    custom.size = Some(15.0);
+    custom.custom = true;
+
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let heights = |sh: &gridcraft_engine::model::Sheet| [0, 1, 2, 3].map(|r| (sh.rows.get(&r).and_then(|i| i.size), sh.row_height(r)));
+    let (raw, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut expected = heights(raw.sheet(0).unwrap());
+    assert_eq!(expected, [(Some(15.0), 15.0), (Some(31.0), 31.0), (None, 43.0), (Some(15.0), 15.0)]);
+    let (opened, _) = gridcraft_engine::io::open_bytes("rows.xlsx", &bytes).unwrap();
+    expected[0] = expected[2]; // Grow to the default without storing a height.
+    assert_eq!(heights(opened.sheet(0).unwrap()), expected);
+}
+
+#[test]
+fn opening_does_not_round_a_fitting_wrapped_row_down_to_the_estimate() {
+    let mut wb = gridcraft_engine::model::Workbook::new();
+    let style = wb.styles.derive(StyleId::DEFAULT, |s| {
+        s.font.size = 12.0;
+        s.align.wrap = true;
+    });
+    let sh = wb.sheet_mut(0).unwrap();
+    let at = CellRef::new(0, 0);
+    sh.set_value(at, Value::text("Tea\nKale"));
+    sh.set_style(at, style);
+    // The two lines need just under the stored height, by less than half a pixel.
+    sh.rows.entry(0).or_default().size = Some(px(34.0));
+    let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+    let (opened, _) = gridcraft_engine::io::open_bytes("rows.xlsx", &bytes).unwrap();
+    assert!((opened.sheet(0).unwrap().row_height(0) - px(34.0)).abs() < 0.01);
+}
