@@ -963,11 +963,8 @@ fn indexed_match(index: &BTreeMap<Vec<ScalarKey>, Option<usize>>, identity: &[(u
     }
 }
 
-/// `ORDERBY` gets the least additional relation columns appended when its columns (together with
-/// `PARTITIONBY`) do not uniquely identify every relation row. The documented OFFSET rule is to
-/// sort each partition by that extended set and to use it to identify the current row; an already
-/// unique ordering, a `MATCHBY` clause and an expression key are left unchanged, and an ordering
-/// no schema column can make unique is an error.
+/// The ordering extended with relation columns when needed to identify each row in its partition,
+/// and any ordering values already evaluated during that check. `MATCHBY` leaves the order alone.
 type DisambiguatedClause = (WindowClause, Option<Vec<Vec<Scalar>>>);
 
 fn disambiguated_clause(
@@ -1003,9 +1000,6 @@ fn disambiguated_clause(
         })
     };
     if has_expression_key {
-        // Evaluate the ordering expressions once per row first: when their values (together with
-        // any partition columns) already identify every row, no tie-breaker is appended and a
-        // derived column never becomes an identity constraint.
         let mut base_positions = Vec::with_capacity(columns.len());
         for (table, column) in &columns {
             base_positions.push(relation_position(ev, relation, *table, *column)?);
@@ -1019,6 +1013,11 @@ fn disambiguated_clause(
                 base_positions.push(position);
             }
         }
+        if unique(&base_positions) {
+            return Ok((clause, None));
+        }
+        // Evaluate ordering expressions only if the stored ORDERBY and PARTITIONBY columns
+        // leave ties. The sort reuses these values whether or not it needs extra keys.
         let mut precomputed_order = Vec::with_capacity(relation.rows.len());
         for (row_position, row) in relation.rows.iter().enumerate() {
             ctx.rows.push(frame_for_index(ev, relation, row, row_position));

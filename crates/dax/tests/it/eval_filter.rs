@@ -4532,11 +4532,20 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = evaluator(&model);
-        let source = r#"ADDCOLUMNS(EXCEPT(VALUES(T[K]), {3}), "Prev", MAXX(OFFSET(-1, EXCEPT(VALUES(T[K]), {3}), ORDERBY([K])), [K]))"#;
+        for relation in
+            ["EXCEPT(VALUES(T[K]), {3})", "INTERSECT(VALUES(T[K]), {1, 2})", "UNION(INTERSECT(VALUES(T[K]), {1}), EXCEPT(VALUES(T[K]), {1, 3}))"]
+        {
+            let source = format!(r#"ADDCOLUMNS({relation}, "Prev", MAXX(OFFSET(-1, {relation}, ORDERBY([K])), [K]))"#);
+            let expr = parse_expression(&source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("set operation keeps model origins");
+            assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]], "{source}");
+        }
+        let source = r#"OFFSET(0, UNION(VALUES(T[K]), ROW("K", 4)), ORDERBY([K]))"#;
         let expr = parse_expression(source).expect("parses");
         let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-        let table = evaluator.evaluate_table(&bound).expect("set operation keeps model origins");
-        assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Blank], vec![Scalar::Integer(2), Scalar::Integer(1)]]);
+        let error = evaluator.evaluate_table(&bound).expect_err("UNION operands disagree on the column's origin");
+        assert!(error.message.contains("model-backed"), "{}", error.message);
     }
 
     #[test]
@@ -4550,11 +4559,12 @@ mod inner {
         };
         model.parse_formulas().expect("model parses");
         let evaluator = evaluator(&model);
-        let source = "INDEX(1, T, ORDERBY(RUNNINGSUM(T[Amount])))";
-        let expr = parse_expression(source).expect("parses");
-        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
-        let table = evaluator.evaluate_table(&bound).expect("expression key is evaluated once per row");
-        assert_eq!(table.rows.len(), 1);
+        for source in ["INDEX(1, T, ORDERBY(RUNNINGSUM(T[Amount])))", "INDEX(1, T, ORDERBY(RUNNINGSUM(T[Amount]), T[Id]))"] {
+            let expr = parse_expression(source).expect("parses");
+            let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+            let table = evaluator.evaluate_table(&bound).expect("expression key is evaluated once per row");
+            assert_eq!(table.rows, vec![vec![Scalar::Integer(1), Scalar::Integer(1)]], "{source}");
+        }
     }
 
     #[test]

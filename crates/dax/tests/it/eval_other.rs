@@ -1340,6 +1340,32 @@ mod inner {
         let result = evaluator.evaluate_table(&bound).expect("evaluates");
         let ranks: Vec<&Scalar> = result.rows.iter().map(|row| &row[2]).collect();
         assert_eq!(ranks, vec![&Scalar::Decimal(1.0), &Scalar::Decimal(2.0)]);
+
+        let source = r#"ADDCOLUMNS(A, "N", RANK(SKIP, SUMMARIZE(A, A[Amount], "Id", 1), ORDERBY(A[Amount])))"#;
+        let expr = parse_expression(source).expect("parses");
+        let bound = Binder::new(&model).bind_expression(&expr).expect("binds");
+        let result = evaluator.evaluate_table(&bound).expect("evaluates");
+        assert_eq!(result.column(2), [Scalar::Integer(1), Scalar::Integer(2)]);
+    }
+
+    #[test]
+    fn rank_and_rownumber_use_the_region_origin_before_the_computed_amount() {
+        let relation = r#"SUMMARIZE(Sales, Sales[Region], "Amount", SUM(Sales[Amount]))"#;
+        let order = "ORDERBY([Amount], DESC, Sales[Region])";
+        let source = format!(r#"ADDCOLUMNS(Sales, "R", RANK(SKIP, {relation}, ORDERBY([Amount], DESC)), "N", ROWNUMBER({relation}, {order}))"#);
+        let result = eval_table(&source).expect("the region identifies the summarized row");
+        assert_eq!(result.column(result.column_index("R").expect("R")), [2, 2, 2, 1, 4].map(Scalar::Integer));
+        assert_eq!(result.column(result.column_index("N").expect("N")), [2, 3, 2, 1, 4].map(Scalar::Integer));
+    }
+
+    #[test]
+    fn rank_and_rownumber_keep_model_matches_when_derived_values_conflict() {
+        let relation = r#"CROSSJOIN(Sales, UNION(ROW("Slot", 1, "Marker", 1), ROW("Slot", 2, "Marker", 2)))"#;
+        for call in [format!("RANK(SKIP, {relation}, ORDERBY([Slot]))"), format!("ROWNUMBER({relation}, ORDERBY([Slot]))")] {
+            let source = format!(r#"ADDCOLUMNS(CROSSJOIN(Sales, ROW("Slot", 1, "Marker", 3)), "N", {call})"#);
+            let error = eval_table(&source).expect_err("neither model match has both derived values");
+            assert!(error.contains("more than one relation row matches"), "{error}");
+        }
     }
 
     #[test]

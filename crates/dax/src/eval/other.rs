@@ -975,29 +975,6 @@ enum CurrentRow {
     Ambiguous(Vec<usize>),
 }
 
-/// The model `(table, column)` origins the relation's output columns carry: each column's recorded
-/// origin, or the model column of the same name on the relation's lineage table. A relation that
-/// mixes model tables (a `SUMMARIZECOLUMNS` across tables) lists one origin per column.
-fn relation_origin_columns(ev: &Evaluator<'_>, table: &TableValue) -> Vec<(usize, usize)> {
-    let mut columns = Vec::new();
-    for position in 0..table.columns.len() {
-        let origin = table.column_origin(position).or_else(|| {
-            if table.origins.iter().any(Option::is_some) {
-                return None;
-            }
-            let lineage = table.lineage?;
-            let name = &table.columns.get(position)?.name;
-            ev.model().column_index(lineage, name).map(|model_column| (lineage, model_column))
-        });
-        if let Some(origin) = origin
-            && !columns.contains(&origin)
-        {
-            columns.push(origin);
-        }
-    }
-    columns
-}
-
 /// Identifies the current row by the innermost frame of the relation's table(s) (or by a
 /// single-value filter context when there is no row context).
 fn current_row_index(
@@ -1008,7 +985,13 @@ fn current_row_index(
     partition: &[&BoundExpr],
     ctx: &Context,
 ) -> Result<CurrentRow, EvalError> {
-    let origins = relation_origin_columns(ev, table);
+    let column_origins = ev.resolved_origins(table);
+    let mut origins = Vec::new();
+    for &origin in column_origins.iter().flatten() {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
     // A relation with no model origin (a table constructor, for instance) carries no model column
     // to identify the current row with: its own columns match the current row context by name.
     if origins.is_empty() {
@@ -1159,15 +1142,21 @@ fn current_row_index(
         && match_by.is_empty()
         && let Some(frame) = relation_frame
     {
-        for (position, column) in table.columns.iter().enumerate() {
-            if !relation_column_is_derived(ev, table, position) {
-                continue;
-            }
-            let Some(value) = frame_derived_value(frame, &column.name) else { continue };
+        let derived: Vec<(usize, &Scalar)> = table
+            .columns
+            .iter()
+            .zip(column_origins)
+            .enumerate()
+            .filter(|(_, (_, origin))| origin.is_none())
+            .filter_map(|(position, (column, _))| frame_derived_value(frame, &column.name).map(|value| (position, value)))
+            .collect();
+        if !derived.is_empty() {
             let matching: Vec<usize> = candidates
                 .iter()
                 .copied()
-                .filter(|&index| table.rows.get(index).and_then(|row| row.get(position)).is_some_and(|candidate| identity_match(candidate, &value)))
+                .filter(|&index| {
+                    derived.iter().all(|&(position, value)| table.rows[index].get(position).is_some_and(|candidate| identity_match(candidate, value)))
+                })
                 .collect();
             if !matching.is_empty() {
                 candidates = matching;
@@ -1177,32 +1166,16 @@ fn current_row_index(
     Ok(if candidates.len() > 1 { CurrentRow::Ambiguous(candidates) } else { CurrentRow::Unique(candidates[0]) })
 }
 
-/// Whether the relation column at `position` is derived: it carries no recorded origin, and the
-/// relation's lineage table holds no model column of the same name. A plain model table has
-/// lineage but no recorded origins, so its model columns are not derived.
-fn relation_column_is_derived(ev: &Evaluator<'_>, table: &TableValue, position: usize) -> bool {
-    if table.column_origin(position).is_some() {
-        return false;
-    }
-    let Some(column) = table.columns.get(position) else { return false };
-    if table.origins.iter().any(Option::is_some) {
-        // The relation records the origin of its other columns: this one is computed.
-        return true;
-    }
-    let Some(lineage) = table.lineage else { return true };
-    ev.model().column_index(lineage, &column.name).is_none()
-}
-
 /// The value of the frame's computed cell named `name`: a model-backed cell that happens to share
 /// the name describes another column, so it does not answer.
-fn frame_derived_value(frame: &RowFrame, name: &str) -> Option<Scalar> {
+fn frame_derived_value<'a>(frame: &'a RowFrame, name: &str) -> Option<&'a Scalar> {
     frame
         .names
         .iter()
         .enumerate()
         .rev()
         .find(|(index, column)| column.eq_ignore_ascii_case(name) && frame.model_columns.get(*index).is_some_and(Option::is_none))
-        .and_then(|(index, _)| frame.values.get(index).cloned())
+        .and_then(|(index, _)| frame.values.get(index))
 }
 
 /// The relation row a relation without model lineage identifies: the current row context's values

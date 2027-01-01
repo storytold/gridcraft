@@ -190,30 +190,38 @@ fn beta_dist(ev: &Evaluator<'_>, args: &[BoundExpr], ctx: &mut Context) -> Resul
             if log_tail.is_nan() || log_tail > 0.0 {
                 return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }
+            // An overflowing negative log tail gives a cumulative probability of one.
             (-log_tail.exp_m1()).clamp(0.0, 1.0)
         } else if beta == 1.0 {
             (alpha * log_z).exp().clamp(0.0, 1.0)
-        } else if z > 0.0 && z < 1.0 {
-            let threshold = (alpha + 1.0) / (alpha + beta + 2.0);
-            let value = if z > 0.5 && complement_z > 0.0 && complement_z < 1.0 && z >= threshold {
+        } else if z > 0.5 && complement_z > 0.0 && complement_z < 1.0 {
+            if alpha.max(beta) > 1.0e6 && alpha.min(beta) > 100.0 {
+                return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
+            }
+            // Compare in the complementary coordinate so the switch still works when z rounds
+            // to one. Below the switch, compute the lower tail directly to avoid cancellation.
+            let complement_threshold = (beta + 1.0) / (alpha + beta + 2.0);
+            if complement_z <= complement_threshold {
                 let tail = reg_inc_beta(complement_z, beta, alpha);
                 if !tail.is_finite() {
                     return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
                 }
                 (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
             } else {
-                reg_inc_beta(z, alpha, beta)
-            };
+                let log_front = alpha * log_z + beta * log_one_minus_z - ln_beta(alpha, beta);
+                let cf = beta_cf_complement(alpha, beta, z, complement_z);
+                let value = (log_front + cf.ln() - alpha.ln()).exp();
+                if !cf.is_finite() || cf <= 0.0 || !value.is_finite() {
+                    return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
+                }
+                value.clamp(0.0, 1.0)
+            }
+        } else if z < 1.0 {
+            let value = reg_inc_beta(z, alpha, beta);
             if !value.is_finite() {
                 return Err(domain("BETA.DIST", "the beta cumulative distribution did not converge (non-finite result)"));
             }
             value
-        } else if complement_z > 0.0 && complement_z < 1.0 {
-            let tail = reg_inc_beta(complement_z, beta, alpha);
-            if !tail.is_finite() {
-                return Err(domain("BETA.DIST", "the beta tail did not converge (non-finite result)"));
-            }
-            (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
         } else {
             let tail = (beta * log_one_minus_z - beta.ln() - ln_beta(alpha, beta)).exp();
             (1.0 - tail.clamp(0.0, 1.0)).clamp(0.0, 1.0)
@@ -1826,22 +1834,37 @@ fn beta_cf_impl(a: f64, b: f64, x: f64, one_minus: Option<f64>) -> f64 {
         // Form dimensionless ratios before multiplying by `x`: `(a + step) * (sum + step)` overflows
         // for a huge shape even when the product with `x` is small and representable.
         let first = (step / (a_minus + doubled)) * ((b - step) / (a + doubled)) * x;
-        d = 1.0 + first * d;
+        let d_offset = first * d;
+        let c_offset = first / c;
+        d = 1.0 + d_offset;
         if d == 0.0 {
             d = tiny;
         }
-        c = 1.0 + first / c;
+        c = 1.0 + c_offset;
         if c == 0.0 {
             c = tiny;
         }
-        d = 1.0 / d;
-        h *= d * c;
+        h *= (1.0 / d) * c;
         let second = -((a + step) / (a + doubled)) * ((sum + step) / (a_plus + doubled)) * x;
-        d = 1.0 + second * d;
+        if let Some(complement) = one_minus
+            && (second + 1.0).abs() < 0.125
+            && d_offset.abs() < 0.125
+            && c_offset.abs() < 0.125
+        {
+            // Near -1, forming the second coefficient before adding 1 loses precision. Write
+            // it as -(1 - r)(1 + s)x and keep the first step's offsets from 1 as well.
+            let r = step / (a + doubled);
+            let s = (b - step - 1.0) / (a_plus + doubled);
+            let residual = complement + x * (r - (1.0 - r) * s);
+            d = (residual + d_offset) / d;
+            c = (residual + c_offset) / c;
+        } else {
+            d = 1.0 + second * (1.0 / d);
+            c = 1.0 + second / c;
+        }
         if d == 0.0 {
             d = tiny;
         }
-        c = 1.0 + second / c;
         if c == 0.0 {
             c = tiny;
         }
