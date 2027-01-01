@@ -340,3 +340,40 @@ fn insert_function_keeps_the_category_column_clear_of_long_names() {
         assert!(x + w < column, "{name} ends at {} and the category column starts at {column}", x + w);
     }
 }
+
+#[test]
+fn insert_function_category_picker_chooses_a_category_with_arrows_and_enter() {
+    use egui::accesskit::Role;
+    let mut h = formulas_tab(1440.0);
+    click(&mut h, "Insert Function");
+    h.run_steps(3);
+    assert_eq!(h.state().dialog.as_ref().and_then(|d| d.values.get("category")), Some(&json!("Most Recently Used")));
+
+    h.input_mut().events.extend([key_event(Key::Tab, true), key_event(Key::Tab, false)]);
+    h.run_steps(5);
+    assert!(h.get_by_role(Role::ComboBox).is_focused(), "Tab focuses the category Picker");
+
+    // Open with Enter, move down to "All" and then "Financial", and pick with Enter.
+    for key in [Key::Enter, Key::ArrowDown, Key::ArrowDown, Key::Enter] {
+        h.input_mut().events.extend([key_event(key, true), key_event(key, false)]);
+        h.run_steps(3);
+    }
+    let d = h.state().dialog.as_ref().expect("Enter on a category row keeps Insert Function open");
+    assert_eq!(d.name, "insertFunction");
+    assert_eq!(d.values.get("category"), Some(&json!("Financial")));
+    assert!(h.get_by_role(Role::ComboBox).is_focused(), "focus returns to the category Picker");
+}
+
+#[test]
+fn title_bar_more_commands_menu_runs_a_focused_item_on_enter() {
+    let mut h = formulas_tab(1440.0);
+    let before = h.state().session.documents().len();
+    h.get_by_label("More commands").click();
+    h.run_steps(3);
+    h.get_by_label("New Workbook").focus();
+    h.run_steps(2);
+    h.input_mut().events.extend([key_event(Key::Enter, true), key_event(Key::Enter, false)]);
+    h.run_steps(3);
+    assert_eq!(h.state().session.documents().len(), before + 1, "Enter runs the focused More commands item");
+    assert!(h.query_by_label("New Workbook").is_none(), "Enter closes the popup menu");
+}

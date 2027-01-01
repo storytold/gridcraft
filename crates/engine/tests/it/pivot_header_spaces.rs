@@ -95,3 +95,22 @@ fn axis_command_does_not_pick_a_value_caption_of_the_same_name() {
     assert_eq!(pivot.rows[0].sort, gridcraft_engine::model::PivotSort::Desc);
     assert_eq!(pivot.values[0].func, gridcraft_engine::model::PivotFunc::Average);
 }
+
+/// #3739 with #1447: a save before a refresh keeps the fields after a header is renamed, and the
+/// names it keeps have the spaces the headers had.
+#[test]
+fn a_renamed_header_keeps_the_cached_names_with_their_spaces() {
+    let mut s = source();
+    run(&mut s, "selection.set", json!({"range": "A1"}));
+    run(&mut s, "insert.pivotTable", json!({"rows": ["Region"], "values": ["Sales", "Qty"]}));
+    assert_eq!(first_pivot(&s).cache_fields, ["Region ", " Sales ", "Qty"]);
+    run(&mut s, "cell.set", json!({"sheet": "Sheet1", "cell": "B1", "input": " Net "}));
+
+    let saved = run(&mut s, "file.saveBytes", json!({"format": "xlsx"}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "file.open", json!({"name": "p.xlsx", "base64": saved["base64"]}));
+    let pivot = first_pivot(&reopened);
+    assert_eq!(pivot.cache_fields, ["Region ", " Sales ", "Qty"]);
+    assert_eq!((pivot.rows.len(), pivot.values.len()), (1, 2), "{pivot:?}");
+    assert_eq!((pivot.rows[0].source_col.as_str(), pivot.values[0].source_col.as_str()), ("Region ", " Sales "));
+}

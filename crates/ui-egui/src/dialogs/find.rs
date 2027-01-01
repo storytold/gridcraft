@@ -1,3 +1,4 @@
+use crate::controls::EditorUi as _;
 use egui::Modifiers;
 use gridcraft_engine::model::Visibility;
 
@@ -21,7 +22,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     }
     ui.horizontal(|ui| {
         for tab in ["Find", "Replace"] {
-            if ui.selectable_label(d.tab == tab, tab).clicked() {
+            if ui.choice(d.tab == tab, tab).clicked() {
                 d.tab = tab.into();
             }
         }
@@ -29,7 +30,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let mut what = d.values.get("what").and_then(Json::as_str).unwrap_or("").to_string();
     let mut with = d.values.get("with").and_then(Json::as_str).unwrap_or("").to_string();
     ui.horizontal(|ui| {
-        let label = ui.label("Find what:");
+        let label = ui.caption("Find what:");
         let r = ui.add(egui::TextEdit::singleline(&mut what).desired_width(260.0)).labelled_by(label.id);
         // Like Excel, the cursor starts in "Find what" - asked for once, so clicking another field still works.
         if !d.values.contains_key("focused") {
@@ -39,17 +40,17 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     });
     if d.tab == "Replace" {
         ui.horizontal(|ui| {
-            let label = ui.label("Replace with:");
-            ui.add(egui::TextEdit::singleline(&mut with).desired_width(244.0)).labelled_by(label.id);
+            let label = ui.caption("Replace with:");
+            ui.add(crate::controls::Input::new(&mut with).desired_width(244.0)).labelled_by(label.id);
         });
     }
     let mut case = d.values.get("matchCase").and_then(Json::as_bool).unwrap_or(false);
     let mut whole = d.values.get("wholeCell").and_then(Json::as_bool).unwrap_or(false);
     let mut wb = d.values.get("within").and_then(Json::as_str) == Some("workbook");
     ui.horizontal(|ui| {
-        ui.checkbox(&mut case, "Match case");
-        ui.checkbox(&mut whole, "Match entire cell contents");
-        ui.checkbox(&mut wb, "Within workbook");
+        ui.check(&mut case, "Match case");
+        ui.check(&mut whole, "Match entire cell contents");
+        ui.check(&mut wb, "Within workbook");
     });
     d.values.insert("what".into(), json!(what));
     d.values.insert("with".into(), json!(with));
@@ -73,7 +74,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     let base = json!({"what": what, "matchCase": case, "wholeCell": whole, "within": within});
     ui.horizontal(|ui| {
         if d.tab == "Replace" {
-            if ui.button("Replace All").clicked() {
+            if ui.action("Replace All").clicked() {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(true);
@@ -82,7 +83,7 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                     Err(e) => app.message = Some(("Find and Replace".into(), crate::clean_error(&e))),
                 }
             }
-            if ui.button("Replace").clicked() {
+            if ui.action("Replace").clicked() {
                 let mut p = base.clone();
                 p["with"] = json!(with);
                 p["all"] = json!(false);
@@ -90,12 +91,12 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
                 let _ = app.run("edit.find", base.clone());
             }
         }
-        if ui.button("Find All").clicked() {
+        if ui.action("Find All").clicked() {
             let mut p = base.clone();
             p["all"] = json!(true);
             d.result = app.run("edit.find", p).ok();
         }
-        if ui.button("Find Next").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+        if ui.action("Find Next").clicked() || (!crate::controls::any_popup_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))) {
             if let Err(e) = app.run("edit.find", base.clone()) {
                 app.message = Some(("Find and Replace".into(), crate::clean_error(&e)));
             }
@@ -105,17 +106,29 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
     if let Some(r) = &d.result
         && let Some(list) = r["results"].as_array()
     {
-        ui.separator();
-        ui.label(format!("{} cell(s) found", list.len()));
-        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-            for item in list {
-                let label = format!(
-                    "{}  {}  {}",
-                    item["sheet"].as_str().unwrap_or(""),
-                    item["cell"].as_str().unwrap_or(""),
-                    item["value"].as_str().unwrap_or("")
-                );
-                if ui.selectable_label(false, label).clicked() {
+        ui.rule();
+        ui.caption(format!("{} cell(s) found", list.len()));
+        let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+        let row_step = row_height + ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical().id_salt("find-all-results").max_height(180.0).show_rows(ui, row_height, list.len(), |ui, rows| {
+            let row_width = ui.available_width();
+            for (index, item) in rows.clone().zip(list.get(rows).unwrap_or_default()) {
+                let sheet = item["sheet"].as_str().unwrap_or("");
+                let cell = item["cell"].as_str().unwrap_or("");
+                let raw_value = item["value"].as_str().unwrap_or("");
+                let preview = single_line_value(raw_value);
+                let label = format!("{sheet}  {cell}  {preview}");
+                let mut row = crate::controls::Action::new(label).frame(false).truncate().min_size(egui::vec2(row_width, row_height));
+                if !raw_value.is_empty() {
+                    row = row.tooltip(raw_value);
+                }
+                let response = ui.push_id(index, |ui| ui.add(row)).inner;
+                if response.gained_focus() {
+                    // Reveal one neighbor above and below so virtualized `show_rows` draws the
+                    // next/previous row before the next Tab or Shift+Tab press.
+                    ui.scroll_to_rect(response.rect.expand2(egui::vec2(0.0, row_step)), None);
+                }
+                if response.clicked() {
                     if let Some(s) = item["sheet"].as_str() {
                         let _ = app.run("sheet.activate", json!({"sheet": s}));
                     }
@@ -125,6 +138,27 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             }
         });
     }
+}
+
+/// Collapses line breaks into single spaces so virtualized Find All rows stay one line tall.
+fn single_line_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains(['\n', '\r']) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len());
+    let mut prev_break = false;
+    for ch in value.chars() {
+        if matches!(ch, '\n' | '\r') {
+            if !prev_break {
+                out.push(' ');
+                prev_break = true;
+            }
+        } else {
+            out.push(ch);
+            prev_break = false;
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// What the Go To dialog lists: the named ranges of every sheet, then the references gone to
@@ -145,13 +179,18 @@ pub(super) fn go_to_entries(app: &SheetApp) -> Vec<String> {
 fn go_to_sheets(app: &SheetApp, ui: &mut egui::Ui, row_height: f32) -> Option<(u64, u64)> {
     let doc = app.session.active()?;
     let sheets: Vec<_> = doc.wb.sheets.iter().filter(|sheet| sheet.visibility == Visibility::Visible).collect();
-    ui.label(app.ui.language.tr("Visible sheets"));
+    ui.caption(app.ui.language.tr("Visible sheets"));
+    let row_step = row_height + ui.spacing().item_spacing.y;
     let mut target = None;
     egui::ScrollArea::vertical().id_salt("go-to-sheets").max_height(100.0).show_rows(ui, row_height, sheets.len(), |ui, rows| {
         for sheet in sheets.get(rows).unwrap_or_default() {
             let id = (doc.uid, sheet.uid.get());
             let scope = egui::UiBuilder::new().scope_id(ui.scope_id().with(id));
-            if ui.scope_builder(scope, |ui| ui.button(&sheet.name)).inner.clicked() {
+            let resp = ui.scope_builder(scope, |ui| ui.action(&sheet.name)).inner;
+            if resp.gained_focus() {
+                ui.scroll_to_rect(resp.rect.expand2(egui::vec2(0.0, row_step)), None);
+            }
+            if resp.clicked() {
                 target = Some(id);
             }
         }
@@ -167,7 +206,7 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         d.result.as_ref().and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_str).map(str::to_owned).collect()).unwrap_or_default();
     let current = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
     // A workbook can hold thousands of names: only the rows in view are laid out.
-    let row_height = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y;
+    let row_height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
     if let Some((doc_id, sheet_id)) = go_to_sheets(app, ui, row_height) {
         // A sheet button owns Enter, even if committing the edit opens a validation alert.
         ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
@@ -188,36 +227,81 @@ pub(super) fn go_to(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confi
         }
         return;
     }
-    ui.label(lang.tr("Named ranges and recent references"));
-    let mut refocus = false;
-    egui::ScrollArea::vertical().id_salt("go-to-references").max_height(160.0).auto_shrink([false, true]).show_rows(
-        ui,
-        row_height,
-        entries.len(),
-        |ui, rows| {
-            for n in entries.get(rows).unwrap_or_default() {
-                let resp = ui.selectable_label(current == *n, n);
-                if resp.clicked() || resp.double_clicked() {
-                    d.values.insert("reference".into(), json!(n));
-                    refocus = true;
+    let list_label = lang.tr("Named ranges and recent references");
+    ui.caption(list_label);
+    let prev_ref_id = ui.make_persistent_id("go-to-prev-reference");
+    let prev_ref = if d.focus_initialized { ui.data(|data| data.get_temp::<String>(prev_ref_id)) } else { None };
+    let mut focus_reference = false;
+    if !entries.is_empty() {
+        use craft_behavior::{Selection, keyed};
+        use craft_ui::contract::{Bind, Props as _, SelectMode, ShowCollection as _, Sizing};
+        use craft_ui::list::{List, ListRow};
+
+        let current_idx = entries.iter().position(|n| *n == current);
+        let mut reveal = None;
+        if prev_ref.as_deref() != Some(current.as_str())
+            && let Some(i) = current_idx
+        {
+            d.list_index = i;
+            reveal = Some(i);
+        }
+        let mut selected = current_idx.map_or_else(Selection::default, Selection::single);
+        let mut lead = Some(d.list_index.min(entries.len() - 1));
+        let rows: Vec<usize> = (0..entries.len()).collect();
+        let source = keyed(&rows, |&i| i);
+        let out = ui
+            .push_id("go-to-references-list", |ui| {
+                let mut list = List::new(list_label)
+                    .id(ui.make_persistent_id("go-to-references"))
+                    .listbox()
+                    .select(SelectMode::Single)
+                    .primary_picks(true)
+                    .sizing(Sizing::FillWidth)
+                    .max_rows(7)
+                    .selection(Bind::bound(&mut selected))
+                    .keyboard_lead(Bind::bound(&mut lead));
+                if let Some(i) = reveal {
+                    list = list.reveal(i);
                 }
-                if resp.double_clicked() {
-                    *confirm = true;
-                }
-            }
-        },
-    );
+                list.show_items(ui, &source, &mut |&i, _| ListRow::new(entries[i].clone()).option())
+            })
+            .inner;
+        let list = crate::controls::resolve_dialog_list(ui.ctx(), &selected, out, true);
+        if let Some(i) = list.keyboard_lead {
+            d.list_index = i;
+        }
+        if let Some(i) = list.chosen {
+            d.list_index = i;
+            d.values.insert("reference".into(), json!(entries[i]));
+        }
+        if list.confirm {
+            *confirm = true;
+        }
+        focus_reference = list.completed_primary_click && !*confirm;
+    }
     let mut r = d.values.get("reference").and_then(Json::as_str).unwrap_or("").to_string();
+    ui.data_mut(|data| data.insert_temp(prev_ref_id, r.clone()));
+    let mut reference_edited = false;
     ui.horizontal(|ui| {
-        let label = ui.label(lang.tr("Reference:"));
-        let response = ui.text_edit_singleline(&mut r).labelled_by(label.id);
-        if refocus || !d.focus_initialized {
+        let label = ui.caption(lang.tr("Reference:"));
+        let response = ui.add(egui::TextEdit::singleline(&mut r).id_salt("go-to-reference")).labelled_by(label.id);
+        reference_edited = response.changed();
+        if focus_reference {
+            let mut state = egui::text_edit::TextEditState::load(&response.ctx, response.id).unwrap_or_default();
+            let end = egui::text::CCursor::new(r.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(&response.ctx, response.id);
+            response.request_focus();
+        } else if !d.focus_initialized {
             d.focus_initialized = response.has_focus();
             response.request_focus();
         }
     });
+    if reference_edited && let Some(i) = entries.iter().position(|n| *n == r) {
+        d.list_index = i;
+    }
     d.values.insert("reference".into(), json!(r.clone()));
-    if ui.button("Special…").clicked() {
+    if ui.action("Special…").clicked() {
         app.open_dialog("goToSpecial", json!({}));
         return;
     }

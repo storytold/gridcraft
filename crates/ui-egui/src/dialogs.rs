@@ -39,8 +39,8 @@ use find::go_to_entries;
 pub(crate) use names::insert_name;
 use names::pasteable_names;
 pub(crate) use ref_edit::SHEET_DELETED;
-pub(crate) use show::build_params;
 pub use show::show;
+pub(crate) use show::{DialogTabStops, build_params, clear_dialog_tab_state, focus_dialog_on_tab};
 pub(crate) use sort_dialog::{grid_sense, refuse_sheet_change};
 use zoom::zoom_preset;
 
@@ -97,6 +97,8 @@ pub struct Dialog {
     original_link_text: Option<String>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
+    /// Cached one-line previews for the Command Journal dialog.
+    journal_cache: Option<show::JournalCache>,
 }
 
 /// A formula box in point mode, as in Excel: a click on the grid writes the cell's absolute
@@ -296,6 +298,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 
@@ -325,6 +328,7 @@ impl Dialog {
             pick: None,
             original_link_text: None,
             refs: ref_edit::RefBoxes::default(),
+            journal_cache: None,
         }
     }
 
@@ -778,7 +782,7 @@ impl Dialog {
                 "Remove Duplicates",
                 "data.removeDuplicates",
                 vec![
-                    Text { key: "range", label: "Range:" },
+                    Ref { key: "range", label: "Range:" },
                     Check { key: "header", label: "My data has headers" },
                     Text { key: "columnsText", label: "Columns (blank = all, e.g. A,C):" },
                 ],
@@ -1302,6 +1306,7 @@ mod tests {
         assert!(!want.starts_with("Goal Seeking"));
     }
 
+    /// The selected range is offered through RefEdit and edits reach the command.
     #[test]
     fn remove_duplicates_prefills_the_selection_and_submits_the_edited_range() {
         let mut session = gridcraft_engine::Session::default();
@@ -1310,7 +1315,7 @@ mod tests {
         let mut app = SheetApp::new(session, Default::default());
         let mut dialog = Dialog::open(&mut app, "removeDuplicates", json!({})).unwrap();
         assert_eq!(dialog.values.get("range"), Some(&json!("B2:C5")));
-        assert!(dialog.fields.iter().any(|field| matches!(field, Field::Text { key: "range", .. })));
+        assert!(dialog.fields.iter().any(|field| matches!(field, Field::Ref { key: "range", .. })));
         assert_eq!(build_params(&dialog)["range"], "B2:C5");
         dialog.set_value("range", json!("D2:E6"));
         assert_eq!(build_params(&dialog)["range"], "D2:E6");
