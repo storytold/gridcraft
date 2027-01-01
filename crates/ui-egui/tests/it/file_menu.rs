@@ -597,6 +597,51 @@ fn saving_what_an_ansi_file_cannot_hold_asks_for_an_encoding() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Save in Another Encoding? says what every encoding would lose, not only the file's own: in a
+/// Windows-1256 file, picking Windows-1252 would also lose the Arabic the file holds. Cancel leaves
+/// the file as it was.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_encoding_question_warns_about_the_encoding_picked() {
+    use egui::accesskit::Role::RadioButton;
+    #[allow(clippy::disallowed_methods)] // native-only test: a unique temp dir name
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ui-encoding-loss-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("arabic.csv");
+    let original = b"\xe3\xd1\xcd\xc8\xc7\r\n";
+    std::fs::write(&path, original).unwrap();
+    let mut h = harness(Services::default());
+    // Only the labels' text matters here: the pinned fonts may have no Arabic face.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.state_mut().run("file.open", serde_json::json!({"path": path})).unwrap();
+    h.state_mut().run("cell.set", serde_json::json!({"cell": "A2", "input": "😀"})).unwrap();
+    let ask = |h: &mut egui_kittest::Harness<'static, SheetApp>| {
+        h.state_mut().run("file.save", serde_json::json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name()), Some("textEncoding"));
+    };
+    ask(&mut h);
+    h.get_by_role_and_label(RadioButton, "UTF-8 (suggested: holds every character)");
+    h.get_by_role_and_label(RadioButton, "UTF-16 LE (Unicode)");
+    h.get_by_role_and_label(RadioButton, "Windows-1256 (Arabic): 😀 become ?");
+    let latin = "Windows-1252 (ANSI): م, ر, ح, ب, ا, 😀 become ?";
+    h.get_by_role_and_label(RadioButton, latin).click();
+    h.run_steps(2);
+    h.get_by_label(" Cancel ").click();
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original, "Cancel leaves the file's bytes alone");
+    // Confirming writes exactly what the label said.
+    ask(&mut h);
+    h.get_by_role_and_label(RadioButton, latin).click();
+    h.run_steps(2);
+    h.get_by_label("   OK   ").click();
+    h.run_steps(3);
+    assert_eq!(std::fs::read(&path).unwrap(), b"?????\r\n?\r\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Options › Show page breaks reflects and switches the active sheet's page breaks (Excel's
 /// "Display options for this worksheet").
 #[test]

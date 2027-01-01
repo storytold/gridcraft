@@ -55,6 +55,15 @@ pub fn decode_text_as(bytes: &[u8]) -> (String, TextEncoding) {
     (text, encoding)
 }
 
+/// The characters of `text` that `encoding` can't hold, each once, in order; none for the Unicode
+/// encodings. These are what [`encode_text`] lists, or writes as `?` with `replace`.
+pub fn lost_chars(text: &str, encoding: TextEncoding) -> Vec<char> {
+    match encoding {
+        TextEncoding::Windows1252 | TextEncoding::Windows1256 => encode_text(text, encoding, false).err().unwrap_or_default(),
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom | TextEncoding::Utf16Le | TextEncoding::Utf16Be => Vec::new(),
+    }
+}
+
 /// Encodes text in `encoding`, with its byte order mark if it has one. Windows-1252 holds only
 /// 256 characters: the others are listed in `Err` (each once, in order) and nothing is encoded,
 /// unless `replace` is set, when they become `?`, as Excel writes them.

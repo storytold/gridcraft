@@ -140,9 +140,11 @@ CRLF, which turned an ANSI file's `é` into two bytes and a UTF-16 file into UTF
 read from text still gets UTF-8 without a BOM and CRLF.
 
 Windows-1252 and Windows-1256 hold 256 characters each. When the text has others (`č`, `ć`, an
-emoji), nothing is written: `file.save` and `file.exportCsv` answer `{saved: false, encoding, unencodable, suggested}`
-and the interface asks which encoding to use, suggesting UTF-8, which holds every character. Excel
-writes `?` for them; here that happens only when someone picks Windows-1252 in that dialog (or
+emoji), nothing is written: `file.save` and `file.exportCsv` answer `{saved: false, encoding, unencodable, losses, suggested}`
+and the interface asks which encoding to use, suggesting UTF-8, which holds every character. `losses`
+lists, for each encoding that would lose any, the characters it can't hold, and the dialog shows them
+beside it: picking Windows-1252 for a Windows-1256 file also loses the Arabic the file holds. Excel
+writes `?` for them; here that happens only when someone picks such an encoding in that dialog (or
 passes `encoding`). An encoding chosen there that holds everything becomes the file's, so the next
 save doesn't ask; keeping Windows-1252 asks again next time. Paths that can't ask (`save_bytes`,
 and `file.save` or `file.exportCsv` run by the CLI or MCP) fail with the characters named instead

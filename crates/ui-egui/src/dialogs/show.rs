@@ -855,22 +855,22 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
 fn text_encoding(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, confirm: &mut bool, open: &mut bool) {
     use gridcraft_engine::model::TextEncoding;
     let get = |k: &str| d.values.get(k).and_then(Json::as_str).unwrap_or("").to_string();
-    let (own, suggested, command) = (get("encoding"), get("suggested"), get("command"));
-    let lost = get("unencodable").chars().map(String::from).collect::<Vec<_>>().join(", ");
-    ui.label(format!("This file is in {}, which can't hold {lost}.", get("encodingName")));
+    let (suggested, command) = (get("suggested"), get("command"));
+    // What each encoding would lose, this file's and any other: picking another ANSI encoding can
+    // lose characters this one holds.
+    let list = |chars: &str| gridcraft_engine::io::char_list(&chars.chars().collect::<Vec<_>>());
+    let lost = |e: TextEncoding| d.values.get("losses").and_then(|l| l.get(e.id())).and_then(Json::as_str).filter(|l| !l.is_empty()).map(list);
+    ui.label(format!("This file is in {}, which can't hold {}.", get("encodingName"), list(&get("unencodable"))));
     ui.label("Which encoding should it be saved in?");
     ui.add_space(4.0);
     let mut choice = d.values.get("choice").and_then(Json::as_str).map_or_else(|| suggested.clone(), str::to_string);
-    for e in TextEncoding::ALL {
-        let label = if e.id() == own {
-            format!("{}: {lost} become ?", e.name())
-        } else if e.id() == suggested {
-            format!("{} (suggested: holds every character)", e.name())
-        } else {
-            e.name().to_string()
-        };
-        ui.radio_value(&mut choice, e.id().to_string(), label);
-    }
+    let labels = TextEncoding::ALL.map(|e| match lost(e) {
+        Some(lost) => format!("{}: {lost} become ?", e.name()),
+        None if e.id() == suggested => format!("{} (suggested: holds every character)", e.name()),
+        None => e.name().to_string(),
+    });
+    let mut entries = labels.iter();
+    ui.options("Encoding", &mut choice, TextEncoding::ALL.map(|e| (e.id().to_string(), entries.next().map_or("", String::as_str))));
     d.values.insert("choice".into(), json!(choice));
     ok_cancel(ui, confirm, open);
     if *confirm {

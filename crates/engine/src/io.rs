@@ -672,7 +672,7 @@ pub(crate) fn unencodable(encoding: TextEncoding, chars: &[char]) -> EngineError
 }
 
 /// The first few of `chars`, for a message: `č, ć, đ`.
-pub(crate) fn char_list(chars: &[char]) -> String {
+pub fn char_list(chars: &[char]) -> String {
     const SHOWN: usize = 10;
     let mut s = chars.iter().take(SHOWN).map(char::to_string).collect::<Vec<_>>().join(", ");
     if chars.len() > SHOWN {

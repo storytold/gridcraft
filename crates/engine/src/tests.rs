@@ -4731,6 +4731,19 @@ fn saving_characters_the_file_encoding_cannot_hold_asks_first() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The question says what each encoding would lose, not only the file's own: a Windows-1256 file's
+/// Arabic letters are lost in Windows-1252, and only there.
+#[test]
+fn the_encoding_question_lists_what_each_encoding_would_lose() {
+    let mut s = s();
+    s.execute("file.open", json!({"name": "arabic.csv", "base64": crate::io::base64_encode(b"\xe3\xd1\xcd\xc8\xc7;5\r\n")})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("مرحبا"));
+    s.execute("cell.set", json!({"cell": "A2", "input": "😀é"})).unwrap();
+    let r = s.execute("file.exportCsv", json!({"path": "never-written.csv"})).unwrap();
+    assert_eq!((r["saved"].clone(), r["encoding"].clone(), r["unencodable"].clone()), (json!(false), json!("windows-1256"), json!("😀")));
+    assert_eq!(r["losses"], json!({"windows-1252": "مرحبا😀", "windows-1256": "😀"}));
+}
+
 /// `file.exportCsv` writes displayed text by default (Excel's Save As CSV); `values: true` writes the
 /// raw values for automation: full precision, ISO dates and times.
 #[test]
