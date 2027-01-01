@@ -367,7 +367,7 @@ fn base_tool_definitions() -> Vec<Value> {
             "save_workbook",
             "Save workbook",
             "Save the active workbook. The format follows the extension (.xlsx default; .csv/.tsv save the active sheet; .json; .html). \
-             Without `path` saves to the workbook's current file; one opened as a macro-enabled package with a VBA project stays one, also when it is named .xlsx. Check `warnings` in the result: it lists what the format could not keep.",
+             Without `path` saves to the workbook's current file; one opened as a macro-enabled package stays one, also when it is named .xlsx. Check `warnings` in the result: it lists what the format could not keep.",
             obj(json!({"path": string("Destination path")}), &[]),
             false,
         ),

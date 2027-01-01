@@ -223,8 +223,8 @@ pub struct DocState {
     pub content_kind: Option<io::FileKind>,
     /// The SpreadsheetML package kind the file was opened as (`.xlsx`, `.xlsm`, `.xltx`,
     /// `.xltm`), read from the package's workbook content type. An ordinary Save writes a
-    /// macro-enabled kind back even when the file's name says otherwise if a VBA project is loaded,
-    /// and any kind when the name gives none (#4351).
+    /// macro-enabled kind back even when the file's name says otherwise, and any kind when the name
+    /// gives none (#4351).
     pub package_kind: Option<gridcraft_xlsx::XlsxKind>,
     /// Whether the document's current file carries the VBA project in memory: it did when the
     /// file was opened, and it does after a save that wrote a macro-enabled package. An ordinary

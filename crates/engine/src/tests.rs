@@ -4999,12 +4999,12 @@ fn ordinary_save_refuses_to_strip_a_vba_project_it_cannot_keep() {
 }
 
 /// #4351: an ordinary Save writes the package type a known extension gives, except that a file
-/// opened as macro-enabled with a VBA project stays so under a name that isn't. An
+/// opened as macro-enabled stays so under a name that isn't, with a VBA project or without. An
 /// unknown or missing extension gives no type: the file stays the type it was opened as. Save As
 /// goes by the extension.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn ordinary_save_writes_the_package_type_of_the_name_unless_that_drops_the_vba_project() {
+fn ordinary_save_writes_the_package_type_of_the_name_unless_that_drops_the_macro_type() {
     use gridcraft_xlsx::XlsxKind;
     let nonce = unique_nonce();
     let dir = std::env::temp_dir().join(format!("gridcraft-vba-by-name-{}-{nonce}", std::process::id()));
@@ -5037,9 +5037,9 @@ fn ordinary_save_writes_the_package_type_of_the_name_unless_that_drops_the_vba_p
         ("plain.xlsm", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::MacroWorkbook, false),
         ("plain.xltx", XlsxKind::Workbook, false, XlsxKind::Workbook, XlsxKind::Template, false),
         ("template.xlsm", XlsxKind::Template, false, XlsxKind::Template, XlsxKind::MacroWorkbook, false),
-        ("macro_novba.xlsx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::Workbook, false),
-        ("macro_novba.xltx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::Template, false),
-        ("macro_template_novba.xlsx", XlsxKind::MacroTemplate, false, XlsxKind::MacroTemplate, XlsxKind::Workbook, false),
+        ("macro_novba.xlsx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, false),
+        ("macro_novba.xltx", XlsxKind::MacroWorkbook, false, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, false),
+        ("macro_template_novba.xlsx", XlsxKind::MacroTemplate, false, XlsxKind::MacroTemplate, XlsxKind::MacroTemplate, false),
         ("macro_vba.xlsx", XlsxKind::MacroWorkbook, true, XlsxKind::MacroWorkbook, XlsxKind::MacroWorkbook, true),
         // Both names are macro-enabled types: the extension decides.
         ("macro_template.xlsm", XlsxKind::MacroTemplate, true, XlsxKind::MacroTemplate, XlsxKind::MacroWorkbook, true),
