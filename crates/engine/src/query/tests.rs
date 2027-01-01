@@ -628,3 +628,17 @@ fn hostile_parameters_are_errors_not_panics() {
     run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": empty}}));
     assert!(matches!(&s.doc().unwrap().wb.queries[0].source, QuerySource::Csv { .. }));
 }
+
+#[test]
+fn a_value_that_cant_be_read_is_left_empty_and_a_deleted_column_stays_out() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({}));
+    let steps = json!([{"op": "promoteHeaders"}, {"op": "changeType", "columns": [{"column": "A", "type": "whole"}]}]);
+    let source = json!({"kind": "text", "text": "A,B,C\n1,x,y\nTotal,z,w\n"});
+    let made = run(&mut s, "query.create", json!({"name": "q", "source": source, "steps": steps, "sheet": "Sheet1", "cell": "A1"}));
+    assert_eq!(made["errors"], 1, "{made}");
+    assert_eq!((cell(&s, "Sheet1", "A2"), cell(&s, "Sheet1", "A3")), (Value::number(1.0), Value::Empty));
+    run(&mut s, "home.deleteColumns", json!({"range": "B:B"}));
+    let again = run(&mut s, "query.refresh", json!({"name": "q"}));
+    assert_eq!((&again["range"], cell(&s, "Sheet1", "B1")), (&json!("A1:B3"), Value::text("C")));
+}

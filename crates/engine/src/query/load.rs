@@ -70,12 +70,15 @@ fn type_format(t: ColType) -> Option<&'static str> {
     }
 }
 
-/// Header names made unique ignoring case (a table's columns must be).
+/// Header names made unique ignoring case (a table's columns must be). One without a name gets the
+/// first `Column1`, `Column2`… that none has.
 fn table_headers(columns: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(columns.len());
     let mut taken = std::collections::HashSet::new();
-    for (i, c) in columns.iter().enumerate() {
-        let base = if c.trim().is_empty() { format!("Column{}", i + 1) } else { c.chars().take(255).collect() };
+    let given: std::collections::HashSet<String> = columns.iter().map(|c| c.to_lowercase()).collect();
+    let mut free = (1..).map(|n: usize| format!("Column{n}")).filter(|n| !given.contains(&n.to_lowercase()));
+    for c in columns {
+        let base = if c.trim().is_empty() { free.next().unwrap_or_default() } else { c.chars().take(255).collect() };
         let mut n = base.clone();
         let mut k = 2;
         while !taken.insert(n.to_lowercase()) {
@@ -127,21 +130,28 @@ enum Slot {
 }
 
 /// The columns of a refreshed table, left to right, each with the old column it takes its place
-/// from. `old` are the table's headers now, `loaded` the ones the last load wrote and `new` the
-/// result's. Columns stay where the user has them; result columns the table doesn't have yet
-/// follow the last one of the query, and columns the query no longer gives go.
-fn layout(old: &[String], loaded: &[String], new: &[String]) -> Vec<(Slot, Option<usize>)> {
-    let at = |list: &[String], n: &str| list.iter().position(|x| x.to_lowercase() == n.to_lowercase());
+/// from. `old` are the table's headers now, `load` has the ones the last load wrote and `new` are
+/// the result's; `alike(i, j)` says whether the table's column `i` holds what the result's column
+/// `j` does. Columns stay where the user has them; result columns the table never had follow the
+/// last one of the query, and columns the query no longer gives go. Those the user deleted stay
+/// out: they are added to `load.removed`.
+fn layout(old: &[String], load: &mut QueryLoad, new: &[String], alike: impl Fn(usize, usize) -> bool) -> Vec<(Slot, Option<usize>)> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let at = |list: &[String], n: &str| list.iter().position(|x| same(x, n));
+    let in_old = |n: &str| at(old, n).is_some();
+    // The query's columns the table doesn't have: their header was typed over, or they were deleted.
+    let mut missing: Vec<&String> = load.columns.iter().filter(|n| !in_old(n)).collect();
+    let loaded = &load.columns;
     let mut placed = vec![false; new.len()];
     let mut out = Vec::new();
     for (i, name) in old.iter().enumerate() {
-        // A header the user typed over is still the query's column when no column was added.
+        // A column of the user's is never taken for the query's, which would write over it.
         let source = if at(loaded, name).is_some() {
             Some(name)
-        } else if old.len() == loaded.len() {
-            loaded.get(i).filter(|n| at(old, n).is_none())
         } else {
-            None
+            let of = missing.iter().position(|n| at(new, n).is_some_and(|j| alike(i, j)));
+            // Or one a refresh added that the workbook's file couldn't say was the query's.
+            of.map(|k| missing.remove(k)).or_else(|| at(new, name).filter(|j| alike(i, *j)).map(|_| name))
         };
         match source {
             Some(n) => {
@@ -155,10 +165,29 @@ fn layout(old: &[String], loaded: &[String], new: &[String]) -> Vec<(Slot, Optio
             None => out.push((Slot::Added(i), Some(i))),
         }
     }
+    let gone: Vec<String> = missing.into_iter().filter(|n| at(&load.removed, n).is_none()).cloned().collect();
+    load.removed.extend(gone);
     let end = out.iter().rposition(|(s, _)| matches!(s, Slot::Query(_))).map_or(0, |i| i + 1);
-    let fresh = placed.iter().enumerate().filter(|(_, p)| !**p).map(|(j, _)| (Slot::Query(j), None));
+    let kept_out = |j: usize| new.get(j).is_some_and(|n| at(&load.removed, n).is_some());
+    let fresh: Vec<(Slot, Option<usize>)> =
+        placed.iter().enumerate().filter(|(j, p)| !**p && !kept_out(*j)).map(|(j, _)| (Slot::Query(j), None)).collect();
     out.splice(end..end, fresh);
     out
+}
+
+/// Whether column `i` of the table `o` holds what column `j` of `t` does, give or take the rows
+/// that changed: more than half of its first values are in the other.
+fn alike(sh: &Sheet, o: &Table, i: usize, t: &QTable, j: usize) -> bool {
+    let col = o.range.start.col.saturating_add(i as u32);
+    let Some(d) = o.data_range() else { return false };
+    let cells: Vec<&Cell> =
+        (d.start.row..=d.end.row).filter_map(|r| sh.cell(CellRef::new(r, col))).filter(|c| !c.value.is_empty()).take(100).collect();
+    if cells.iter().any(|c| c.formula.is_some()) {
+        return false;
+    }
+    let known: std::collections::HashSet<String> = t.rows.iter().filter_map(|r| r.get(j)).map(|v| format!("{:?}", cell_value(v))).collect();
+    let found = cells.iter().filter(|c| known.contains(&format!("{:?}", c.value))).count();
+    found * 2 > cells.len()
 }
 
 /// The table a refresh rewrites: its sheet, its place among the sheet's tables, and a copy.
@@ -262,8 +291,13 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         Some((si, _, t)) => (*si, t.range.start, None),
         None => first_place(cx, &q)?,
     };
+    let mut load = q.load.clone();
     let slots: Vec<(Slot, Option<usize>)> = match &old {
-        Some((.., o)) => layout(&o.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), &q.load.columns, &headers),
+        Some((.., o)) => {
+            let sh = cx.wb.sheet(si).ok_or("The sheet is missing.")?;
+            let names: Vec<String> = o.columns.iter().map(|c| c.name.clone()).collect();
+            layout(&names, &mut load, &headers, |i, j| alike(sh, o, i, t, j))
+        }
         None => (0..headers.len()).map(|j| (Slot::Query(j), None)).collect(),
     };
     let (header, totals) = old.as_ref().map_or((true, false), |(.., o)| (o.header_row, o.totals_row));
@@ -419,15 +453,17 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
     if let Some(q) = cx.wb.queries.get_mut(qi) {
         q.load.table = Some(name.clone());
         q.load.columns = headers;
+        q.load.removed = load.removed;
     }
     Ok(Loaded { sheet: si, table: name, range, new_sheet })
 }
 
-/// A result's value as a cell holds it.
+/// A result's value as a cell holds it. An error leaves the cell empty, as in Excel, so the sums
+/// over the column still work; the command says how many there were.
 fn cell_value(v: &Value) -> Value {
     match v {
         Value::Text(s) if s.chars().count() > MAX_CELL_TEXT => Value::text(s.chars().take(MAX_CELL_TEXT).collect::<String>()),
-        Value::Array(_) => Value::Error(gridcraft_core::CellError::Value),
+        Value::Array(_) | Value::Error(_) => Value::Empty,
         v => v.clone(),
     }
 }
@@ -488,20 +524,26 @@ mod tests {
             hidden: false,
         });
         assert_eq!(table_name_for(&wb, "Taken"), "Taken2");
-        assert_eq!(table_headers(&["a".into(), "A".into(), String::new()]), vec!["a", "A2", "Column3"]);
+        assert_eq!(table_headers(&["a".into(), "A".into(), String::new()]), vec!["a", "A2", "Column1"]);
     }
 
     #[test]
     fn a_refresh_keeps_the_columns_where_the_user_has_them() {
         let list = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let slots =
-            |old: &str, loaded: &str, new: &str| layout(&list(old), &list(loaded), &list(new)).into_iter().map(|(s, _)| s).collect::<Vec<_>>();
+        let laid = |old: &str, loaded: &str, new: &str, alike: &[(usize, usize)]| {
+            let mut load = QueryLoad { columns: list(loaded), ..QueryLoad::default() };
+            let slots = layout(&list(old), &mut load, &list(new), |i, j| alike.contains(&(i, j)));
+            (slots.into_iter().map(|(s, _)| s).collect::<Vec<_>>(), load.removed)
+        };
+        let slots = |old: &str, loaded: &str, new: &str| laid(old, loaded, new, &[]).0;
         use Slot::{Added, Query};
         // One added in the middle and one at the end, and the query's columns swapped by hand.
         assert_eq!(slots("b mine a more", "a b", "a b"), [Query(1), Added(1), Query(0), Added(3)]);
         // A new column of the result comes after the query's others; one it lost goes.
         assert_eq!(slots("a b mine", "a b", "a c"), [Query(0), Query(1), Added(2)]);
         // A header typed over is no added column.
-        assert_eq!(slots("a renamed", "a b", "a b"), [Query(0), Query(1)]);
+        assert_eq!(laid("a renamed", "a b", "a b", &[(1, 1)]), (vec![Query(0), Query(1)], vec![]));
+        // One that was deleted stays out, and the user's in its place isn't written over.
+        assert_eq!(laid("a mine", "a b", "a b", &[]), (vec![Query(0), Added(1)], list("b")));
     }
 }

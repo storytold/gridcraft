@@ -81,7 +81,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Refresh Query",
             [],
             None,
-            "{name?} (default: the query that loaded the table at the active cell) → {query, …}",
+            "{name?} (default: the query that loaded the table at the active cell) → {query, rows, errors?: values that couldn't be read, left empty, …}",
             has_doc,
             refresh
         ),
@@ -269,6 +269,10 @@ fn store(cx: &mut Ctx<'_>, qi: usize, t: &QTable, new_sheet: &mut Option<usize>)
     let q = cx.wb.queries.get(qi).ok_or("The query is missing.")?;
     let mut j = json!({"query": q.name, "rows": t.rows.len(), "cols": t.columns.len()});
     if q.load.to == LoadTo::Table {
+        let errors = t.rows.iter().flatten().filter(|v| matches!(v, gridcraft_core::Value::Error(_) | gridcraft_core::Value::Array(_))).count();
+        if errors > 0 {
+            j["errors"] = json!(errors);
+        }
         let l = load::write(cx, qi, t)?;
         *new_sheet = l.new_sheet;
         j["table"] = json!(l.table);

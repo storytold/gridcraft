@@ -565,6 +565,10 @@ pub struct QueryLoad {
     /// refresh keeps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
+    /// The headers of the result's columns that the user deleted from the table, which a refresh
+    /// doesn't bring back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
 }
 
 /// When a query refreshes.
