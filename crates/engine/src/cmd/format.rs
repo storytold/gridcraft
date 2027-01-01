@@ -273,6 +273,21 @@ fn with(p: &Json, key: &str, v: Json) -> Json {
     Json::Object(m)
 }
 
+/// A derived Normal can be shared by cells with different line formats. Keep it explicit
+/// where dropping the cell would expose a different format, but only if an input was explicit.
+pub(super) fn cell_format(wb: &mut gridcraft_model::Workbook, sheet: usize, c: CellRef, explicit: bool, new: StyleId) -> StyleId {
+    if new == StyleId::DEFAULT
+        && explicit
+        && let Some(sh) = wb.sheet(sheet)
+    {
+        let inherited = sh.inherited_style_id(c);
+        if inherited != new && wb.styles.get(inherited) != wb.styles.get(new) {
+            return wb.styles.intern_explicit(wb.styles.get(new).clone());
+        }
+    }
+    new
+}
+
 /// Applies `f` to the style of every targeted cell (whole rows/columns set the line format too).
 pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
@@ -318,6 +333,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                     cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(*r).map(|(c, x)| (c, x.style)).collect()).unwrap_or_default();
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
+                    let new = cell_format(&mut cx.wb, sheet, *c, *st != StyleId::DEFAULT, new);
                     guard_flags!(*st, new);
                     cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
@@ -335,6 +351,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let st = cx.wb.sheet(sheet).map(|sh| sh.style_id(c)).unwrap_or_default();
                 let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
                 if new != st {
+                    let new = cell_format(&mut cx.wb, sheet, c, st != StyleId::DEFAULT, new);
                     guard_flags!(st, new);
                     cx.sheet_mut(sheet)?.set_style(c, new);
                 }
@@ -379,6 +396,7 @@ fn font_name(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(name) = str_param(p, "name").map(str::to_string) else { return Err(bad("home.fontName", "missing `name`")) };
     apply_style(s, p, |st| {
         st.font.name = name.clone();
+        st.font.shortened_minor = false;
         st.font.charset = None;
         st.font.family = None;
     })
@@ -573,6 +591,7 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                         _ => {}
                     }
                 });
+                let new = cell_format(&mut cx.wb, sheet, c, st != StyleId::DEFAULT, new);
                 cx.sheet_mut(sheet)?.set_style(c, new);
                 if preset == "none" {
                     // A shared line can be stored on either cell. Selected cells are handled
@@ -593,6 +612,7 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                             *edge = BorderLine::default();
                         });
                         if new != st {
+                            let new = cell_format(&mut cx.wb, sheet, neighbor, st != StyleId::DEFAULT, new);
                             cx.sheet_mut(sheet)?.set_style(neighbor, new);
                         }
                     }
@@ -649,13 +669,24 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
+    // The theme's body font as a cell font states it. A link kept from a shortened name belongs
+    // to that name and to no other.
+    let body_name = gridcraft_xlsx::cell_font_name(&s.doc()?.wb.theme.minor_font).to_owned();
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(mut new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
         {
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
                 turned_on.set(true);
+            }
+            // A name chosen on its own is a new face, even if it spells exactly the prefix that
+            // the reader kept. A whole style (Format Cells, a style returned by `cell.get`) brings
+            // the imported link with its name, whatever face the cell had: the link stays only
+            // when the name that comes in is the theme's body font.
+            let keeps_link = patch["font"]["shortened_minor"] == true && now.name == body_name;
+            if patch["font"].get("name").is_some() || patch["font"].get("shortened_minor").is_some() {
+                new.font.shortened_minor = keeps_link;
             }
             *st = new;
         }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{DateSystem, RangeRef};
 use gridcraft_model::{
-    CalcMode, CellPicture, DefinedName, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
+    CalcMode, CellPicture, DefinedName, Font, IndirectReferenceSyntax, PhoneticString, Sheet, ShowObjects, Style, StyleId, StyleTable, Visibility,
     Workbook, WorkbookView,
 };
 
@@ -26,6 +26,8 @@ pub struct Ctx<'a> {
     pub long_strings: std::collections::HashSet<usize>,
     /// Phonetic (furigana) data of the shared strings, one entry per base text.
     pub phonetics: Vec<PhoneticString>,
+    /// The fonts of the style part in file order, as its cell formats see them.
+    pub fonts: Vec<Font>,
     /// Cell format index → model style.
     pub xf_map: Vec<StyleId>,
     pub dxfs: Vec<Style>,
@@ -148,6 +150,13 @@ impl Ctx<'_> {
         }
         if conflicts > 0 {
             self.warn(format!("shared strings: {conflicts} phonetic readings were dropped because another <si> with the same text already had one"));
+        }
+        // A `fontId` is an index into the font table as the file held it. A save rebuilds that
+        // table from the cell formats, so each reference keeps the font that it named.
+        for p in &mut kept {
+            if let Some(pr) = &mut p.props {
+                pr.font = self.fonts.get(pr.font_id as usize).cloned();
+            }
         }
         self.phonetics = kept;
     }
@@ -324,7 +333,8 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
         let part = cx.pkg.read_xml_with_source(&r.target);
         if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
-            let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            let StylesIn { xfs, fonts, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            cx.fonts = fonts;
             if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
                 match crate::table_styles::read(&bytes, &palette) {
                     Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
@@ -335,10 +345,14 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             // Cell format 0 is the Normal cell format: everything on it (font, number format,
             // fill, borders, alignment, protection) is what a cell without its own format shows
             // (#1013).
-            if let Some(normal) = xfs.first() {
-                cx.styles = StyleTable::with_default(normal.clone());
+            let mut xfs = xfs.into_iter();
+            if let Some(normal) = xfs.next() {
+                cx.styles = StyleTable::with_default(normal);
+                cx.xf_map.push(StyleId::DEFAULT);
+                // Even when resolving the font makes a later XF identical to XF 0, it can
+                // still override a row or column on a blank cell.
+                cx.xf_map.extend(xfs.map(|s| cx.styles.intern_explicit(s)));
             }
-            cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
             cx.dxfs = dxfs;
             cx.palette = palette;
             wb.cell_styles = named;
@@ -439,6 +453,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sst: vec![],
         long_strings: Default::default(),
         phonetics: vec![],
+        fonts: vec![],
         xf_map: vec![],
         dxfs: vec![],
         palette: crate::tables::INDEXED.to_vec(),

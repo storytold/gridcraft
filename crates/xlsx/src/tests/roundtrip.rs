@@ -948,7 +948,8 @@ fn outlined_font_survives_xlsx_roundtrip() {
     let style_of = |a: &str| back.styles.get(sheet.cells.get(at(a)).map_or(StyleId::DEFAULT, |c| c.style));
     assert!(style_of("A1").font.outline && style_of("A1").font.strike);
     assert!(!style_of("A2").font.outline);
-    assert!(!crate::styles::read_font(&crate::xml::parse(br#"<font><outline val="0"/></font>"#).unwrap(), &[]).outline);
+    let font = crate::xml::parse(br#"<font><outline val="0"/></font>"#).unwrap();
+    assert!(!crate::styles::read_cell_font(&font, &[], None, DEFAULT_FONT).outline);
 }
 
 #[test]
@@ -2094,6 +2095,151 @@ fn minor_scheme_survives_on_every_font() {
     let scheme = |b: bool, i: bool| fonts.iter().find(|f| f.0 == b && f.1 == i).map(|f| f.2.clone());
     assert_eq!(scheme(true, false), Some(Some("minor".into())), "{fonts:?}");
     assert_eq!(scheme(false, true), Some(None), "{fonts:?}");
+}
+
+fn open_with_body_font(theme_font: &str, styles: &str, row: &str) -> Workbook {
+    let theme = crate::theme::write_theme(&Theme { minor_font: theme_font.into(), ..Theme::default() });
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+        <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#;
+    let sheet = format!(r#"<sheetData><row r="1">{row}</row></sheetData>"#);
+    let file = super::minimal(&sheet, &[("xl/styles.xml", styles), ("xl/theme/theme1.xml", &theme)], rels, "");
+    read_xlsx(&file).unwrap().0
+}
+
+/// Follow each cell to its saved font. Edits can leave unused fonts in the table, and
+/// different cell formats can share a font.
+fn save_with_body_links(wb: &Workbook, links: &[(&str, bool)]) -> Workbook {
+    let saved = write_xlsx(wb).unwrap();
+    let mut pkg = Package::open(&saved).unwrap();
+    let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+    let row = sheet.path(&["sheetData", "row"]).unwrap();
+    let styles = pkg.read_xml("xl/styles.xml").unwrap().unwrap();
+    let xfs = styles.child("cellXfs").unwrap();
+    let fonts = styles.child("fonts").unwrap();
+    for &(cell, linked) in links {
+        let c = row.kids("c").find(|c| c.attr("r") == Some(cell)).unwrap();
+        let xf = xfs.kids("xf").nth(c.attr_u32("s").unwrap_or(0) as usize).unwrap();
+        let id = xf.attr_u32("fontId").unwrap();
+        let font = fonts.kids("font").nth(id as usize).unwrap();
+        let original = &wb.styles.get(wb.sheets[0].style_id(at(cell))).font;
+        assert_eq!(font.child_val("name"), Some(original.name.as_str()), "{cell}, font {id}");
+        assert_eq!(font.child_val("scheme"), linked.then_some("minor"), "{cell}, font {id}");
+    }
+    read_xlsx(&saved).unwrap().0
+}
+
+#[test]
+fn a_font_that_opts_out_does_not_share_the_defaults_theme_link() {
+    // Normal gets Arial from the theme. Cell format 0 names Arial independently. The other
+    // formats opt out of the link; only the first of them differs in number format as well.
+    let styles = r#"<styleSheet><fonts><font><sz val="10"/><scheme val="minor"/></font>
+        <font><sz val="10"/><name val="Arial"/></font><font><scheme val="none"/></font></fonts>
+        <cellStyleXfs><xf fontId="0"/></cellStyleXfs><cellStyles><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+        <cellXfs><xf fontId="1"/><xf fontId="2" numFmtId="4"/><xf fontId="2"/></cellXfs></styleSheet>"#;
+    let row = r#"<c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c><c r="C1" s="2"><v>3</v></c>"#;
+    let wb = open_with_body_font("Arial", styles, row);
+    let links = [("A1", true), ("B1", false), ("C1", false)];
+    let back = save_with_body_links(&wb, &links);
+    for (cell, linked) in links {
+        let f = &back.styles.get(back.sheets[0].style_id(at(cell))).font;
+        assert_eq!((f.name.as_str(), f.size, f.minor), ("Arial", 10.0, linked), "{cell}");
+    }
+}
+
+/// Opens, saves and reopens a workbook whose theme has the body font `theme_font`. A1 has Normal's font, `normal`, of
+/// 10 points; the others state no size, and only D1 a name. Every cell must be in `face` at that size.
+fn check_body_font(theme_font: &str, face: &str, normal: &str) {
+    let normal_follows = normal.contains("scheme");
+    let named = format!(r#"<i/><name val="{face}"/>"#);
+    // What the font of each cell states, and whether it follows the theme.
+    let cells = [
+        ("A1", normal, normal_follows),
+        ("B1", "<b/>", normal_follows),
+        ("C1", r#"<strike/><scheme val="minor"/>"#, true),
+        ("D1", named.as_str(), false),
+        ("E1", r#"<outline/><scheme val="none"/>"#, false),
+    ];
+    let fonts: String = cells.iter().map(|(_, font, _)| format!("<font>{font}</font>")).collect();
+    let xfs: String = (0..cells.len()).map(|i| format!(r#"<xf fontId="{i}"/>"#)).collect();
+    let row: String = cells.iter().enumerate().map(|(i, (cell, ..))| format!(r#"<c r="{cell}" s="{i}"><v>1</v></c>"#)).collect();
+    let styles = format!("<styleSheet><fonts>{fonts}</fonts><cellXfs>{xfs}</cellXfs></styleSheet>");
+    let wb = open_with_body_font(theme_font, &styles, &row);
+    let check = |wb: &Workbook| {
+        assert_eq!(wb.theme.minor_font, theme_font);
+        for (cell, font, follows) in cells {
+            let f = &wb.styles.get(wb.sheets[0].style_id(at(cell))).font;
+            assert_eq!((f.name.as_str(), f.size, f.minor), (face, 10.0, follows), "{cell}");
+            let marks = [("<b/>", f.bold), ("<strike/>", f.strike), ("<i/>", f.italic), ("<outline/>", f.outline)];
+            assert!(marks.iter().all(|(mark, on)| font.contains(mark) == *on), "{cell} keeps its own font: {f:?}");
+        }
+    };
+    check(&wb);
+    check(&save_with_body_links(&wb, &cells.map(|(cell, _, follows)| (cell, follows))));
+}
+
+#[test]
+fn a_cell_inherits_normals_theme_body_font() {
+    check_body_font("Arial", "Arial", r#"<sz val="10"/><scheme val="minor"/>"#);
+}
+
+#[test]
+fn a_long_theme_body_font_is_shortened_only_in_cell_fonts() {
+    let name = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
+    check_body_font(&format!("{name}x"), &name, r#"<sz val="10"/><scheme val="minor"/>"#);
+}
+
+#[test]
+fn a_font_that_opts_out_stays_unlinked_when_the_theme_changes_to_its_face() {
+    let styles = r#"<styleSheet><fonts><font><sz val="10"/><name val="Arial"/></font><font><scheme val="none"/></font></fonts>
+        <cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs></styleSheet>"#;
+    let row = r#"<c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c>"#;
+    let wb = open_with_body_font("Calibri", styles, row);
+    // An intervening save while the faces still differ must not forget the opt-out either.
+    let reopened = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    for mut wb in [wb, reopened] {
+        wb.theme.minor_font = "Arial".into();
+        save_with_body_links(&wb, &[("A1", true), ("B1", false)]);
+    }
+}
+
+#[test]
+fn a_shortened_body_link_requires_the_whole_stated_name_to_match() {
+    let prefix = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
+    let styles = format!(
+        r#"<styleSheet><fonts><font><name val="{prefix}x"/><scheme val="minor"/></font>
+        <font><name val="{prefix}y"/><scheme val="minor"/></font></fonts>
+        <cellXfs><xf fontId="0"/><xf fontId="1"/></cellXfs></styleSheet>"#
+    );
+    let row = r#"<c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c>"#;
+    let wb = open_with_body_font(&format!("{prefix}x"), &styles, row);
+    let links = [("A1", true), ("B1", false)];
+    let back = save_with_body_links(&wb, &links);
+    save_with_body_links(&back, &links);
+}
+
+#[test]
+fn only_the_exact_theme_body_font_keeps_its_link_after_an_edit() {
+    let prefix = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
+    let mut wb = Workbook::new();
+    wb.theme.minor_font = format!("{prefix}x");
+    // Reapply the full name, change just its ending or choose the prefix as a name in its own right.
+    for (cell, name) in [("A1", wb.theme.minor_font.clone()), ("B1", format!("{prefix}y")), ("C1", prefix.clone())] {
+        let style = wb.styles.derive(StyleId::DEFAULT, |s| s.font.name = name);
+        wb.sheet_mut(0).unwrap().cells.set(at(cell), Cell { style, ..Cell::value(Value::Number(1.0)) });
+    }
+    let links = [("A1", true), ("B1", false), ("C1", false)];
+    let back = save_with_body_links(&wb, &links);
+    for (cell, follows) in links {
+        let font = &back.styles.get(back.sheets[0].cell(at(cell)).unwrap().style).font;
+        assert_eq!((font.name.as_str(), font.minor), (prefix.as_str(), follows), "{cell}");
+    }
+}
+
+/// The writer links font 0 by its name alone, so it must not take a long name for its first characters.
+#[test]
+fn a_normal_font_named_like_the_start_of_a_long_theme_font_does_not_follow_it() {
+    let name = "é".repeat(crate::styles::MAX_FONT_NAME_CHARS);
+    check_body_font(&format!("{name}x"), &name, &format!(r#"<sz val="10"/><name val="{name}"/>"#));
 }
 
 fn one_font_workbook(font: &str) -> Vec<u8> {

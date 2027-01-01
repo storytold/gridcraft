@@ -1422,6 +1422,7 @@ mod tests {
             sst: vec![],
             long_strings: Default::default(),
             phonetics: vec![],
+            fonts: vec![],
             xf_map: vec![],
             dxfs: vec![],
             palette: vec![],

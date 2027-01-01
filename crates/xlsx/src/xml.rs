@@ -1,10 +1,11 @@
 //! A small XML tree built on `quick-xml`, with streaming of repeated elements (shared strings,
 //! Python scripts) so large parts never need a full tree, plus escaping helpers for writing.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use gridcraft_core::MAX_CELL_CHARS;
-use gridcraft_model::{PhoneticProps, PhoneticRun, PhoneticString};
+use gridcraft_model::{Font, PhoneticProps, PhoneticRun, PhoneticString};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -173,6 +174,8 @@ fn phonetic_props(e: &El) -> PhoneticProps {
     const ALIGNMENTS: &[&str] = PHONETIC_ALIGNMENTS;
     PhoneticProps {
         font_id: e.attr_u32("fontId").unwrap_or(0),
+        // The reader names the font once the style part is read.
+        font: None,
         kind: e.attr("type").map(str::trim).filter(|v| KINDS.contains(v)).map(str::to_string),
         alignment: e.attr("alignment").map(str::trim).filter(|v| ALIGNMENTS.contains(v)).map(str::to_string),
     }
@@ -713,7 +716,11 @@ pub fn t_el(s: &str) -> String {
 /// The runs and the properties are independent: `<phoneticPr>` is a valid child of `<si>` on its
 /// own (§18.4.8's `CT_SharedStringItem` allows it without any `rPh`), so a string whose runs were
 /// all dropped still keeps its settings.
-pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
+///
+/// `font_ids` is the font table that the save writes. The `fontId` read from a file indexed the
+/// table as that file held it; the font it named is written with its id in the new table, and the
+/// index as read stands only when the font is not known.
+pub fn si_body(text: &str, phonetic: Option<&PhoneticString>, font_ids: &HashMap<Font, u32>) -> String {
     let mut s = t_el(text);
     let Some(p) = phonetic else { return s };
     // The model is public and restored from GridCraft JSON too, so the reader's checks are not the
@@ -730,7 +737,8 @@ pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
         let _ = write!(s, "<rPh sb=\"{start}\" eb=\"{end}\">{}</rPh>", t_el(&r.text));
     }
     if let Some(pr) = &p.props {
-        let _ = write!(s, "<phoneticPr fontId=\"{}\"", pr.font_id);
+        let font = pr.font.as_ref().and_then(|f| font_ids.get(f)).copied().unwrap_or(pr.font_id);
+        let _ = write!(s, "<phoneticPr fontId=\"{font}\"");
         if let Some(kind) = pr.kind.as_deref().filter(|kind| PHONETIC_KINDS.contains(kind)) {
             let _ = write!(s, " type=\"{}\"", esc_attr(kind));
         }
@@ -835,7 +843,7 @@ mod tests {
     #[test]
     fn si_without_phonetics_is_written_exactly_as_before() {
         for s in ["plain", " leading ", "a & <b>", "line\nbreak", "日本語", "x_x0041_"] {
-            assert_eq!(si_body(s, None), t_el(s));
+            assert_eq!(si_body(s, None, &HashMap::new()), t_el(s));
         }
     }
 
@@ -1108,24 +1116,27 @@ mod tests {
                 PhoneticRun { start: 0, end: 1, text: String::new() }, // no reading
                 PhoneticRun { start: 1, end: 3, text: "く".into() },   // valid, clamped end
             ],
-            props: Some(PhoneticProps { font_id: 7, kind: Some("bogus".into()), alignment: Some("center".into()) }),
+            props: Some(PhoneticProps { font_id: 7, font: None, kind: Some("bogus".into()), alignment: Some("center".into()) }),
         };
-        let s = si_body(text, Some(&damaged));
+        let s = si_body(text, Some(&damaged), &HashMap::new());
         assert_eq!(s, "<t>課きく</t><rPh sb=\"1\" eb=\"3\"><t>く</t></rPh><phoneticPr fontId=\"7\" alignment=\"center\"/>");
         // With no run left, valid properties are still written: `<phoneticPr>` is a legal child of
         // `<si>` on its own, and Excel keeps the settings when the last reading is removed.
         let empty = PhoneticString { text: text.into(), runs: vec![], props: damaged.props.clone() };
-        assert_eq!(si_body(text, Some(&empty)), "<t>課きく</t><phoneticPr fontId=\"7\" alignment=\"center\"/>");
+        assert_eq!(si_body(text, Some(&empty), &HashMap::new()), "<t>課きく</t><phoneticPr fontId=\"7\" alignment=\"center\"/>");
         // With neither runs nor properties there is nothing to write.
         let none = PhoneticString { text: text.into(), runs: vec![], props: None };
-        assert_eq!(si_body(text, Some(&none)), t_el(text));
+        assert_eq!(si_body(text, Some(&none), &HashMap::new()), t_el(text));
         // A known kind is written; the schema default ("none") is not invented for a missing one.
         let known = PhoneticString {
             text: text.into(),
             runs: vec![PhoneticRun { start: 0, end: 1, text: "カ".into() }],
-            props: Some(PhoneticProps { font_id: 1, kind: Some("Hiragana".into()), alignment: None }),
+            props: Some(PhoneticProps { font_id: 1, font: None, kind: Some("Hiragana".into()), alignment: None }),
         };
-        assert_eq!(si_body(text, Some(&known)), "<t>課きく</t><rPh sb=\"0\" eb=\"1\"><t>カ</t></rPh><phoneticPr fontId=\"1\" type=\"Hiragana\"/>");
+        assert_eq!(
+            si_body(text, Some(&known), &HashMap::new()),
+            "<t>課きく</t><rPh sb=\"0\" eb=\"1\"><t>カ</t></rPh><phoneticPr fontId=\"1\" type=\"Hiragana\"/>"
+        );
     }
 
     #[test]
