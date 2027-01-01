@@ -210,3 +210,22 @@ fn unfiltered_single_search_still_narrows_and_cascading_append_preserves_hidden_
     h.state_mut().run("data.filterBy", json!({"column": "A", "clear": true})).unwrap();
     assert_eq!(hidden(&h, 1..=4), [false, false, true, false], "appending Banana preserves Apple and column-A-hidden Other");
 }
+
+#[test]
+fn a_new_wildcard_search_keeps_the_values_left_checked_in_the_last_one() {
+    let mut session = Session::new();
+    session.new_workbook();
+    session.execute("range.setValues", json!({"range": "A1", "values": [["Name"], ["İa"], ["İb"], ["i\u{307}c"]]})).unwrap();
+    session.execute("data.filter", json!({"range": "A1:A4"})).unwrap();
+    let mut h = common::os_harness(session, egui::os::OperatingSystem::Windows);
+    click_filter(&mut h, "A1");
+    type_search(&mut h, "İ*");
+    h.get_by_label("İa").click();
+    h.run_steps(2);
+    // Replaced in one step; the two searches are equal once lowercased, but match different values.
+    h.state_mut().grid.filter_search = "i\u{307}*".to_string();
+    h.run_steps(2);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert_eq!(hidden(&h, 1..=3), [true, false, false], "only the unchecked value is hidden");
+}

@@ -24,7 +24,8 @@ mod tools;
 mod validation;
 
 pub use filter::{
-    FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_selection, filter_values,
+    FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_search_key, filter_search_matches,
+    filter_selection, filter_values,
 };
 pub(crate) use filter::{
     apply_filter, grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, rows_hidden_by_filters, slicer_identity_token, slicer_tile_text,
