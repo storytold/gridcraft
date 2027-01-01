@@ -35,7 +35,7 @@ use std::sync::Arc;
 use gridcraft_calc::Calc;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::Workbook;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command, register_test_command};
@@ -514,6 +514,9 @@ pub struct Prefs {
     pub user_dictionary: Vec<String>,
     /// View › Show › Formula Bar (an application option in Excel, not saved in the file).
     pub formula_bar: bool,
+    /// File › Options › Data › Automatic Data Conversion (`app.dataConversion`): applies to typed
+    /// and pasted input and to opening CSV/text files. An application option, as in Excel.
+    pub data_conversion: gridcraft_core::parse::DataConversion,
     /// The formatting and date-text region, independent of interface language. `auto` uses the
     /// host default, or en-US in headless mode. This runtime option is not saved in XLSX.
     /// Stored as `numberRegion`: builds before System existed wrote `region: "en-US"` for everyone,
@@ -580,6 +583,7 @@ impl Default for Prefs {
             r1c1: false,
             user_dictionary: vec![],
             formula_bar: true,
+            data_conversion: gridcraft_core::parse::DataConversion::default(),
             region: "auto".into(),
             status_bar: StatusBarStats::default(),
             recent_functions: recent::defaults(),
@@ -677,6 +681,10 @@ pub struct Session {
     /// raises the count itself, as it is not a journaled command). Only the outermost one is
     /// journaled; Run Script stores its steps together so replay preserves its single undo boundary.
     journal_nesting: u32,
+    /// Whether the running command read the Automatic Data Conversion options
+    /// ([`Session::conversion`]), itself or in a command it ran, other than from a `dataConversion`
+    /// parameter: the journal then keeps them with it.
+    pub(crate) conversion_read: bool,
     /// The steps the last successful `automate.runScript` or `macro.run` ran while a recorder was
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
@@ -727,6 +735,31 @@ pub fn find_region(tag: &str) -> Result<&'static gridcraft_core::Region> {
         let tags: Vec<&str> = gridcraft_core::region::all().iter().map(|r| r.tag).collect();
         EngineError::Other(format!("unknown region {tag:?} (use one of {})", tags.join(", ")))
     })
+}
+
+/// The parameter that gives the Automatic Data Conversion options for one command.
+const DATA_CONVERSION: &str = "dataConversion";
+
+/// The Automatic Data Conversion options around one running command ([`Session::enter_conversion`]).
+struct ConversionScope {
+    prefs: gridcraft_core::parse::DataConversion,
+    given: Option<gridcraft_core::parse::DataConversion>,
+    read_before: bool,
+}
+
+/// `params` with the conversion options they ran under, the defaults too (a replay may run where
+/// they aren't the options), unless `params` already say.
+pub(crate) fn with_conversion(mut params: Json, options: &gridcraft_core::parse::DataConversion) -> Json {
+    if params.is_null() {
+        params = Json::Object(Default::default());
+    }
+    if let Some(p) = params.as_object_mut()
+        && p.get(DATA_CONVERSION).is_none_or(Json::is_null)
+        && let Ok(options) = serde_json::to_value(options)
+    {
+        p.insert(DATA_CONVERSION.into(), options);
+    }
+    params
 }
 
 impl Session {
@@ -1023,6 +1056,41 @@ impl Session {
         Ok((spec, query))
     }
 
+    /// The Automatic Data Conversion options for text the running command reads.
+    pub(crate) fn conversion(&mut self) -> gridcraft_core::parse::DataConversion {
+        self.conversion_read = true;
+        self.prefs.data_conversion
+    }
+
+    /// Before a command runs: a `dataConversion` parameter takes the place of the options for this
+    /// call, without becoming the person's preference.
+    fn enter_conversion(&mut self, id: &str, params: &Json) -> Result<ConversionScope> {
+        let given = match params.get(DATA_CONVERSION) {
+            None | Some(Json::Null) => None,
+            Some(v) => {
+                let options = gridcraft_core::parse::DataConversion::deserialize(v).ok().filter(|_| v.is_object());
+                Some(options.ok_or_else(|| cmd::bad(id, format!("`{DATA_CONVERSION}` must be an object like app.dataConversion's settings")))?)
+            }
+        };
+        let prefs = self.prefs.data_conversion;
+        if let Some(options) = given {
+            self.prefs.data_conversion = options;
+        }
+        Ok(ConversionScope { prefs, given, read_before: std::mem::take(&mut self.conversion_read) })
+    }
+
+    /// After it ran: the preference is back, and `params` carry the options the command read, so a
+    /// replay in any session gives the same cells.
+    fn leave_conversion(&mut self, scope: ConversionScope, params: Json) -> Json {
+        // A step that changed the preference itself (`app.dataConversion` in a script) keeps it.
+        if scope.given.is_some_and(|given| given == self.prefs.data_conversion) {
+            self.prefs.data_conversion = scope.prefs;
+        }
+        let read = self.conversion_read && scope.given.is_none();
+        self.conversion_read = scope.read_before || read;
+        if read { with_conversion(params, &scope.prefs) } else { params }
+    }
+
     fn record_and_journal(
         &mut self,
         id: &str,
@@ -1073,6 +1141,7 @@ impl Session {
         // touch log open; the panic branch puts both back.
         let paused_before = self.journal_paused;
         let params = if params.is_null() { Json::Object(Default::default()) } else { params };
+        let conversion = self.enter_conversion(id, &params)?;
         let (first_group, group_epoch) = (self.next_group, self.group_epoch);
         // Whether a group was open on the document before the command, and how long its history was.
         let start = before.as_ref().and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| (self.in_group(*uid), d.undo.len())));
@@ -1116,6 +1185,7 @@ impl Session {
             self.journal_nesting = self.journal_nesting.saturating_add(1);
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)));
+        let params = self.leave_conversion(conversion, params);
         self.depth = self.depth.saturating_sub(1);
         if spec.journal {
             self.journal_nesting = self.journal_nesting.saturating_sub(1);

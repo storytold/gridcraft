@@ -5400,8 +5400,10 @@ fn checkboxes_survive_xlsx_as_cell_controls() {
 #[test]
 fn file_options_reports_settings_and_asks_for_the_options_page() {
     let mut s = Session::new();
-    // No workbook: nothing to report, but still no error.
-    assert_eq!(s.execute("file.options", json!({})).unwrap(), json!({"calculation": null}));
+    // No workbook: no workbook settings to report (the application's still are), and no error.
+    let r = s.execute("file.options", json!({})).unwrap();
+    assert_eq!(r["calculation"], json!(null));
+    assert_eq!(r["dataConversion"]["all"], json!(true));
     s.take_ui_requests();
     s.new_workbook();
     s.execute("formulas.calculationOptions", json!({"mode": "manual", "iterative": true})).unwrap();
@@ -7732,6 +7734,560 @@ fn analysis_add_sparklines_refuses_a_protected_sheet() {
 }
 
 #[test]
+fn data_conversion_command_sets_reports_and_validates() {
+    let mut s = s();
+    let report = |s: &mut Session| s.execute("app.dataConversion", json!({})).unwrap();
+    let defaults = json!({"all": true, "removeLeadingZeros": true, "keepFirst15Digits": true, "longNumberDigits": 11, "digitsAroundE": true, "removeTrailingZeros": true});
+    assert_eq!(report(&mut s), defaults);
+    // Unchecking the long-number box uses 11 (what General shows without scientific notation)
+    // until a limit is given; giving one unchecks it.
+    let r = s.execute("app.dataConversion", json!({"keepFirst15Digits": false})).unwrap();
+    assert_eq!(
+        r,
+        json!({"all": false, "removeLeadingZeros": true, "keepFirst15Digits": false, "longNumberDigits": 11, "digitsAroundE": true, "removeTrailingZeros": true})
+    );
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": true})).unwrap();
+    let r = s.execute("app.dataConversion", json!({"longNumberDigits": 13, "digitsAroundE": false})).unwrap();
+    assert_eq!(
+        r,
+        json!({"all": false, "removeLeadingZeros": true, "keepFirst15Digits": false, "longNumberDigits": 13, "digitsAroundE": false, "removeTrailingZeros": true})
+    );
+    // The limit is remembered through the checkbox and through "all".
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": true})).unwrap();
+    assert_eq!(s.execute("app.dataConversion", json!({"keepFirst15Digits": false})).unwrap()["longNumberDigits"], 13);
+    let r = s.execute("app.dataConversion", json!({"all": false})).unwrap();
+    assert_eq!(
+        r,
+        json!({"all": false, "removeLeadingZeros": false, "keepFirst15Digits": false, "longNumberDigits": 13, "digitsAroundE": false, "removeTrailingZeros": false})
+    );
+    let r = s.execute("app.dataConversion", json!({"all": true})).unwrap();
+    assert_eq!(
+        r,
+        json!({"all": true, "removeLeadingZeros": true, "keepFirst15Digits": true, "longNumberDigits": 13, "digitsAroundE": true, "removeTrailingZeros": true})
+    );
+    // A limit can be set while the box stays on.
+    let r = s.execute("app.dataConversion", json!({"keepFirst15Digits": true, "longNumberDigits": 11})).unwrap();
+    assert_eq!(r, defaults);
+    // Bad values are refused and change nothing, even next to good ones.
+    for bad in [
+        json!({"longNumberDigits": 0}),
+        json!({"longNumberDigits": 16}),
+        json!({"longNumberDigits": -1}),
+        json!({"longNumberDigits": 11.5}),
+        json!({"longNumberDigits": "11"}),
+        json!({"digitsAroundE": "no"}),
+        json!({"all": false, "removeLeadingZeros": 1}),
+    ] {
+        assert!(s.execute("app.dataConversion", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(report(&mut s), defaults);
+    // File › Options reports them too.
+    assert_eq!(s.execute("file.options", json!({})).unwrap()["dataConversion"], defaults);
+}
+
+#[test]
+fn data_conversion_applies_to_typing_pasting_and_set_values() {
+    let mut s = s();
+    let typed = |s: &mut Session, input: &str| {
+        s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        v(s, "A1")
+    };
+    // Defaults: converted as before.
+    assert_eq!(typed(&mut s, "0123"), Value::Number(123.0));
+    assert_eq!(typed(&mut s, "1244121406E6"), Value::Number(1.244121406e15));
+    assert_eq!(typed(&mut s, "124412140710"), Value::Number(124412140710.0));
+    s.execute("app.dataConversion", json!({"all": false, "longNumberDigits": 11})).unwrap();
+    assert_eq!(typed(&mut s, "0123"), Value::text("0123"));
+    assert_eq!(typed(&mut s, "1244121406E6"), Value::text("1244121406E6"));
+    assert_eq!(typed(&mut s, "124412140710"), Value::text("124412140710"));
+    assert_eq!(typed(&mut s, "720.0"), Value::Number(720.0));
+    assert_eq!(typed(&mut s, "=1E3+1"), Value::Number(1001.0), "formulas are not data entry");
+    // Pasted text from another program.
+    s.execute("edit.paste", json!({"at": "B1", "text": "124412140710\t0042\r\n1144121408E7\t5\r\n"})).unwrap();
+    assert_eq!((v(&s, "B1"), v(&s, "C1")), (Value::text("124412140710"), Value::text("0042")));
+    assert_eq!((v(&s, "B2"), v(&s, "C2")), (Value::text("1144121408E7"), Value::Number(5.0)));
+    // range.setValues strings parse like typing; JSON numbers stay numbers.
+    s.execute("range.setValues", json!({"range": "D1", "values": [["114412140641", 114412140641u64]]})).unwrap();
+    assert_eq!((v(&s, "D1"), v(&s, "E1")), (Value::text("114412140641"), Value::Number(114412140641.0)));
+}
+
+/// `cell.set` takes a JSON number as typed (#697), and that number isn't text: `serde_json`'s spelling
+/// of it (`1e-5`, 12 digits, 16 significant digits) mustn't decide its type under the options.
+#[test]
+fn cell_set_json_numbers_ignore_the_conversion_options() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"all": false, "longNumberDigits": 11})).unwrap();
+    for (input, number) in [
+        (json!(0.00001), 0.00001),
+        (json!(1e20), 1e20),
+        (json!(124412140710u64), 124412140710.0),
+        (json!(-12345678901i64), -12345678901.0),
+        (json!(1234.56789012345), 1234.56789012345),
+    ] {
+        s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        assert_eq!(v(&s, "A1"), Value::Number(number), "{input}");
+        s.execute("cell.set", json!({"cell": "A2", "value": input})).unwrap();
+        assert_eq!(v(&s, "A2"), Value::Number(number), "value: {input}");
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Bool(true));
+    // The same digits as text still follow the options.
+    s.execute("cell.set", json!({"cell": "A1", "input": "124412140710"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("124412140710"));
+}
+
+/// Data validation reads input the way typing stores it, under the conversion options: with
+/// "Remove leading zeros" off, `0123` is kept as text, so a whole-number rule refuses it and Circle
+/// Invalid Data circles the cell. Before, validation read `0123` with the defaults (the number 123).
+#[test]
+fn data_validation_reads_input_with_the_conversion_options() {
+    let mut s = s();
+    let ok = |s: &mut Session, cell: &str, input: &str| s.execute("data.validate", json!({"cell": cell, "input": input})).unwrap()["ok"] == true;
+    s.execute("data.validation", json!({"range": "A1:A2", "type": "whole", "operator": "between", "formula1": "1", "formula2": "1000"})).unwrap();
+    assert!(ok(&mut s, "A1", "0123"), "with the defaults, 0123 is the number 123");
+    s.execute("app.dataConversion", json!({"removeLeadingZeros": false})).unwrap();
+    assert!(!ok(&mut s, "A1", "0123"), "kept as text, so not a whole number");
+    assert!(ok(&mut s, "A1", "123"));
+    s.execute("cell.set", json!({"cell": "A1", "input": "0123"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "123"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("0123"));
+    assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A1"]));
+}
+
+/// Circle Invalid Data checks what a cell holds, whatever the options say now: `0123` stored as
+/// text stays circled after "Remove leading zeros" is back on, though typing `0123` now gives 123.
+#[test]
+fn circle_invalid_checks_the_stored_text_after_the_options_change() {
+    let mut s = s();
+    s.execute("data.validation", json!({"range": "A1:A2", "type": "whole", "operator": "between", "formula1": "1", "formula2": "1000"})).unwrap();
+    s.execute("app.dataConversion", json!({"removeLeadingZeros": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0123"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "123"})).unwrap();
+    s.execute("app.dataConversion", json!({"removeLeadingZeros": true})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("0123"));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "0123"})).unwrap()["ok"], true, "typed now, 0123 is 123");
+    assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A1"]));
+}
+
+/// The reverse: a 12-digit number stored with the defaults stays a valid number after "Keep first
+/// 15 digits" is off, though typing it now keeps it as text.
+#[test]
+fn circle_invalid_checks_the_stored_number_after_the_options_change() {
+    let mut s = s();
+    s.execute("data.validation", json!({"range": "A1:A2", "type": "whole", "operator": "greaterOrEqual", "formula1": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "123456789012"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "abc"})).unwrap();
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": false})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Number(123456789012.0));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "123456789012"})).unwrap()["ok"], false, "typed now, it stays text");
+    assert_eq!(s.execute("data.circleInvalid", json!({})).unwrap()["invalid"], json!(["A2"]));
+}
+
+/// A scenario stores its numbers as numbers, so Show restores them as numbers whatever the options
+/// say; before, a value like `1234.56789012345` came back as text and broke the formulas using it.
+/// Stored text follows the options, so `0123` kept as text comes back as text.
+#[test]
+fn scenarios_restore_stored_numbers_whatever_the_conversion_options() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"all": false, "longNumberDigits": 11})).unwrap();
+    s.execute("range.setValues", json!({"range": "B2", "values": [[1234.56789012345], [-12345678901i64], [0.00001], ["0123"]]})).unwrap();
+    s.execute("data.scenarioAdd", json!({"name": "Base", "changing": "B2:B5"})).unwrap();
+    s.execute("range.setValues", json!({"range": "B2", "values": [[1], [2], [3], [4]]})).unwrap();
+    s.execute("data.scenarioShow", json!({"name": "Base"})).unwrap();
+    assert_eq!(v(&s, "B2"), Value::Number(1234.56789012345));
+    assert_eq!(v(&s, "B3"), Value::Number(-12345678901.0));
+    assert_eq!(v(&s, "B4"), Value::Number(0.00001));
+    assert_eq!(v(&s, "B5"), Value::text("0123"));
+}
+
+/// The options change what later typing gives, so the journal records them: replayed in a new
+/// session, the same commands give the same cells. Undo leaves the setting alone, as in Excel.
+#[test]
+fn data_conversion_is_journaled_so_a_replay_gives_the_same_cells() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeLeadingZeros": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0123"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("0123"));
+    let mut r = self::s();
+    for (id, p) in s.journal.iter() {
+        r.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    assert_eq!(v(&r, "A1"), Value::text("0123"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::Empty);
+    assert_eq!(s.execute("app.dataConversion", json!({})).unwrap()["removeLeadingZeros"], false);
+}
+
+/// Runs the journal of `s` in a new session with the default preferences.
+fn replayed(s: &Session) -> Session {
+    let mut r = self::s();
+    for (id, p) in s.journal.iter() {
+        r.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    }
+    r
+}
+
+/// Options already set when the session started (a saved preference) are in no journal entry of
+/// their own, so each command that read text under them carries them: a replay elsewhere gives the
+/// same cells, and leaves that session's own options alone.
+#[test]
+fn a_replay_reads_text_under_the_options_it_was_entered_with() {
+    let saved: crate::Prefs = serde_json::from_value(json!({"dataConversion": {"removeLeadingZeros": false}})).unwrap();
+    let options = saved.data_conversion;
+    assert!(!options.remove_leading_zeros);
+    let mut s = s();
+    s.prefs.data_conversion = options;
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["0043", 44]]})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": "0045\t46", "at": "A3"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("0042"));
+    let kept = serde_json::to_value(options).unwrap();
+    let carried = |id: &str| s.journal.iter().rfind(|(i, _)| i == id).unwrap().1.get("dataConversion").cloned();
+    for id in ["cell.set", "range.setValues", "edit.paste"] {
+        assert_eq!(carried(id), Some(kept.clone()), "{id}");
+    }
+    assert_eq!(carried("home.bold"), None, "a command that reads no text carries nothing");
+    assert!(s.journal.iter().all(|(id, _)| id != "app.dataConversion"));
+    let r = replayed(&s);
+    for cell in ["A1", "A2", "B2", "A3", "B3"] {
+        assert_eq!(v(&r, cell), v(&s, cell), "{cell}");
+    }
+    assert!(r.prefs.data_conversion.all(), "the replay doesn't change the session's options");
+}
+
+/// The other direction: what was entered under the defaults is the same where every conversion is
+/// off. An entry without the parameter, as older journals have, follows the session it runs in.
+#[test]
+fn a_replay_reads_text_under_the_defaults_it_was_entered_with() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["0043", "12345678901234567"]]})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": "0045\t1E5", "at": "A3"})).unwrap();
+    let own = json!({"removeLeadingZeros": false});
+    s.execute("cell.set", json!({"cell": "A4", "input": "0046", "dataConversion": own})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "A4")), (Value::Number(42.0), Value::text("0046")));
+    let defaults = serde_json::to_value(gridcraft_core::parse::DataConversion::default()).unwrap();
+    let carried: Vec<_> = s.journal.iter().map(|(id, p)| (id.as_str(), p.get("dataConversion"))).filter(|(id, _)| *id != "file.new").collect();
+    assert_eq!(
+        carried,
+        [
+            ("cell.set", Some(&defaults)),
+            ("range.setValues", Some(&defaults)),
+            ("home.bold", None),
+            ("edit.paste", Some(&defaults)),
+            ("cell.set", Some(&own))
+        ]
+    );
+    let mut r = self::s();
+    r.execute("app.dataConversion", json!({"all": false})).unwrap();
+    let options = r.prefs.data_conversion;
+    for (id, p) in s.journal.iter() {
+        r.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    }
+    for cell in ["A1", "A2", "B2", "A3", "B3", "A4"] {
+        assert_eq!(v(&r, cell), v(&s, cell), "{cell}");
+    }
+    assert_eq!(r.prefs.data_conversion, options, "the replay doesn't change the session's options");
+    r.execute("cell.set", json!({"cell": "A5", "input": "0042"})).unwrap();
+    assert_eq!(v(&r, "A5"), Value::text("0042"));
+}
+
+/// `dataConversion` applies to one call, whether it succeeds, fails or nests; anything but an object
+/// is refused before the command runs.
+#[test]
+fn a_data_conversion_parameter_lasts_one_command() {
+    let mut s = s();
+    let off = json!({"removeLeadingZeros": false});
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042", "dataConversion": off})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "0042"})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "A2")), (Value::text("0042"), Value::Number(42.0)));
+    assert!(s.execute("cell.set", json!({"cell": "A3", "input": "=1+", "dataConversion": off})).is_err());
+    assert!(s.prefs.data_conversion.all());
+    for bad in [json!(true), json!([]), json!({"longNumberDigits": "many"})] {
+        assert!(s.execute("cell.set", json!({"cell": "A4", "input": "1", "dataConversion": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(v(&s, "A4"), Value::Empty);
+}
+
+/// Automate scripts and recorded macros keep the options with the step that read them, also when
+/// the step came from a script run while recording.
+#[test]
+fn recorded_steps_keep_the_options_they_ran_under() {
+    let mut s = s();
+    s.prefs.data_conversion.remove_leading_zeros = false;
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Codes", "commands": [
+            {"command": "cell.set", "params": {"cell": "B1", "input": "0043"}},
+            {"command": "home.bold", "params": {"range": "B1"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.start_recording();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Codes"})).unwrap();
+    let recorder = s.recorder.take().unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Recorded"})).unwrap();
+    assert_eq!(recorder.steps[0].params["dataConversion"]["removeLeadingZeros"], false);
+    let ran = &recorder.ran[&1];
+    assert_eq!(ran[0].1["dataConversion"]["removeLeadingZeros"], false);
+    assert_eq!(ran[1].1.get("dataConversion"), None);
+    // Played back with the default options, the script enters the same text.
+    s.prefs.data_conversion = Default::default();
+    s.execute("edit.clearAll", json!({"range": "A1:B1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Recorded"})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::text("0042"), Value::text("0043")));
+}
+
+/// A script and a macro recorded under the defaults enter the same numbers where the conversions
+/// are off. A macro or script run while recording keeps the options with the steps that read them
+/// and adds nothing to the others.
+#[test]
+fn recorded_steps_keep_the_defaults_they_ran_under() {
+    let mut s = s();
+    let commands = json!([
+        {"command": "home.bold", "params": {"range": "B1"}},
+        {"command": "cell.set", "params": {"cell": "B1", "input": "0043"}},
+        {"command": "home.italic", "params": {"range": "B1"}}
+    ]);
+    s.execute("macro.save", json!({"macro": {"name": "Codes", "steps": commands}})).unwrap();
+    s.execute("macro.record", json!({"name": "RecordedMacro", "relative": false})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("macro.run", json!({"name": "Codes", "onConflict": "overwrite"})).unwrap();
+    let ran = s.recorder.as_ref().unwrap().ran.values().next().unwrap().clone();
+    let defaults = serde_json::to_value(gridcraft_core::parse::DataConversion::default()).unwrap();
+    assert_eq!(ran.iter().map(|(_, p)| p.get("dataConversion")).collect::<Vec<_>>(), [None, Some(&defaults), None]);
+    s.execute("macro.record", json!({"stop": true})).unwrap();
+    s.execute("automate.newScript", json!({"name": "Codes", "commands": commands})).unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Codes"})).unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "RecordedScript"})).unwrap();
+    s.execute("app.dataConversion", json!({"all": false})).unwrap();
+    let options = s.prefs.data_conversion;
+    for (id, params) in
+        [("automate.runScript", json!({"name": "RecordedScript"})), ("macro.run", json!({"name": "RecordedMacro", "onConflict": "overwrite"}))]
+    {
+        s.execute("edit.clearAll", json!({"range": "A1:B1"})).unwrap();
+        s.execute(id, params).unwrap();
+        assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::Number(42.0), Value::Number(43.0)), "{id}");
+        assert_eq!(s.prefs.data_conversion, options, "{id}");
+    }
+    // The macro itself, saved without the parameter, follows the options of the session.
+    s.execute("macro.run", json!({"name": "Codes", "onConflict": "overwrite"})).unwrap();
+    assert_eq!(v(&s, "B1"), Value::text("0043"));
+}
+
+/// A CSV written from a negative number in accounting parentheses opens as it was saved.
+#[test]
+fn long_accounting_negatives_survive_a_csv_round_trip() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": false})).unwrap();
+    for (cell, input) in [("A1", "(12345678901)"), ("A2", "-12345678901"), ("A3", "(1234567890)")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let before = ["A1", "A2", "A3"].map(|c| v(&s, c));
+    assert_eq!(before, [Value::text("(12345678901)"), Value::text("-12345678901"), Value::Number(-1234567890.0)]);
+    let csv = crate::io::save_bytes(&s.doc().unwrap().wb, "x.csv").unwrap();
+    s.execute("file.open", json!({"name": "x.csv", "base64": crate::io::base64_encode(&csv)})).unwrap();
+    assert_eq!(["A1", "A2", "A3"].map(|c| v(&s, c)), before);
+}
+
+/// The clipboard's HTML (`x:num`, `sdval`) doesn't override the options: a field they keep as text
+/// stays text, even where the source recorded a number (which may have lost digits, as here). Text
+/// the options don't cover, like pasted currency (#257), still takes the number from the HTML.
+#[test]
+fn data_conversion_also_holds_for_pasted_clipboard_html() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"all": false, "longNumberDigits": 15})).unwrap();
+    let text = "990000000000000019\t0042\t1244121406E6\tRp10,000.00\n";
+    let html = r#"<table><tr><td x:num="990000000000000000">990000000000000019</td><td x:num="42">0042</td>
+        <td sdval="1244121406000000">1244121406E6</td><td x:num="10000">Rp10,000.00</td></tr></table>"#;
+    s.execute("edit.paste", json!({"at": "A1", "text": text, "html": html})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("990000000000000019"));
+    assert_eq!(v(&s, "B1"), Value::text("0042"));
+    assert_eq!(v(&s, "C1"), Value::text("1244121406E6"));
+    assert_eq!(v(&s, "D1"), Value::number(10000.0));
+    // With every conversion on, the same paste gives numbers, as before the options existed.
+    s.execute("app.dataConversion", json!({"all": true})).unwrap();
+    s.execute("edit.paste", json!({"at": "A2", "text": text, "html": html})).unwrap();
+    assert_eq!(v(&s, "A2"), Value::number(9.9e17));
+    assert_eq!(v(&s, "B2"), Value::number(42.0));
+    assert_eq!(v(&s, "C2"), Value::number(1.244121406e15));
+    assert_eq!(v(&s, "D2"), Value::number(10000.0));
+}
+
+/// The acceptance case: a CAD/CAM cut list (`;`, 12-character part codes in columns 11 and 12 that
+/// are hex, all digits, or digits-E-digits). With "Keep first 15 digits" and E conversion off,
+/// every code comes back exactly as written; only `720.0` becomes `720`.
+#[test]
+fn cut_list_codes_survive_with_conversions_off() {
+    const CUT_LIST: &str = "1;720.0;579.0;K1_led_1;HDF_BIJELI;3.0;;;;;;\r\n\
+        1;511.0;184.0;P3_L1_led;2162PE;16.0;1MM_2162PE;1MM_2162PE;;;1244121406FB;\r\n\
+        1;511.0;83.0;P3_L2_led;2162PE;16.0;1MM_2162PE;1MM_2162PE;;;124412140710;\r\n\
+        1;716.0;596.0;K1_FR_1_Fronta;2162PE;19.0;1MM_2162PE;1MM_2162PE;1MM_2162PE;1MM_2162PE;114412140641;\r\n\
+        1;996.0;596.0;K1_FR_2_Fronta;2162PE;19.0;1MM_2162PE;1MM_2162PE;1MM_2162PE;1MM_2162PE;11441214064B;\r\n\
+        1;562.0;510.0;P3_pod;2162PE;19.0;1MM_2162PE;;;;1244121406E6;\r\n\
+        1;782.0;312.0;V3_polFix;2162PE;19.0;1MM_2162PE;;;;2244121408DD;2144121408DD\r\n\
+        1;672.0;291.0;V3_pre_2;2162PE;19.0;1MM_2162PE;;;;1144121408E7;\r\n";
+    let open = |s: &mut Session| {
+        s.execute("file.open", json!({"name": "cut list.csv", "base64": crate::io::base64_encode(CUT_LIST.as_bytes())})).unwrap();
+        // Saved as CSV the way File › Save does it: the separator it was read with, displayed values.
+        String::from_utf8(crate::io::save_bytes(&s.doc().unwrap().wb, "cut list.csv").unwrap()).unwrap()
+    };
+    // Today's default: the E codes become numbers in scientific notation, the codes are gone.
+    let mut s = s();
+    let out = open(&mut s);
+    assert!(!out.contains(";1244121406E6;") && !out.contains(";1144121408E7;"), "{out}");
+    assert!(v(&s, "K6").is_number());
+    // Just the two checkboxes off: the default limit keeps the 12-digit codes as text.
+    let mut s = self::s();
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": false, "digitsAroundE": false})).unwrap();
+    let out = open(&mut s);
+    assert_eq!(out, CUT_LIST.replace(".0;", ";"));
+    for (cell, code) in [("K3", "124412140710"), ("K4", "114412140641"), ("K6", "1244121406E6"), ("K8", "1144121408E7")] {
+        assert_eq!(v(&s, cell), Value::text(code), "{cell}");
+    }
+    assert_eq!(v(&s, "B1"), Value::Number(720.0));
+}
+
+/// With every conversion off ("Enable all" unchecked), the cut list round-trips byte for byte:
+/// codes stay text, `720.0` keeps its `.0` in the grid and in the saved CSV, and stays a number.
+#[test]
+fn cut_list_round_trips_exactly_with_conversions_off() {
+    const CUT_LIST: &str = "1;720.0;579.0;K1_led_1;HDF_BIJELI;3.0;;;;;;\r\n\
+        1;511.0;83.0;P3_L2_led;2162PE;16.0;1MM_2162PE;1MM_2162PE;;;124412140710;\r\n\
+        1;996.0;596.0;K1_FR_2_Fronta;2162PE;19.0;1MM_2162PE;1MM_2162PE;1MM_2162PE;1MM_2162PE;11441214064B;\r\n\
+        1;562.0;510.0;P3_pod;2162PE;19.0;1MM_2162PE;;;;1244121406E6;\r\n\
+        1;782.0;312.0;V3_polFix;2162PE;19.0;1MM_2162PE;;;;2244121408DD;2144121408DD\r\n";
+    let mut s = s();
+    let r = s.execute("app.dataConversion", json!({"all": false})).unwrap();
+    assert_eq!(r["removeTrailingZeros"], false);
+    s.execute("file.open", json!({"name": "cut list.csv", "base64": crate::io::base64_encode(CUT_LIST.as_bytes())})).unwrap();
+    let saved = String::from_utf8(crate::io::save_bytes(&s.doc().unwrap().wb, "cut list.csv").unwrap()).unwrap();
+    assert_eq!(saved, CUT_LIST);
+    assert_eq!(v(&s, "B1"), Value::Number(720.0));
+    assert_eq!(v(&s, "K2"), Value::text("124412140710"));
+    // On its own, too: trailing zeros kept, the conversions Excel has left on.
+    let mut s = self::s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    s.execute("file.open", json!({"name": "cut list.csv", "base64": crate::io::base64_encode(CUT_LIST.as_bytes())})).unwrap();
+    let saved = String::from_utf8(crate::io::save_bytes(&s.doc().unwrap().wb, "cut list.csv").unwrap()).unwrap();
+    assert!(saved.starts_with("1;720.0;579.0;K1_led_1;HDF_BIJELI;3.0;"), "{saved}");
+}
+
+/// Percent entry goes by the cell and the number typed, whatever the trailing zeros do: `8.0` in a
+/// `0%` cell is 8%, typed or pasted.
+#[test]
+fn trailing_zeros_do_not_change_percent_entry() {
+    for remove in [true, false] {
+        let mut s = s();
+        s.execute("app.dataConversion", json!({"removeTrailingZeros": remove})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A1:A5", "code": "0%"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A1", "input": "8.0"})).unwrap();
+        s.execute("edit.paste", json!({"text": "8.0\n8\n0.50", "at": "A2"})).unwrap();
+        s.execute("range.fill", json!({"range": "A5", "input": "8.00"})).unwrap();
+        for (cell, n, text) in [("A1", 0.08, "8%"), ("A2", 0.08, "8%"), ("A3", 0.08, "8%"), ("A4", 0.5, "50%"), ("A5", 0.08, "8%")] {
+            assert_eq!(v(&s, cell), Value::Number(n), "{cell}, trailing zeros removed: {remove}");
+            let d = s.doc().unwrap();
+            assert_eq!(crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(cell).unwrap()), text, "{cell}");
+        }
+    }
+}
+
+/// Keeping trailing zeros never costs a digit: a whole number a format can't show in full saves
+/// through General, as it does with the zeros removed, so the number read back is the number saved.
+#[test]
+fn long_numbers_with_trailing_zeros_keep_their_value_in_csv() {
+    const CSV: &str = "1000000000000001.0;-1000000000000001.00;123456789012345.0;4.20\r\n";
+    let open = |s: &mut Session, bytes: &[u8]| s.execute("file.open", json!({"name": "n.csv", "base64": crate::io::base64_encode(bytes)})).unwrap();
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    open(&mut s, CSV.as_bytes());
+    let cells = ["A1", "B1", "C1", "D1"];
+    let read = cells.map(|c| v(&s, c));
+    assert_eq!(read, [1000000000000001.0, -1000000000000001.0, 123456789012345.0, 4.2].map(Value::Number));
+    let saved = crate::io::save_bytes(&s.doc().unwrap().wb, "n.csv").unwrap();
+    let text = String::from_utf8(saved.clone()).unwrap();
+    assert!(text.ends_with(";123456789012345.0;4.20\r\n"), "{text}");
+    open(&mut s, &saved);
+    assert_eq!(cells.map(|c| v(&s, c)), read, "{text}");
+}
+
+/// Get Data › From Text/CSV shows trailing zeros as opening the file does, in a new sheet and pasted
+/// at a cell.
+#[test]
+fn imported_text_keeps_its_trailing_zeros() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    let shown = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(a).unwrap())
+    };
+    s.execute("data.fromTextCsv", json!({"text": "Price,Code\n4.20,a\n4.200,b\n"})).unwrap();
+    assert_eq!((v(&s, "A2"), v(&s, "A3")), (Value::Number(4.2), Value::Number(4.2)));
+    assert_eq!((shown(&s, "A2"), shown(&s, "A3")), ("4.20".to_string(), "4.200".to_string()));
+    s.execute("data.fromTextCsv", json!({"text": "4.20,a\n4.200,b\n", "at": "D5"})).unwrap();
+    assert_eq!((shown(&s, "D5"), shown(&s, "D6")), ("4.20".to_string(), "4.200".to_string()));
+}
+
+#[test]
+fn typed_decimal_places_show_as_written() {
+    let shown = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        crate::display::cell_text(&d.wb, d.wb.active().unwrap(), CellRef::parse(a).unwrap())
+    };
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": false})).unwrap();
+    // A JSON number isn't typed text: `serde_json` spells 100.0 as "100.0", but it gets no 0.0 format.
+    s.execute("cell.set", json!({"cell": "D1", "input": 100.0})).unwrap();
+    assert_eq!(shown(&s, "D1"), "100");
+    for (row, (input, text)) in
+        [("720.0", "720.0"), ("3.10", "3.10"), ("-0.50", "-0.50"), (".50", ".50"), ("-.50", "-.50"), ("720.5", "720.5")].into_iter().enumerate()
+    {
+        let cell = format!("A{}", row + 1);
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        assert_eq!(shown(&s, &cell), text, "{input}");
+        assert!(v(&s, &cell).is_number(), "{input}");
+    }
+    // Like every automatic format, it's applied to a General cell only: typing over A1 (now 0.0)
+    // keeps that format, as typing 3.1 over $5 keeps currency.
+    s.execute("cell.set", json!({"cell": "A1", "input": "3.10"})).unwrap();
+    assert_eq!(shown(&s, "A1"), "3.1");
+    // A cell someone already formatted keeps its format.
+    s.execute("home.numberFormat", json!({"range": "B1", "code": "0.000"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "2.0"})).unwrap();
+    assert_eq!(shown(&s, "B1"), "2.000");
+    // Ctrl+Enter gives a cell that already holds a value the 0.0 too, like a blank one.
+    s.execute("cell.set", json!({"cell": "E2", "input": "1"})).unwrap();
+    s.execute("range.fill", json!({"range": "E1:E2", "input": "720.0"})).unwrap();
+    assert_eq!((shown(&s, "E1"), shown(&s, "E2")), ("720.0".to_string(), "720.0".to_string()));
+    // Removed again (the default): General, as before.
+    s.execute("app.dataConversion", json!({"removeTrailingZeros": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": "720.0"})).unwrap();
+    assert_eq!(shown(&s, "C1"), "720");
+}
+
+#[test]
+fn data_conversion_is_a_saved_preference() {
+    // prefs.json from before the options keeps Excel's defaults; the options round-trip.
+    let old: crate::Prefs = serde_json::from_str(r#"{"userName": "Ann", "formulaBar": false}"#).unwrap();
+    assert_eq!(old.data_conversion, gridcraft_core::parse::DataConversion::default());
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"digitsAroundE": false, "longNumberDigits": 11})).unwrap();
+    let saved = serde_json::to_value(&s.prefs).unwrap();
+    assert_eq!(
+        saved["dataConversion"],
+        json!({"removeLeadingZeros": true, "keepFirst15Digits": false, "longNumberDigits": 11, "digitsAroundE": false, "removeTrailingZeros": true})
+    );
+    let back: crate::Prefs = serde_json::from_value(saved).unwrap();
+    assert_eq!(back.data_conversion, s.prefs.data_conversion);
+}
+
+#[test]
 fn link_open_refuses_every_scheme_but_http_https_and_mailto() {
     let mut s = s();
     s.execute("insert.link", json!({"cell": "A1", "target": "file:///etc/passwd"})).unwrap();
@@ -8636,6 +9192,29 @@ fn csv_as_text_keeps_identifier_columns_as_written() {
     assert_eq!(crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap(), csv.replace('\n', "\r\n").as_bytes());
 }
 
+#[test]
+fn csv_as_text_and_the_conversion_options_both_reach_file_open() {
+    let csv = "8435392892278,01234,TRUE,2026-03-04\n";
+    let open = |s: &mut Session, as_text: bool| {
+        s.execute("file.open", json!({"name": "feed.csv", "base64": crate::io::base64_encode(csv.as_bytes()), "csvAsText": as_text})).unwrap();
+    };
+    let value = |s: &mut Session, cell: &str| s.execute("cell.get", json!({"cell": cell})).unwrap()["value"].clone();
+    // The options keep the identifiers as text and still convert the rest.
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"removeLeadingZeros": false, "keepFirst15Digits": false})).unwrap();
+    open(&mut s, false);
+    assert_eq!(value(&mut s, "A1"), json!("8435392892278"));
+    assert_eq!(value(&mut s, "B1"), json!("01234"));
+    assert_eq!(value(&mut s, "C1"), json!(true));
+    assert!(value(&mut s, "D1").is_number(), "the date still converts");
+    // csvAsText keeps every field as text whatever the options say.
+    s.execute("app.dataConversion", json!({"all": true})).unwrap();
+    open(&mut s, true);
+    for (cell, text) in [("A1", "8435392892278"), ("B1", "01234"), ("C1", "TRUE"), ("D1", "2026-03-04")] {
+        assert_eq!(value(&mut s, cell), json!(text), "{cell}");
+    }
+}
+
 fn validation_areas(s: &Session) -> Vec<String> {
     let sh = s.doc().unwrap().wb.active().unwrap();
     let mut out: Vec<String> = sh.validations.iter().map(|dv| dv.ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")).collect();
@@ -9182,7 +9761,8 @@ fn journal_is_capped_by_serialized_size() {
     assert_eq!(s.journal.last().unwrap().1["n"], 11, "the newest entries stay");
     // Small entries are kept as they were.
     s.execute("cell.set", json!({"cell": "A2", "input": "=SUM(A1)"})).unwrap();
-    assert_eq!(s.journal.last().unwrap(), &("cell.set".to_string(), json!({"cell": "A2", "input": "=SUM(A1)"})));
+    let (id, params) = s.journal.last().unwrap();
+    assert_eq!((id.as_str(), &params["cell"], &params["input"]), ("cell.set", &json!("A2"), &json!("=SUM(A1)")));
 }
 
 #[test]
@@ -10326,7 +10906,14 @@ fn moving_a_column_out_of_a_rule_keeps_every_cell_checking_itself() {
     s.execute("data.validation", json!({"range": "A1:C3", "type": "custom", "formula1": "=A1>0"})).unwrap();
     s.execute("sheet.moveColumns", json!({"cols": "A:A", "before": 4})).unwrap();
     let ok = |s: &Session, at: &str, input: &str| {
-        crate::cmd::data::check_validation(&s.doc().unwrap().wb, 0, gridcraft_core::CellRef::parse(at).unwrap(), input).is_none()
+        crate::cmd::data::check_validation(
+            &s.doc().unwrap().wb,
+            0,
+            gridcraft_core::CellRef::parse(at).unwrap(),
+            input,
+            &gridcraft_core::parse::DataConversion::default(),
+        )
+        .is_none()
     };
     // Old A is now D; old B and C are A and B.
     for at in ["A1", "B2", "D3"] {

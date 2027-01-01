@@ -471,6 +471,8 @@ pub struct Machine {
     bodies: HashMap<String, Arc<Vec<Step>>>,
     /// Bytes of parameters passed to commands so far, against [`MAX_PARAM_BYTES`].
     param_bytes: u64,
+    /// For each command run so far, whether it read the Automatic Data Conversion options.
+    read_conversion: Vec<bool>,
     /// Set unless the macro may overwrite: each step is checked for writes over data as it runs,
     /// since the footprint can miss a write (it stopped early, or the run took another path).
     guard: Option<Guard>,
@@ -577,6 +579,7 @@ impl Machine {
             wrote_files: Vec::new(),
             bodies: HashMap::new(),
             param_bytes: 0,
+            read_conversion: Vec::new(),
             guard: None,
         };
         m.settle();
@@ -841,7 +844,10 @@ impl Machine {
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
         let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
+        let read_before = std::mem::take(&mut s.conversion_read);
         let r = s.execute(id, resolved);
+        self.read_conversion.push(s.conversion_read);
+        s.conversion_read |= read_before;
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();
         // Macros never open dialogs or web pages, and never start editing a cell; messages for
@@ -1494,6 +1500,11 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
 /// Failed runs restore the default zoom for future workbooks: workbook undo groups
 /// do not cover application preferences.
 pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
+    run_noting_conversion(s, name, p).map(|(out, _)| out)
+}
+
+/// [`run`], with whether each command it ran, in order, read the Automatic Data Conversion options.
+pub(crate) fn run_noting_conversion(s: &mut Session, name: &str, p: &Json) -> Result<(Json, Vec<bool>)> {
     let b = begin(s, name, p)?;
     let label = format!("Run Macro: {}", b.mac.name);
     // Undo groups restore the workbook, but not application preferences.
@@ -1516,7 +1527,7 @@ pub fn run(s: &mut Session, name: &str, p: &Json) -> Result<Json> {
                     if shifted {
                         out["shifted"] = json!(b.rule.name());
                     }
-                    Ok(out)
+                    Ok((out, std::mem::take(&mut machine.read_conversion)))
                 }
             }
         })
