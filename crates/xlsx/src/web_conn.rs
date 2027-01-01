@@ -623,7 +623,7 @@ fn truth(v: &str) -> Option<bool> {
 
 /// An attribute's value as [`xml::parse`] reads it, references resolved, so `id="&#49;"` and
 /// `id="1"` are the same id here and in [`saved`].
-fn value(a: &Attribute<'_>) -> String {
+pub(crate) fn value(a: &Attribute<'_>) -> String {
     a.normalized_value(XmlVersion::Explicit1_0).map_or_else(|_| a.value.to_string(), Cow::into_owned)
 }
 
