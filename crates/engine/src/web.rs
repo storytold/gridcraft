@@ -123,7 +123,6 @@ struct Status {
 /// The last page looked at with `data.webPreview`, kept so importing from it doesn't fetch again.
 #[derive(Clone, Debug)]
 struct Preview {
-    doc: u64,
     url: String,
     /// What was found, or why nothing was.
     found: std::result::Result<Json, String>,
@@ -144,7 +143,8 @@ pub struct WebState {
     allowed: HashSet<(u64, String)>,
     /// By workbook and table id.
     status: HashMap<(u64, u32), Status>,
-    preview: Option<Preview>,
+    /// By workbook.
+    previews: HashMap<u64, Preview>,
     /// The response `data.receiveWebData` takes.
     arrived: Option<(Waiting, WebResponse)>,
 }
@@ -211,7 +211,7 @@ impl WebState {
         self.waiting.retain(|_, w| w.doc != doc);
         self.allowed.retain(|(d, _)| *d != doc);
         self.status.retain(|(d, _), _| *d != doc);
-        self.preview.take_if(|p| p.doc == doc);
+        self.previews.remove(&doc);
     }
 
     fn refreshing(&self, doc: u64, id: u32) -> bool {
@@ -260,7 +260,7 @@ pub(crate) fn preview(s: &mut Session, url: &str) -> Result<Json> {
     allow_new(s, doc, url, false)?;
     // An earlier look that is still on its way isn't wanted any more.
     s.web.waiting.retain(|_, w| w.doc != doc || !matches!(w.purpose, Purpose::Preview(_)));
-    s.web.preview = None;
+    s.web.previews.remove(&doc);
     s.web.push(doc, url.to_string(), Purpose::Preview(url.to_string()));
     Ok(json!({"fetching": 1}))
 }
@@ -289,13 +289,16 @@ pub(crate) fn import(s: &mut Session, import: Import) -> Result<Json> {
     site(&import.url).map_err(other)?;
     apply::check_import(d, &import)?;
     allow_new(s, doc, &import.url, true)?;
-    let seen = s.web.preview.take_if(|p| p.doc == doc && p.url == import.url && p.found.is_ok());
-    if let Some(p) = seen {
+    if s.web.previews.get(&doc).is_some_and(|p| p.url == import.url && p.found.is_ok())
+        && let Some(p) = s.web.previews.remove(&doc)
+    {
         let r = unjournaled(s, |s| apply::import(s, &import, &p.response));
         match &r {
             Ok((table, _)) => s.web.imported(doc, *table),
             // Still good for another try, with another table or sheet name.
-            Err(_) => s.web.preview = Some(p),
+            Err(_) => {
+                s.web.previews.insert(doc, p);
+            }
         }
         return r.map(|(_, r)| r);
     }
@@ -313,6 +316,8 @@ pub(crate) fn refresh(s: &mut Session, name: &str) -> Result<Json> {
     Ok(json!({"fetching": 1}))
 }
 
+const NO_TABLE_OF_ITS_OWN: &str = "The table this connection fills isn't in the workbook, or another connection fills it too.";
+
 /// Whether `c` fills a table that is still in the workbook, and is the only one that does.
 fn has_table(d: &DocState, c: &WebConnection) -> bool {
     c.table_id.is_some_and(|id| {
@@ -323,7 +328,7 @@ fn has_table(d: &DocState, c: &WebConnection) -> bool {
 
 fn can_refresh(s: &Session, d: &DocState, c: &WebConnection) -> std::result::Result<(), String> {
     if !has_table(d, c) {
-        return Err("The table this connection fills isn't in the workbook, or another connection fills it too.".into());
+        return Err(NO_TABLE_OF_ITS_OWN.into());
     }
     let site = site(&c.url)?;
     if !s.web.allowed.contains(&(d.uid, site.clone())) {
@@ -406,6 +411,7 @@ pub(crate) fn list(s: &Session) -> Result<Json> {
                     "table": table.map(|(_, t)| t.name.as_str()),
                     "range": table.map(|(_, t)| t.range.a1()),
                     "refreshEvery": c.interval_minutes, "refreshOnOpen": c.refresh_on_open,
+                    "problem": (!has_table(d, c)).then_some(NO_TABLE_OF_ITS_OWN),
                     "allowed": s.web.is_allowed(d.uid, &c.url),
                     "refreshing": c.table_id.is_some_and(|id| s.web.refreshing(d.uid, id)),
                     "refreshedSecondsAgo": status.and_then(|st| st.refreshed).map(|at| ((s.web.now_ms - at) / 1000.0).max(0.0).floor()),
@@ -414,7 +420,7 @@ pub(crate) fn list(s: &Session) -> Result<Json> {
             })
             .collect();
     let mine = |purpose: fn(&Purpose) -> bool| s.web.waiting.values().any(|w| w.doc == d.uid && purpose(&w.purpose));
-    let preview = s.web.preview.as_ref().filter(|p| p.doc == d.uid).map(|p| match &p.found {
+    let preview = s.web.previews.get(&d.uid).map(|p| match &p.found {
         Ok(found) => json!({"url": p.url, "site": site(&p.url).ok(), "found": found}),
         Err(e) => json!({"url": p.url, "site": site(&p.url).ok(), "error": e}),
     });
@@ -512,7 +518,9 @@ fn describe(url: &str, response: &WebResponse) -> std::result::Result<Json, Stri
 }
 
 impl WebState {
+    /// A refresh of the table that is still on its way was asked for a connection it had before.
     fn imported(&mut self, doc: u64, table: u32) {
+        self.waiting.retain(|_, w| w.doc != doc || !matches!(w.purpose, Purpose::Refresh { table: t, .. } if t == table));
         let now = self.now_ms;
         self.status.insert((doc, table), Status { attempted: now, refreshed: Some(now), error: None });
     }
@@ -580,7 +588,7 @@ impl Session {
                     Err(e) => (Err(e), WebResponse::default()),
                 };
                 let result = found.as_ref().map(|_| Json::Null).map_err(Clone::clone);
-                self.web.preview = Some(Preview { doc, url: url.clone(), found, response });
+                self.web.previews.insert(doc, Preview { url: url.clone(), found, response });
                 return Some(Delivered { doc, name: String::new(), table: None, agent: None, timed: false, repeated: false, result });
             }
             Purpose::Import(_) => (None, false),

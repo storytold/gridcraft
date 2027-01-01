@@ -398,8 +398,9 @@ impl<'de> Visitor<'de> for Record<'_> {
                 self.columns.refused = Some(LONG_TEXT);
                 return Err(A::Error::custom(LONG_TEXT));
             }
-            // Past the integers JSON's reader keeps exactly, so its digits are gone.
-            if matches!(value, Value::Number(n) if n.fract() == 0.0 && n.abs() >= (1u64 << 63) as f64) {
+            // Past the whole numbers a cell keeps apart, and written in a way JSON's reader doesn't
+            // keep the digits of (`9007199254740993.0`).
+            if matches!(value, Value::Number(n) if n.fract() == 0.0 && n.abs() >= (1u64 << f64::MANTISSA_DIGITS) as f64) {
                 self.columns.refused = Some("it holds a whole number too long to keep");
                 return Err(A::Error::custom("a number too long"));
             }
@@ -414,7 +415,7 @@ impl<'de> Visitor<'de> for Record<'_> {
 
 /// A whole number, or its digits as text when a cell's number can't tell it from its neighbours.
 fn whole(size: u64, number: f64, digits: impl fmt::Display) -> Value {
-    if size <= 1 << f64::MANTISSA_DIGITS { Value::number(number) } else { Value::text(digits.to_string()) }
+    if size < 1 << f64::MANTISSA_DIGITS { Value::number(number) } else { Value::text(digits.to_string()) }
 }
 
 /// One field's value, kept as the type JSON gave it; `null` and an empty string are blank.

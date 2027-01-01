@@ -538,6 +538,13 @@ pub(super) fn navigator(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         }
     }
 
+    // What a caller put into the Navigator is the person's to read first: a click on Load loads it.
+    let given = lang.tr("This was filled in for you. Check it, then click Load. To use the keyboard, go back and enter the address yourself.");
+    if d.address_given {
+        ui.add_space(2.0);
+        note(ui, given);
+    }
+
     let ready = tables.is_some();
     // What Load imports, and whether it was in front of the person before a press began.
     let choice = import_params(d).to_string();
@@ -546,15 +553,14 @@ pub(super) fn navigator(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         d.shown.clone_from(&choice);
     }
     ui.add_space(8.0);
-    let (mut back, mut load, mut cancel) = (false, false, false);
+    let (mut back, mut load, mut pointed, mut cancel) = (false, false, false, false);
     ui.horizontal(|ui| {
         back = ui.add(button(lang.tr("Back")).tooltip(lang.tr("Back to the address"))).clicked();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Load is the button of the choice it is drawn with: a press that began on another
-            // table or address is not a click on this one. What a caller put into the Navigator
-            // is loaded by a click whose press began with it drawn.
+            // table or address is not a click on this one.
             let button = ui.push_id(&choice, |ui| ui.add_enabled(ready, default_button(lang.tr("Load")))).inner;
-            load = button.clicked() && !(d.address_given && button.clicked_by(egui::PointerButton::Primary) && !seen);
+            (load, pointed) = (button.clicked(), button.clicked_by(egui::PointerButton::Primary));
             cancel = ui.add(self::button(lang.tr("Cancel"))).clicked();
             // One table to look at: the keyboard starts on the button that loads it.
             if !d.focus_initialized && ready && !page {
@@ -565,8 +571,15 @@ pub(super) fn navigator(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
     });
     // A button the keyboard pressed has the Enter key; otherwise Enter is Load.
     let enter = enter_pressed(ui);
-    let acts = load || enter || *confirm;
+    let asked = load || enter || *confirm;
     *confirm = false;
+    // What a caller put into the Navigator is loaded by a click of the pointer on Load only, and
+    // one whose press began with it drawn. A key, on Load and in the list too, says what to do
+    // instead.
+    let acts = if d.address_given { load && pointed && seen } else { asked };
+    if d.address_given && asked && !(load && pointed) && !cancel && !back {
+        announce(ui.ctx(), given.to_owned(), Politeness::Assertive);
+    }
     if cancel {
         *open = false;
     } else if back {

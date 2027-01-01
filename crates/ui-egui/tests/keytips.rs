@@ -875,3 +875,22 @@ fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     let message = format!("{:?}", h.state().message);
     assert!(message.contains("can't read the clipboard"), "{message}");
 }
+
+#[test]
+fn from_web_beside_get_data_has_its_own_letters_and_the_menu_item_keeps_its_letter() {
+    use gridcraft_ui_egui::keytips::keytip_table::{control_badge, control_badge_under, item_letter};
+    // After Alt, A the button shows F W, and after F its W.
+    assert_eq!(control_badge_under("A", "dialog:fromWeb", "AF"), Some("AFW"));
+    assert_eq!(control_badge_under("AF", "dialog:fromWeb", "AF"), Some("AFW"));
+    // Under Get Data's letters the W is the menu item's, not the button's.
+    assert_eq!(control_badge_under("APN", "dialog:fromWeb", "AF"), None);
+    assert_eq!(item_letter("APN", "dialog:fromWeb"), Some("APNW"));
+    // A control with one set of letters shows the same either way.
+    assert_eq!(control_badge_under("H", "home.bold", "H"), control_badge("H", "home.bold"));
+    assert_eq!(control_badge_under("H", "home.borders", "H"), control_badge("H", "home.borders"));
+
+    // The letters run: Alt, A, F, W opens From Web.
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::A, Key::F, Key::W], false);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("fromWeb"));
+}

@@ -11,7 +11,7 @@ use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::core::{CellRef, Value};
 use gridcraft_engine::web::WebResponse;
-use gridcraft_engine::{DocState, Session, Trust};
+use gridcraft_engine::{DocState, Session, Target, Trust};
 use gridcraft_ui_egui::control::ControlRequest;
 use gridcraft_ui_egui::{Services, SheetApp};
 use serde_json::json;
@@ -1016,12 +1016,21 @@ fn a_refresh_that_fails_is_reported_in_its_own_workbook() {
     let (mut h, fetched) = harness(reopened(false));
     let first = h.state().session.active_window().unwrap();
     let app = h.state_mut();
+    let doc = app.session.active().unwrap().uid;
     Arc::make_mut(&mut app.session.active_mut().unwrap().wb).web_connections[0].url = "https://example.com/gone".into();
     app.session.run("data.allowConnections", json!({"sites": ["https://example.com"]})).unwrap();
     app.session.run("data.refreshConnection", json!({"name": "Rates"})).unwrap();
     app.run("file.new", json!({})).unwrap();
     until(&mut h, "the fetch", |_| fetched.load(Ordering::SeqCst) == 1);
-    h.run_steps(20);
+    for _ in 0..2000 {
+        h.step();
+        let web = h.state_mut().session.execute_in(Target::Doc(doc), "data.webConnections", json!({})).unwrap();
+        if web["connections"][0]["error"].is_string() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.run_steps(3);
     assert!(h.state().notice.is_none(), "the workbook shown now has no such connection: {:?}", h.state().notice.as_ref().map(|n| &n.text));
     // Its own window says it, also while another window is the one in front.
     h.state_mut().show_window(first);
@@ -1094,4 +1103,87 @@ fn an_app_with_a_fetcher_can_fetch_before_its_first_frame() {
     let (services, _) = services();
     let mut app = SheetApp::new(s, services);
     assert_eq!(app.session.run("data.webConnections", json!({})).unwrap()["canFetch"], json!(true));
+}
+
+#[test]
+fn a_table_an_agent_chose_in_the_navigator_waits_for_the_click_on_load_and_the_keyboard_has_its_way_round() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let (mut h, _) = harness(s);
+    let loaded = |h: &Harness| h.state().session.active().unwrap().wb.web_connections.len();
+    let noted = |h: &Harness| shown(h, "filled in for you");
+    // The person looks their own address up, and an agent chooses the second table.
+    h.state_mut().run_or_alert("data.fromWeb", json!({}));
+    h.run_steps(3);
+    look_up(&mut h, "example.com/rates");
+    until(&mut h, "the look-up", |h| !dialog_value(h, "pick").is_null());
+    h.run_steps(2);
+    assert!(!noted(&h), "the Navigator of the person's own look-up has nothing to say");
+    asks(&mut h, "ui.dialog.set", json!({"field": "pick", "value": 1}));
+    assert!(dialog_value(&h, "table") == json!("cities") && noted(&h), "the Navigator says the choice was made for them");
+
+    // Enter, and Enter and Space on Load, load nothing: each is answered with what does.
+    let pressed = |h: &mut Harness, key: Key| {
+        h.key_press(key);
+        let said = steps(h, 3);
+        assert!(said.iter().any(|a| a.contains("click Load")), "{key:?} is answered: {said:?}");
+    };
+    pressed(&mut h, Key::Enter);
+    h.get_by_role_and_label(Role::Button, "Load").focus();
+    h.run_steps(2);
+    pressed(&mut h, Key::Enter);
+    pressed(&mut h, Key::Space);
+    assert!(dialog_name(&h) == Some("webNavigator") && loaded(&h) == 0, "a key loads nothing");
+
+    // The keyboard's way: Back, their own address in place of the one there, Enter, and Enter.
+    h.get_by_role_and_label(Role::Button, "Back").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(dialog_name(&h) == Some("fromWeb") && noted(&h), "Back brings the address as one the person didn't type");
+    to_address(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    look_up(&mut h, "example.com/rates");
+    until(&mut h, "the person's look-up", |h| !dialog_value(h, "pick").is_null());
+    h.run_steps(2);
+    assert!(dialog_name(&h) == Some("webNavigator") && !noted(&h), "what they looked up themselves is theirs");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().dialog.is_none() && loaded(&h) == 1, "Enter loads it");
+}
+
+#[test]
+fn the_pane_says_when_a_connection_cannot_be_refreshed_because_of_its_table() {
+    let (mut h, fetched) = harness(reopened(false));
+    // A second connection fills the table the first one fills.
+    {
+        let book = Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().wb);
+        let mut twin = book.web_connections[0].clone();
+        twin.name = "Twin".into();
+        book.web_connections.push(twin);
+    }
+    h.state_mut().run_or_alert("data.queriesConnections", json!({}));
+    h.run_steps(3);
+    let why = "another connection fills it too";
+    // The cards, each named with its connection and state, that say so.
+    let saying = |h: &Harness| h.query_all_by(|n| n.role() == Role::Group && n.label().is_some_and(|l| l.contains(why))).count();
+    // Whether the Refresh button of each card is disabled.
+    let refresh_off = |h: &Harness| -> Vec<bool> {
+        h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Refresh: ")))
+            .map(|n| n.accesskit_node().is_disabled())
+            .collect()
+    };
+    assert_eq!(saying(&h), 2, "both cards say what keeps them from refreshing, before their site is allowed too");
+
+    // With the site allowed it is still what the cards say, and neither can be refreshed.
+    h.state_mut().run("data.allowConnections", json!({"sites": ["https://example.com"]})).unwrap();
+    h.run_steps(3);
+    assert_eq!((saying(&h), refresh_off(&h)), (2, vec![true, true]));
+
+    // One of the two goes: the other has nothing in its way.
+    Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().wb).web_connections.pop();
+    h.run_steps(3);
+    assert_eq!((saying(&h), refresh_off(&h)), (0, vec![false]));
+    assert_eq!(fetched.load(Ordering::SeqCst), 0, "showing it fetches nothing");
 }

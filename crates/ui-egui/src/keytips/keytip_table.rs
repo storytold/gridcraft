@@ -136,10 +136,22 @@ pub fn control_badges(prefix: &str, target: &str) -> Vec<&'static str> {
 /// the common group letter when several sequences land on the same control (menu anchors like
 /// Borders, whose HBA..HBW variants all share "HB").
 pub fn control_badge(prefix: &str, target: &str) -> Option<&'static str> {
+    badge_among(prefix, sequences_for(target))
+}
+
+/// The badge for a control that also has a letter in another control's menu: only its sequences
+/// under `own` count, so the menu's letter stays with the menu's item (From Web beside Get Data
+/// is "AFW" under "AF", and W in the Get Data menu under "APN").
+pub fn control_badge_under(prefix: &str, target: &str, own: &str) -> Option<&'static str> {
+    badge_among(prefix, sequences_for(target).into_iter().filter(|seq| seq.starts_with(own)).collect())
+}
+
+/// The badge among `sequences` that all land on one control: see [`control_badge`].
+fn badge_among(prefix: &str, sequences: Vec<&'static str>) -> Option<&'static str> {
     if prefix.is_empty() {
         return None; // empty prefix shows only tab badges
     }
-    let seqs: Vec<&'static str> = sequences_for(target).into_iter().filter(|seq| seq.len() > prefix.len() && seq.starts_with(prefix)).collect();
+    let seqs: Vec<&'static str> = sequences.into_iter().filter(|seq| seq.len() > prefix.len() && seq.starts_with(prefix)).collect();
     match seqs.as_slice() {
         [] => None,
         [single] => Some(single),

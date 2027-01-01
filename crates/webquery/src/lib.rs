@@ -292,6 +292,11 @@ mod tests {
     impl Drop for TestServer {
         fn drop(&mut self) {
             if let Some(handle) = self.handle.take() {
+                // A test that failed early leaves the thread waiting for requests: these end it.
+                while !handle.is_finished() {
+                    let _ = std::net::TcpStream::connect(&self.addr);
+                    thread::sleep(Duration::from_millis(1));
+                }
                 let _ = handle.join();
             }
         }

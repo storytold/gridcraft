@@ -196,6 +196,9 @@ fn main() {
                 {
                     app.ui.language = l;
                 }
+                if matches!(web.as_deref(), Some("getdata" | "menu")) {
+                    app.ui.ribbon_tab = "Data".into();
+                }
                 if let Some(t) = tab {
                     app.ui.ribbon_tab = t;
                 }
@@ -261,7 +264,9 @@ fn main() {
             harness.state_mut().run("sheet.activate", json!({"sheet": "Rates"})).expect("show the sheet");
             harness.state_mut().before_input(&ctx);
             harness.step();
-            harness.get_by_label(if scene == "menu" { "Refresh All options" } else { "Get Data (Text/CSV) options" }).click();
+            let button = if scene == "menu" { "Refresh\nAll" } else { "Get Data\n(Text/CSV)" };
+            let button = harness.state().ui.language.tr(button).replace('\n', " ");
+            harness.get_by_label(&format!("{button} options")).click();
         }
         // One site of the file's two was allowed and its connection refreshed; the other waits.
         Some("pane") => {

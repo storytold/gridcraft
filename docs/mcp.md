@@ -147,7 +147,8 @@ host.
 ## Data from the web
 
 `data.fromWeb`, `data.refreshConnection` and `data.refreshAll` queue a fetch and answer at once;
-`data.webConnections` says when it arrived or why it failed. Only the desktop app fetches; a session
+`data.webConnections` says when a connection's data arrived or why its refresh failed. An import
+that fails adds no connection, and only the window says why. Only the desktop app fetches; a session
 without a window answers that it can't. An agent can refresh from the sites the person has
 allowed for the open workbook, and can't allow one itself: the person does that by importing from
 the site or allowing it in the window. An address an agent puts into the From Web dialog
@@ -155,7 +156,9 @@ the site or allowing it in the window. An address an agent puts into the From We
 pointer, each time. Enter looks an address up once the person has emptied the field or put their
 own in place of all of it, typed or pasted; adding to the address or shortening it leaves it the
 agent's. A click on OK or on the Navigator's Load counts for the address and table that were shown
-when the press began.
+when the press began. A table or address an agent puts into the Navigator is loaded when the person
+clicks Load with the pointer; a key loads nothing there, and the person can go back and enter the
+address themselves.
 
 ## Restrict file access to a folder
 

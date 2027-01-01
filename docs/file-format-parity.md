@@ -130,7 +130,7 @@ as Letter. Unknown XLSX paper IDs with no custom dimensions fall back to Letter.
 
 Excel's Get Data reaches files (Excel, CSV, XML, JSON, PDF, Parquet, folders), databases (SQL
 Server, Access, ODBC, …), web pages, SharePoint and online services, through Power Query.
-GridCraft imports CSV/TSV, JSON and HTML tables, from files and, on the desktop, from web addresses.
+GridCraft imports CSV/TSV, JSON and HTML tables from files and, on the desktop, CSV, JSON and HTML tables from web addresses.
 A web import is saved as an `.xlsx` web connection and can be refreshed. There is no query editor.
 Counted under features (Get & Transform, ~10% ready), not here.
 

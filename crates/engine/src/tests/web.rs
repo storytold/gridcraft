@@ -272,6 +272,16 @@ fn data_that_arrives_late_is_not_written_into_something_else() {
     let before = wb(&s);
     arrive(&mut s, answer("text/csv", csv(0..9))).result.unwrap_err();
     assert!(Arc::ptr_eq(&before, &wb(&s)));
+    // Deleted and imported again into the same table: the first connection's data comes last.
+    let mut s = imported();
+    s.execute("data.refreshConnection", json!({"name": "Feed"})).unwrap();
+    let old = s.take_web_jobs();
+    s.execute("data.deleteConnection", json!({"name": "Feed"})).unwrap();
+    s.execute("data.fromWeb", json!({"url": FEED, "into": "Table1"})).unwrap();
+    arrive(&mut s, answer("text/csv", csv(0..6))).result.unwrap();
+    let before = wb(&s);
+    assert!(s.deliver_web(old[0].id, answer("text/csv", csv(0..9))).is_none());
+    assert!(Arc::ptr_eq(&before, &wb(&s)));
     // An edit made meanwhile is no reason to refuse it.
     let mut s = imported();
     s.execute("data.refreshConnection", json!({"name": "Feed"})).unwrap();
@@ -352,9 +362,15 @@ fn json_records_keep_their_types_and_fill_columns_by_name() {
     assert_eq!((value(&s, 1, "A2"), value(&s, 1, "B2"), value(&s, 1, "C2")), (Value::Number(1.0), Value::text("2026-01-05"), Value::Bool(true)));
     assert_eq!((value(&s, 1, "B3"), value(&s, 1, "D3")), (Value::Empty, Value::text("=A1")));
     let before = wb(&s);
-    for bad in
-        [r#"[{"id": 1, "name": "a", "ok": true, "extra": [1]}]"#, r#"[{"error": "busy"}]"#, r#"{"id": 1}"#, r#"[{"id": 1}] x"#, "[{}]", "[{\"id\": 1"]
-    {
+    for bad in [
+        r#"[{"id": 1, "name": "a", "ok": true, "extra": [1]}]"#,
+        r#"[{"error": "busy"}]"#,
+        r#"{"id": 1}"#,
+        r#"[{"id": 1}] x"#,
+        "[{}]",
+        "[{\"id\": 1",
+        r#"[{"id": 9007199254740993.0}]"#,
+    ] {
         refresh(&mut s, answer("application/json", bad)).result.unwrap_err();
         assert!(Arc::ptr_eq(&before, &wb(&s)), "{bad}");
     }
@@ -428,6 +444,15 @@ fn looking_at_an_address_allows_nothing_and_a_late_look_is_dropped() {
     assert!(s.deliver_web(old[0].id, answer("text/csv", "old\n1\n")).is_none());
     let state = s.execute("data.webConnections", json!({})).unwrap();
     assert_eq!(state["preview"]["url"], json!("https://example.com/new.csv"));
+    // Another workbook's look leaves this one's.
+    let first = s.doc().unwrap().uid;
+    s.new_workbook();
+    s.execute("data.webPreview", json!({"url": "https://example.com/other.csv"})).unwrap();
+    arrive(&mut s, answer("text/csv", "other\n1\n")).result.unwrap();
+    let state = s.execute_in(crate::Target::Doc(first), "data.webConnections", json!({})).unwrap();
+    assert_eq!(state["preview"]["url"], json!("https://example.com/new.csv"));
+    s.execute("file.close", json!({"force": true})).unwrap();
+    assert_eq!(s.doc().unwrap().uid, first);
     // The workbook's own connection to the same site didn't come along.
     assert_eq!(state["connections"][0]["allowed"], json!(false));
     s.tick_web(5.0 * MINUTE);

@@ -49,11 +49,14 @@ enum Mark {
 }
 
 fn status(lang: Language, c: &Json) -> (Mark, String) {
-    let error = text(c, "error");
+    let (error, problem) = (text(c, "error"), text(c, "problem"));
     if flag(c, "refreshing") {
         (Mark::Busy, lang.tr("Refreshing…").to_owned())
     } else if !c.get("site").is_some_and(Json::is_string) {
         (Mark::Problem, lang.tr("Its address can't be fetched: only https addresses without a password are.").to_owned())
+    } else if !problem.is_empty() {
+        // What keeps it from refreshing whether or not its site is allowed.
+        (Mark::Problem, lang.tr_error(problem))
     } else if !flag(c, "allowed") {
         (Mark::Locked, lang.tr("Not allowed yet").to_owned())
     } else if !error.is_empty() {
@@ -206,7 +209,8 @@ pub(crate) fn show(app: &mut SheetApp, ui: &mut Ui) {
     for (i, c) in list.iter().enumerate() {
         let title = text(c, "title");
         let (mark, said) = status(lang, c);
-        let can_refresh = can_fetch && flag(c, "allowed") && c.get("table").is_some_and(Json::is_string) && !flag(c, "refreshing");
+        let fills_a_table = c.get("table").is_some_and(Json::is_string) && text(c, "problem").is_empty();
+        let can_refresh = can_fetch && flag(c, "allowed") && fills_a_table && !flag(c, "refreshing");
         let mut pressed: Option<Do> = None;
         let mut inside: Vec<egui::Id> = vec![];
         let mut on_button = false;

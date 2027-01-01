@@ -30,7 +30,10 @@ pub(super) fn data(app: &mut SheetApp, ui: &mut Ui) {
     });
     ui.vertical(|ui| {
         let __k = small_button(ui, Icon::Globe, "From Web", "Import a table from a web address", false);
-        control_keytip(app, ui, &__k, "dialog:fromWeb");
+        // Its own letters, F then W: the W under Get Data's letters is the menu item's.
+        if let Some(sequence) = keytip_table::control_badge_under(app.keytips.prefix().unwrap_or_default(), "dialog:fromWeb", "AF") {
+            keytip(app, ui, sequence, __k.rect.center_bottom());
+        }
         if __k.clicked() {
             act(app, "data.fromWeb", json!({}));
         }
