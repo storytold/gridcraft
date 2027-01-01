@@ -142,6 +142,10 @@ pub(super) fn find(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog) {
             }
             app.grid.ensure_visible = true;
         }
+        if enter && app.message.is_some() {
+            // Keep `message_box` from dismissing a Find Next error with the same Enter press.
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        }
     });
     if let Some(r) = &d.result
         && let Some(list) = r["results"].as_array()

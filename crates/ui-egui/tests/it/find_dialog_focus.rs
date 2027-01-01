@@ -309,3 +309,38 @@ fn replace_all_after_cross_sheet_point_mode_runs_on_viewed_sheet() {
     assert_eq!(sheet2.value(CellRef::parse("A1").unwrap()).display(), "bar", "Sheet2 cell was replaced");
     assert_eq!(sheet1.value(CellRef::parse("A1").unwrap()).display(), "foo", "Sheet1 cell was not replaced");
 }
+
+/// Pressing Enter in "Find what:" runs Find Next. If committing an open formula draft fails, the
+/// same Enter event must not immediately dismiss the resulting error message.
+#[test]
+fn enter_in_find_what_does_not_dismiss_commit_error_in_same_frame() {
+    let mut h = harness();
+    h.state_mut().session.execute("cell.set", json!({"cell": "A1", "input": "alpha"})).unwrap();
+    h.state_mut().session.execute("selection.set", json!({"cell": "B1"})).unwrap();
+    h.run_steps(2);
+
+    // Open Find via Cmd/Ctrl+F and type into "Find what:".
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: true, repeat: false, modifiers: CTRL });
+    h.input_mut().events.push(Event::Key { key: Key::F, physical_key: Some(Key::F), pressed: false, repeat: false, modifiers: CTRL });
+    h.run_steps(6);
+    h.input_mut().events.push(Event::Text("alpha".into()));
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused(), "Find what input has focus");
+
+    // Open an invalid formula draft while keeping focus in "Find what:".
+    h.state_mut().begin_edit(Some("=1+".into()), false);
+    h.state_mut().editor.as_mut().unwrap().request_focus = false;
+    h.run_steps(2);
+    assert!(h.state().editor.is_some(), "formula draft is open");
+
+    // Pressing Enter triggers Find Next, fails to commit the draft, and must keep the error open.
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().editor.is_some(), "invalid formula draft stays open");
+    assert!(h.state().message.is_some(), "commit error stays visible until dismissed");
+
+    // A second Enter dismisses the error message.
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().message.is_none(), "next Enter dismisses the commit error");
+}
