@@ -132,10 +132,11 @@ impl DataConversion {
         self.remove_leading_zeros && self.keep_first_15_digits && self.digits_around_e && self.remove_trailing_zeros
     }
 
-    /// Whether `plain`, text [`parse_plain`] read as the number `n`, may become one. Digits are
-    /// counted as written: leading zeros count, the sign, currency, separators, the decimal point
-    /// and the exponent don't.
-    fn converts(&self, plain: &str, n: f64) -> bool {
+    /// Whether `plain`, text [`parse_plain`] read in region `r`, may become the number `n` (with
+    /// its sign: in accounting parentheses `plain` has none, and `(12345678901)` decides as
+    /// `-12345678901` does). Digits are counted as written: leading zeros count, the sign,
+    /// currency, separators, the decimal point and the exponent don't.
+    fn converts(&self, plain: &str, n: f64, r: &Region) -> bool {
         let (mantissa, exponent) = match plain.split_once(['e', 'E']) {
             Some((m, _)) => (m, true),
             None => (plain, false),
@@ -143,7 +144,7 @@ impl DataConversion {
         if exponent && !self.digits_around_e {
             return false;
         }
-        let int: String = mantissa.split('.').next().unwrap_or("").chars().filter(char::is_ascii_digit).collect();
+        let int: String = mantissa.split(r.decimal).next().unwrap_or("").chars().filter(char::is_ascii_digit).collect();
         if !self.remove_leading_zeros && int.len() > 1 && int.starts_with('0') {
             return false;
         }
@@ -200,8 +201,15 @@ pub fn parse_input_in(s: &str, sys: DateSystem, region: &Region) -> Parsed {
     parse_input_in_with(s, sys, region, &DataConversion::default())
 }
 
-/// The parser behind both: text read the `region` way, then kept as text where `conv` says so.
-/// Only en-US input comes with options other than the default (which convert everything).
+/// Whether what a person typed in `region` reads as a number there, but `conv` keeps it as text. An
+/// editor asks before it respells an entry for [`parse_input`]: text that stays text keeps the
+/// spelling typed (`007,50` in de-DE, not `007.50`).
+pub fn keeps_as_text(input: &str, sys: DateSystem, region: &Region, conv: &DataConversion) -> bool {
+    matches!(parse_input_in_with(input, sys, region, conv).value, Value::Text(_))
+        && matches!(parse_input_in(input, sys, region).value, Value::Number(_))
+}
+
+/// The parser behind them: text read the `region` way, then kept as text where `conv` says so.
 fn parse_input_in_with(s: &str, sys: DateSystem, region: &Region, conv: &DataConversion) -> Parsed {
     if s.is_empty() {
         return Parsed { value: Value::Empty, format: None };
@@ -408,7 +416,7 @@ fn parse_numeric(t: &str, sys: DateSystem, r: &Region, conv: &DataConversion) ->
         // A number the options keep as text is text, as in `parse_unparenthesised`.
         let parsed = match parse_plain(&inner, r) {
             // Currency, percent, separators and exponents bring their own formats.
-            Some((n, format)) => conv.converts(&inner, n).then(|| (n, format.or_else(|| conv.decimals_format(&inner)))),
+            Some((n, format)) => conv.converts(&inner, -n, r).then(|| (n, format.or_else(|| conv.decimals_format(&inner)))),
             None => parse_fraction(&inner, r).map(|n| (n, Some("# ?/?"))),
         };
         return parsed.map(|(n, f)| (-n, f));
@@ -423,7 +431,7 @@ fn parse_unparenthesised(t: &str, sys: DateSystem, r: &Region, conv: &DataConver
     }
     if let Some((n, format)) = parse_plain(t, r) {
         // A number the options keep as text is text: it isn't a fraction or date either.
-        if !conv.converts(t, n) {
+        if !conv.converts(t, n, r) {
             return None;
         }
         // Currency, percent, separators and exponents bring their own formats.
@@ -1121,6 +1129,42 @@ mod tests {
         assert_eq!(with("1234567890123456", wild(200)), Value::text("1234567890123456"));
         assert_eq!(with("7", wild(0)), Value::Number(7.0));
         assert_eq!(with("12", wild(0)), Value::text("12"));
+    }
+
+    /// Accounting parentheses are a minus sign: both spellings of a negative number decide the same,
+    /// so a file saved with the other one reads back as it was.
+    #[test]
+    fn data_conversion_reads_both_spellings_of_a_negative_alike() {
+        let off = DataConversion { keep_first_15_digits: false, ..DataConversion::default() };
+        assert_eq!(conv_value("12345678901", off), Value::Number(12345678901.0));
+        for kept in ["(12345678901)", "-12345678901", "(0.00001)", "(1234567.8901)", "(123456.7891)", "-123456.7891"] {
+            assert_eq!(conv_value(kept, off), Value::text(kept), "{kept}");
+        }
+        for digits in ["1234567890", "0.0001", "1234.5678", "5"] {
+            let (paren, minus) = (conv_value(&format!("({digits})"), off), conv_value(&format!("-{digits}"), off));
+            assert!(paren.is_number() && paren == minus, "{digits}: {paren:?} and {minus:?}");
+        }
+    }
+
+    /// The options read a region's own marks: the digits before its decimal mark are what may have
+    /// leading zeros.
+    #[test]
+    fn kept_text_is_recognised_in_the_region_it_was_typed_in() {
+        let de = crate::region::find("de-DE").unwrap();
+        let keeps = |s: &str, r: &Region, conv| keeps_as_text(s, DateSystem::D1900, r, &conv);
+        let zeros = DataConversion { remove_leading_zeros: false, ..DataConversion::default() };
+        for s in ["007,50", "0042", "-007,50", "(007,50)", "007 €"] {
+            assert!(keeps(s, de, zeros), "{s}");
+            assert!(!keeps(s, de, DataConversion::default()), "{s} converts with the defaults");
+        }
+        // Numbers without leading zeros convert; text and dates aren't the options' business.
+        for s in ["0,5", "7,50", "1.234,5", "abc", "05.12.2026"] {
+            assert!(!keeps(s, de, zeros), "{s}");
+        }
+        let long = DataConversion { keep_first_15_digits: false, ..DataConversion::default() };
+        assert!(keeps("1.234.567.890,12", de, long));
+        assert!(!keeps("1.234.567,12", de, long));
+        assert!(keeps("007.50", &EN_US, zeros));
     }
 
     #[test]

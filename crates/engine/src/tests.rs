@@ -7918,6 +7918,111 @@ fn data_conversion_is_journaled_so_a_replay_gives_the_same_cells() {
     assert_eq!(s.execute("app.dataConversion", json!({})).unwrap()["removeLeadingZeros"], false);
 }
 
+/// Runs the journal of `s` in a new session with the default preferences.
+fn replayed(s: &Session) -> Session {
+    let mut r = self::s();
+    for (id, p) in s.journal.iter() {
+        r.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    }
+    r
+}
+
+/// Options already set when the session started (a saved preference) are in no journal entry of
+/// their own, so each command that read text under them carries them: a replay elsewhere gives the
+/// same cells, and leaves that session's own options alone.
+#[test]
+fn a_replay_reads_text_under_the_options_it_was_entered_with() {
+    let saved: crate::Prefs = serde_json::from_value(json!({"dataConversion": {"removeLeadingZeros": false}})).unwrap();
+    let options = saved.data_conversion;
+    assert!(!options.remove_leading_zeros);
+    let mut s = s();
+    s.prefs.data_conversion = options;
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A2", "values": [["0043", 44]]})).unwrap();
+    s.execute("home.bold", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": "0045\t46", "at": "A3"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("0042"));
+    let kept = serde_json::to_value(options).unwrap();
+    let carried = |id: &str| s.journal.iter().rfind(|(i, _)| i == id).unwrap().1.get("dataConversion").cloned();
+    for id in ["cell.set", "range.setValues", "edit.paste"] {
+        assert_eq!(carried(id), Some(kept.clone()), "{id}");
+    }
+    assert_eq!(carried("home.bold"), None, "a command that reads no text carries nothing");
+    assert!(s.journal.iter().all(|(id, _)| id != "app.dataConversion"));
+    let r = replayed(&s);
+    for cell in ["A1", "A2", "B2", "A3", "B3"] {
+        assert_eq!(v(&r, cell), v(&s, cell), "{cell}");
+    }
+    assert!(r.prefs.data_conversion.all(), "the replay doesn't change the session's options");
+    // With the defaults the journal is as it was before the options existed.
+    let mut s = self::s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    assert_eq!(s.journal.last().unwrap().1, json!({"cell": "A1", "input": "0042"}));
+}
+
+/// `dataConversion` applies to one call, whether it succeeds, fails or nests; anything but an object
+/// is refused before the command runs.
+#[test]
+fn a_data_conversion_parameter_lasts_one_command() {
+    let mut s = s();
+    let off = json!({"removeLeadingZeros": false});
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042", "dataConversion": off})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "0042"})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "A2")), (Value::text("0042"), Value::Number(42.0)));
+    assert!(s.execute("cell.set", json!({"cell": "A3", "input": "=1+", "dataConversion": off})).is_err());
+    assert!(s.prefs.data_conversion.all());
+    for bad in [json!(true), json!([]), json!({"longNumberDigits": "many"})] {
+        assert!(s.execute("cell.set", json!({"cell": "A4", "input": "1", "dataConversion": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(v(&s, "A4"), Value::Empty);
+}
+
+/// Automate scripts and recorded macros keep the options with the step that read them, also when
+/// the step came from a script run while recording.
+#[test]
+fn recorded_steps_keep_the_options_they_ran_under() {
+    let mut s = s();
+    s.prefs.data_conversion.remove_leading_zeros = false;
+    s.execute(
+        "automate.newScript",
+        json!({"name": "Codes", "commands": [
+            {"command": "cell.set", "params": {"cell": "B1", "input": "0043"}},
+            {"command": "home.bold", "params": {"range": "B1"}}
+        ]}),
+    )
+    .unwrap();
+    s.execute("automate.recordActions", json!({})).unwrap();
+    s.start_recording();
+    s.execute("cell.set", json!({"cell": "A1", "input": "0042"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Codes"})).unwrap();
+    let recorder = s.recorder.take().unwrap();
+    s.execute("automate.recordActions", json!({"stop": true, "name": "Recorded"})).unwrap();
+    assert_eq!(recorder.steps[0].params["dataConversion"]["removeLeadingZeros"], false);
+    let ran = &recorder.ran[&1];
+    assert_eq!(ran[0].1["dataConversion"]["removeLeadingZeros"], false);
+    assert_eq!(ran[1].1.get("dataConversion"), None);
+    // Played back with the default options, the script enters the same text.
+    s.prefs.data_conversion = Default::default();
+    s.execute("edit.clearAll", json!({"range": "A1:B1"})).unwrap();
+    s.execute("automate.runScript", json!({"name": "Recorded"})).unwrap();
+    assert_eq!((v(&s, "A1"), v(&s, "B1")), (Value::text("0042"), Value::text("0043")));
+}
+
+/// A CSV written from a negative number in accounting parentheses opens as it was saved.
+#[test]
+fn long_accounting_negatives_survive_a_csv_round_trip() {
+    let mut s = s();
+    s.execute("app.dataConversion", json!({"keepFirst15Digits": false})).unwrap();
+    for (cell, input) in [("A1", "(12345678901)"), ("A2", "-12345678901"), ("A3", "(1234567890)")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    let before = ["A1", "A2", "A3"].map(|c| v(&s, c));
+    assert_eq!(before, [Value::text("(12345678901)"), Value::text("-12345678901"), Value::Number(-1234567890.0)]);
+    let csv = crate::io::save_bytes(&s.doc().unwrap().wb, "x.csv").unwrap();
+    s.execute("file.open", json!({"name": "x.csv", "base64": crate::io::base64_encode(&csv)})).unwrap();
+    assert_eq!(["A1", "A2", "A3"].map(|c| v(&s, c)), before);
+}
+
 /// The clipboard's HTML (`x:num`, `sdval`) doesn't override the options: a field they keep as text
 /// stays text, even where the source recorded a number (which may have lost digits, as here). Text
 /// the options don't cover, like pasted currency (#257), still takes the number from the HTML.

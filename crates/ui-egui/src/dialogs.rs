@@ -1427,6 +1427,26 @@ mod tests {
         assert!(gridcraft_engine::cmd::data::check_validation(&doc.wb, 0, at, "4", &Default::default()).is_some());
     }
 
+    /// Typed in Spanish, where the decimal mark is a comma: a code the options keep as text is stored
+    /// character for character, not with the engine's decimal point.
+    #[test]
+    fn a_typed_code_kept_as_text_keeps_its_spelling() {
+        use gridcraft_engine::core::{CellRef, Value};
+        let mut session = gridcraft_engine::Session::default();
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.run("app.language.set", json!({"language": "es"})).unwrap();
+        let mut enter = |zeros: bool, text: &str| {
+            app.run("app.dataConversion", json!({"removeLeadingZeros": zeros})).unwrap();
+            app.begin_edit(Some(text.into()), false);
+            assert!(app.commit_edit(0, 0, false, false));
+            app.session.active().unwrap().wb.sheet(0).unwrap().value(CellRef::new(0, 0))
+        };
+        assert_eq!(enter(false, "007,50"), Value::text("007,50"));
+        assert_eq!(enter(false, "7,50"), Value::Number(7.5));
+        assert_eq!(enter(true, "007,50"), Value::Number(7.5));
+    }
+
     /// Typing checks the rule against what the cell will hold: with "Remove leading zeros" off,
     /// `0123` stays text, so a whole-number rule stops it.
     #[test]
