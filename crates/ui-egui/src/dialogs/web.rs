@@ -502,6 +502,10 @@ pub(super) fn navigator(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
             chosen
         };
         *confirm |= activated;
+        if pick != before && app.synthetic_acting() {
+            // Input from the control channel is not the person's choice.
+            d.address_given = true;
+        }
         d.values.insert("pick".into(), json!(pick));
         // The command takes a page's table by its name and place; other data has neither.
         match tables.get(pick).and_then(|table| Some((table.get("name").filter(|_| page)?, number(table, "occurrence")))) {

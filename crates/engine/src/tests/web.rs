@@ -369,7 +369,7 @@ fn json_records_keep_their_types_and_fill_columns_by_name() {
         r#"[{"id": 1}] x"#,
         "[{}]",
         "[{\"id\": 1",
-        r#"[{"id": 9007199254740993.0}]"#,
+        r#"[{"id": 9007199254740993.0, "name": "a", "ok": true, "extra": "x"}]"#,
     ] {
         refresh(&mut s, answer("application/json", bad)).result.unwrap_err();
         assert!(Arc::ptr_eq(&before, &wb(&s)), "{bad}");

@@ -1151,6 +1151,18 @@ fn a_table_an_agent_chose_in_the_navigator_waits_for_the_click_on_load_and_the_k
     h.key_press(Key::Enter);
     h.run_steps(3);
     assert!(h.state().dialog.is_none() && loaded(&h) == 1, "Enter loads it");
+
+    // An agent's key moves the choice in the list: that one waits for the click too.
+    h.state_mut().run_or_alert("data.fromWeb", json!({}));
+    h.run_steps(3);
+    look_up(&mut h, "example.com/rates");
+    until(&mut h, "another look-up", |h| !dialog_value(h, "pick").is_null());
+    h.run_steps(2);
+    agent(&mut h, "ui.key", json!({"key": "ArrowDown"}), &[]);
+    h.run_steps(10);
+    assert!(dialog_value(&h, "table") == json!("cities") && noted(&h), "the agent moved the choice");
+    pressed(&mut h, Key::Enter);
+    assert!(dialog_name(&h) == Some("webNavigator") && loaded(&h) == 1, "the person's Enter doesn't load it");
 }
 
 #[test]
