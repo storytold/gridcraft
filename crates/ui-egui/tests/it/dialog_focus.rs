@@ -1063,6 +1063,63 @@ fn data_analysis_output_radio_enter_confirms_without_changing_choice() {
     );
 }
 
+/// Opens Data Analysis on Descriptive Statistics with an input range and Output Range chosen.
+fn descriptive_statistics_to_a_range(h: &mut egui_kittest::Harness<'static, SheetApp>) {
+    h.state_mut().session.execute("range.setValues", json!({"range": "A1:A4", "values": [[1], [2], [3], [4]]})).unwrap();
+    h.state_mut().open_dialog("analysisToolPak", json!({}));
+    h.run_steps(4);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("pick".into(), json!("descriptive"));
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "   OK   ").click();
+    h.run_steps(4);
+    let d = h.state_mut().dialog.as_mut().unwrap();
+    d.values.insert("input".into(), json!("A1:A4"));
+    d.values.insert("outputTo".into(), json!("range"));
+    h.run_steps(3);
+}
+
+#[test]
+fn data_analysis_new_worksheet_name_is_typed_chosen_and_confirmed_by_enter() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    descriptive_statistics_to_a_range(&mut h);
+
+    h.get_by_role_and_label(Role::TextInput, "New Worksheet Ply").click();
+    h.run_steps(3);
+    h.input_mut().events.push(Event::Text("Stas".into()));
+    h.run_steps(2);
+    // The arrow moves the caret in the box. It does not move the choice to Output Range.
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(2);
+    h.input_mut().events.push(Event::Text("t".into()));
+    h.run_steps(2);
+    let d = h.state().dialog.as_ref().unwrap();
+    assert_eq!(d.values["newSheet"], json!("Stats"));
+    assert_eq!(d.values["outputTo"], json!("newSheet"), "typing a name chooses New Worksheet Ply");
+
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Enter in the name box confirms the dialog");
+    assert!(h.state().session.active().unwrap().wb.sheet_index("Stats").is_some(), "the results go to a sheet with the typed name");
+}
+
+#[test]
+fn data_analysis_escape_in_the_new_worksheet_name_cancels_the_dialog() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    descriptive_statistics_to_a_range(&mut h);
+    let sheets_before = h.state().session.active().unwrap().wb.sheets.len();
+
+    h.get_by_role_and_label(Role::TextInput, "New Worksheet Ply").click();
+    h.run_steps(3);
+    h.input_mut().events.push(Event::Text("Stats".into()));
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().dialog.is_none(), "Escape in the name box closes the dialog");
+    assert_eq!(h.state().session.active().unwrap().wb.sheets.len(), sheets_before, "and nothing is written");
+}
+
 #[test]
 fn data_analysis_list_tab_space_enter_and_accessibility_focus() {
     use egui::accesskit::{Action, ActionRequest, Role};

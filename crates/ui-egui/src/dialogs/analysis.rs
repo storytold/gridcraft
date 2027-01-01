@@ -318,7 +318,7 @@ pub(super) fn analysis_toolpak(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Di
                     }
                 } else {
                     let mut t = d.values.get(key).and_then(Json::as_str).unwrap_or("").to_string();
-                    if ui.add(egui::TextEdit::singleline(&mut t).desired_width(160.0)).accessible_name("New Worksheet Ply").changed() {
+                    if ui.add(crate::controls::Input::new(&mut t).desired_width(160.0)).accessible_name("New Worksheet Ply").changed() {
                         d.values.insert(key.into(), json!(t));
                         auto_select = Some(choice.to_owned());
                     }
