@@ -52,12 +52,16 @@ impl SheetApp {
                 } else {
                     self.agent_model_pending = Some(crate::AgentModelPending { roots, generation, revision });
                 }
-                // The roots stay while the dialog is open: a later command the agent runs in
-                // the same dialog is still the agent's, even after a model change.
-                if let Some(id) = dialog_id
-                    && self.dialog.as_ref().is_none_or(|dialog| dialog.id != id)
-                {
-                    self.agent_dialog_roots.remove(&id);
+                // The roots stay while the dialog still carries the model draft it was given:
+                // the load that follows is still the agent's, so it stays confined to the
+                // agent's folders.
+                if let Some(dialog_id) = dialog_id {
+                    let keeps_draft = self.dialog.as_ref().is_some_and(|dialog| {
+                        dialog.id == dialog_id && dialog.values.get("modelJson").and_then(Json::as_str).is_some_and(|text| !text.trim().is_empty())
+                    });
+                    if !keeps_draft {
+                        self.agent_dialog_roots.remove(&dialog_id);
+                    }
                 }
             }
             // The attribution is synchronized first: a model this same call bound is recorded
