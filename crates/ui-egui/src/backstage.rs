@@ -8,6 +8,7 @@
 //! that is asked of the file system on a thread of its own, never while drawing, and only the
 //! files' metadata is read. No workbook is opened until the user picks one.
 
+use crate::controls::EditorUi as _;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,13 +19,14 @@ use serde_json::{Value as Json, json};
 use crate::SheetApp;
 use crate::i18n::{self, Language};
 use crate::icons::{self, Icon};
+use crate::printing::PageRange;
 use crate::theme::{self, Tokens};
 
 mod options;
 mod print;
 
 use options::{options, platform};
-use print::print;
+use print::{page_range_fields, print};
 
 /// Width of the navigation column.
 const NAV_W: f32 = 196.0;
@@ -99,8 +101,16 @@ impl Page {
 }
 
 /// What a print preview was built for: document, revision, scope, the selection when it is
-/// the scope, and fit to page.
-type PreviewKey = (u64, u64, PrintScope, String, bool);
+/// the scope, fit to page, and the requested page range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreviewKey {
+    document: u64,
+    revision: u64,
+    scope: PrintScope,
+    selection: String,
+    fit_to_page: bool,
+    pages: PageRange,
+}
 
 /// What File › Print › Settings prints.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,10 +155,15 @@ pub struct Backstage {
     pub print_scope: PrintScope,
     /// Print: fit each sheet on one page.
     pub fit_to_page: bool,
-    /// Print: the previewed page (0-based).
+    /// Print: the previewed page (0-based, among the pages that print).
     preview_page: usize,
-    /// Print: the preview for (document, revision, scope, the selection when it is the scope, fit to page).
+    /// Print: the preview and what it was made for.
     preview: Option<(PreviewKey, Json)>,
+    /// Print: the Pages … to … fields as typed.
+    print_drafts: [String; 2],
+    /// Export: the page range of Create PDF, and its fields as typed.
+    pdf_pages: PageRange,
+    pdf_drafts: [String; 2],
     /// Save As: the chosen file type (an extension from [`SAVE_TYPES`]).
     pub save_format: &'static str,
     /// Save can open this same page as a fallback without requesting a new host file.
@@ -176,6 +191,9 @@ impl Backstage {
             fit_to_page: false,
             preview_page: 0,
             preview: None,
+            print_drafts: Default::default(),
+            pdf_pages: PageRange::default(),
+            pdf_drafts: Default::default(),
             save_format: "xlsx",
             save_as_explicit: true,
             recent: RecentFiles::default(),
@@ -260,7 +278,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Frame::NONE.inner_margin(egui::Margin { left: 44, right: 32, top: 26, bottom: 32 }).show(ui, |ui| {
                 ui.set_max_width(CONTENT_W);
-                ui.label(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
+                ui.caption(RichText::new(lang.tr(bs.page.label())).font(theme::ui_font(28.0)).color(t.text));
                 ui.add_space(18.0);
                 match bs.page {
                     Page::Home => home(app, ui, &mut bs, &mut out, &mut clear_recent),
@@ -269,7 +287,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     Page::Info => info(app, ui, &mut bs),
                     Page::SaveAs => save_as(app, ui, &mut bs, &mut out),
                     Page::Print => print(app, ui, &mut bs, &mut out),
-                    Page::Export => export(app, ui, &mut out),
+                    Page::Export => export(app, ui, &mut bs, &mut out),
                     Page::Options => options(app, ui),
                     Page::Account => account(app, ui),
                 }
@@ -283,7 +301,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
         return;
     }
     bs.text_edit_focused = ctx.text_edit_focused();
-    if !typing && app.dialog.is_none() && app.message.is_none() && !egui::Popup::is_any_open(&ctx) && crate::framework::consume_escape(&ctx) {
+    if !typing && app.dialog.is_none() && app.message.is_none() && !crate::controls::any_popup_open(&ctx) && crate::framework::consume_escape(&ctx) {
         out.close = true;
     }
     if let Some(page) = out.page {
@@ -345,13 +363,13 @@ fn nav_separator(ui: &mut Ui, text: Color32) {
 fn section(ui: &mut Ui, lang: Language, title: &str) {
     let t = Tokens::get(ui.ctx());
     ui.add_space(6.0);
-    ui.label(RichText::new(lang.tr(title)).font(theme::ui_bold(15.0)).color(t.text));
+    ui.caption(RichText::new(lang.tr(title)).font(theme::ui_bold(15.0)).color(t.text));
     ui.add_space(8.0);
 }
 
 fn dim(ui: &mut Ui, text: &str) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    ui.label(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim))
+    ui.caption(RichText::new(text).font(theme::ui_font(12.5)).color(t.text_dim))
 }
 
 /// A new-workbook tile: a small sheet drawn in code over its name.
@@ -613,7 +631,7 @@ fn home(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome, 
     recent_list(app, ui, bs, out, 8);
     if app.ui.recent.len() > 8 {
         ui.add_space(6.0);
-        if ui.link(lang.tr("More workbooks")).clicked() {
+        if ui.link_action(lang.tr("More workbooks")).clicked() {
             out.page = Some(Page::Open);
         }
     }
@@ -642,7 +660,7 @@ fn open_page(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outc
 fn clear_recent_button(app: &mut SheetApp, ui: &mut Ui, clear_recent: &mut bool) {
     if !cfg!(target_arch = "wasm32") {
         let lang = app.ui.language;
-        let clear = egui::Button::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
+        let clear = crate::controls::Action::new(lang.tr("Clear recent files")).min_size(vec2(0.0, 24.0));
         if ui.add_enabled(!app.ui.recent.is_empty(), clear).clicked() {
             *clear_recent = true;
         }
@@ -683,7 +701,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
         icons::paint(ui.painter(), Rect::from_min_size(ui.cursor().min, vec2(28.0, 28.0)), Icon::Book, t.text);
         ui.add_space(38.0);
         ui.vertical(|ui| {
-            ui.label(RichText::new(&title).font(theme::ui_bold(16.0)).color(t.text));
+            ui.caption(RichText::new(&title).font(theme::ui_bold(16.0)).color(t.text));
             match &path {
                 Some(p) => dim(ui, p),
                 None => dim(ui, lang.tr("Not saved yet")),
@@ -698,7 +716,7 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
         ui.add_space(12.0);
         ui.vertical(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new(lang.tr("Protect Workbook")).font(theme::ui_bold(13.5)).color(t.text));
+            ui.caption(RichText::new(lang.tr("Protect Workbook")).font(theme::ui_bold(13.5)).color(t.text));
             let text = if protected {
                 "Sheet structure is locked: sheets can't be added, moved, renamed or deleted."
             } else {
@@ -710,15 +728,15 @@ fn info(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage) {
     ui.add_space(22.0);
     section(ui, lang, "Properties");
     egui::Grid::new("backstage_props").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
-        ui.label(RichText::new(lang.tr("Location")).color(t.text_dim));
-        ui.label(path.as_deref().unwrap_or(lang.tr("Not saved yet")));
+        ui.caption(RichText::new(lang.tr("Location")).color(t.text_dim));
+        ui.add(egui::Label::new(path.as_deref().unwrap_or(lang.tr("Not saved yet"))).selectable(true));
         ui.end_row();
-        ui.label(RichText::new(lang.tr("Sheets")).color(t.text_dim));
-        ui.label(sheets.to_string());
+        ui.caption(RichText::new(lang.tr("Sheets")).color(t.text_dim));
+        ui.caption(sheets.to_string());
         ui.end_row();
         for (i, (key, label)) in PROPERTIES.iter().enumerate() {
             let (Some(draft), Some(saved)) = (bs.props.get_mut(i), current.get(i)) else { continue };
-            let label = ui.label(RichText::new(lang.tr(label)).color(t.text_dim));
+            let label = ui.caption(RichText::new(lang.tr(label)).color(t.text_dim));
             let id = ui.make_persistent_id(("backstage_prop", *key));
             // Show the workbook's value unless the field is being edited (undo, another window).
             if !ui.ctx().memory(|m| m.has_focus(id)) {
@@ -743,13 +761,13 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     let fmt = bs.save_format;
     let current = SAVE_TYPES.iter().find(|(ext, _)| *ext == fmt).map_or("Excel Workbook (*.xlsx)", |(_, label)| *label);
     ui.horizontal(|ui| {
-        let label = ui.label(lang.tr("Save as type"));
-        egui::ComboBox::from_id_salt("backstage_save_type")
+        let label = ui.caption(lang.tr("Save as type"));
+        crate::controls::Picker::new("backstage_save_type")
             .width(280.0)
             .selected_text(lang.tr(current))
             .show_ui(ui, |ui| {
                 for (ext, label) in SAVE_TYPES {
-                    if ui.selectable_label(fmt == ext, lang.tr(label)).clicked() {
+                    if ui.choice(fmt == ext, lang.tr(label)).clicked() {
                         bs.save_format = ext;
                     }
                 }
@@ -771,7 +789,7 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
             if after != before || asking || app.services.pick_save.is_none() {
                 out.close = true;
             }
-        } else if export_as(app, fmt) {
+        } else if export_as(app, fmt, json!({})) {
             out.close = true;
         }
     }
@@ -779,12 +797,23 @@ fn save_as(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcom
     dim(ui, lang.tr("A CSV file, web page or PDF is a copy: the workbook keeps its own file."));
 }
 
-fn export(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
+fn export(app: &mut SheetApp, ui: &mut Ui, bs: &mut Backstage, out: &mut Outcome) {
     let lang = app.ui.language;
-    if action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr("Save the sheet as a PDF document that keeps its page layout.")).clicked()
-        && export_as(app, "pdf")
-    {
-        out.close = true;
+    let create_pdf =
+        action_row(ui, Icon::Paper, lang.tr("Create PDF"), lang.tr("Save the sheet as a PDF document that keeps its page layout.")).clicked();
+    // Create PDF's page range, in line with its description; empty fields export every page.
+    ui.horizontal(|ui| {
+        ui.add_space(52.0);
+        if let Some(range) = page_range_fields(ui, lang, "backstage_pdf_pages", &mut bs.pdf_drafts, bs.pdf_pages) {
+            bs.pdf_pages = range;
+        }
+    });
+    if create_pdf {
+        let mut params = json!({});
+        bs.pdf_pages.apply(&mut params);
+        if export_as(app, "pdf", params) {
+            out.close = true;
+        }
     }
     ui.add_space(14.0);
     section(ui, lang, "Change File Type");
@@ -792,15 +821,16 @@ fn export(app: &mut SheetApp, ui: &mut Ui, out: &mut Outcome) {
         ("csv", Icon::TextColumns, "CSV (Comma delimited)", "Save the active sheet as comma-separated text."),
         ("html", Icon::Link, "Web Page (.html)", "Save the workbook as a web page."),
     ] {
-        if action_row(ui, icon, lang.tr(title), lang.tr(detail)).clicked() && export_as(app, fmt) {
+        if action_row(ui, icon, lang.tr(title), lang.tr(detail)).clicked() && export_as(app, fmt, json!({})) {
             out.close = true;
         }
     }
 }
 
 /// Exports the active workbook as `pdf`, `csv` or `html`: through the save picker on the desktop,
-/// as a browser download on the web. Returns whether a file was written or handed over.
-pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
+/// as a browser download on the web. `params` go to the export command with the path (a PDF's
+/// page range). Returns whether a file was written or handed over.
+pub fn export_as(app: &mut SheetApp, fmt: &str, params: Json) -> bool {
     if !app.commit_edit(0, 0, false, false) {
         return false;
     }
@@ -810,13 +840,15 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
         "html" => "file.exportHtml",
         _ => return false,
     };
+    let mut params = if params.is_object() { params } else { json!({}) };
     let title = app.session.active().map(|d| d.display_title()).unwrap_or_else(|| "Book1".into());
     let stem = std::path::Path::new(&title).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book1").to_string();
     if let Some(pick) = &app.services.pick_save {
         let Some(path) = pick(&format!("{stem}.{fmt}")) else { return false };
         // The picker may suggest a workbook extension; the export writes the chosen format.
         let path = std::path::Path::new(&path).with_extension(fmt).to_string_lossy().into_owned();
-        return match app.run(id, json!({"path": path})) {
+        params["path"] = json!(path);
+        return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
                 app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
@@ -830,7 +862,7 @@ pub fn export_as(app: &mut SheetApp, fmt: &str) -> bool {
     }
     if fmt == "pdf" {
         // Without a path the PDF comes back as bytes, which `SheetApp::run` hands to the browser.
-        return match app.run(id, json!({})) {
+        return match app.run(id, params) {
             Ok(_) => true,
             Err(e) => {
                 app.message = Some(("GridCraft".into(), crate::clean_error(&e)));
@@ -863,14 +895,14 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let lang = app.ui.language;
     section(ui, lang, "Product Information");
-    ui.label(RichText::new(crate::channel::name()).font(theme::ui_bold(16.0)).color(t.text));
+    ui.caption(RichText::new(crate::channel::name()).font(theme::ui_bold(16.0)).color(t.text));
     ui.add_space(8.0);
     egui::Grid::new("backstage_account").num_columns(2).spacing(vec2(18.0, 8.0)).show(ui, |ui| {
         for (label, value) in
             [("Version", crate::channel::version().to_string()), ("Platform", platform()), ("Licence", env!("CARGO_PKG_LICENSE").to_string())]
         {
-            ui.label(RichText::new(lang.tr(label)).color(t.text_dim));
-            ui.label(value);
+            ui.caption(RichText::new(lang.tr(label)).color(t.text_dim));
+            ui.add(egui::Label::new(value).selectable(true));
             ui.end_row();
         }
     });
@@ -882,7 +914,7 @@ fn account(app: &mut SheetApp, ui: &mut Ui) {
         ui.add_space(12.0);
         ui.vertical(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new(lang.tr("About GridCraft")).font(theme::ui_bold(13.5)).color(t.text));
+            ui.caption(RichText::new(lang.tr("About GridCraft")).font(theme::ui_bold(13.5)).color(t.text));
             dim(ui, lang.tr("Version, contributors and the AI models that helped"));
         });
     });
@@ -923,7 +955,7 @@ mod tests {
         }
         assert!(age(Language::En, f64::MAX).ends_with(" years ago"));
         // Other languages put the count where their own words want it.
-        for lang in Language::ALL {
+        for lang in Language::offered() {
             assert!(age(lang, 3.0 * DAY).contains('3'), "{lang:?}: {}", age(lang, 3.0 * DAY));
             for seconds in [10.0, 600.0, 7200.0, 1.5 * DAY, 5.0 * DAY, 30.0 * DAY, 200.0 * DAY, 2000.0 * DAY] {
                 let words = age(lang, seconds);

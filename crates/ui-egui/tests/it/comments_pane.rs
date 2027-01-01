@@ -319,3 +319,38 @@ fn review_has_a_single_show_comments_button() {
     assert_eq!(buttons_with_tip(&mut h, "New Comment"), 1);
     assert_eq!(buttons_with_tip(&mut h, "Comments pane"), 1);
 }
+
+#[test]
+fn clicking_comment_text_leaves_arrows_and_typing_with_the_grid() {
+    let mut h = harness();
+    h.state_mut().run("review.newComment", json!({"cell": "B2", "text": "Review this figure", "author": "Ada"})).unwrap();
+    h.state_mut().run("review.showComments", json!({"on": true})).unwrap();
+    h.state_mut().run("selection.set", json!({"cell": "A1"})).unwrap();
+    h.run_steps(4);
+
+    // Click inside the comment body text in the Comments pane.
+    let comment_pos =
+        comments_pane(&h).get_by(|node| node.role() == Role::Label && node.value().as_deref() == Some("Review this figure")).rect().center();
+    for pressed in [true, false] {
+        h.input_mut().events.extend([
+            Event::PointerMoved(comment_pos),
+            Event::PointerButton { pos: comment_pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+        ]);
+        h.step();
+    }
+    h.run_steps(2);
+
+    // Arrow keys and typing still act on the worksheet instead of being trapped by the comment text.
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active.a1(), "A2", "ArrowDown still moves the active cell");
+    h.input_mut().events.push(Event::Text("hello".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(
+        h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("A2").unwrap()),
+        gridcraft_engine::core::Value::Text("hello".into()),
+        "typing after clicking comment text still edits the sheet cell"
+    );
+}

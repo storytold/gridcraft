@@ -85,3 +85,61 @@ fn enter_with_nothing_checked_keeps_the_menu_open() {
     assert!(h.state().grid.filter_menu.is_some(), "the menu stays open");
     assert_eq!(active(&h), "A1");
 }
+
+#[test]
+fn enter_while_select_all_checkbox_has_focus_applies_without_toggling() {
+    use egui::accesskit::Role;
+    let mut h = filter_menu_open();
+    // Uncheck Apple, then focus the Craft "(Select All)" checkbox and press Enter.
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "(Select All)").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "(Select All)").is_focused());
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().grid.filter_menu.is_none(), "Enter applies and closes the filter menu");
+    assert_eq!(hidden(&h), [true, false, false], "Enter did not toggle Select All back on");
+}
+
+#[test]
+fn select_all_checkbox_shows_mixed_state_when_partially_checked() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let mut h = filter_menu_open();
+
+    let toggled = |h: &Harness| h.get_by_role_and_label(Role::CheckBox, "(Select All)").accesskit_node().toggled();
+    assert_eq!(toggled(&h), Some(Toggled::True), "starts fully checked");
+
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::Mixed), "unchecking one value shows mixed state");
+
+    h.get_by_label("Banana").click();
+    h.run_steps(2);
+    h.get_by_label("Cherry").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::False), "unchecking every value shows unchecked state");
+
+    h.get_by_label("Apple").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::Mixed), "re-checking one value returns to mixed state");
+
+    h.get_by_role_and_label(Role::CheckBox, "(Select All)").click();
+    h.run_steps(2);
+    assert_eq!(toggled(&h), Some(Toggled::True), "clicking mixed Select All checks every value");
+}
+
+#[test]
+fn escape_closes_column_filter_from_its_craft_controls() {
+    use egui::accesskit::Role;
+    for (role, label) in
+        [(Role::Button, "↑  Sort Ascending"), (Role::CheckBox, "(Select All)"), (Role::Button, "Clear Filter"), (Role::Button, "Apply")]
+    {
+        let mut h = filter_menu_open();
+        h.get_by_role_and_label(role, label).focus();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(role, label).is_focused(), "{label} took focus");
+        key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().grid.filter_menu.is_none(), "Escape closes the column filter menu when {label} has focus");
+    }
+}

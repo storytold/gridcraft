@@ -637,3 +637,167 @@ fn quit_with_a_draft_in_one_window_and_unsaved_cells_in_another_asks_in_order_an
     assert_eq!(desk.app.session.documents().len(), 2);
     assert_eq!(desk.windows.shown_windows(), [w1, w2]);
 }
+
+#[test]
+fn second_window_does_not_clobber_root_pending_dialog_list_press_or_popup_nav() {
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, accesskit};
+
+    let mut desk = Desk::new(true);
+    desk.ctx.enable_accesskit();
+    let root = desk.window_of(0);
+    desk.app.run("formulas.defineName", json!({"name": "Alpha", "formula": "=Sheet1!$A$1"})).unwrap();
+    desk.app.run("formulas.defineName", json!({"name": "Beta", "formula": "=Sheet1!$B$2"})).unwrap();
+    desk.app.run("view.newWindow", json!({})).unwrap();
+    desk.frames(3);
+    let child = desk.windows.shown_windows().into_iter().find(|&w| w != root).expect("second window");
+
+    // Open Go To in both windows so both viewports render the same list widget id every frame.
+    desk.app.enter_window(child);
+    desk.app.open_dialog("goTo", json!({}));
+    desk.app.enter_window(root);
+    desk.app.open_dialog("goTo", json!({}));
+
+    let mut root_nodes: std::collections::HashMap<accesskit::NodeId, accesskit::Node> = std::collections::HashMap::new();
+    let run_root = |desk: &mut Desk, events: Vec<Event>, nodes: &mut std::collections::HashMap<accesskit::NodeId, accesskit::Node>| {
+        let mut input = RawInput { viewport_id: ViewportId::ROOT, ..RawInput::default() };
+        input.viewports = INFOS.with(|i| i.borrow().clone());
+        input.viewports.entry(ViewportId::ROOT).or_default();
+        input.events = events;
+        let Desk { ctx, app, windows } = desk;
+        app.before_input(ctx);
+        let out = ctx.clone().run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            windows.logic(app, &ctx);
+            app.close_path(&ctx);
+            windows.show(app, ui);
+        });
+        if let Some(update) = &out.platform_output.accesskit_update {
+            for (id, node) in &update.nodes {
+                nodes.insert(*id, node.clone());
+            }
+        }
+        record(out);
+    };
+
+    for _ in 0..6 {
+        run_root(&mut desk, Vec::new(), &mut root_nodes);
+    }
+
+    let find_node_rect = |nodes: &std::collections::HashMap<accesskit::NodeId, accesskit::Node>, role: accesskit::Role, label: &str| -> Rect {
+        nodes
+            .values()
+            .find(|n| n.role() == role && n.label() == Some(label))
+            .and_then(|n| n.bounds())
+            .map(|b| Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32)))
+            .unwrap_or_else(|| panic!("missing node {role:?} {label:?}"))
+    };
+
+    // 1. Shift+press on Beta in ROOT, hold across a frame where CHILD also renders its Go To list,
+    //    then release on Beta in ROOT: CHILD must not wipe ROOT's PendingDialogListPress.
+    let beta_pos = find_node_rect(&root_nodes, accesskit::Role::ListBoxOption, "Beta").center();
+    run_root(
+        &mut desk,
+        vec![
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            Event::PointerMoved(beta_pos),
+            Event::PointerButton { pos: beta_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT },
+        ],
+        &mut root_nodes,
+    );
+    desk.app.enter_window(root);
+    assert_eq!(desk.app.dialog.as_ref().unwrap().values["reference"], json!(""), "Shift+press waits for release");
+
+    run_root(
+        &mut desk,
+        vec![
+            Event::PointerButton { pos: beta_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT },
+            Event::ModifiersChanged(Modifiers::NONE),
+        ],
+        &mut root_nodes,
+    );
+    for _ in 0..2 {
+        run_root(&mut desk, Vec::new(), &mut root_nodes);
+    }
+    desk.app.enter_window(root);
+    assert_eq!(
+        desk.app.dialog.as_ref().unwrap().values["reference"],
+        json!("Beta"),
+        "releasing Shift+click in ROOT still commits Beta while CHILD shows Go To"
+    );
+    desk.app.enter_window(child);
+    assert_eq!(desk.app.dialog.as_ref().unwrap().values["reference"], json!(""), "CHILD's Go To stays unchanged");
+
+    // Close both Go To dialogs.
+    desk.app.dialog = None;
+    desk.app.enter_window(root);
+    desk.app.dialog = None;
+    for _ in 0..3 {
+        run_root(&mut desk, Vec::new(), &mut root_nodes);
+    }
+
+    // 2. Open the Ribbon Fill Color popup (PopupKeyNav::TabOnly) in ROOT while CHILD renders every frame:
+    //    CHILD must not clobber ROOT's PassKeyState.popup_nav_cur, so ArrowDown in ROOT is left for
+    //    the swatch grid instead of forward_claimed_keys focusing the "No Fill" button.
+    for key in [Key::F10, Key::H, Key::H] {
+        run_root(
+            &mut desk,
+            vec![
+                Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+            ],
+            &mut root_nodes,
+        );
+        run_root(&mut desk, Vec::new(), &mut root_nodes);
+    }
+    for _ in 0..3 {
+        run_root(&mut desk, Vec::new(), &mut root_nodes);
+    }
+    let no_fill_node = root_nodes
+        .iter()
+        .find_map(|(id, n)| (n.role() == accesskit::Role::Button && n.label() == Some("No Fill")).then_some(*id))
+        .expect("Fill Color popup shows No Fill");
+    // Surrender focus so `!focused_in_popup` exercises forward_claimed_keys's popup_nav_prev lookup.
+    desk.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    run_root(&mut desk, Vec::new(), &mut root_nodes);
+    run_root(
+        &mut desk,
+        vec![
+            Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::ArrowDown, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ],
+        &mut root_nodes,
+    );
+    let mut focused_node = None;
+    let out = {
+        let mut input = RawInput { viewport_id: ViewportId::ROOT, ..RawInput::default() };
+        input.viewports = INFOS.with(|i| i.borrow().clone());
+        input.viewports.entry(ViewportId::ROOT).or_default();
+        desk.app.before_input(&desk.ctx);
+        desk.ctx.clone().run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            desk.app.logic(&ctx);
+            desk.windows.logic(&mut desk.app, &ctx);
+            desk.app.close_path(&ctx);
+            desk.windows.show(&mut desk.app, ui);
+        })
+    };
+    if let Some(update) = &out.platform_output.accesskit_update {
+        focused_node = Some(update.focus);
+        for (id, node) in &update.nodes {
+            root_nodes.insert(*id, node.clone());
+        }
+    }
+    record(out);
+    assert_ne!(
+        focused_node,
+        Some(no_fill_node),
+        "ArrowDown in ROOT's Fill Color popup must focus a color swatch, not No Fill via clobbered popup_nav"
+    );
+    let focused_label = focused_node.and_then(|id| root_nodes.get(&id)).and_then(|n| n.label());
+    assert!(focused_label.is_some_and(|l| l.starts_with('#')), "ArrowDown in ROOT's Fill Color popup focused a hex swatch, got {focused_label:?}");
+}
