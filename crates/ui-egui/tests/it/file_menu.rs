@@ -570,13 +570,19 @@ fn options_date_conversion_checkbox_keeps_dates_as_text() {
     h.state_mut().run("file.options", serde_json::json!({})).unwrap();
     h.run_steps(3);
     let label = "Convert text that looks like a date or time to a date";
+    // The Options page is taller than the window: scroll the checkbox into view before clicking it.
+    let tick = |h: &mut egui_kittest::Harness<'static, SheetApp>| {
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    };
     assert!(h.state().session.prefs.data_conversion.convert_dates);
-    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    tick(&mut h);
     h.run_steps(3);
     assert!(!h.state().session.prefs.data_conversion.convert_dates);
     h.state_mut().run("cell.set", serde_json::json!({"cell": "A1", "input": "2.6.70"})).unwrap();
     assert_eq!(h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0)), Value::text("2.6.70"));
-    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+    tick(&mut h);
     h.run_steps(3);
     assert!(h.state().session.prefs.data_conversion.convert_dates);
 }

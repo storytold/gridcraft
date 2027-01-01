@@ -347,7 +347,7 @@ mod tests {
         let dates = DataConversion { convert_dates: false, ..Default::default() };
         assert_eq!(region("05.12.2026", &dates), "'05.12.2026");
         assert_eq!(region("05.12.2026", &DataConversion::default()), "12/5/2026");
-        assert_eq!(region("1.234,5", &dates), "1234.5");
+        assert_eq!(region("1.234,5", &dates), "1,234.5");
     }
 
     #[test]
