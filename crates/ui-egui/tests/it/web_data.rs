@@ -1158,6 +1158,8 @@ fn a_table_an_agent_chose_in_the_navigator_waits_for_the_click_on_load_and_the_k
     look_up(&mut h, "example.com/rates");
     until(&mut h, "another look-up", |h| !dialog_value(h, "pick").is_null());
     h.run_steps(2);
+    h.get_by_role(Role::ListBox).focus();
+    h.run_steps(2);
     agent(&mut h, "ui.key", json!({"key": "ArrowDown"}), &[]);
     h.run_steps(10);
     assert!(dialog_value(&h, "table") == json!("cities") && noted(&h), "the agent moved the choice");
