@@ -188,6 +188,8 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
         }
         let before = s.ui_requests.len();
         let wb_before = s.doc().ok().map(|d| (d.uid, d.wb.clone()));
+        let options = s.prefs.data_conversion;
+        s.conversion_read = false;
         let ran = s.execute(id, st["params"].clone());
         // A step that asks the host to open a URL leaves the app: drop the request and stop.
         if s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::OpenUrl(_)))) {
@@ -200,10 +202,14 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
         }
         let result = ran?;
         n += 1;
+        // The options a step read are kept with the step, as for a command run on its own, so the
+        // run as a whole needs none.
+        let params = st["params"].clone();
+        let params = if std::mem::take(&mut s.conversion_read) { crate::with_conversion(params, &options) } else { params };
         let journaled = crate::cmd::find_command(id).is_some_and(|spec| spec.journal);
         // A journaled step is journaled as it would be on its own, whatever dialogs it opened.
         if journaled {
-            journal_steps.push(json!({"command": id, "params": crate::cmd::journal_params(&st["params"])}));
+            journal_steps.push(json!({"command": id, "params": crate::cmd::journal_params(&params)}));
         }
         if s.recorder.is_some() {
             // The recorder's rule for each step, as for a command run on its own: a menu-style
@@ -212,7 +218,7 @@ fn run_steps(s: &mut Session, steps: &[Json]) -> Result<RanSteps> {
             let opened_dialog = s.ui_requests.get(before..).is_some_and(|new| new.iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))));
             let changed = wb_before.as_ref().is_some_and(|(uid, wb)| s.docs.iter().any(|d| d.uid == *uid && !std::sync::Arc::ptr_eq(&d.wb, wb)));
             if !opened_dialog || changed {
-                ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, st["params"].clone(), &result)));
+                ran_steps.push((id.to_string(), crate::record::with_toggle_state(id, params, &result)));
             }
         }
     }

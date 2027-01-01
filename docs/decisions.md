@@ -65,8 +65,14 @@ continuous letters and numbers to a date, stops a conversion GridCraft never mak
 holds a broader date option, below). The options apply to typing, pasting and opening CSV/text
 files, as in Excel, and are an application preference (`Prefs::data_conversion`,
 `app.dataConversion`), not workbook state. `app.dataConversion` is journaled but not undoable: it
-changes what later typing gives, so a replayed journal needs it, and Undo takes back edits, not
-settings.
+changes what later typing gives, and Undo takes back edits, not settings. A preference saved before the session has no such entry, so a command
+that reads text under other options than the defaults also carries them in the journal, in Automate
+scripts and in recorded macros, as a `dataConversion` parameter that applies to that command only. A
+replay then gives the same cells in any session and doesn't change that session's options. Under the
+defaults nothing is added, so a recording made with them follows the options where it is replayed.
+An editor respells what is typed with a region's or a language's decimal mark for the engine, except
+what the options keep as text: that is stored as typed (`007,50`, not `007.50`). Accounting
+parentheses count as the minus sign they mean, so `(12345678901)` and `-12345678901` decide alike.
 Data validation reads typed input (typing, `data.validate`) under the same options, so a rule
 checks what the cell would hold: with leading zeros kept, `0123` is text and a whole-number rule
 refuses it. Circle Invalid Data checks what each cell holds, whatever the options say now, so
@@ -92,6 +98,10 @@ them (`0.0`, `0.00`, `#.00`), as `1,234.50` already gets `#,##0.00`. It stays a 
 shows it as written; and since CSV export writes displayed values, the saved file has `720.0` again.
 It is one of the conversions "Enable all" sets, so unchecking that keeps everything as written. As
 with every automatic format, a cell that already has a format keeps it.
+Such a format only shows decimals, so the entry is still a bare number: `8.0` typed or pasted into a
+`0%` cell is 8%, as `8` is. Number formats round to 15 significant digits, so a number with more
+(`1000000000000001.0`) gets none and saves as it does without the option: a whole number in full,
+without its `.0`.
 
 In the place of Excel's fourth option, GridCraft has *Convert text that looks like a date or time
 to a date*, on by default (today's behaviour). Excel's box only keeps runs like `SEPT2` or

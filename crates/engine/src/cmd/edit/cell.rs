@@ -82,7 +82,9 @@ pub(crate) fn input_to_cell(
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
     // formatted as a percentage is a percent (3 -> 3%); smaller numbers are taken as fractions.
-    if parsed.format.is_none()
+    // That is so however the number is written: a format suggested for its decimals (`8.0`) says
+    // nothing about percent.
+    if parsed.is_bare_number()
         && !input.contains('%')
         && wb.styles.get(style).num_fmt.as_str().ends_with('%')
         && let Value::Number(n) = parsed.value
@@ -151,7 +153,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     {
         return Err(EngineError::Other(m));
     }
-    let conv = conversion_for(raw, &s.prefs.data_conversion);
+    let conv = conversion_for(raw, &s.conversion());
     let active_sheet = s.doc()?.wb.active_sheet();
     edit(s, |cx| {
         cx.entry = true;
@@ -297,7 +299,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("range.setValues", "too many rows"));
     }
     let mut count = 0;
-    let conv = s.prefs.data_conversion;
+    let conv = s.conversion();
     // The strings typed input read as something other than the text given, for the result: a
     // caller can notice a "05.04.2026" that became a date without reading the file back (#2255).
     let mut converted: Vec<(CellRef, String)> = Vec::new();
@@ -390,7 +392,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
     let origin = s.doc()?.selection.active;
-    let conv = s.prefs.data_conversion;
+    let conv = s.conversion();
     edit(s, |cx| {
         cx.entry = true;
         // Each cell gets what typing the input there gives: the automatic number format where
