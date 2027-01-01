@@ -63,6 +63,21 @@ impl Root {
         Self::open_resolving(path, access, |p| std::fs::canonicalize(p))
     }
 
+    /// The identity of the retained directory object, when the platform exposes one. Two roots
+    /// with the same identity are the same folder, whatever their displayed paths say.
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    fn identity(&self) -> Option<(u64, u64)> {
+        use cap_std::fs::MetadataExt;
+        let metadata = self.dir.dir_metadata().ok()?;
+        Some((metadata.dev(), metadata.ino()))
+    }
+
+    /// The identity of the retained directory object: `None` where the platform exposes none.
+    #[cfg(not(all(not(target_arch = "wasm32"), unix)))]
+    fn identity(&self) -> Option<()> {
+        None
+    }
+
     fn open_resolving(path: &Path, access: Access, resolve: impl FnOnce(&Path) -> std::io::Result<PathBuf>) -> Result<Self, String> {
         let kind = match access {
             Access::Read => "read",
@@ -128,6 +143,22 @@ impl AutomationRoots {
     /// The write root, absolute with its links followed.
     pub fn write_root(&self) -> Option<&Path> {
         self.write.as_ref().map(|r| r.shown.as_path())
+    }
+
+    /// Whether two grants retain the same read and write directory objects. `None` when the
+    /// platform exposes no directory identity, so the equality cannot be established.
+    pub fn same_directories(&self, other: &Self) -> Option<bool> {
+        fn same(left: Option<&Root>, right: Option<&Root>) -> Option<bool> {
+            match (left, right) {
+                (None, None) => Some(true),
+                (Some(left), Some(right)) => match (left.identity(), right.identity()) {
+                    (Some(left), Some(right)) => Some(left == right),
+                    _ => None,
+                },
+                _ => Some(false),
+            }
+        }
+        Some(same(self.read.as_ref(), other.read.as_ref())? && same(self.write.as_ref(), other.write.as_ref())?)
     }
 
     /// May the file or folder at `path` be read (or written)? `Err` says why not.
@@ -391,6 +422,20 @@ mod tests {
         let e = roots.check(&s(base.join("in/a.csv")), Access::Write).unwrap_err();
         assert!(e.contains("outside the write root"), "{e}");
         assert!(roots.check(&s(base.join("out/x.xlsx")), Access::Read).unwrap_err().contains("outside the read root"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_retained_directories_decide_whether_two_grants_are_the_same() {
+        let (base, roots) = folders("identity");
+        let same = AutomationRoots::new(Some(&base.join("in")), Some(&base.join("out"))).unwrap().unwrap();
+        assert_eq!(roots.same_directories(&same), Some(true), "the same folders are the same directories");
+        // The folder is replaced at the same path: the older grant still holds the old directory.
+        std::fs::rename(base.join("out"), base.join("out-old")).unwrap();
+        std::fs::create_dir_all(base.join("out")).unwrap();
+        let replaced = AutomationRoots::new(Some(&base.join("in")), Some(&base.join("out"))).unwrap().unwrap();
+        assert_eq!(roots.same_directories(&replaced), Some(false), "a replaced folder is a different directory");
+        assert_eq!(roots.same_directories(&AutomationRoots::none()), Some(false), "a grant without roots is not this one");
     }
 
     #[test]

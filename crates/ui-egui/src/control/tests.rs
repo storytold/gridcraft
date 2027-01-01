@@ -1594,7 +1594,8 @@ mod agent_autosave {
         {
             let app = h.state_mut();
             app.agent_input = Some(roots.clone());
-            app.agent_pane_seen = Some(token);
+            let window = app.ui_window();
+            app.agent_pane_seen = Some((window, token));
             super::push_move(app, egui::pos2(10.0, 10.0)).unwrap();
             super::push_move(app, egui::pos2(12.0, 12.0)).unwrap();
         }
@@ -2204,6 +2205,92 @@ mod agent_writes {
         app.logic(&egui::Context::default());
         assert_eq!(std::fs::read(&outside).unwrap(), baseline, "AutoSave wrote the remaining publication outside the agent write root");
         assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    /// Saving the latest publication releases the model edit it covered, even while an older
+    /// publication is still reachable: that edit is in the saved file, so it must not keep the
+    /// workbook confined once the older marker expires.
+    #[test]
+    fn saving_the_latest_publication_releases_the_edit_it_covered() {
+        let dir = temp("covered-edit");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let outside = dir.join("person.xlsx");
+        let roots = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        session
+            .execute(
+                "dataModel.load",
+                json!({"json": r#"{
+                    "tables": [{"name":"Sales","columns":[{"name":"Region","data_type":"String"},{"name":"Amount","data_type":"Double"}],"rows":[["East",10],["West",20]]}],
+                    "relationships": [],
+                    "measures": [{"name":"Total","formula":"SUM(Sales[Amount])","table":"Sales"}]
+                }"#}),
+            )
+            .unwrap();
+        let uid = session.active().unwrap().uid;
+        session.dax_model_binding = Some(uid);
+        let mut app = SheetApp::new(session, crate::Services::default());
+        app.run("file.saveAs", json!({"path": outside.to_string_lossy()})).unwrap();
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra","formula":"SUM(Sales[Amount]) * 2","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra","row_fields":["Sales[Region]"]})).unwrap();
+        // A second publication, so the older one stays reachable after the save.
+        let before = app.session.dax_model_revision();
+        app.session.run("dataModel.addMeasure", json!({"name":"Extra2","formula":"SUM(Sales[Amount]) * 3","table":"Sales"})).unwrap();
+        super::super::mark_model_changes(&mut app, before, &roots);
+        app.run("dataModel.createPivot", json!({"measure":"Extra2","row_fields":["Sales[Region]"],"at":"F3"})).unwrap();
+        assert_eq!(app.agent_model_published.get(&uid).map(Vec::len), Some(2), "two publications keep two markers");
+        app.run("file.save", json!({})).unwrap();
+        assert_eq!(app.agent_model_published.get(&uid).map(Vec::len), Some(1), "the saved publication's marker is consumed");
+        assert!(!app.agent_model_changed.contains_key(&uid), "the edit the save covered needs no confinement any more");
+        assert!(app.agent_model_roots.contains_key(&uid), "the older publication still needs the write roots");
+        // More than the undo limit of later edits evicts the older publication's history state,
+        // so its marker goes too: nothing needs the agent's confinement any more.
+        for row in 1..=110u32 {
+            app.run("cell.set", json!({"cell": format!("Z{row}"), "input": "x"})).unwrap();
+        }
+        app.logic(&egui::Context::default());
+        assert!(!app.agent_model_published.contains_key(&uid), "the evicted publication's marker goes");
+        assert!(!app.agent_model_roots.contains_key(&uid), "the saved edit no longer confines the workbook");
+    }
+
+    /// Two grants for the same path that now name different directories are not the same scope:
+    /// the folder was replaced, so the older grant must not stand in for the newer one.
+    #[test]
+    #[cfg(unix)]
+    fn a_replaced_agent_folder_is_not_the_same_scope() {
+        let dir = temp("replaced-scope");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let first = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        // The folder is replaced at the same path: the older grant still holds the old directory.
+        std::fs::rename(&folder, dir.join("agents-old")).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let second = AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap();
+        assert!(!crate::same_scope(&first, &second), "a replaced folder is a different scope");
+        let mut scopes: Vec<crate::AgentRoots> = Vec::new();
+        crate::merge_scope(&mut scopes, &first);
+        crate::merge_scope(&mut scopes, &second);
+        assert_eq!(scopes.len(), 2, "both grants are kept");
+        // The same folder twice is one scope.
+        let mut same: Vec<crate::AgentRoots> = Vec::new();
+        crate::merge_scope(&mut same, &second);
+        crate::merge_scope(&mut same, &AutomationRoots::new(Some(&folder), Some(&folder)).unwrap().unwrap());
+        assert_eq!(same.len(), 1, "the same folder is one scope");
+    }
+
+    /// A pane draft is the agent's only when the baseline it is compared with belongs to the same
+    /// window: after the active window changed, another window's unchanged draft stays the
+    /// person's.
+    #[test]
+    fn a_pane_baseline_only_claims_its_own_window() {
+        assert!(super::super::pane_draft_changed(Some((Some(1), 10)), Some(1), 11), "a changed draft in the same window is the agent's");
+        assert!(!super::super::pane_draft_changed(Some((Some(1), 10)), Some(1), 10), "an unchanged draft is not");
+        assert!(!super::super::pane_draft_changed(Some((Some(1), 10)), Some(2), 11), "another window's draft is not claimed");
+        assert!(!super::super::pane_draft_changed(None, Some(2), 11), "without a baseline no draft is claimed");
     }
 
     /// A rollback that had to advance the model generation keeps the attribution of the edits

@@ -250,9 +250,18 @@ pub struct Perf {
 pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>;
 
 /// Whether two agent folder grants confine writes (and reads) identically.
+///
+/// The retained directories decide, not the displayed paths: a folder replaced at the same path
+/// is a different directory, and a grant for it must not be dropped in favour of the older one.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn same_scope(a: &gridcraft_engine::file_access::AutomationRoots, b: &gridcraft_engine::file_access::AutomationRoots) -> bool {
-    a.read_root() == b.read_root() && a.write_root() == b.write_root()
+    match a.same_directories(b) {
+        // The retained directories decide: the same objects confine identically, different ones
+        // confine differently even when their displayed paths match.
+        Some(same) => same,
+        // The platform exposes no directory identity: the displayed paths are all there is.
+        None => a.read_root() == b.read_root() && a.write_root() == b.write_root(),
+    }
 }
 
 /// Adds `roots` to the agent folder grants a list keeps, when no equal scope is kept already: a
@@ -404,10 +413,10 @@ pub struct SheetApp {
     /// so only a draft that input opens or changes becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) agent_seen_draft: Option<String>,
-    /// The model PivotTable pane draft's token when the agent's queued input last started a frame,
-    /// so only placements that input changes become the agent's.
+    /// The model PivotTable pane draft's token, and the window it was taken in, when the agent's
+    /// queued input last started a frame. Only a change in that same window becomes the agent's.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) agent_pane_seen: Option<u64>,
+    pub(crate) agent_pane_seen: Option<(Option<u64>, u64)>,
     pub grid: grid::GridState,
     pub perf: Perf,
     pub fonts_ready: bool,

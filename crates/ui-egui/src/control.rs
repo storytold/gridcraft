@@ -607,10 +607,10 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         // person's later Apply commits them and must stay confined to the agent's write roots.
         let window = app.ui_window();
         let pane = model_pivot_pane::draft_token(ctx, window);
-        if app.agent_pane_seen.is_some_and(|seen| seen != pane) {
+        if pane_draft_changed(app.agent_pane_seen, window, pane) {
             model_pivot_pane::mark_draft_agent_roots(ctx, window, roots.clone());
         }
-        app.agent_pane_seen = Some(pane);
+        app.agent_pane_seen = Some((window, pane));
         // Only a draft the input opened or changed is the agent's; a pointer move over the person's
         // open draft leaves it theirs.
         let draft = app.editor.as_ref().map(|e| e.text.clone());
@@ -676,7 +676,8 @@ pub fn poll_agents(app: &mut SheetApp, ctx: &egui::Context) {
         if app.synthetic.len() > queued {
             if app.agent_input.is_none() {
                 app.agent_seen_draft = app.editor.as_ref().map(|e| e.text.clone());
-                app.agent_pane_seen = Some(model_pivot_pane::draft_token(ctx, app.ui_window()));
+                let window = app.ui_window();
+                app.agent_pane_seen = Some((window, model_pivot_pane::draft_token(ctx, window)));
             }
             if app.agent_dialog_seen.is_none() {
                 app.agent_dialog_seen = app.dialog.as_ref().map(|dialog| (dialog.id, dialog.values.clone()));
@@ -748,14 +749,26 @@ fn mark_model_changes(app: &mut SheetApp, before_revision: u64, roots: &std::syn
     }
 }
 
-/// Fingerprint of the workbook's kept parts, which carry published model and PivotTable content.
-/// A clean workbook releases model attribution only when its fingerprint still contains the
-/// published state: Undo restores earlier kept parts, and a Save of that reverted workbook must
-/// not discard attribution for the still-unsaved model content.
+/// Whether a pane draft changed since the baseline the agent's queued input started from.
+///
+/// The baseline belongs to the window it was taken in: after the active window changed, another
+/// window's draft is not a change the input made, so it stays the person's.
 #[cfg(not(target_arch = "wasm32"))]
-fn workbook_can_restore_fingerprint(doc: &gridcraft_engine::DocState, fingerprint: u64) -> bool {
-    workbook_preserved_fingerprint(&doc.wb) == fingerprint
-        || doc.undo.iter().chain(doc.redo.iter()).any(|entry| workbook_preserved_fingerprint(&entry.wb) == fingerprint)
+fn pane_draft_changed(seen: Option<(Option<u64>, u64)>, window: Option<u64>, token: u64) -> bool {
+    matches!(seen, Some((seen_window, seen_token)) if seen_window == window && seen_token != token)
+}
+
+/// The fingerprints a document can still be restored to: its current kept parts and those of
+/// every undo and redo entry. They are computed once per document, so every publication of that
+/// document is checked against the same set instead of rehashing the history each time.
+#[cfg(not(target_arch = "wasm32"))]
+fn workbook_restorable_fingerprints(doc: &gridcraft_engine::DocState) -> std::collections::BTreeSet<u64> {
+    let mut fingerprints = std::collections::BTreeSet::new();
+    fingerprints.insert(workbook_preserved_fingerprint(&doc.wb));
+    for entry in doc.undo.iter().chain(doc.redo.iter()) {
+        fingerprints.insert(workbook_preserved_fingerprint(&entry.wb));
+    }
+    fingerprints
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -875,16 +888,15 @@ impl SheetApp {
         if self.attribution_revalidated.as_ref() == Some(&signature) {
             return;
         }
-        let stale: Vec<(u64, u64)> = self
-            .agent_model_published
-            .iter()
-            .flat_map(|(&uid, list)| {
-                let doc = self.session.documents().iter().find(|d| d.uid == uid);
-                list.iter()
-                    .filter(move |publication| !doc.is_some_and(|doc| workbook_can_restore_fingerprint(doc, publication.fingerprint)))
-                    .map(move |publication| (uid, publication.fingerprint))
-            })
-            .collect();
+        let mut stale: Vec<(u64, u64)> = Vec::new();
+        for (&uid, list) in &self.agent_model_published {
+            let reachable = self.session.documents().iter().find(|d| d.uid == uid).map(workbook_restorable_fingerprints);
+            for publication in list {
+                if !reachable.as_ref().is_some_and(|fingerprints| fingerprints.contains(&publication.fingerprint)) {
+                    stale.push((uid, publication.fingerprint));
+                }
+            }
+        }
         for (uid, fingerprint) in stale {
             if let Some(list) = self.agent_model_published.get_mut(&uid) {
                 list.retain(|publication| publication.fingerprint != fingerprint);
@@ -932,12 +944,16 @@ impl SheetApp {
             self.agent_changed.remove(&uid);
         }
         for (uid, covered) in published_revision {
-            if self.agent_model_published.contains_key(&uid) {
-                continue;
-            }
+            // The saved publication covered the model edits up to its revision: they are in the
+            // file now, so they no longer need the agent's confinement, even when an older
+            // publication is still reachable from history.
             let later_unpublished = self.agent_model_changed.get(&uid).is_some_and(|edit| edit.generation == generation && edit.revision > covered);
             if !later_unpublished {
                 self.agent_model_changed.remove(&uid);
+            }
+            // The write roots stay while a reachable publication still needs them, or a later
+            // unpublished edit does.
+            if !later_unpublished && !self.agent_model_published.contains_key(&uid) {
                 self.agent_model_roots.remove(&uid);
             }
         }

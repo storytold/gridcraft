@@ -1998,6 +1998,7 @@ mod tests {
         assert_eq!(values_formula("'It''s'[Amount]]2]"), "VALUES('It''s'[Amount]]2])");
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn scope(name: &str) -> crate::AgentRoots {
         #[allow(clippy::disallowed_methods)] // native-only fixture
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
