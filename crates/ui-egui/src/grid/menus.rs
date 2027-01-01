@@ -26,6 +26,20 @@ pub(super) fn filter_choice_label(c: &gridcraft_engine::cmd::data::FilterChoice,
     c.label.as_str().into()
 }
 
+/// Narrows the choices of `merged` that the menu did not show to those the search finds. One in `shown`
+/// keeps its check: the search already met it under the label the user saw, which the whole column's
+/// list may qualify because of a choice that another column's filter hides.
+pub(super) fn narrow_hidden_choices(
+    merged: &mut [gridcraft_engine::cmd::data::FilterChoice],
+    shown: &[gridcraft_engine::cmd::data::FilterChoice],
+    found: impl Fn(&gridcraft_engine::cmd::data::FilterChoice) -> bool,
+) {
+    let shown: std::collections::HashSet<_> = shown.iter().map(|c| &c.identity).collect();
+    for c in merged.iter_mut().filter(|c| !shown.contains(&c.identity)) {
+        c.checked &= found(c);
+    }
+}
+
 /// Draws the filter-header popup: sort, search/select-all, apply/clear, a lazily installed table autofilter, new-open search focus and dismissal.
 pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_open: bool) {
     let Some((col, row, at)) = app.grid.filter_menu else { return };
@@ -178,9 +192,7 @@ pub(super) fn filter_menu(app: &mut SheetApp, ui: &mut egui::Ui, geo: &Geo, was_
                     if apply.clicked() || (enter && any) {
                         let mut merged = gridcraft_engine::cmd::data::filter_choices_selection(&wb, si, col, &visible_checks);
                         if narrow {
-                            for c in &mut merged {
-                                c.checked &= matches(c);
-                            }
+                            narrow_hidden_choices(&mut merged, &visible_checks, matches);
                         }
                         let active_checks: Vec<_> = merged.iter().map(|c| (c, c.checked)).collect();
                         let p = gridcraft_engine::cmd::data::filter_choices_params(&col_to_letters(col), &active_checks);

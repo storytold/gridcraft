@@ -557,3 +557,25 @@ fn a_cells_own_text_never_reads_as_the_empty_cells_choice() {
         assert_eq!([&empty, &literal].map(|c| filter_choice_found(c, needle, Language::Ru)), finds, "{needle:?}");
     }
 }
+
+/// Apply keeps a choice that the search found in the menu, though the whole column's list qualifies its
+/// label because of a choice that another column's filter hides, and still narrows the hidden ones.
+#[test]
+fn apply_keeps_a_found_choice_whose_label_the_whole_column_qualifies() {
+    use super::menus::{filter_choice_found, narrow_hidden_choices};
+    use crate::i18n::Language;
+    let choice = |label: &str, identity: &str| gridcraft_engine::cmd::data::FilterChoice {
+        label: label.into(),
+        value: Some("(Пустые ячейки)".into()),
+        identity: Some(identity.into()),
+        checked: true,
+    };
+    let needle = "'(пустые ячейки)'";
+    let found = |c: &gridcraft_engine::cmd::data::FilterChoice| filter_choice_found(c, needle, Language::Ru);
+    let shown = [choice("(Пустые ячейки)", "text")];
+    assert!(found(&shown[0]));
+    let mut merged = [choice("(Пустые ячейки) (Text)", "text"), choice("(Пустые ячейки) (Number)", "number")];
+    assert!(!found(&merged[0]));
+    narrow_hidden_choices(&mut merged, &shown, found);
+    assert_eq!(merged.map(|c| c.checked), [true, false]);
+}
