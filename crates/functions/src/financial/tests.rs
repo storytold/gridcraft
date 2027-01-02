@@ -310,8 +310,6 @@ fn cash_flows() {
     is_err(ev("DOLLARDE", vec![n(1.02), n(-1.0)]), CellError::Num);
 }
 
-/// Excel does not read a Boolean guess as 1/0: `XIRR(..., TRUE)` and `XIRR(..., FALSE)` are
-/// #VALUE!, from a literal and from a reference alike, while a numeric guess still solves (#4045).
 /// A cash flow stored as text is read as its number, by XIRR only.
 #[test]
 fn xirr_reads_numeric_text_cash_flows() {
@@ -325,6 +323,8 @@ fn xirr_reads_numeric_text_cash_flows() {
     is_err(ev("XNPV", vec![n(0.1), flows(nv(-100.0), tv("110")), dates()]), CellError::Num);
 }
 
+/// Excel does not read a Boolean guess as 1/0: `XIRR(..., TRUE)` and `XIRR(..., FALSE)` are
+/// #VALUE!, from a literal and from a reference alike, while a numeric guess still solves (#4045).
 #[test]
 fn xirr_rejects_a_boolean_guess() {
     let flows = || rf(col(&[-100.0, 110.0]));
