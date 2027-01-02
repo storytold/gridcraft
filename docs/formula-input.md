@@ -29,6 +29,14 @@ table specifiers with `;` between parts (`Tabela1[[#Nagłówki];[Kwota]]`). Engl
 error values typed in Polish mode are accepted. Cell values (`TRUE`, `#DIV/0!` in the grid) are
 still shown in English, as in Spanish.
 
+**Brazilian Portuguese** (`FormulaLocale::PtBr`, selected by the Português (Brasil) interface
+language) follows Portuguese (Brazil) Excel: 424 function names (`SOMA`, `MÉDIA`, `SE`, `PROCV`,
+`SOMASES`, `ÍNDICE`, `CORRESP`, `SEERRO`, `PGTO`…; the others keep their English names there too,
+e.g. `ABS`, `COS`, `LET`), `VERDADEIRO`/`FALSO` and the same separators as Spanish. Names are
+accepted with or without accents (`MEDIA`, `INDICE`, `ENDERECO`) and shown accented, and
+autocomplete matches either spelling. Error values and table specifiers stay English, as in
+Spanish.
+
 The cell editor, formula bar, Show Formulas, autocomplete, the Formula ribbon, Insert Function, and argument hints
 use the selected formula language. Common Spanish function help is translated; functions
 without a Spanish entry retain their English names/help. General interface labels and errors

@@ -11,6 +11,8 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    /// Brazilian Portuguese: `SOMA`, `PROCV`, `SE`, decimal commas and `;` arguments.
+    PtBr,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -33,6 +35,7 @@ const SPANISH: &[(&str, &str)] = &[
 ];
 
 mod pl;
+mod pt_br;
 
 impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
@@ -41,6 +44,7 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::PtBr => pt_br::FUNCTIONS,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
@@ -140,6 +144,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::PtBr => ("VERDADEIRO", "FALSO"),
         }
     }
     pub fn list_separator(self) -> char {
@@ -154,8 +159,23 @@ impl FormulaLocale {
     pub fn function_name(self, canonical: &str) -> &str {
         self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
     }
+    /// The canonical English name of a localized function (any case), or `localized` unchanged.
+    /// Brazilian Portuguese also accepts the name without accents (`MEDIA`, `INDICE`, `ENDERECO`).
     pub fn canonical_name(self, localized: &str) -> &str {
-        self.aliases().iter().find(|(_, local)| crate::same_name(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+        self.aliases().iter().find(|(_, local)| self.typed_as(local, localized)).map(|(en, _)| *en).unwrap_or(localized)
+    }
+    /// Whether `typed` spells the localized name `local`.
+    fn typed_as(self, local: &str, typed: &str) -> bool {
+        crate::same_name(local, typed) || (self == Self::PtBr && !local.is_ascii() && fold_accents(local) == fold_accents(typed))
+    }
+    /// Whether the function name `name` starts with what was typed, ignoring case, and for
+    /// Brazilian Portuguese accents too (`med` starts `MÉDIA`); for autocomplete.
+    pub fn name_starts_with(self, name: &str, typed: &str) -> bool {
+        if self == Self::PtBr {
+            fold_accents(name).starts_with(&fold_accents(typed))
+        } else {
+            crate::fold_name(name).starts_with(&crate::fold_name(typed))
+        }
     }
 }
 
@@ -228,6 +248,22 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
         }
     }
     Ok(out)
+}
+
+/// `name` case-folded with Portuguese accents and the cedilla removed: `Média` -> `media`.
+fn fold_accents(name: &str) -> String {
+    crate::fold_name(name)
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
 }
 
 pub(crate) fn boolean_alias(name: &str, locale: FormulaLocale) -> Option<bool> {
