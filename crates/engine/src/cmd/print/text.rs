@@ -152,7 +152,7 @@ pub(super) fn font_for(style: &Style) -> Font {
     Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
 }
 
-fn text_direction(order: ReadingOrder) -> TextDirection {
+pub(super) fn text_direction(order: ReadingOrder) -> TextDirection {
     match order {
         ReadingOrder::Context => TextDirection::Context,
         ReadingOrder::LeftToRight => TextDirection::LeftToRight,
@@ -162,7 +162,7 @@ fn text_direction(order: ReadingOrder) -> TextDirection {
 
 /// The alignment a cell is laid out with before a right-to-left sheet is mirrored. Explicit Left
 /// and Right are swapped there, as in the grid, so they print on the side the user chose.
-fn text_align(align: HAlign, value: &Value, direction: TextDirection, right_to_left_sheet: bool) -> HAlign {
+pub(super) fn text_align(align: HAlign, value: &Value, direction: TextDirection, right_to_left_sheet: bool) -> HAlign {
     match align {
         HAlign::General => match value {
             Value::Number(_) => HAlign::Right,
@@ -183,7 +183,7 @@ pub(super) fn empty_for_overflow(sh: &Sheet, c: CellRef, merges: &[RangeRef]) ->
     sh.value_ref(c).is_none_or(|v| v.is_empty()) && !merges.iter().any(|m| m.contains(c))
 }
 
-fn extend_text_bounds(sh: &Sheet, c: CellRef, merges: &[RangeRef], k: f32, need: f32, align: HAlign, bounds: (f32, f32)) -> (f32, f32) {
+pub(super) fn extend_text_bounds(sh: &Sheet, c: CellRef, merges: &[RangeRef], k: f32, need: f32, align: HAlign, bounds: (f32, f32)) -> (f32, f32) {
     let (mut clip_l, mut clip_r) = bounds;
     let grow = |dir: i64, mut remaining: f32| -> f32 {
         let mut ext = 0.0;
@@ -257,6 +257,21 @@ fn with_fill_space(mut text: String, fill: Option<(char, usize)>) -> String {
 /// Use the row span when a wrapped number is laid out on one upright line.
 fn upright_number_extent(alignment: &crate::model::Alignment, numeric: bool, show_formulas: bool, row_extent: f32) -> Option<f32> {
     (alignment.wrap && alignment.rotation.abs() == 90 && numeric && !show_formulas).then_some(row_extent)
+}
+
+/// The largest ascent and descent of `lines` where the page measures their ink (Arabic text), each at least what the
+/// standard fonts are given.
+pub(super) fn line_extents(pg: &mut Page, lines: &[TextLine], font: Font, size: f32) -> Option<(f32, f32)> {
+    lines
+        .iter()
+        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)))
+}
+
+/// The distance between the baselines of lines with these [`line_extents`].
+pub(super) fn line_height(size: f32, extents: Option<(f32, f32)>) -> f32 {
+    extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2))
 }
 
 pub(super) struct TextPlacement<'a> {
@@ -364,12 +379,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
         (false, _) => vec![TextLine { text, direction }],
     };
-    let extents = lines
-        .iter()
-        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
-        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
-        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)));
-    let line_h = extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2));
+    let extents = line_extents(pg, &lines, font, size);
+    let line_h = line_height(size, extents);
     let n = lines.len().max(1) as f32;
     let first_baseline = if let Some((ascent, descent)) = extents {
         match st.align.v {
