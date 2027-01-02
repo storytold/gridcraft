@@ -152,7 +152,7 @@ the MSI, and zips a portable build.
   (or `gh workflow run packaging-lint.yml --repo storytold/gridcraft --ref BRANCH`). No release
   environment, signing credentials or Rust build is required. Interactive checkbox behavior
   still needs a Windows desktop check; previews alone do not establish that behavior.
-- **Signing:** `packaging/windows/sign.ps1` uses `signtool` with SHA-256 and an RFC 3161
+- **Signing:** the shared craft-common-actions script (`actions/setup-windows-signing/sign.ps1`) uses `signtool` with SHA-256 and an RFC 3161
   timestamp, from a `.pfx` (`WINDOWS_CERTIFICATE*`) if present, otherwise **Azure Trusted
   Signing** (`AZURE_*`, the storytold setup). With neither it warns and leaves files unsigned.
 
