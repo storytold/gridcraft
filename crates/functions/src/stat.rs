@@ -252,7 +252,7 @@ pub(crate) fn specs() -> Vec<FnSpec> {
             Statistical,
             S_PRANK,
             "PERCENTRANK.EXC(array, x, [significance])",
-            "Relative standing of a value strictly between 0 and 1.",
+            "Relative standing of a value strictly between 0 and 1, or 1 for a single number.",
             |a: &[Arg], _c: C| percentrank_impl(a, true)
         ),
         f!("COUNT", 1, VAR, Statistical, A, "COUNT(value1, [value2], ...)", "Counts the numbers.", |a: &[Arg], _c: C| num_val(count_impl(a))),
