@@ -90,6 +90,27 @@ function Assert-Package($Package) {
     Assert-That (Test-Path (Join-Path $InstallDir $exe)) "$exe missing after installation"
   }
   Assert-That (Test-Path $StartLink) 'The existing Start Menu shortcut is missing'
+  Assert-PlainShortcut $StartLink 'Start Menu'
+}
+
+# A plain shortcut to the installed exe, with no icon from %WINDIR%\Installer\{ProductCode}: an
+# advertised shortcut, or an Icon-table icon, breaks a desktop copy or taskbar pin after a major upgrade.
+function Assert-PlainShortcut([string] $Link, [string] $Kind) {
+  $shell = New-Object -ComObject WScript.Shell
+  $shortcut = $null
+  try {
+    $shortcut = $shell.CreateShortcut($Link)
+    $exe = Join-Path $InstallDir 'gridcraft.exe'
+    Assert-That ($shortcut.TargetPath -ieq $exe) "$Kind shortcut must be a plain shortcut to gridcraft.exe"
+    Assert-That ($shortcut.WorkingDirectory.TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) "$Kind shortcut has the wrong working directory"
+    Assert-That ($shortcut.IconLocation -match '^(.*),\s*0$') "$Kind shortcut must use icon index zero"
+    $iconPath = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim('"'))
+    Assert-That (-not $iconPath -or $iconPath -ieq $exe) "$Kind shortcut must show gridcraft.exe's own icon, not $iconPath"
+  } finally {
+    foreach ($item in $shortcut, $shell) {
+      if ($item) { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) | Out-Null }
+    }
+  }
 }
 
 function Assert-Desktop([bool] $Enabled) {
@@ -100,21 +121,7 @@ function Assert-Desktop([bool] $Enabled) {
   $choice = Get-ItemPropertyValue -Path $ChoiceKey -Name DesktopShortcut
   Assert-That ($choice -eq $(if ($Enabled) { '1' } else { '0' })) 'Installer did not persist the selected desktop choice'
   if (-not $Enabled) { return }
-  $shell = New-Object -ComObject WScript.Shell
-  $shortcut = $null
-  try {
-    $shortcut = $shell.CreateShortcut($DesktopLink)
-    Assert-That ($shortcut.TargetPath -ieq (Join-Path $InstallDir 'gridcraft.exe')) 'Desktop shortcut targets the wrong executable'
-    Assert-That ($shortcut.WorkingDirectory.TrimEnd('\') -ieq $InstallDir.TrimEnd('\')) 'Desktop shortcut has the wrong working directory'
-    Assert-That ($shortcut.IconLocation -match '^(.*),\s*0$') 'Desktop shortcut must use icon index zero'
-    $iconPath = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim('"'))
-    Assert-That (Test-Path $iconPath) 'Desktop shortcut icon is missing'
-    Assert-That ((Get-FileHash $iconPath).Hash -eq (Get-FileHash $Icon).Hash) 'Desktop shortcut does not use the packaged GridCraft icon'
-  } finally {
-    foreach ($item in $shortcut, $shell) {
-      if ($item) { [Runtime.InteropServices.Marshal]::FinalReleaseComObject($item) | Out-Null }
-    }
-  }
+  Assert-PlainShortcut $DesktopLink 'Desktop'
 }
 
 function Assert-Removed($Package) {
@@ -125,6 +132,7 @@ function Assert-Removed($Package) {
   Assert-That (-not (Test-Path $StartLink)) 'Start Menu shortcut remains after uninstall'
   Assert-That ($null -eq (Get-OptionalRegistryValue $ChoiceKey 'DesktopShortcut')) 'Saved choice remains after uninstall'
   Assert-That ($null -eq (Get-OptionalRegistryValue $ComponentKey 'DesktopShortcutComponent')) 'Shortcut component registration remains after uninstall'
+  Assert-That ($null -eq (Get-OptionalRegistryValue $ComponentKey 'StartMenuShortcutComponent')) 'Start Menu shortcut registration remains after uninstall'
 }
 
 function Uninstall-AsSystem($Package) {
