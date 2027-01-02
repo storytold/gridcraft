@@ -509,9 +509,14 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
                 connection_id: None,
                 query_table: None,
             });
-            fit_columns(sh, anchor.col, &headers, t);
         }
     }
+    // A column that was in the table keeps the width it had.
+    let new = slots.iter().enumerate().filter_map(|(k, (slot, from))| match (slot, from) {
+        (Slot::Query(j), None) => Some((anchor.col.saturating_add(k as u32), *j)),
+        _ => None,
+    });
+    fit_columns(sh, new, &headers, t);
     cx.structural = true;
     if let Some(q) = cx.wb.queries.get_mut(qi) {
         q.load.table = Some(name.clone());
@@ -544,11 +549,12 @@ fn follow_rows(sh: &mut Sheet, old: RangeRef, last: u32) {
     }
 }
 
-/// Fits the columns of a table loaded for the first time to their content, except the ones whose
-/// width was set before; a refresh keeps the widths.
-fn fit_columns(sh: &mut Sheet, first: u32, headers: &[String], t: &QTable) {
+/// Fits the columns that come to a table, each with its place in the result, to their content,
+/// except the ones whose width was set before.
+fn fit_columns(sh: &mut Sheet, new: impl Iterator<Item = (u32, usize)>, headers: &[String], t: &QTable) {
     let width = |text: &str| crate::cmd::format::approx_text_width(text, gridcraft_model::DEFAULT_FONT_SIZE, false) + 6.0;
-    for (j, h) in headers.iter().enumerate() {
+    for (col, j) in new {
+        let Some(h) = headers.get(j) else { continue };
         // Room for the filter button.
         let mut w = width(h) + 17.0;
         for v in t.rows.iter().take(200).filter_map(|r| r.get(j)) {
@@ -559,7 +565,7 @@ fn fit_columns(sh: &mut Sheet, first: u32, headers: &[String], t: &QTable) {
             };
             w = w.max(width(&text));
         }
-        let e = sh.cols.entry(first.saturating_add(j as u32)).or_default();
+        let e = sh.cols.entry(col).or_default();
         if e.size.is_none() {
             e.set_size(Some(w.clamp(24.0, 400.0).ceil()));
         }

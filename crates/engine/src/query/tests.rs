@@ -622,6 +622,7 @@ fn what_points_at_a_column_follows_it_when_a_refresh_moves_it() {
     // `new` comes in before the user's column.
     run(&mut s, "query.edit", with_data("a,b,new\n1,2,7\n3,4,8"));
     assert_eq!(headers(&s), ["a", "b", "new", "mine"]);
+    assert!(s.doc().unwrap().wb.sheets[0].cols.get(&2).is_some_and(|c| c.size.is_some()), "a column that comes later is fitted too");
     assert_eq!((cell(&s, "Sheet1", "D3"), cell(&s, "Sheet1", "H1")), (Value::number(40.0), Value::number(60.0)));
     let covered = |s: &Session, a1: &str| {
         let sh = &s.doc().unwrap().wb.sheets[0];
