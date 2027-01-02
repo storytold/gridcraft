@@ -530,6 +530,18 @@ pub(crate) fn purge_unlock_grants(grants: &mut Vec<(String, String)>, before: &W
     });
 }
 
+/// A rollback put `wb` back over `before`: grants for ranges that did not come back are purged as
+/// for any edit, and the `saved` grants from before the rolled-back work return, as they belong to
+/// the range the restored workbook holds again (a replacement range never had them).
+pub(crate) fn restore_unlock_grants(grants: &mut Vec<(String, String)>, saved: &[(String, String)], before: &Workbook, wb: &Workbook) {
+    purge_unlock_grants(grants, before, wb);
+    for g in saved {
+        if !grants.contains(g) {
+            grants.push(g.clone());
+        }
+    }
+}
+
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format
 /// shows it (Excel rounds a constant when it is entered and when its cell's format changes,
 /// observed through COM). Only cells the edit touched are visited, so this costs nothing for

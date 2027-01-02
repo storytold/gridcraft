@@ -113,6 +113,8 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The unlock grants when the group began (a rollback gives back the ones an inner commit purged).
+    unlocked: Vec<(String, String)>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -1038,6 +1040,9 @@ impl Session {
             tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
             self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
         });
+        // The unlock grants, which commits purge as they go and a rollback must give back.
+        let grants_before =
+            before.as_ref().filter(|_| !query).and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| d.unlocked_ranges.clone()));
         // The groups open on the document before the command (usually none), for the same reason.
         let mut groups_before: Vec<(u64, String, Arc<Workbook>, Selection)> = match &before {
             Some((uid, ..)) => {
@@ -1108,7 +1113,7 @@ impl Session {
                 {
                     let cur = d.wb.clone();
                     d.wb = wb.clone();
-                    crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur, &d.wb);
+                    crate::cmd::restore_unlock_grants(&mut d.unlocked_ranges, grants_before.as_deref().unwrap_or_default(), &cur, &d.wb);
                     d.selection = sel.clone();
                     if let Some((undo, redo)) = history_before {
                         d.undo = undo;
@@ -1275,6 +1280,7 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            unlocked: d.unlocked_ranges.clone(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1370,7 +1376,7 @@ impl Session {
         if restored {
             let cur = d.wb.clone();
             d.wb = g.wb;
-            crate::cmd::purge_unlock_grants(&mut d.unlocked_ranges, &cur, &d.wb);
+            crate::cmd::restore_unlock_grants(&mut d.unlocked_ranges, &g.unlocked, &cur, &d.wb);
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

@@ -9624,6 +9624,20 @@ fn a_group_rollback_drops_the_grant_of_a_password_it_undoes() {
 }
 
 #[test]
+fn a_group_rollback_gives_back_the_grant_an_inner_commit_purged() {
+    let mut s = s();
+    s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "unlock", "title": "Kept", "password": "example"})).unwrap();
+    let grants = s.doc().unwrap().unlocked_ranges.clone();
+    assert!(!grants.is_empty());
+    let token = s.group_begin("g").unwrap();
+    s.execute("review.allowEditRanges", json!({"action": "modify", "title": "Kept", "range": "C5", "password": "new"})).unwrap();
+    assert!(s.doc().unwrap().unlocked_ranges.is_empty(), "the new password revokes the grant");
+    s.group_rollback(token).unwrap();
+    assert_eq!(s.doc().unwrap().unlocked_ranges, grants, "the old password is back, and the grant with it");
+}
+
+#[test]
 fn undo_drops_the_grant_of_a_range_it_removes() {
     let mut s = s();
     s.execute("review.allowEditRanges", json!({"action": "add", "title": "Kept", "range": "C5", "password": "example"})).unwrap();
