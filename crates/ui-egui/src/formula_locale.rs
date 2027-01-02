@@ -157,7 +157,10 @@ pub(crate) fn signature(name: &str, locale: FormulaLocale, language: Language) -
 /// A function's description in the interface language (English while untranslated).
 pub(crate) fn description(name: &str, locale: FormulaLocale, language: Language) -> Option<String> {
     let english = crate::formula_bar::function_description(locale.canonical_name(name))?;
-    Some(language.function_description(&english).map_or(english, str::to_string))
+    Some(match language.function_description(&english) {
+        Some(translated) => translated.to_owned(),
+        None => english,
+    })
 }
 
 /// `SUM(number1, [number2], ...)` -> `SUM` and its arguments as written.
@@ -306,6 +309,19 @@ mod tests {
         assert!(sumifs.ends_with("(sum_range; criteria_range1; criteria1; ...)"), "{sumifs}");
         assert_eq!(description("SUMIFS", Es, Language::Es).as_deref(), Some("Adds the cells that meet every condition."));
         assert_eq!(sig("IF", En, Language::En), "IF(logical_test, [value_if_true], [value_if_false])");
+    }
+
+    #[test]
+    fn korean_help_keeps_the_function_name_indices_and_formula_separators() {
+        let argument = Language::Ko.function_argument("number").unwrap_or("number");
+        assert_eq!(sig("SUM", FormulaLocale::En, Language::Ko), format!("SUM({argument}1, [{argument}2], ...)"));
+        assert_eq!(sig("SUMA", FormulaLocale::Es, Language::Ko), format!("SUMA({argument}1; [{argument}2]; ...)"));
+        assert_eq!(Language::Ko.function_argument("an_unknown_argument"), None);
+        let english = "Adds all the numbers in the arguments.";
+        assert_eq!(
+            description("SUM", FormulaLocale::En, Language::Ko).as_deref(),
+            Some(Language::Ko.function_description(english).unwrap_or(english))
+        );
     }
 
     #[test]
