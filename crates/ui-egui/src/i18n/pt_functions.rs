@@ -468,7 +468,10 @@ pub(super) const DESCRIPTIONS: &[(&str, &str)] = &[
     ("Real coefficient of a complex number.", "Coeficiente real de um número complexo."),
     ("Relative standing of a value as a fraction of the data set.", "Posição relativa de um valor como fração do conjunto de dados."),
     ("Relative standing of a value from 0 to 1 inclusive.", "Posição relativa de um valor de 0 a 1, inclusive."),
-    ("Relative standing of a value strictly between 0 and 1.", "Posição relativa de um valor estritamente entre 0 e 1."),
+    (
+        "Relative standing of a value strictly between 0 and 1, or 1 for a single number.",
+        "Posição relativa de um valor estritamente entre 0 e 1, ou 1 para um único número.",
+    ),
     ("Remainder of a division, with the sign of the divisor.", "Resto de uma divisão, com o sinal do divisor."),
     (
         "Removes leading and trailing spaces and collapses runs of spaces to one.",
