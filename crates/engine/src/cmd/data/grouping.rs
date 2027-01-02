@@ -2,6 +2,7 @@ use super::{
     CellRef, EngineError, Json, LineInfo, RangeRef, Result, Session, bad, bool_param, col_param, data_target, edit, json, outline, parse_lines,
     str_param, target_sheet,
 };
+use gridcraft_model::{Sheet, Workbook};
 
 // ---------------------------------------------------------------- outline
 
@@ -212,6 +213,35 @@ pub(super) fn outline_settings(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// What a subtotal row calls the group whose first cell is `at`: a number as its format shows it
+/// (`1/5/2026`, not the date's serial number), and anything else, a General number included, in full.
+/// A conditional format's number format wins over the cell's own, as it does in the grid.
+fn group_caption(wb: &Workbook, sheet: usize, sh: &Sheet, at: CellRef, cf: &mut crate::cf::CfCache) -> String {
+    let value = sh.value(at);
+    if !value.is_number() {
+        return value.display();
+    }
+    let look = cf.look(wb, sheet, at).and_then(|l| l.style);
+    // In a differential style General means "not set".
+    let code = look.as_ref().map(|st| st.num_fmt.as_str()).filter(|c| *c != "General");
+    let code = code.unwrap_or_else(|| wb.styles.get(sh.style_id(at)).num_fmt.as_str());
+    if crate::display::parsed(code).is_general() {
+        return value.display();
+    }
+    // Accounting formats pad the number with spaces.
+    crate::display::shown_text_full_as(wb, &value, code).trim().to_string()
+}
+
+/// Writes `text` into a caption cell as text, also when it would read as a formula (`-5 Total`).
+fn set_caption(s: &mut Session, sheet: usize, at: CellRef, text: String) -> Result<()> {
+    let wb = &s.doc()?.wb;
+    // A Text cell keeps what is typed, a leading `'` included.
+    let text_cell = wb.sheet(sheet).is_some_and(|sh| wb.styles.get(sh.style_id(at)).num_fmt.as_str() == "@");
+    let input = if !text_cell && text.starts_with(['=', '+', '-', '@', '\'']) { format!("'{text}") } else { text };
+    s.execute("cell.set", json!({"sheet": sheet, "cell": at.a1(), "input": input}))?;
+    Ok(())
+}
+
 pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = data_target(s, p, "data.subtotal")?;
     let header = bool_param(p, "header").unwrap_or(true);
@@ -244,11 +274,12 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
     let mut groups: Vec<(u32, u32, String)> = Vec::new();
     let first = r.start.row + u32::from(header);
     let mut start = first;
+    let mut cf = crate::cf::CfCache::new();
     for row in first..=r.end.row + 1 {
         let cur = sh.value(CellRef::new(row, group_col)).display();
         let prev = sh.value(CellRef::new(start, group_col)).display();
         if row > r.end.row || cur != prev {
-            groups.push((start, row - 1, prev));
+            groups.push((start, row - 1, group_caption(&d.wb, sheet, sh, CellRef::new(start, group_col), &mut cf)));
             start = row;
         }
     }
@@ -276,8 +307,7 @@ pub(super) fn subtotal(s: &mut Session, p: &Json) -> Result<Json> {
         for (g0, g1, name) in groups.iter().rev() {
             s.execute("home.insertRows", json!({"sheet": sheet, "rows": format!("{}:{}", g1 + 2, g1 + 2)}))?;
             let row = g1 + 1;
-            let lbl = CellRef::new(row, label_col).a1();
-            s.execute("cell.set", json!({"sheet": sheet, "cell": lbl, "input": format!("{name} {label}")}))?;
+            set_caption(s, sheet, CellRef::new(row, label_col), format!("{name} {label}"))?;
             for c in &cols {
                 let range = RangeRef::new(CellRef::new(*g0, *c), CellRef::new(*g1, *c)).a1();
                 s.execute("cell.set", json!({"sheet": sheet, "cell": CellRef::new(row, *c).a1(), "input": format!("=SUBTOTAL({code},{range})")}))?;
