@@ -2570,10 +2570,10 @@ fn ref_edit_header_drag_keeps_active_cell_inside_picked_lines_1388() {
     assert_eq!(h.state().session.active().unwrap().selection.active.col, 3, "active col should stay on column D");
 }
 
-/// #1388: hovering fill handle, selection border, objects, or selected column headers during
+/// #1388: hovering fill handle, selection border, objects, or selected row/column headers during
 /// RefEdit pick shows only pick cursors and no fill-handle crosshair or move cursor.
 #[test]
-fn ref_edit_pick_hover_suppresses_fill_border_object_and_col_move_cursors_1388() {
+fn ref_edit_pick_hover_suppresses_fill_border_object_and_header_move_cursors_1388() {
     use egui::CursorIcon;
 
     let mut session = Session::new();
@@ -2611,6 +2611,19 @@ fn ref_edit_pick_hover_suppresses_fill_border_object_and_col_move_cursors_1388()
     click_at(&mut h, col_c_header);
     assert_eq!(field(&h, "range"), "$C$1:$C$1048576");
     h.input_mut().events.push(Event::PointerMoved(col_c_header));
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Default);
+
+    // Selecting a row in the picker must also keep the header's pick cursor.
+    let row_3_header = {
+        let app = h.state();
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        let geo = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+        egui::pos2((geo.head_left() + geo.cells.left()) * 0.5, geo.cell_rect(sheet, CellRef::parse("A3").unwrap()).center().y)
+    };
+    click_at(&mut h, row_3_header);
+    assert_eq!(field(&h, "range"), "$A$3:$XFD$3");
+    h.input_mut().events.push(Event::PointerMoved(row_3_header));
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Default);
 }
