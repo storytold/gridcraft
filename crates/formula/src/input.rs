@@ -11,6 +11,8 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    /// Brazilian Portuguese: `SOMA`, `PROCV`, `SE`, decimal commas and `;` arguments.
+    PtBr,
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -33,6 +35,7 @@ const SPANISH: &[(&str, &str)] = &[
 ];
 
 mod pl;
+mod pt_br;
 
 impl FormulaLocale {
     /// `(English, localized)` function names; functions not listed keep their English name.
@@ -41,6 +44,7 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::PtBr => pt_br::FUNCTIONS,
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
@@ -140,6 +144,7 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::PtBr => ("VERDADEIRO", "FALSO"),
         }
     }
     pub fn list_separator(self) -> char {
