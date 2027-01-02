@@ -260,7 +260,7 @@ pub(super) fn npv(a: &[Arg], _c: &mut dyn Ctx) -> R<Value> {
 /// date before the first; XIRR (`lenient`) takes it, as Excel does.
 ///
 /// Blank cells follow what Excel returns (observed on synthetic workbooks). With `lenient` (XIRR)
-/// a blank value counts as 0 and a blank date is ignored when its value is blank or 0; a nonzero
+/// numeric text is its number, a blank value counts as 0 and a blank date is ignored when its value is blank or 0; a nonzero
 /// value without a date is `#NUM!`, except in the first row, where the date is read as day 0.
 /// XNPV is strict: a blank (or text) value or a blank date is `#NUM!`, except in the first row,
 /// where it is `#VALUE!`.
@@ -281,6 +281,7 @@ fn dated_flows(values: &Value, dates: &Value, lenient: bool) -> R<(Vec<f64>, Vec
             Value::Empty if lenient => 0.0,
             Value::Empty => return Err(strict_err),
             Value::Error(e) => return Err(*e),
+            Value::Text(_) if lenient => x.to_number()?,
             _ if lenient => return Err(CellError::Value),
             _ => return Err(strict_err),
         };
