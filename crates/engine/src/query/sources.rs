@@ -3,7 +3,7 @@
 
 use gridcraft_core::date::serial_from_ymd;
 use gridcraft_core::region::EN_US;
-use gridcraft_core::{DateSystem, Region, Value};
+use gridcraft_core::{DateSystem, RangeRef, Region, Value};
 use gridcraft_model::query::{ColType, ColumnType, QuerySource, QueryStep, StepOp, WorkbookItemKind};
 
 use super::{EvalCx, NavItem, QResult, QTable, formats, unique_names};
@@ -46,8 +46,8 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
             let wb = cx.wb;
             if wb.table(name).is_some() {
                 formats::workbook_table(wb, name, WorkbookItemKind::Table)
-            } else if let Some(n) = wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(name)) {
-                let (si, r) = formats::name_range(wb, &n.formula).ok_or_else(|| format!("The name '{name}' doesn't refer to a range."))?;
+            } else if wb.workbook_name_position(name).is_some() {
+                let (si, r) = workbook_range(wb, name).ok_or_else(|| format!("The name '{name}' doesn't refer to a range."))?;
                 let sh = wb.sheet(si).ok_or("The name's sheet is missing.")?;
                 Ok(formats::range_table(wb, sh, r, true))
             } else {
@@ -56,6 +56,14 @@ pub fn table(cx: &mut EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
         }
         QuerySource::Query { name } => cx.evaluate_named(name).map(|t| (*t).clone()),
         QuerySource::Blank => Ok(QTable::default()),
+    }
+}
+
+/// The cells of the table or the defined name `name` of this workbook.
+pub fn workbook_range(wb: &gridcraft_model::Workbook, name: &str) -> Option<(usize, RangeRef)> {
+    match wb.table(name) {
+        Some((si, ti)) => Some((si, wb.sheet(si)?.tables.get(ti)?.range)),
+        None => formats::name_range(wb, &wb.names.get(wb.workbook_name_position(name)?)?.formula),
     }
 }
 
@@ -89,10 +97,13 @@ fn folder(cx: &EvalCx<'_>, src: &QuerySource) -> QResult<QTable> {
     let mut out = QTable::with_columns(vec![SOURCE_NAME.to_string()]);
     out.types = vec![ColType::Text];
     let mut any = false;
+    // By what they are and not by name: the folder may be reached through a link.
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let own = cx.wb.source_path.as_deref().map(real);
     for file in crate::io::list_files(path, MAX_FOLDER_FILES, wanted).map_err(|e| e.to_string())? {
         let file_path = std::path::Path::new(&file);
         // The workbook the query is in may be saved in the same folder: it isn't its own data.
-        if cx.wb.source_path.as_deref() == Some(file_path) {
+        if own.as_ref().is_some_and(|own| own.file_name() == file_path.file_name() && *own == real(file_path)) {
             continue;
         }
         any = true;

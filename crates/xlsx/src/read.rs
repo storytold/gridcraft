@@ -689,6 +689,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
     let (queries, query_parts) = crate::queries::read(&mut cx, &wb_rels);
     wb.queries = queries;
+    crate::queries::bind(&mut wb);
     let (preserved, custom_properties) =
         kept.workbook(&mut cx, &wb_part, data_model.as_deref(), &wb_xml, &file_to_model, libreoffice_ref_syntax.is_some());
     wb.preserved = preserved;

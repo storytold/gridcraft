@@ -2598,4 +2598,21 @@ fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
     saved.assert_valid();
     assert_eq!(saved.find(later.as_bytes()).len(), 1);
     assert_eq!(read_xlsx(&both).unwrap().0.queries, newer.queries);
+    let mut ids: Vec<&str> = saved.parts.values().filter_map(|v| std::str::from_utf8(v).ok()?.split("itemID=\"").nth(1)?.split('"').next()).collect();
+    let all = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert!(all >= 2 && ids.len() == all, "{ids:?}");
+    // So are the ones of another version of the definitions, and more than a workbook may have.
+    let one = r#"{"name":"Q","source":{"kind":"blank"}}"#;
+    let many = vec![one; gridcraft_model::query::MAX_QUERIES + 1].join(",");
+    for (version, list) in [("2", one), ("1", many.as_str())] {
+        let other = format!(r#"<gridcraftQueries xmlns="urn:gridcraft:queries:1" version="{version}">[{list}]</gridcraftQueries>"#);
+        let mut parts = u.parts.clone();
+        parts.insert("customXml/gridcraftQueries.xml".into(), other.clone().into_bytes());
+        let files: Vec<(&str, &[u8])> = parts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+        let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
+        assert!(wb.queries.is_empty());
+        assert_eq!(Unpacked::new(&write_xlsx(&wb).unwrap()).find(other.as_bytes()).len(), 1);
+    }
 }

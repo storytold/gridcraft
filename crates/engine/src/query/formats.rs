@@ -31,12 +31,13 @@ pub fn csv_table(bytes: &[u8], delimiter: Option<&str>, encoding: Option<&str>) 
     };
     let delim = delim.unwrap_or_else(|| char::from(gridcraft_xlsx::sniff_delimiter(&text, '"')));
     let mut records = gridcraft_xlsx::csv_records(&text, Some(delim), MAX_ROWS + 1, MAX_COLUMNS + 1);
+    let too_many = records.len() > MAX_ROWS;
     // Blank lines at the end are not rows (blank lines between rows are).
     while records.last().is_some_and(|r| r.len() == 1 && r.first().is_some_and(String::is_empty)) {
         records.pop();
     }
     let width = records.iter().map(Vec::len).max().unwrap_or(0);
-    if records.len() > MAX_ROWS || width > MAX_COLUMNS {
+    if too_many || width > MAX_COLUMNS {
         return Err(format!("The text has more than the {MAX_ROWS} rows or {MAX_COLUMNS} columns a query reads."));
     }
     let mut t = QTable::with_columns((1..=width).map(|i| format!("Column{i}")).collect());
@@ -118,7 +119,7 @@ pub fn workbook_table(wb: &Workbook, item: &str, kind: WorkbookItemKind) -> QRes
             }
         }
         WorkbookItemKind::DefinedName => {
-            let n = wb.names.iter().find(|n| n.name.eq_ignore_ascii_case(item)).ok_or_else(|| format!("The workbook has no name '{item}'."))?;
+            let n = wb.workbook_name_position(item).and_then(|i| wb.names.get(i)).ok_or_else(|| format!("The workbook has no name '{item}'."))?;
             let (sheet, range) = name_range(wb, &n.formula).ok_or_else(|| format!("The name '{item}' doesn't refer to a range."))?;
             let sh = wb.sheet(sheet).ok_or("The name's sheet is missing.")?;
             Ok(range_table(wb, sh, range, false))
@@ -168,7 +169,7 @@ fn type_by_format(t: &mut QTable, wb: &Workbook, sh: &gridcraft_model::Sheet, st
     for (i, ty) in t.types.iter_mut().enumerate() {
         let (mut moments, mut percent, mut any) = (true, true, false);
         // What the formats show, and what the numbers hold.
-        let (mut date, mut whole_days, mut in_a_day) = (false, true, true);
+        let (mut date, mut time, mut whole_days, mut in_a_day) = (false, false, true, true);
         for (r, row) in t.rows.iter().enumerate() {
             let Some(Value::Number(n)) = row.get(i) else { continue };
             let style = sh.style_id(CellRef::new(start.row + r as u32, start.col + i as u32));
@@ -178,6 +179,7 @@ fn type_by_format(t: &mut QTable, wb: &Workbook, sh: &gridcraft_model::Sheet, st
             any = true;
             moments &= shape.is_some();
             date |= shape.is_some_and(|(date, _)| date);
+            time |= shape.is_some_and(|(_, time)| time);
             percent &= format.is_percent();
             whole_days &= n.fract() == 0.0;
             in_a_day &= (0.0..1.0).contains(n);
@@ -186,7 +188,7 @@ fn type_by_format(t: &mut QTable, wb: &Workbook, sh: &gridcraft_model::Sheet, st
             }
         }
         *ty = match (moments, percent) {
-            (true, _) if any && date && whole_days => ColType::Date,
+            (true, _) if any && date && whole_days && !time => ColType::Date,
             (true, _) if any && date => ColType::DateTime,
             (true, _) if any && in_a_day => ColType::Time,
             (_, true) if any => ColType::Percentage,

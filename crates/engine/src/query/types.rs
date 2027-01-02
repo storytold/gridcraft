@@ -2,7 +2,7 @@
 //! values (Change Type, optionally Using Locale).
 
 use gridcraft_core::date::serial_from_ymd;
-use gridcraft_core::region::{DateOrder, EN_US};
+use gridcraft_core::region::{DateOrder, EN_US, Grouping};
 use gridcraft_core::{CellError, DateSystem, Region, Value};
 use gridcraft_model::query::ColType;
 
@@ -185,12 +185,16 @@ pub fn parse_number(t: &str, region: &Region) -> Option<f64> {
     if s.is_empty() {
         return None;
     }
-    // Groups of digits end in one of three, so `12.5` isn't 125 where a point groups them.
+    // Groups of digits have three (two before the last in India), so `12.5` isn't 125 where a
+    // point groups them.
     let whole = s.split([region.decimal, 'e', 'E']).next().unwrap_or_default();
     let mut groups = whole.split(|c| region.is_group(c)).rev();
     let last = groups.next().unwrap_or_default();
-    let mut before = groups.peekable();
-    if before.peek().is_some() && (last.len() != 3 || whole.starts_with('0') || before.any(|g| !(1..=3).contains(&g.len()))) {
+    let before: Vec<usize> = groups.map(str::len).collect();
+    let inner = if region.grouping == Grouping::Indian { 2..=3 } else { 3..=3 };
+    if let Some((first, rest)) = before.split_last()
+        && (last.len() != 3 || whole.starts_with('0') || !(1..=3).contains(first) || rest.iter().any(|n| !inner.contains(n)))
+    {
         return None;
     }
     let mut out = String::with_capacity(s.len());
@@ -277,6 +281,11 @@ pub fn parse_datetime(t: &str, region: &Region, sys: DateSystem) -> Option<(f64,
     if t.len() < 6 || t.len() > 40 || !t.starts_with(|c: char| c.is_ascii_digit()) {
         return month_name_date(t, region, sys);
     }
+    numeric_date(t, region, sys).or_else(|| month_name_date(t, region, sys))
+}
+
+/// A date all in digits, with an optional time.
+fn numeric_date(t: &str, region: &Region, sys: DateSystem) -> Option<(f64, bool)> {
     let (date_part, time_part) = match t.find(['T', ' ']) {
         Some(i) => (t.get(..i)?, Some(t.get(i + 1..)?.trim())),
         None => (t, None),
@@ -360,7 +369,8 @@ mod tests {
         assert_eq!(parse_number("$-3.5", us), Some(-3.5));
         assert_eq!(parse_number("12%", us), Some(0.12));
         assert_eq!(parse_number("1e3", us), Some(1000.0));
-        for bad in ["", "abc", "1.2.3", "--1", "1,2a", "e5", ".", "10 20"] {
+        assert_eq!(parse_number("12,34,567", region::lookup("en-IN")), Some(1_234_567.0));
+        for bad in ["", "abc", "1.2.3", "--1", "1,2a", "e5", ".", "10 20", "1,2,345", "12,34,567"] {
             assert_eq!(parse_number(bad, us), None, "{bad}");
         }
     }
@@ -374,6 +384,7 @@ mod tests {
         assert_eq!(parse_datetime("3/4/2026", us, S), Some((d, false)));
         assert_eq!(parse_datetime("04.03.2026", de, S), Some((d, false)));
         assert_eq!(parse_datetime("Mar 4, 2026", us, S), Some((d, false)));
+        assert_eq!(parse_datetime("4-Mar-2026", us, S), Some((d, false)));
         let (dt, has_time) = parse_datetime("2026-03-04T12:00:00Z", us, S).unwrap();
         assert!(has_time && (dt - d - 0.5).abs() < 1e-9);
         assert_eq!(parse_datetime("2026-02-30", us, S), None);

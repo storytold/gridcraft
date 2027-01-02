@@ -257,6 +257,52 @@ fn rewrite_many(cx: &mut Ctx, target: &str, edits: &[Edit]) -> Result<()> {
     super::edit::rewrite_all_formulas_many(&mut cx.wb, target, edits)
 }
 
+/// Moves the columns of a table whose cells the caller places: what points at each cell, and the
+/// rules, notes and links on it, follow from column `from` to column `to`, or go when there is
+/// none. `moves` has every column that moves; the cells in `rows` are the table's.
+pub(crate) fn rearrange_columns(cx: &mut Ctx, sheet: usize, rows: (u32, u32), moves: &[(u32, Option<u32>)]) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    // By way of the sheet's last columns, which nothing uses: one may go where another was.
+    let sh = cx.wb.sheet(sheet).ok_or_else(|| bad("sheet", "no such sheet"))?;
+    let name = sh.name.clone();
+    let count = u32::try_from(moves.len()).unwrap_or(MAX_COLS);
+    let aside = MAX_COLS.saturating_sub(count);
+    let last = moves.iter().flat_map(|(from, to)| [Some(*from), *to]).flatten().chain(sh.used_range().map(|r| r.end.col)).max();
+    if last.is_some_and(|c| c >= aside) {
+        return Err(EngineError::Other("The worksheet's last columns hold data, so the table's columns can't be moved.".into()));
+    }
+    let column = |c: u32| RangeRef::new(CellRef::new(rows.0, c), CellRef::new(rows.1, c));
+    let step = |from: u32, to: u32| (column(from), CellRef::new(rows.0, to));
+    let out = moves.iter().zip(aside..).map(|((from, _), via)| step(*from, via));
+    let back = moves.iter().zip(aside..).filter_map(|((_, to), via)| Some(step(via, (*to)?)));
+    let steps: Vec<(RangeRef, CellRef)> = out.chain(back).collect();
+    // The caller places the tables and the filter itself.
+    let sh = cx.sheet_mut(sheet)?;
+    let (tables, filter) = (std::mem::take(&mut sh.tables), sh.autofilter.take());
+    let mut edits = Vec::with_capacity(steps.len() + 1);
+    for (from, at) in steps {
+        let sh = cx.sheet_mut(sheet)?;
+        let cfs = crate::cmd::data::moved_rule_parts(&sh.cond_formats, from, at);
+        let dvs = crate::cmd::data::moved_rule_parts(&sh.validations, from, at);
+        crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), from, at, (cfs, dvs))?;
+        let e = Edit::Move { from, to_row: at.row, to_col: at.col };
+        shift_cell_features(cx.sheet_mut(sheet)?, &e);
+        edits.push(e);
+    }
+    if moves.iter().any(|(_, to)| to.is_none()) {
+        let gone = RangeRef::new(CellRef::new(rows.0, aside), CellRef::new(rows.1, MAX_COLS - 1));
+        let e = Edit::DeleteCells { axis: Axis::Cols, range: gone };
+        shift_cell_features(cx.sheet_mut(sheet)?, &e);
+        edits.push(e);
+    }
+    let sh = cx.sheet_mut(sheet)?;
+    sh.tables = tables;
+    sh.autofilter = filter;
+    rewrite_many(cx, &name, &edits)
+}
+
 /// Inserting or deleting cells moves the copied block away from the stored source range, so, like
 /// Excel, it cancels copy/cut mode for this workbook (a later paste would take the wrong cells).
 fn cancel_copy_mode(s: &mut Session) {
@@ -522,6 +568,18 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             let movement = Edit::Move { from: source, to_row: 0, to_col: destination };
             // (Its conditional formats and validation no longer touch the moved columns.)
             shift_cell_features(sh, &movement);
+            // Inside a table, a column keeps what the table knows of it (its totals, its formula,
+            // the query's column it shows).
+            for t in sh.tables.iter_mut() {
+                let place = |c: u32| (t.range.start.col..=t.range.end.col).contains(&c).then(|| (c - t.range.start.col) as usize);
+                for offset in 0..count {
+                    if let (Some(a), Some(b)) = (place(moved_from + offset), place(destination + offset))
+                        && a.max(b) < t.columns.len()
+                    {
+                        t.columns.swap(a, b);
+                    }
+                }
+            }
             for object in sh
                 .charts
                 .iter_mut()

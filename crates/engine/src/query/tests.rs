@@ -37,7 +37,9 @@ fn run(s: &mut Session, id: &str, p: Json) -> Json {
 
 fn error(s: &mut Session, id: &str, p: Json) -> String {
     let before = s.doc().unwrap().wb.clone();
-    let e = s.execute(id, p).unwrap_err().to_string();
+    let e = s.execute(id, p).unwrap_err();
+    assert!(!matches!(e, crate::EngineError::Internal(..)), "{id}: {e}");
+    let e = e.to_string();
     assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().wb), "{id} failed and changed the workbook");
     e
 }
@@ -589,6 +591,144 @@ fn scripts_and_automation_roots_confine_queries() {
     });
 }
 
+/// A table on Sheet1 from A1: `a` and `b` of the query, then the user's `mine` = `=B2*10`.
+fn with_a_column_of_the_users(source: &str) -> Session {
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": text(source), "name": "Q", "sheet": "Sheet1"}));
+    set(&mut s, "C1", "mine");
+    for r in 2..=3 {
+        set(&mut s, &format!("C{r}"), &format!("=B{r}*10"));
+    }
+    s
+}
+
+/// Query `Q` with other data: a row of names over rows of numbers.
+fn with_data(csv: &str) -> Json {
+    let names = csv.lines().next().unwrap().split(',');
+    let types: Vec<Json> = names.map(|n| json!({"column": n, "type": "number"})).collect();
+    json!({"name": "Q", "source": text(csv), "steps": [{"op": "promoteHeaders"}, {"op": "changeType", "columns": types}]})
+}
+
+fn headers(s: &Session) -> Vec<String> {
+    table(s, "Q").columns.iter().map(|c| c.name.clone()).collect()
+}
+
+#[test]
+fn what_points_at_a_column_follows_it_when_a_refresh_moves_it() {
+    let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+    set(&mut s, "H1", "=SUM(C2:C3)");
+    set(&mut s, "H2", "=SUM(A2:A3)");
+    run(&mut s, "data.validation", json!({"range": "B2:C3", "type": "whole", "operator": "greaterThan", "formula1": "0"}));
+    // `new` comes in before the user's column.
+    run(&mut s, "query.edit", with_data("a,b,new\n1,2,7\n3,4,8"));
+    assert_eq!(headers(&s), ["a", "b", "new", "mine"]);
+    assert_eq!((cell(&s, "Sheet1", "D3"), cell(&s, "Sheet1", "H1")), (Value::number(40.0), Value::number(60.0)));
+    let covered = |s: &Session, a1: &str| {
+        let sh = &s.doc().unwrap().wb.sheets[0];
+        sh.validations.iter().flat_map(|v| &v.ranges).any(|r| r.contains(CellRef::parse(a1).unwrap()))
+    };
+    assert!(covered(&s, "B3") && !covered(&s, "C2") && covered(&s, "D3"));
+    // `a` goes: the others move left, and what read it says so.
+    run(&mut s, "query.edit", with_data("b,new\n2,7\n4,8"));
+    assert_eq!(headers(&s), ["b", "new", "mine"]);
+    assert_eq!((cell(&s, "Sheet1", "C3"), cell(&s, "Sheet1", "H1")), (Value::number(40.0), Value::number(60.0)));
+    assert_eq!(cell(&s, "Sheet1", "H2"), Value::Error(gridcraft_core::CellError::Ref));
+}
+
+#[test]
+fn a_new_column_of_the_query_gives_way_to_the_users() {
+    let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+    set(&mut s, "H1", "=SUM(Q[mine])");
+    run(&mut s, "query.edit", with_data("a,b,Mine\n1,2,7\n3,4,8"));
+    for _ in 0..2 {
+        run(&mut s, "query.refresh", json!({"name": "Q"}));
+        assert_eq!(headers(&s), ["a", "b", "Mine2", "mine"]);
+        assert_eq!((cell(&s, "Sheet1", "C2"), cell(&s, "Sheet1", "H1")), (Value::number(7.0), Value::number(60.0)));
+    }
+}
+
+#[test]
+fn a_query_knows_its_table_and_columns_whatever_they_are_called() {
+    let dir = Dir::new();
+    let book = dir.path("book.xlsx");
+    let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+    // Every header typed over, before and after saving, and the data all new.
+    set(&mut s, "A1", "first");
+    set(&mut s, "B1", "second");
+    run(&mut s, "file.saveAs", json!({"path": book}));
+    let mut s = Session::new();
+    run(&mut s, "file.open", json!({"path": book}));
+    run(&mut s, "query.edit", with_data("a,b\n5,6\n7,8"));
+    assert_eq!(headers(&s), ["a", "b", "mine"]);
+    assert_eq!((cell(&s, "Sheet1", "A3"), cell(&s, "Sheet1", "C3")), (Value::number(7.0), Value::number(80.0)));
+    // A column moved by hand is still the query's.
+    run(&mut s, "sheet.moveColumns", json!({"cols": "A:A", "before": 2}));
+    run(&mut s, "query.edit", with_data("a,b\n9,1\n9,2"));
+    assert_eq!(headers(&s), ["b", "a", "mine"]);
+    assert_eq!(cell(&s, "Sheet1", "B2"), Value::number(9.0));
+    // A result with nothing the table shows changes nothing.
+    run(&mut s, "selection.set", json!({"range": "B1:B3"}));
+    run(&mut s, "home.deleteCells", json!({"range": "B1:B3", "shift": "left"}));
+    run(&mut s, "query.refresh", json!({"name": "Q"}));
+    assert!(error(&mut s, "query.edit", with_data("a\n5")).contains("none of the columns"));
+    // Another table put under its name isn't the query's to write over or to delete.
+    run(&mut s, "table.convertToRange", json!({"table": "Q"}));
+    run(&mut s, "insert.table", json!({"range": "A1:B3", "name": "Q", "header": true}));
+    assert!(error(&mut s, "query.refresh", json!({"name": "Q"})).contains("is gone"));
+    run(&mut s, "query.delete", json!({"name": "Q", "deleteTable": true}));
+    assert_eq!(headers(&s), ["b", "mine"]);
+}
+
+#[test]
+fn refresh_all_follows_formulas_and_names() {
+    let dir = Dir::new();
+    let path = dir.write("a.csv", "K\n1\n");
+    let mut s = session();
+    // The reader of each is made first, so the order of the queries isn't the one that works.
+    run(&mut s, "query.create", json!({"source": text("x"), "name": "ByFormula", "load": "connectionOnly"}));
+    run(&mut s, "query.create", json!({"source": text("x"), "name": "ByName", "load": "connectionOnly"}));
+    run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": path}, "name": "Data", "sheet": "Sheet1"}));
+    run(&mut s, "sheet.activate", json!({"sheet": 0}));
+    set(&mut s, "D1", "Double");
+    set(&mut s, "D2", "=F2*2");
+    set(&mut s, "F2", "=A2");
+    run(&mut s, "insert.table", json!({"range": "D1:D2", "name": "Derived", "header": true}));
+    run(&mut s, "formulas.defineName", json!({"name": "Area", "refersTo": "=Sheet1!$A$1:$A$2"}));
+    run(&mut s, "query.edit", json!({"name": "ByFormula", "steps": [], "source": {"kind": "currentWorkbook", "name": "Derived"}}));
+    run(&mut s, "query.load", json!({"name": "ByFormula"}));
+    run(&mut s, "query.edit", json!({"name": "ByName", "steps": [], "source": {"kind": "currentWorkbook", "name": "Area"}}));
+    run(&mut s, "query.load", json!({"name": "ByName"}));
+    dir.write("a.csv", "K\n5\n");
+    run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!((cell(&s, "ByFormula", "A2"), cell(&s, "ByName", "A2")), (Value::number(10.0), Value::number(5.0)));
+}
+
+#[test]
+fn a_renamed_query_cant_come_to_read_itself() {
+    let mut s = session();
+    run(&mut s, "query.create", json!({"source": text("a\n1"), "name": "Q"}));
+    run(&mut s, "query.create", json!({"source": {"kind": "query", "name": "Q"}, "name": "Next"}));
+    for of in ["Q", "Next"] {
+        let p = json!({"name": "Q", "newName": "R", "source": {"kind": "query", "name": of}});
+        assert!(error(&mut s, "query.edit", p).contains("cyclic"), "{of}");
+    }
+}
+
+#[test]
+fn rows_that_dont_fit_are_an_error() {
+    use super::{MAX_ROWS, QTable};
+    let wb = gridcraft_model::Workbook::new();
+    let mut cx = super::EvalCx::new(&wb, Ok(()));
+    let mut apply = |t: QTable, op: Json| super::steps::apply(&mut cx, t, &serde_json::from_value(op).unwrap());
+    let rows = |n: usize| {
+        let mut t = QTable::with_columns(vec!["a".into(), "b".into()]);
+        t.rows = vec![vec![Value::number(1.0); 2]; n];
+        t
+    };
+    assert!(apply(rows(MAX_ROWS), json!({"op": "demoteHeaders"})).is_err());
+    assert!(apply(rows(MAX_ROWS / 2 + 1), json!({"op": "unpivot", "columns": ["a", "b"]})).is_err());
+}
+
 #[test]
 fn hostile_parameters_are_errors_not_panics() {
     let mut s = session();
@@ -622,7 +762,8 @@ fn hostile_parameters_are_errors_not_panics() {
         json!({"op": "transpose"}),
         json!({"op": "chooseColumns", "columns": []}),
     ] {
-        let _ = s.execute("query.preview", json!({"source": text("a\nb"), "steps": [step], "step": big}));
+        let r = s.execute("query.preview", json!({"source": text("a\nb"), "steps": [step], "step": big}));
+        assert!(!matches!(r, Err(crate::EngineError::Internal(..))), "{r:?}");
     }
     // A file with nothing in it loads as an empty table.
     run(&mut s, "query.create", json!({"source": {"kind": "csv", "path": empty}}));

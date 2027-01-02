@@ -565,6 +565,14 @@ pub struct QueryLoad {
     /// refresh keeps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<String>,
+    /// What tells each of `columns` in the table whatever its header says now: its
+    /// `TableColumn::query_field_id`, which no other query's column has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<u32>,
+    /// Only while a file is written and read: the header each of `columns` has in the table now,
+    /// empty for one that isn't there. A file has no other place for `fields`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<String>,
     /// The headers of the result's columns that the user deleted from the table, which a refresh
     /// doesn't bring back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

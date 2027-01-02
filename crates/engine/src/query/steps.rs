@@ -18,7 +18,7 @@ pub fn apply(cx: &mut EvalCx<'_>, t: QTable, op: &StepOp) -> QResult<QTable> {
     let sys = cx.wb.date_system;
     match op {
         StepOp::PromoteHeaders => Ok(promote(t)),
-        StepOp::DemoteHeaders => Ok(demote(t)),
+        StepOp::DemoteHeaders => demote(t),
         StepOp::ChangeType { columns, locale } => {
             let region = locale.as_deref().map_or_else(region::default_region, region::lookup);
             let mut t = t;
@@ -329,8 +329,21 @@ fn replaced(v: &Value, find: Option<&Literal>, replace: Option<&Literal>, whole:
                 None => String::new(),
             };
             if s.contains(f.as_str()) {
-                let out = s.replace(f.as_str(), &r);
-                Value::text(out.chars().take(1_000_000).collect::<String>())
+                // Cut while it is put together: a text of one letter, each replaced by a long one,
+                // would be huge.
+                let mut out = String::new();
+                let mut left = 1_000_000usize;
+                for (i, piece) in s.split(f.as_str()).enumerate() {
+                    for part in [if i == 0 { "" } else { r.as_str() }, piece] {
+                        let before = out.len();
+                        out.extend(part.chars().take(left));
+                        left -= out.get(before..).map_or(0, |x| x.chars().count());
+                    }
+                    if left == 0 {
+                        break;
+                    }
+                }
+                Value::text(out)
             } else {
                 v.clone()
             }
@@ -414,12 +427,15 @@ pub(super) fn promote(t: QTable) -> QTable {
     QTable { columns, types, rows: rows.collect(), ..QTable::default() }
 }
 
-fn demote(t: QTable) -> QTable {
+fn demote(t: QTable) -> QResult<QTable> {
+    if t.rows.len() >= MAX_ROWS {
+        return Err("The table has as many rows as a worksheet holds: there is no room for its headers.".into());
+    }
     let width = t.columns.len();
     let mut rows = Vec::with_capacity(t.rows.len() + 1);
     rows.push(t.columns.iter().map(|c| Value::text(c.as_str())).collect());
-    rows.extend(t.rows.into_iter().take(MAX_ROWS.saturating_sub(1)));
-    QTable { columns: (1..=width).map(|i| format!("Column{i}")).collect(), types: vec![ColType::Any; width], rows, ..QTable::default() }
+    rows.extend(t.rows);
+    Ok(QTable { columns: (1..=width).map(|i| format!("Column{i}")).collect(), types: vec![ColType::Any; width], rows, ..QTable::default() })
 }
 
 fn sort(t: QTable, keys: &[SortKey]) -> QResult<QTable> {
@@ -601,14 +617,14 @@ fn unpivot(t: QTable, columns: &[String], attribute: &str, value: &str) -> QResu
     types.push(ColType::Text);
     types.push(ColType::Any);
     let mut out = QTable { columns: names, types, ..QTable::default() };
-    'rows: for row in &t.rows {
+    for row in &t.rows {
         for &i in &idx {
             let v = row.get(i).cloned().unwrap_or_default();
             if matches!(v, Value::Empty) {
                 continue;
             }
             if out.rows.len() >= MAX_ROWS {
-                break 'rows;
+                return Err("The unpivoted table has more rows than a worksheet holds.".into());
             }
             let mut r: Vec<Value> = keep.iter().map(|&k| row.get(k).cloned().unwrap_or_default()).collect();
             r.push(Value::text(t.columns.get(i).map(String::as_str).unwrap_or("")));
@@ -668,43 +684,46 @@ fn merge(
     let right_part = |r: Option<usize>| -> Vec<Value> {
         expand.iter().map(|&i| r.and_then(|r| right.rows.get(r)).and_then(|row| row.get(i)).cloned().unwrap_or_default()).collect()
     };
+    const TOO_MANY: &str = "The merge gives more rows than a worksheet holds.";
     let mut rows = Vec::new();
-    let mut matched_right = vec![false; right.rows.len()];
+    let mut matched = std::collections::HashSet::new();
+    let pairs = matches!(join, JoinKind::LeftOuter | JoinKind::FullOuter | JoinKind::Inner | JoinKind::RightOuter);
     let keeps_left_unmatched = matches!(join, JoinKind::LeftOuter | JoinKind::FullOuter | JoinKind::LeftAnti);
     for row in &left.rows {
         let k: Vec<Key> = li.iter().map(|&i| key(row.get(i))).collect();
-        let hits = index.get(&k);
-        match hits {
-            Some(hits) if !hits.is_empty() => {
-                for &r in hits {
-                    if let Some(m) = matched_right.get_mut(r) {
-                        *m = true;
+        match index.get(&k) {
+            Some(hits) => {
+                matched.insert(k);
+                for &r in hits.iter().filter(|_| pairs) {
+                    if rows.len() >= MAX_ROWS {
+                        return Err(TOO_MANY.into());
                     }
-                    if matches!(join, JoinKind::LeftOuter | JoinKind::FullOuter | JoinKind::Inner | JoinKind::RightOuter) {
-                        if rows.len() >= MAX_ROWS {
-                            return Err("The merge gives more rows than a worksheet holds.".into());
-                        }
-                        let mut out = row.clone();
-                        out.extend(right_part(Some(r)));
-                        rows.push(out);
-                    }
+                    let mut out = row.clone();
+                    out.extend(right_part(Some(r)));
+                    rows.push(out);
                 }
             }
-            _ if keeps_left_unmatched => {
+            None if keeps_left_unmatched => {
+                if rows.len() >= MAX_ROWS {
+                    return Err(TOO_MANY.into());
+                }
                 let mut out = row.clone();
                 out.extend(right_part(None));
                 rows.push(out);
             }
-            _ => {}
+            None => {}
         }
     }
     if matches!(join, JoinKind::RightOuter | JoinKind::FullOuter | JoinKind::RightAnti) {
-        for (r, m) in matched_right.iter().enumerate() {
-            if !m && rows.len() < MAX_ROWS {
-                let mut out = vec![Value::Empty; lw];
-                out.extend(right_part(Some(r)));
-                rows.push(out);
-            }
+        let mut left_over: Vec<usize> = index.iter().filter(|(k, _)| !matched.contains(*k)).flat_map(|(_, hits)| hits.iter().copied()).collect();
+        left_over.sort_unstable();
+        if rows.len().saturating_add(left_over.len()) > MAX_ROWS {
+            return Err(TOO_MANY.into());
+        }
+        for r in left_over {
+            let mut out = vec![Value::Empty; lw];
+            out.extend(right_part(Some(r)));
+            rows.push(out);
         }
     }
     Ok(QTable { columns: names, types, rows, ..QTable::default() })

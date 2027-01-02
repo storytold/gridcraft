@@ -19,8 +19,8 @@ use gridcraft_core::Value;
 use gridcraft_model::Workbook;
 use gridcraft_model::query::{ColType, Query};
 
-/// Most data rows a query table holds (what a worksheet can show under its header).
-pub const MAX_ROWS: usize = 1_048_575;
+/// Most rows a query table holds: a worksheet's, its header still among them when it is read.
+pub const MAX_ROWS: usize = 1_048_576;
 /// Most columns.
 pub const MAX_COLUMNS: usize = 16_384;
 /// Deepest chain of queries referring to queries.
@@ -111,21 +111,24 @@ pub struct EvalCx<'a> {
     /// A definition that takes precedence over the workbook's query of the same name (one being
     /// previewed before it is saved).
     pub draft: Option<&'a Query>,
+    /// The name `draft` is saved under now, when it is being renamed: what reads that query will
+    /// read `draft`.
+    pub draft_was: Option<&'a str>,
     stack: Vec<String>,
     /// Queries already evaluated, by lower-case name. Without it, a chain of queries that each
     /// read the one before twice would take twice as long per link.
-    done: HashMap<String, Arc<QTable>>,
+    pub done: HashMap<String, Arc<QTable>>,
 }
 
 impl<'a> EvalCx<'a> {
     pub fn new(wb: &'a Workbook, files: Result<(), String>) -> EvalCx<'a> {
-        EvalCx { wb, files, draft: None, stack: vec![], done: HashMap::new() }
+        EvalCx { wb, files, draft: None, draft_was: None, stack: vec![], done: HashMap::new() }
     }
 
     /// Evaluates `q` through its first `steps` applied steps (all of them when `None`; 0 is the
     /// Source step alone).
     pub fn evaluate(&mut self, q: &Query, steps: Option<usize>) -> QResult<Arc<QTable>> {
-        let key = q.name.to_lowercase();
+        let key = q.name.to_ascii_lowercase();
         if self.stack.contains(&key) {
             return Err(format!("A cyclic reference was encountered: the query '{}' refers to itself.", q.name));
         }
@@ -160,7 +163,11 @@ impl<'a> EvalCx<'a> {
     pub fn evaluate_named(&mut self, name: &str) -> QResult<Arc<QTable>> {
         let wb = self.wb;
         let same = |q: &&Query| q.name.eq_ignore_ascii_case(name);
-        let q = self.draft.filter(same).or_else(|| wb.queries.iter().find(same)).ok_or_else(|| format!("The query '{name}' wasn't found."))?;
+        let q = self
+            .draft
+            .filter(|q| same(q) || self.draft_was.is_some_and(|was| was.eq_ignore_ascii_case(name)))
+            .or_else(|| wb.queries.iter().find(same))
+            .ok_or_else(|| format!("The query '{name}' wasn't found."))?;
         self.evaluate(q, None)
     }
 }
