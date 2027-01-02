@@ -104,6 +104,51 @@ fn iso_dates_are_not_reordered_by_their_column() {
 }
 
 #[test]
+fn iso_timestamps_in_csv_are_date_numbers() {
+    let src = "When\n2026-05-29T16:00:00.000Z\n2026-05-29T17:00:00.125Z\n2026-05-29T17:00:00.125+02:00\n2026-05-30T07:00:00\n";
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let (wb, report) = read_csv_with_report(src.as_bytes(), &CsvOptions { date_system: sys, ..Default::default() }).unwrap();
+        let day = gridcraft_core::date::serial_from_ymd(sys, 2026, 5, 29).unwrap();
+        assert_eq!(v(&wb, 1, 0), Value::Number(day + gridcraft_core::date::time_fraction(16.0, 0.0, 0.0)));
+        assert_eq!(v(&wb, 2, 0), Value::Number(day + gridcraft_core::date::time_fraction(17.0, 0.0, 0.125)));
+        // As for XLSX dates, serials keep the wall time rather than shifting by the offset.
+        assert_eq!(v(&wb, 3, 0), v(&wb, 2, 0));
+        assert_eq!(v(&wb, 4, 0), Value::Number(day + 1.0 + gridcraft_core::date::time_fraction(7.0, 0.0, 0.0)));
+        let sh = wb.sheet(0).unwrap();
+        for (row, code) in [(1, "yyyy-mm-dd hh:mm:ss.000"), (4, "yyyy-mm-dd hh:mm:ss")] {
+            assert_eq!(wb.styles.get(sh.style_id(CellRef::new(row, 0))).num_fmt.as_str(), code);
+        }
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+    let wb = read_csv(src.as_bytes(), &CsvOptions { parse_values: false, ..Default::default() }).unwrap();
+    assert_eq!(v(&wb, 1, 0), Value::text("2026-05-29T16:00:00.000Z"));
+}
+
+#[test]
+fn invalid_and_forced_text_iso_timestamps_stay_text() {
+    let src = "When\n2026-02-30T10:00:00Z\n2026-05-30T25:00:00Z\n2026-05-30T07:00:00+02:00Z\n'2026-05-30T07:00:00Z\n";
+    let wb = read_csv(src.as_bytes(), &CsvOptions::default()).unwrap();
+    for (row, text) in [(1, "2026-02-30T10:00:00Z"), (2, "2026-05-30T25:00:00Z"), (3, "2026-05-30T07:00:00+02:00Z"), (4, "2026-05-30T07:00:00Z")] {
+        assert_eq!(v(&wb, row, 0), Value::text(text));
+    }
+}
+
+#[test]
+fn iso_timestamps_with_malformed_clock_components_stay_text() {
+    for text in [
+        "2026-05-30T1e1:00:00Z",
+        "2026-05-30T10:1e1:00Z",
+        "2026-05-30T10:00:1e1Z",
+        "2026-05-30T7:00:00Z",
+        "2026-05-30T10:30.5:00Z",
+        "2026-05-30T10:00:00.Z",
+    ] {
+        let wb = read_csv(text.as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(v(&wb, 0, 0), Value::text(text), "{text}");
+    }
+}
+
+#[test]
 fn values_and_formats() {
     let src = "1,2.5,\"1,234\",50%,TRUE,#N/A,2026-03-04,$5.00,'007,text";
     let wb = read_csv(src.as_bytes(), &CsvOptions::default()).unwrap();
