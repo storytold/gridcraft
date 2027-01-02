@@ -184,8 +184,14 @@ impl Chord {
     }
 }
 
-/// Grid typing, macro invocation and ribbon key tips take precedence over assignments.
-fn refusal(Chord(chord): Chord) -> Option<&'static str> {
+/// Keep grid actions without a movable command, typing, macros and ribbon key tips available.
+fn refusal(Chord(chord): Chord, mac: bool) -> Option<&'static str> {
+    let (input, modifiers) = chord.to_egui_input(platform(mac));
+    if let Some(shortcut) = crate::keymap::lookup(input, Some(input), modifiers, mac)
+        && let Err(reason) = crate::keymap::shortcut_command(&shortcut)
+    {
+        return Some(reason);
+    }
     let key = chord.key;
     let mods = chord.mods;
     if chord.is_plain() && (key.is_letter() || key.is_digit() || key.is_symbol() || (key == BindingKey::Space && !mods.shift)) {
@@ -254,7 +260,7 @@ fn builtin_owners(chord: Chord, mac: bool) -> impl Iterator<Item = &'static str>
     });
     let shortcut = crate::keymap::lookup(key, Some(key), modifiers, mac);
     let direct = match shortcut.as_ref() {
-        Some(binding) => crate::keymap::shortcut_command(binding),
+        Some(binding) => crate::keymap::shortcut_command(binding).ok(),
         None if key == Key::Delete && modifiers == Modifiers::NONE => Some("edit.clearContents"),
         None if modifiers.command => crate::ribbon::bound_command(key, modifiers),
         _ => None,
@@ -322,7 +328,7 @@ pub fn run(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
 /// Assign `recorded` to `id`. A reserved chord, or one another command still owns, is refused.
 pub fn assign(map: &mut BTreeMap<String, String>, id: &str, recorded: &str, mac: bool) -> Result<(), String> {
     let Some(chord) = Chord::parse(recorded) else { return Err("That shortcut was not recognized.".into()) };
-    if let Some(message) = refusal(chord) {
+    if let Some(message) = refusal(chord, mac) {
         return Err(message.into());
     }
     if gridcraft_engine::find_command(id).is_none() {
@@ -459,7 +465,7 @@ pub fn published_tip(ui: &egui::Ui, tip: &str) -> Option<String> {
 /// discarded, and each discarded override can restore another built-in conflict.
 fn validate_saved(map: &mut BTreeMap<String, String>, mac: bool) {
     let mut counts = HashMap::new();
-    for chord in map.values().filter_map(|s| Chord::parse(s)).filter(|c| refusal(*c).is_none()) {
+    for chord in map.values().filter_map(|s| Chord::parse(s)).filter(|c| refusal(*c, mac).is_none()) {
         *counts.entry(chord.0.effective(platform(mac))).or_insert(0) += 1;
     }
     map.retain(|_, stored| Chord::parse(stored).is_some_and(|c| counts.get(&c.0.effective(platform(mac))) == Some(&1)));
@@ -548,8 +554,8 @@ fn sanitize(value: &Json) -> BTreeMap<String, String> {
         }
         let Some(text) = stored.as_str() else { continue };
         let Some(chord) = Chord::parse(text) else { continue };
-        // A reserved or text-typing chord is not a binding, same as the Options page refusing it.
-        if refusal(chord).is_some() {
+        // Defer platform-specific conflicts to validate_saved once the host is known.
+        if refusal(chord, false).is_some() && refusal(chord, true).is_some() {
             continue;
         }
         map.insert(id.clone(), chord.canonical());
@@ -560,7 +566,7 @@ fn sanitize(value: &Json) -> BTreeMap<String, String> {
 /// Records one key press as a portable chord, or the reason it was refused.
 pub fn record(key: Key, physical: Option<Key>, modifiers: Modifiers, mac: bool) -> Result<String, &'static str> {
     let Some(chord) = Chord::from_press(key, physical, modifiers, mac) else { return Err("") };
-    if let Some(message) = refusal(chord) {
+    if let Some(message) = refusal(chord, mac) {
         return Err(message);
     }
     Ok(chord.canonical())
@@ -636,6 +642,45 @@ mod tests {
         let event = press(Key::Num5, CTRL_SHIFT, false);
         assert!(Chord::parse("Ctrl+Shift+%").unwrap().matches(event, false));
         assert!(Chord::parse("Cmd+Shift+>").unwrap().matches(press(Key::Period, CTRL_SHIFT, false), false));
+    }
+
+    #[test]
+    fn grid_actions_without_commands_keep_their_shortcuts() {
+        for (text, action) in [
+            ("Alt+Down", "drop-down list"),
+            ("Shift+F10", "context menu"),
+            ("Alt+PageDown", "screen right"),
+            ("Alt+PageUp", "screen left"),
+            ("Ctrl+Alt+=", "zooms in"),
+            ("Ctrl+Alt+-", "zooms out"),
+            ("Ctrl+'", "formula"),
+            ("Ctrl+Shift+'", "value"),
+            ("Ctrl+Alt+Shift+P", "Python"),
+        ] {
+            let (key, mods) = Chord::parse(text).unwrap().0.to_egui_input(Platform::Windows);
+            let error = record(key, Some(key), mods, false).unwrap_err();
+            assert!(error.contains(action), "{text}: {error}");
+            let mut map = BTreeMap::new();
+            assert_eq!(assign(&mut map, "home.bold", text, false).unwrap_err(), error, "{text}");
+            let mut saved = sanitize(&serde_json::json!({"home.bold": text, "home.italic": "F13"}));
+            validate_saved(&mut saved, false);
+            assert!(!saved.contains_key("home.bold"), "{text}");
+            assert_eq!(saved["home.italic"], "F13");
+        }
+    }
+
+    #[test]
+    fn command_quote_is_distinct_from_control_quote_on_mac() {
+        let mut saved = sanitize(&serde_json::json!({"home.bold": "Cmd+'", "home.italic": "Ctrl+'"}));
+        let mut windows = saved.clone();
+        validate_saved(&mut saved, true);
+        assert!(!saved.contains_key("home.italic"));
+        assert_eq!(saved["home.bold"], "Cmd+'");
+        windows.remove("home.italic");
+        validate_saved(&mut windows, false);
+        assert!(windows.is_empty());
+        let text = record(Key::Quote, None, MAC_CMD, true).unwrap();
+        assign(&mut BTreeMap::new(), "home.bold", &text, true).unwrap();
     }
 
     #[test]
@@ -773,7 +818,7 @@ mod tests {
         ] {
             let (key, mods) = Chord::parse(text).unwrap().0.to_egui_input(platform(mac));
             let shortcut = crate::keymap::lookup(key, Some(key), mods, mac).unwrap();
-            assert_eq!(crate::keymap::shortcut_command(&shortcut), Some(id), "{text}");
+            assert_eq!(crate::keymap::shortcut_command(&shortcut), Ok(id), "{text}");
             assert!(gridcraft_engine::find_command(id).is_some(), "{id}");
         }
     }
