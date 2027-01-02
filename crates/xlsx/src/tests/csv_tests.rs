@@ -134,6 +134,21 @@ fn invalid_and_forced_text_iso_timestamps_stay_text() {
 }
 
 #[test]
+fn iso_timestamps_with_malformed_clock_components_stay_text() {
+    for text in [
+        "2026-05-30T1e1:00:00Z",
+        "2026-05-30T10:1e1:00Z",
+        "2026-05-30T10:00:1e1Z",
+        "2026-05-30T7:00:00Z",
+        "2026-05-30T10:30.5:00Z",
+        "2026-05-30T10:00:00.Z",
+    ] {
+        let wb = read_csv(text.as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(v(&wb, 0, 0), Value::text(text), "{text}");
+    }
+}
+
+#[test]
 fn values_and_formats() {
     let src = "1,2.5,\"1,234\",50%,TRUE,#N/A,2026-03-04,$5.00,'007,text";
     let wb = read_csv(src.as_bytes(), &CsvOptions::default()).unwrap();

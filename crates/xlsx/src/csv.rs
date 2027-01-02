@@ -309,6 +309,16 @@ fn iso_timestamp(field: &str, sys: DateSystem) -> Option<Parsed> {
     if date.len() != 10 || !date.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7) { b == b'-' } else { b.is_ascii_digit() }) {
         return None;
     }
+    // XLSX's numeric time parser also accepts float spellings such as `1e1`. A CSV field
+    // must have an ISO clock: two-digit components, with a decimal fraction only at the end.
+    // Leave validation of the offset and component ranges to the shared parser.
+    let clock = time.split(['+', '-', 'Z']).next()?;
+    let (whole, fraction) = clock.split_once('.').map_or((clock, None), |(whole, fraction)| (whole, Some(fraction)));
+    if !whole.split(':').all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()))
+        || fraction.is_some_and(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
     let serial = crate::sheet_read::parse_iso_datetime_with(text, |y, m, d| valid_date(sys, y, m, d))?;
     let code = if time.contains('.') { "yyyy-mm-dd hh:mm:ss.000" } else { "yyyy-mm-dd hh:mm:ss" };
     Some(Parsed { value: Value::number(serial), format: Some(code) })
