@@ -45,6 +45,10 @@ pub struct Services {
     pub open_async: Option<Box<dyn Fn()>>,
     /// Files delivered asynchronously (name, bytes), opened on the next frame.
     pub inbox: Option<Inbox>,
+    /// Desktop: fetch an address for Data › From Web, on a worker thread. Without one, web data
+    /// can't be imported or refreshed here, and the commands say so.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fetch_web: Option<crate::app::FetchWeb>,
     /// Web: hand PDF bytes to the browser's print flow directly (no download,
     /// no intermediate file) — opens the system print dialog on that PDF.
     pub print: Option<PrintPdf>,

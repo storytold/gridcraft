@@ -854,6 +854,8 @@ fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     assert_eq!(h.state().keytips.prefix(), None, "an arrow ends key tips");
     assert!(focused(&h, "From Text/CSV…"));
     key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From Web…"));
+    key(&mut h, Key::ArrowDown);
     assert!(focused(&h, "From Clipboard…"));
     key(&mut h, Key::ArrowDown);
     assert!(focused(&h, "From Text/CSV…"), "Down on the last item wraps to the first");
@@ -872,4 +874,28 @@ fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
     sequence(&mut h, &[Key::A, Key::P, Key::N, Key::C], false);
     let message = format!("{:?}", h.state().message);
     assert!(message.contains("can't read the clipboard"), "{message}");
+}
+
+#[test]
+fn from_web_beside_get_data_has_its_own_letters_and_the_menu_item_keeps_its_letter() {
+    use gridcraft_ui_egui::keytips::keytip_table::{control_badge, control_badge_under, item_letter};
+    // After Alt, A the button shows F W, and after F its W.
+    assert_eq!(control_badge_under("A", "dialog:fromWeb", "AF"), Some("AFW"));
+    assert_eq!(control_badge_under("AF", "dialog:fromWeb", "AF"), Some("AFW"));
+    // Under Get Data's letters the W is the menu item's, not the button's.
+    assert_eq!(control_badge_under("APN", "dialog:fromWeb", "AF"), None);
+    assert_eq!(item_letter("APN", "dialog:fromWeb"), Some("APNW"));
+    // A control with one set of letters shows the same either way.
+    assert_eq!(control_badge_under("H", "home.bold", "H"), control_badge("H", "home.bold"));
+    assert_eq!(control_badge_under("H", "home.borders", "H"), control_badge("H", "home.borders"));
+
+    // After Alt, A the ribbon paints F W, and the letters run: F, W opens From Web.
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::A], false);
+    h.run_steps(2);
+    let painted = h.output().shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "FW")).count();
+    assert_eq!(painted, 1, "the button's badge");
+    letter(&mut h, Key::F, false);
+    letter(&mut h, Key::W, false);
+    assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some("fromWeb"));
 }

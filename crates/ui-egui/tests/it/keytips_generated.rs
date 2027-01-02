@@ -2014,10 +2014,7 @@ fn keytip_aft_() {
 fn keytip_afw_() {
     let mut h = harness(blank());
     sequence(&mut h, "AFW", false);
-    assert!(h.state().dialog.is_none(), "AFW must not open a dialog");
-    assert!(h.state().message.is_none(), "AFW must not open a message box");
-    assert!(h.state().toast.is_none(), "AFW must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "AFW must not journal");
+    assert!(h.state().dialog.is_some(), "AFW must open the fromWeb dialog");
 }
 
 #[test]
@@ -2171,6 +2168,13 @@ fn keytip_apnt_() {
 }
 
 #[test]
+fn keytip_apnw_() {
+    let mut h = harness(blank());
+    sequence(&mut h, "APNW", false);
+    assert!(h.state().dialog.is_some(), "APNW must open the fromWeb dialog");
+}
+
+#[test]
 fn keytip_apr_() {
     let mut h = harness(blank());
     sequence(&mut h, "APR", false);
@@ -2232,17 +2236,17 @@ fn keytip_arc_() {
 fn keytip_aro_() {
     let mut h = harness(blank());
     sequence(&mut h, "ARO", false);
-    assert!(h.state().dialog.is_none(), "ARO must not open a dialog");
-    assert!(h.state().message.is_none(), "ARO must not open a message box");
-    assert!(h.state().toast.is_none(), "ARO must not raise a toast");
-    assert!(h.state().session.journal.is_empty(), "ARO must not journal");
+    assert!(
+        h.state().message.is_some() || h.state().toast.is_some(),
+        "ARO must invoke data.connectionProperties and surface its missing-params error"
+    );
 }
 
 #[test]
 fn keytip_arr_() {
     let mut h = harness(blank());
     sequence(&mut h, "ARR", false);
-    assert!(h.state().message.is_some() || h.state().toast.is_some(), "ARR must invoke pivot.refresh and surface its missing-params error");
+    assert!(h.state().message.is_some() || h.state().toast.is_some(), "ARR must invoke data.refreshConnection and surface its missing-params error");
 }
 
 #[test]
@@ -3096,7 +3100,7 @@ fn keytip_q_() {
 
 #[test]
 fn generated_test_count_matches_the_table() {
-    const EXPECTED: usize = 414;
+    const EXPECTED: usize = 415;
     assert_eq!(gridcraft_ui_egui::keytips::keytip_table::SEQUENCES.len(), EXPECTED);
 }
 

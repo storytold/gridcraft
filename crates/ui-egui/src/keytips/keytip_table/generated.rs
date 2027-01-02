@@ -276,7 +276,7 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("AFF", Entry::Finish(Action::Command("edit.flashFill"))),     // Excel: Flash Fill
     ("AFO", Entry::Finish(Action::Pending("data.fromOtherSources"))), // pending; Excel: Get External Data: From Other Sources; gap #12; reserved until the command lands
     ("AFT", Entry::Finish(Action::Pending("data.fromText"))), // pending; Excel: Get External Data: From Text; gap #12; reserved until the command lands
-    ("AFW", Entry::Finish(Action::Pending("data.fromWeb"))),  // pending; Excel: Get External Data: From Web; reserved until the command lands
+    ("AFW", Entry::Finish(Action::Dialog("fromWeb"))),        // Excel: Get External Data: From Web; opens From Web
     ("AG", Entry::Continue),                                  // Excel: Group Menu; group level: containment(Group)
     ("AGA", Entry::Finish(Action::Pending("data.autoOutline"))), // pending; Excel: Auto Outline; Auto Outline; reserved until the command lands
     ("AGG", Entry::Finish(Action::Command("data.group"))),    // Excel: Group
@@ -295,25 +295,26 @@ pub const SEQUENCES: &[(&str, Entry)] = &[
     ("APNL", Entry::Finish(Action::Pending("data.fromSqlServer"))), // pending; Excel: From SQL Server ODBC; gap #12; reserved until the command lands
     ("APNS", Entry::Finish(Action::Pending("data.dataSourceSettings"))), // pending; Excel: Data Source Settings; gap #12; reserved until the command lands
     ("APNT", Entry::Finish(Action::Pending("data.fromTextLegacy"))), // pending; Excel: From Text (Legacy); gap #12; reserved until the command lands
+    ("APNW", Entry::Finish(Action::Dialog("fromWeb"))),              // Excel: Get Data: From Web; in the Get Data menu; opens From Web
     ("APR", Entry::Finish(Action::Pending("data.recentSources"))),   // pending; Excel: Recent Sources; gap #12; reserved until the command lands
     ("APS", Entry::Finish(Action::Command("data.queriesConnections"))), // Excel: Show Queries
     ("APT", Entry::Finish(Action::Pending("data.fromTable"))),       // pending; Excel: From Table (query); gap #12; reserved until the command lands
     ("AQ", Entry::Finish(Action::Dialog("advancedFilter"))),         // Excel: Advanced Filter
-    ("AR", Entry::Continue),                                         // group: group: Queries & Connections
+    ("AR", Entry::Continue),                                         // group: Queries & Connections; opens the Refresh All menu
     ("ARA", Entry::Finish(Action::Command("data.refreshAll"))),      // Excel: Refresh All
     ("ARC", Entry::Finish(Action::Pending("data.cancelRefresh"))),   // pending; Excel: Cancel Refresh; gap #12; reserved until the command lands
-    ("ARO", Entry::Finish(Action::Pending("data.connectionProperties"))), // pending; Excel: Connection Properties; gap #12; reserved until the command lands
-    ("ARR", Entry::Finish(Action::Command("pivot.refresh"))),             // Excel: Refresh
-    ("ARS", Entry::Finish(Action::Pending("data.refreshStatus"))),        // pending; Excel: Refresh Status; gap #12; reserved until the command lands
-    ("ASA", Entry::Finish(Action::Command("data.sortAscending"))),        // Excel: Sort A to Z
-    ("ASD", Entry::Finish(Action::Command("data.sortDescending"))),       // Excel: Sort Z to A
-    ("ASS", Entry::Finish(Action::Dialog("sort"))),                       // Excel: Sort
-    ("AT", Entry::Finish(Action::Command("data.filter"))),                // Excel: Filter
-    ("AU", Entry::Continue),                                              // Excel: Ungroup Menu; group level: containment(Ungroup)
-    ("AUC", Entry::Finish(Action::Pending("data.clearOutline"))), // pending; Excel: Clear Outline; feature gap; reserved until the command lands
-    ("AUU", Entry::Finish(Action::Command("data.ungroup"))),      // Excel: Ungroup
-    ("AV", Entry::Continue),                                      // Excel: Data Validation Menu; group level: containment(Data Validation)
-    ("AVI", Entry::Finish(Action::Command("data.circleInvalid"))), // Excel: Circle Invalid Data
+    ("ARO", Entry::Finish(Action::Command("data.connectionProperties"))), // Excel: Connection Properties; in the Refresh All menu; for the connection of the table at the active cell, elsewhere the pane lists them
+    ("ARR", Entry::Finish(Action::Command("data.refreshConnection"))), // Excel: Refresh; the connection of the table at the active cell, else the PivotTable there
+    ("ARS", Entry::Finish(Action::Pending("data.refreshStatus"))),     // pending; Excel: Refresh Status; gap #12; reserved until the command lands
+    ("ASA", Entry::Finish(Action::Command("data.sortAscending"))),     // Excel: Sort A to Z
+    ("ASD", Entry::Finish(Action::Command("data.sortDescending"))),    // Excel: Sort Z to A
+    ("ASS", Entry::Finish(Action::Dialog("sort"))),                    // Excel: Sort
+    ("AT", Entry::Finish(Action::Command("data.filter"))),             // Excel: Filter
+    ("AU", Entry::Continue),                                           // Excel: Ungroup Menu; group level: containment(Ungroup)
+    ("AUC", Entry::Finish(Action::Pending("data.clearOutline"))),      // pending; Excel: Clear Outline; feature gap; reserved until the command lands
+    ("AUU", Entry::Finish(Action::Command("data.ungroup"))),           // Excel: Ungroup
+    ("AV", Entry::Continue),                                           // Excel: Data Validation Menu; group level: containment(Data Validation)
+    ("AVI", Entry::Finish(Action::Command("data.circleInvalid"))),     // Excel: Circle Invalid Data
     ("AVR", Entry::Finish(Action::Pending("data.clearValidationCircles"))), // pending; Excel: Clear Validation Circles; reserved until the command lands
     ("AVV", Entry::Finish(Action::Command("data.validation"))),             // Excel: Data Validation
     ("AW", Entry::Continue),                                                // group: group: What-If (goalSeek/scenarioManager/dataTable)

@@ -692,6 +692,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     wb.preserved = preserved;
     // A model part too large to keep makes saving refuse: losing it silently is never acceptable.
     wb.dropped_model = kept.dropped_model();
+    // Web connections name the worksheet tables they fill, and a part pass-through does not keep
+    // is written anew: they are read after the sheets and pass-through.
+    crate::web_conn::read(&mut cx, &mut wb, &wb_rels);
     crate::document_properties::promote(&mut wb, custom_properties);
     let active_rel = sheet_els.get(active_tab).and_then(|sheet| sheet.attr("id"));
     remember_imported_chart_tab(&wb, active_rel.filter(|_| matches!(file_to_model.get(active_tab), Some(None))));

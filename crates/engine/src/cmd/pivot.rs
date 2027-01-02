@@ -29,6 +29,7 @@ mod params;
 use charts::{insert_pivot_chart, recommended};
 use create::{insert_pivot, options, show_details, summarize_table};
 use fields::{add_field, calculated_field, fields, list, move_field, remove_field, value_settings};
+pub(crate) use layout::refresh_readers;
 use layout::{change_source, collapse, delete, filter, grand_totals, group, layout, refresh, refresh_all, sort};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -191,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Refresh All",
             ["Data", "Queries & Connections"],
             Some("Cmd+Alt+F5"),
-            "{replace?} refreshes every PivotTable → {refreshed, errors}",
+            "{replace?} refreshes every PivotTable, and fetches the data of every web connection again → {refreshed, fetching?, errors}",
             has_doc,
             refresh_all
         ),

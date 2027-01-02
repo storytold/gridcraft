@@ -381,8 +381,11 @@ pub struct GridState {
     /// The open dropdown's entries, read once for the workbook, sheet and cell they came from, so
     /// an open list doesn't read its source again every frame.
     pub list_picker_items: Option<ListPickerItems>,
-    /// Open task pane: comments, watch, selection, formatChart.
+    /// Open task pane: comments, watch, selection, formatChart, connections.
     pub pane: Option<String>,
+    /// Where the keyboard focus is to go in the Queries & Connections pane, when it has just
+    /// opened or what had the focus there went away.
+    pub pane_land: Option<crate::connections_pane::Land>,
     /// Ink stroke being drawn (sheet points).
     pub ink: Vec<[f32; 2]>,
     /// Page ranges for Page Break Preview, cached per (doc uid, revision, sheet).

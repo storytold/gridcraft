@@ -27,6 +27,7 @@ pub mod record;
 pub mod sample;
 pub mod selection;
 pub mod tables;
+pub mod web;
 pub mod windows;
 
 use std::collections::HashMap;
@@ -704,6 +705,8 @@ pub struct Session {
     /// Whether `link.open` may open web and e-mail addresses without the user's confirmation
     /// (#2181). Host code sets it; no command does.
     pub link_policy: links::LinkPolicy,
+    /// Web imports and refreshes under way, and the sites the person allowed.
+    pub web: web::WebState,
     /// Open undo groups, innermost last.
     groups: Vec<OpenGroup>,
     next_group: u64,
@@ -895,6 +898,7 @@ impl Session {
         if i < self.docs.len() {
             let d = self.docs.remove(i);
             self.groups.retain(|g| g.doc != d.uid);
+            self.web.forget(d.uid);
             // A macro being debugged in this workbook ends with it; its group just went.
             if self.macro_debug.as_ref().is_some_and(|m| m.doc == d.uid)
                 && let Some(dbg) = self.macro_debug.take()
@@ -1511,7 +1515,7 @@ impl Session {
     pub fn execute_headless(&mut self, id: &str, params: Json) -> Result<Json> {
         let r = self.execute(id, params);
         let requests = self.take_ui_requests();
-        let file_dialog = |name: &str| matches!(name, "open" | "saveAs" | "getData");
+        let file_dialog = |name: &str| matches!(name, "open" | "saveAs" | "getData" | "fromWeb");
         let asked_for_file = requests.iter().any(|q| matches!(q, UiRequest::Dialog(name, _) if file_dialog(name.as_str())));
         // A call that only opened a dialog is not recorded (see `execute`), so the recording
         // has no step to take back here.
@@ -1519,6 +1523,7 @@ impl Session {
             let what = match id {
                 "file.open" => "`path` or `base64`",
                 "data.getData" | "data.fromTextCsv" => "`path` or `text`",
+                "data.fromWeb" => "`url`",
                 _ => "`path`",
             };
             let msg = format!("missing {what}: programmatic calls never open dialogs");

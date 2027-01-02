@@ -10,6 +10,8 @@ pub struct KeptOut {
     n: u32,
     /// The highest VML shape block a kept header and footer drawing uses: notes go after it.
     vml_blocks: u32,
+    /// The name the file's connections part was written under, for `web_conn::write`.
+    pub(crate) connections: Option<String>,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
     root: Vec<(String, String, bool)>,
     /// Names of the workbook's kept parts, which sheets' kept parts can refer to (the cache of a
@@ -518,32 +520,26 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
-/// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
-/// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
-pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {
-    let Some(p) = wb.preserved.as_deref() else { return WorkbookKept::default() };
-    let (live, dropped): (Vec<&PreservedSheet>, Vec<&PreservedSheet>) = {
-        let mut refs = HashMap::new();
-        p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
-    };
-    let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
-    // Pivot caches no kept PivotTable uses any more (their sheets were deleted). A kept PivotTable
-    // is normally the sheet's, but the data-model writer keeps its definition at the workbook
-    // level with a sheet relationship, so both owners count — and a workbook-level definition
-    // only counts while a surviving sheet still relates to it.
-    let sheet_owned = |name: &str| {
-        let wanted = normalize(name);
-        wb.sheets.iter().any(|sheet| {
-            sheet
-                .preserved
-                .as_deref()
-                .is_some_and(|q| q.rels.iter().any(|rel| !rel.external && rel.rel_type.ends_with("/pivotTable") && normalize(&rel.target) == wanted))
-        })
-    };
+/// Whether a sheet of `wb` still relates to the kept PivotTable part `name`.
+fn sheet_owned(wb: &Workbook, name: &str) -> bool {
+    let wanted = normalize(name);
+    wb.sheets.iter().any(|sheet| {
+        sheet
+            .preserved
+            .as_deref()
+            .is_some_and(|q| q.rels.iter().any(|rel| !rel.external && rel.rel_type.ends_with("/pivotTable") && normalize(&rel.target) == wanted))
+    })
+}
+
+/// The kept pivot caches, by normalized part name, that a kept PivotTable still uses: a save writes
+/// only these. A kept PivotTable is normally the sheet's, but the data-model writer keeps its
+/// definition at the workbook level with a sheet relationship, so both owners count — and a
+/// workbook-level definition only counts while a surviving sheet still relates to it.
+pub(crate) fn used_pivot_caches(wb: &Workbook, p: &Preserved) -> HashSet<String> {
     let kept_parts = || {
         p.parts
             .iter()
-            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(&part.name))
+            .filter(|part| part.content_type != CT_PIVOT_TABLE || sheet_owned(wb, &part.name))
             .chain(wb.sheets.iter().filter_map(|s| s.preserved.as_deref()).flat_map(|q| q.parts.iter()))
     };
     let mut used_caches: HashSet<String> = kept_parts()
@@ -568,6 +564,20 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             .filter_map(|part| xml::parse(&part.data).ok()?.attr_u32("cacheId"))
             .filter_map(|id| cache_of_id.get(&id).cloned()),
     );
+    used_caches
+}
+
+/// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
+/// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
+pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {
+    let Some(p) = wb.preserved.as_deref() else { return WorkbookKept::default() };
+    let (live, dropped): (Vec<&PreservedSheet>, Vec<&PreservedSheet>) = {
+        let mut refs = HashMap::new();
+        p.sheets.iter().partition(|s| chart_sheet_usable(wb, p, s, &mut refs))
+    };
+    let root_of = |s: &PreservedSheet| p.rels.iter().find(|r| r.id == s.rel_id);
+    // Pivot caches no kept PivotTable uses any more (their sheets were deleted).
+    let used_caches = used_pivot_caches(wb, p);
     let unused_caches: Vec<&PreservedRel> =
         p.rels.iter().filter(|r| !r.external && is_kind(r, &["pivotCacheDefinition"]) && !used_caches.contains(&normalize(&r.target))).collect();
     let mut dropped_ids: HashSet<&str> = dropped.iter().map(|s| s.rel_id.as_str()).collect();
@@ -577,7 +587,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
         dropped.iter().filter_map(|s| root_of(s)).chain(unused_caches.iter().copied()).flat_map(|r| reachable(p, r)).collect();
     // A workbook-level PivotTable definition whose sheet was deleted is an orphan: it stays out
     // of the cache scans above and its parts go with it.
-    for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(&part.name)) {
+    for part in p.parts.iter().filter(|part| part.content_type == CT_PIVOT_TABLE && !sheet_owned(wb, &part.name)) {
         let root = PreservedRel { id: String::new(), rel_type: String::new(), target: part.name.clone(), external: false };
         gone.extend(reachable(p, &root));
     }
@@ -587,9 +597,16 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Workb
             gone.remove(&n);
         }
     }
-    let parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
-    let rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
+    let mut parts: Vec<PreservedPart> = p.parts.iter().filter(|q| !gone.contains(&normalize(&q.name))).cloned().collect();
+    let mut rels: Vec<PreservedRel> = p.rels.iter().filter(|r| !dropped_ids.contains(r.id.as_str())).cloned().collect();
+    // A connections part that would hold no connection is left out with its relationship.
+    let connections = crate::web_conn::kept_part(wb).map(|(r, q)| (r.id.as_str(), normalize(&q.name)));
+    if let Some((id, part)) = connections.as_ref().filter(|_| crate::web_conn::drops_part(wb)) {
+        parts.retain(|q| normalize(&q.name) != *part);
+        rels.retain(|r| r.id != *id);
+    }
     let names = write_parts(out, &parts);
+    out.kept.connections = connections.and_then(|(_, part)| names.get(&part).cloned());
     let ids = attach(wb_rels, &rels, &names);
     for r in &p.package_rels {
         if let Some(target) = rel_target(r, &names) {

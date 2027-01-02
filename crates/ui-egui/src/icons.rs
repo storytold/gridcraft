@@ -100,6 +100,8 @@ pub enum Icon {
     Picture,
     Shapes,
     Link,
+    /// Data from the web: a globe.
+    Globe,
     Comment,
     Note,
     TextBox,
@@ -625,6 +627,12 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, c: Color32, pal: &Palette) {
             g.line(&[(6.0, 10.0), (10.0, 6.0)], c, 1.2);
             g.rect(2.0, 8.0, 6.0, 4.0, None, Some(c));
             g.rect(8.0, 4.0, 6.0, 4.0, None, Some(c));
+        }
+        Icon::Globe => {
+            g.circle(8.0, 8.0, 5.8, None, Some(c));
+            g.line(&[(2.2, 8.0), (13.8, 8.0)], blue, 1.0);
+            g.line(&[(8.0, 2.2), (5.7, 5.0), (5.2, 8.0), (5.7, 11.0), (8.0, 13.8)], blue, 1.0);
+            g.line(&[(8.0, 2.2), (10.3, 5.0), (10.8, 8.0), (10.3, 11.0), (8.0, 13.8)], blue, 1.0);
         }
         Icon::Comment | Icon::Note => {
             g.poly(&[(2.0, 3.0), (14.0, 3.0), (14.0, 11.0), (2.0, 11.0)], if icon == Icon::Note { pal.wash(Cat::Amber) } else { paper });

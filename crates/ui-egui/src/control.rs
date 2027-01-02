@@ -391,6 +391,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
         }
         "ui.dialog" => {
             app.open_dialog(s("name").unwrap_or(""), p.clone());
+            app.dialog.iter_mut().for_each(crate::dialogs::Dialog::filled_in_by_caller);
             ok(json!({"dialog": app.dialog.as_ref().map(|d| d.name.clone())}))
         }
         "ui.dialog.set" => match app.dialog.as_mut() {
@@ -403,6 +404,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 } else {
                     d.set_value(field, p.get("value").cloned().unwrap_or(Json::Null));
                 }
+                d.filled_in_by_caller();
                 ok(json!(d.values))
             }
             None => err("no dialog is open"),

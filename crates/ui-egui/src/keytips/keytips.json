@@ -1897,11 +1897,10 @@
   },
   {
    "seq": "AFW",
-   "kind": "command",
-   "target": "data.fromWeb",
-   "pending": true,
+   "kind": "dialog",
+   "target": "fromWeb",
    "excel": "Get External Data: From Web",
-   "note": "reserved until the command lands"
+   "note": "opens From Web"
   },
   {
    "seq": "AG",
@@ -2035,6 +2034,13 @@
    "note": "gap #12; reserved until the command lands"
   },
   {
+   "seq": "APNW",
+   "kind": "dialog",
+   "target": "fromWeb",
+   "excel": "Get Data: From Web",
+   "note": "in the Get Data menu; opens From Web"
+  },
+  {
    "seq": "APR",
    "kind": "command",
    "target": "data.recentSources",
@@ -2067,7 +2073,7 @@
   {
    "seq": "AR",
    "kind": "continue",
-   "note": "group: group: Queries & Connections"
+   "note": "group: Queries & Connections; opens the Refresh All menu"
   },
   {
    "seq": "ARA",
@@ -2088,16 +2094,15 @@
    "seq": "ARO",
    "kind": "command",
    "target": "data.connectionProperties",
-   "pending": true,
    "excel": "Connection Properties",
-   "note": "gap #12; reserved until the command lands"
+   "note": "in the Refresh All menu; for the connection of the table at the active cell, elsewhere the pane lists them"
   },
   {
    "seq": "ARR",
    "kind": "command",
-   "target": "pivot.refresh",
+   "target": "data.refreshConnection",
    "excel": "Refresh",
-   "note": ""
+   "note": "the connection of the table at the active cell, else the PivotTable there"
   },
   {
    "seq": "ARS",

@@ -169,6 +169,8 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
             }
         }
         "goToSpecial" => v = go_to_special_params(d),
+        "webNavigator" => v = super::web::import_params(d),
+        "connectionProperties" => v = super::web::properties_params(d),
         "fromClipboard" => {
             let delimiter = match d.values.get("separator").and_then(Json::as_str) {
                 Some("semicolon") => ";",
@@ -245,7 +247,10 @@ pub(crate) fn build_params(d: &Dialog) -> Json {
 }
 
 fn command_error(app: &mut SheetApp, d: &mut Dialog, e: String) {
-    if d.name == "analysisToolPak" && e.contains(gridcraft_engine::cmd::analysis::OVERWRITE_ERROR) {
+    if d.name == "webNavigator" {
+        // From Web's Navigator says why in the dialog itself, which stays as it was.
+        super::web::import_failed(d, &e);
+    } else if d.name == "analysisToolPak" && e.contains(gridcraft_engine::cmd::analysis::OVERWRITE_ERROR) {
         // Data Analysis asks before replacing data in its output range.
         d.values.insert("askOverwrite".into(), json!(true));
     } else if d.name == "openPassword" && e.contains(gridcraft_engine::io::MODIFY_PASSWORD_REQUIRED) {
@@ -430,6 +435,9 @@ fn dialog_width(name: &str, ctx: &egui::Context) -> f32 {
         "assignAction" => 440.0,
         "zoom" => 220.0,
         "pasteSpecial" => 480.0,
+        "fromWeb" => 460.0,
+        "webNavigator" => 760.0,
+        "connectionProperties" => 420.0,
         _ => 380.0,
     };
     let viewport_width = ctx.content_rect().width();
@@ -514,6 +522,9 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 "sort" => sort(app, ui, &mut d, &mut confirm),
                 "nameManager" => name_manager(app, ui, &mut d, &mut open),
                 "pasteName" => paste_name(app, ui, &mut d, &mut confirm, &mut open),
+                "fromWeb" => super::web::from_web(app, ui, &mut d, &mut open),
+                "webNavigator" => super::web::navigator(app, ui, &mut d, &mut confirm, &mut open),
+                "connectionProperties" => super::web::properties(app, ui, &mut d, &mut confirm, &mut open),
                 "manageRules" => manage_rules(app, ui),
                 "newFormattingRule" => super::cond_format_rules::new_formatting_rule(ui, &mut d, &mut confirm, &mut open),
                 "recommendedCharts" => recommended_charts(app, ui, &mut d, &mut confirm, &mut open),
@@ -799,6 +810,8 @@ pub fn show(app: &mut SheetApp, ctx: &egui::Context) {
                 } else if d.name == "openPassword" {
                     let path = d.values.get("path").and_then(Json::as_str).map(str::to_string);
                     app.after_open(path.as_deref(), &r);
+                } else if d.name == "webNavigator" {
+                    super::web::imported(app, &r);
                 }
             }
             Err(e) => command_error(app, &mut d, e),

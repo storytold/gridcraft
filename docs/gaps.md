@@ -153,8 +153,13 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   100–165 h including #5. [localization-parity.md](localization-parity.md)
 
 ### 12. Get & Transform, external data, data model (F)
-- No Power Query editor, connections, refresh, From Web/database/folder sources, relationships or
-  data model (`data.fromWeb`, `data.relationships` missing). **Estimate:** 60–100 h.
+- From Web (`data.fromWeb`, #1356) imports a page's table, a CSV file or a JSON list on the desktop,
+  with refresh by hand, on open and by time. Left there: sites that need a sign-in, tables a page
+  fills with a script, column types for page tables, networks that need a proxy, and the web build.
+  A page table without an `id` is known by its place on the page, so one put in above it with the same
+  headings is taken for it.
+- No Power Query editor, database or folder sources, relationships or data model
+  (`data.relationships` missing). **Estimate:** 50–90 h.
 
 ### 13. Analysis tools: Solver, Analysis ToolPak, Forecast Sheet (F)
 - Forecast Sheet (`data.forecastSheet`) and the FORECAST.ETS family are in, including Forecast

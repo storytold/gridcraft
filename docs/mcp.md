@@ -144,6 +144,23 @@ methods `-32601`.
 `Server::handle_line(line) -> Option<String>`. Implement the `Backend` trait (`call(method, params)`) to drive another
 host.
 
+## Data from the web
+
+`data.fromWeb`, `data.refreshConnection` and `data.refreshAll` queue a fetch and answer at once;
+`data.webConnections` says when a connection's data arrived or why its refresh failed. A command
+that is refused at once, such as an import with an unknown `format`, returns its error. An import
+that fails after its fetch was queued adds no connection, and only the window says why. Only the
+desktop app fetches; a session without a window answers that it can't. An agent can refresh from the sites the person has
+allowed for the open workbook, and can't allow one itself: the person does that by importing from
+the site or allowing it in the window. An address an agent puts into the From Web dialog
+(`ui.dialog`, `ui.dialog.set`, or typed input) is looked up when the person clicks OK with the
+pointer, each time. Enter looks an address up once the person has emptied the field or put their
+own in place of all of it, typed or pasted; adding to the address or shortening it leaves it the
+agent's. A click on OK or on the Navigator's Load counts for the address and table that were shown
+when the press began. A table or address an agent puts into the Navigator is loaded when the person
+clicks Load with the pointer; a key loads nothing there, and the person can go back and enter the
+address themselves.
+
 ## Restrict file access to a folder
 
 Use the in-process server with read and write folders chosen by the operator. For

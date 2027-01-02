@@ -772,6 +772,7 @@ pub fn toast(app: &mut SheetApp, ctx: &egui::Context) {
 /// optional action button and a dismiss ✕. Returns nothing; dismissing clears `app.notice`.
 pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
     let Some(notice) = app.notice.clone() else { return };
+    let named = app.notice_action_name();
     let t = Tokens::get(ui.ctx());
     let (bg, border) = match notice.kind {
         crate::NoticeKind::Warning => (t.notice_warn_bg, t.notice_warn_border),
@@ -808,13 +809,22 @@ pub fn notice_bar(app: &mut SheetApp, ui: &mut Ui) {
                 });
             },
             |ui| {
-                if icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0)).clicked() {
+                let close = icon_button(ui, Icon::Close, t.text_dim, "Dismiss", vec2(20.0, 20.0));
+                // The button is its icon only: its name is what the hover text says.
+                let name = tr(ui, "Dismiss").to_owned();
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                if close.clicked() {
                     dismiss = true;
                 }
-                if let Some((label, dialog)) = &notice.action
-                    && ui.action(egui::RichText::new(label).font(theme::ui_font(12.5))).clicked()
-                {
-                    action = Some((label.clone(), dialog.clone()));
+                // The button is its notice's: a press doesn't count for a notice that came before the release.
+                if let Some((label, dialog)) = &notice.action {
+                    let press = ui.push_id(&notice.text, |ui| ui.action(egui::RichText::new(label).font(theme::ui_font(12.5)))).inner;
+                    if let Some(name) = &named {
+                        press.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    }
+                    if press.clicked() {
+                        action = Some((label.clone(), dialog.clone()));
+                    }
                 }
             },
         );

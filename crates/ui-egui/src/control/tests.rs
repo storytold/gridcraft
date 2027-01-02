@@ -1410,6 +1410,65 @@ mod agent_autosave {
         app.logic(&ctx);
         assert!(app.agent_changed.is_empty());
     }
+
+    #[test]
+    fn a_click_an_agent_sent_does_not_allow_a_site() {
+        let mut app = test_app();
+        app.session.web.host = true;
+        let sites = ["https://example.com".to_string()];
+        app.synthetic_pending = true;
+        assert!(app.allow_web_connections(&sites).is_err());
+        app.synthetic_pending = false;
+        assert!(app.allow_web_connections(&sites).is_ok());
+    }
+
+    /// What a fetch brings is written long after the agent's call ended, and is still its change.
+    #[test]
+    fn autosave_does_not_write_what_an_agents_web_refresh_brought_outside_its_folders() {
+        use gridcraft_engine::web::WebResponse;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp("autosave-web");
+        let folder = dir.join("agents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = test_app();
+        let fetches = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = fetches.clone();
+        app.services.fetch_web = Some(std::sync::Arc::new(move |_: &str| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            Ok(WebResponse { content_type: "text/csv".into(), body: format!("n\n{n}\n").into_bytes() })
+        }));
+        let ctx = egui::Context::default();
+        let until = |app: &mut SheetApp, done: &dyn Fn(&SheetApp) -> bool| {
+            for _ in 0..2000 {
+                app.logic(&ctx);
+                if done(app) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("the data never arrived");
+        };
+        // The person imported, saved outside the agent folder and turned AutoSave on.
+        app.logic(&ctx);
+        app.run("data.fromWeb", json!({"url": "https://example.com/n.csv", "name": "N"})).unwrap();
+        until(&mut app, &|a| !a.session.active().unwrap().wb.web_connections.is_empty());
+        let outside = dir.join("person.xlsx");
+        app.run("file.saveAs", json!({"path": outside})).unwrap();
+        let saved = std::fs::read(&outside).unwrap();
+        app.ui.autosave = true;
+        app.agents = Some(agents(&dir, true, &folder));
+        poll_agents(&mut app, &ctx);
+        let replies =
+            agent_calls(&mut app, &ctx, &dir, vec![("engine.execute", json!({"command": "data.refreshConnection", "params": {"name": "N"}}))]);
+        assert!(replies[0].is_ok(), "{:?}", replies[0]);
+        app.grid.last_autosave = f64::MIN;
+        until(&mut app, &|a| a.session.active().unwrap().is_dirty());
+        app.grid.last_autosave = f64::MIN;
+        app.logic(&ctx);
+        assert_eq!(fetches.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&outside).unwrap(), saved, "AutoSave wrote what an agent fetched outside the agent folders");
+        assert!(app.session.active().unwrap().is_dirty());
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

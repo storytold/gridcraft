@@ -1346,6 +1346,11 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
 
 [[package]]
+name = "craft-http-url"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
+
+[[package]]
 name = "craft-i18n"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=d525cf04982a102cd219b437c96f4823b831d436#d525cf04982a102cd219b437c96f4823b831d436"
@@ -3170,6 +3175,7 @@ dependencies = [
  "gridcraft-mcp",
  "gridcraft-sandbox",
  "gridcraft-ui-egui",
+ "gridcraft-webquery",
  "image",
  "log",
  "muda",
@@ -3422,6 +3428,17 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "gridcraft-webquery"
+version = "0.20.0"
+dependencies = [
+ "craft-http-url",
+ "flate2",
+ "gridcraft-engine",
+ "log",
+ "ureq",
 ]
 
 [[package]]

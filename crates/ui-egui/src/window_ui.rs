@@ -191,6 +191,13 @@ impl SheetApp {
             .min()
     }
 
+    /// The notice of window `id` while its state is parked: what happens to its workbook in
+    /// another window can answer it, or leave one for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn parked_notice_mut(&mut self, id: u64) -> Option<&mut Option<Notice>> {
+        self.parked.get_mut(&id).map(|w| &mut w.notice)
+    }
+
     /// Whether a window other than the current one has a cell or text-box draft open.
     pub fn parked_window_with_draft(&self) -> Option<u64> {
         self.parked.iter().filter(|(_, w)| w.editor.is_some() || w.text_box_editor.is_some()).map(|(id, _)| *id).min()

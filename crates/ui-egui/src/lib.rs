@@ -26,6 +26,7 @@ mod chartcache;
 pub mod chartview;
 pub mod code_editor;
 mod combo_menu;
+pub mod connections_pane;
 pub mod control;
 pub mod control_ui;
 mod controls;
@@ -292,10 +293,20 @@ pub struct SheetApp {
     /// did not apply it (the font gate's early return) consumed the events with `begin_pass`
     /// without reaching input handling, so the hook must offer the same step again.
     pub(crate) synthetic_injected_at_pass: Option<u64>,
+    /// Until this frame has passed, the buttons that allow a web site or fetch from one don't take
+    /// a press (`synthetic_acting`): control-channel input came in shortly before.
+    pub(crate) synthetic_until_frame: Option<u64>,
+    /// How long that lasts, counted from the presses given.
+    pub(crate) presses_until_frame: u64,
+    /// The pointer and key presses, anyone's, in the raw input the next root pass gets.
+    pub(crate) raw_presses: u64,
     /// A pass since the last `before_input` applied control-channel input. The framework queues the links the
     /// passes click as requests that run at the next `before_input`, so this carries the input's origin to it.
     pub(crate) links_from_synthetic: bool,
     pub control_rx: Option<std::sync::mpsc::Receiver<ControlRequest>>,
+    /// Fetches under way for Data › From Web.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub web: app::WebFetches,
     /// Agents in this window through the ArtCraft Launcher's switch; `None` without a settings
     /// folder, in a nightly and in tests.
     #[cfg(not(target_arch = "wasm32"))]

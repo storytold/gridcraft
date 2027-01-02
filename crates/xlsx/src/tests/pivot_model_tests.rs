@@ -939,7 +939,7 @@ fn one_real_connection_keeps_the_extension_but_omits_the_blank_ones() {
 
 #[test]
 fn connection_names_are_resolved_from_the_kept_connections_part() {
-    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/><connection id=\"2\" name=\"WorksheetConnection_book.xlsx!Sales\" type=\"102\"/><connection id=\"3\" name=\"WorksheetConnection_book.xlsx!Products\" type=\"102\"/><connection id=\"4\" name=\"WorksheetConnection_book.xlsx!Customers\" type=\"102\"/></connections>";
+    let kept = "<connections xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><connection id=\"1\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\" type=\"5\"/><connection id=\"5\" name=\"Archive!Sales\" type=\"1\"/><connection id=\"2\" name=\"WorksheetConnection_book.xlsx!Sales\" type=\"102\"/><connection id=\"3\" name='WorksheetConnection_book.xlsx!Products' type=\"102\"/><connection id=\"4\" name=\"WorksheetConnection_book.xlsx!Customers\" type=\"102\"/></connections>";
     let mut wb = workbook();
     wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
         parts: vec![gridcraft_model::PreservedPart {
@@ -2063,6 +2063,33 @@ fn a_connection_id_is_read_through_the_xml_not_by_spacing() {
     let connections = text(&parts, "xl/connections.xml");
     assert!(connections.contains("id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "{connections}");
     assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""));
+}
+
+#[test]
+fn a_connection_in_another_namespace_is_not_the_model_connection() {
+    // The same name and type in another namespace, by the root's prefix and by its own default.
+    for other in [
+        "<f:connection id='1' name='ThisWorkbookDataModel' type='5'/>",
+        "<connection xmlns='urn:other' id='1' name='ThisWorkbookDataModel' type='5'/>",
+    ] {
+        let mut wb = workbook();
+        let kept =
+            format!("<connections xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:f='urn:other'>{other}</connections>");
+        wb.preserved = Some(Arc::new(gridcraft_model::Preserved {
+            parts: vec![gridcraft_model::PreservedPart {
+                name: "xl/connections.xml".into(),
+                content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml".into(),
+                data: Arc::from(kept.into_bytes()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        attach_model_pivot(&mut wb, "Pivot", at("A3"), &spec(), &report(), None).unwrap();
+        let parts = entries(&write_xlsx(&wb).unwrap());
+        let connections = text(&parts, "xl/connections.xml");
+        assert!(connections.contains("id=\"2\" keepAlive=\"1\" name=\"ThisWorkbookDataModel\""), "{connections}");
+        assert!(text(&parts, "xl/pivotCache/pivotCacheDefinition1.xml").contains("connectionId=\"2\""));
+    }
 }
 
 #[test]

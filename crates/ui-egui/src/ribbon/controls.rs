@@ -312,15 +312,22 @@ fn combo_popup(
 }
 
 pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value)]) {
+    let items: Vec<_> = items.iter().map(|(label, id, p)| (*label, *id, p.clone(), true)).collect();
+    menu_items_where(app, ui, &items);
+}
+
+/// [`menu_items`] with a flag per item: whether it can be chosen now. One that can't is shown
+/// disabled, and the arrow keys pass it.
+pub(super) fn menu_items_where(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, serde_json::Value, bool)]) {
     let mut buttons = Vec::new();
-    for (label, id, p) in items {
+    for (label, id, p, enabled) in items {
         if *label == "-" {
             ui.rule();
             continue;
         }
         let lang = app.ui.language;
         // Key tips move host focus directly between rows, including wrapping.
-        let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
+        let response = ui.add_enabled(*enabled, egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
         if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }
@@ -340,7 +347,9 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
                 act(app, id, p.clone());
             }
         }
-        buttons.push(response);
+        if *enabled {
+            buttons.push(response);
+        }
     }
     menu_focus(app, ui, &buttons);
 }
