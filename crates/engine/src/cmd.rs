@@ -519,9 +519,43 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if let Some(t0) = t0 {
         eprintln!("commit: + rows {:?}", since(t0));
     }
+    // A grant to edit a protected range belongs to the sheet and range it was given for: a sheet that
+    // was renamed, deleted or replaced by another of the same name no longer carries it.
+    purge_unlock_grants(&mut d.unlocked_ranges, &d.wb, &wb);
     d.wb = std::sync::Arc::new(wb);
     d.selection = sel;
     Ok(r)
+}
+
+/// Only a range with the same title, password and permissions on a sheet of the same name can keep
+/// its grant across an edit or history step; moving its cells does not revoke it.
+pub(crate) fn purge_unlock_grants(grants: &mut Vec<(String, String)>, before: &Workbook, wb: &Workbook) {
+    grants.retain(|(sheet, title)| {
+        let Some(old) = before.sheets.iter().find(|sh| sh.name == *sheet).and_then(|sh| sh.edit_ranges.iter().find(|r| r.title == *title)) else {
+            return false;
+        };
+        // The cells may move (a row or column inserted or deleted above the range); what identifies
+        // the range is its title, password hash and permissions.
+        wb.sheets.iter().any(|sh| {
+            sh.name == *sheet
+                && sh
+                    .edit_ranges
+                    .iter()
+                    .any(|r| r.title == old.title && r.password == old.password && r.security_descriptor == old.security_descriptor)
+        })
+    });
+}
+
+/// A rollback put `wb` back over `before`: grants for ranges that did not come back are purged as
+/// for any edit, and the `saved` grants from before the rolled-back work return, as they belong to
+/// the range the restored workbook holds again (a replacement range never had them).
+pub(crate) fn restore_unlock_grants(grants: &mut Vec<(String, String)>, saved: &[(String, String)], before: &Workbook, wb: &Workbook) {
+    purge_unlock_grants(grants, before, wb);
+    for g in saved {
+        if !grants.contains(g) {
+            grants.push(g.clone());
+        }
+    }
 }
 
 /// "Set precision as displayed": a number typed, pasted or reformatted is stored as its format

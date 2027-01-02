@@ -113,6 +113,8 @@ struct OpenGroup {
     /// Where the recording was when the group began (`None` when nothing was recording): a
     /// rollback takes back the steps recorded since, as it takes back their edits.
     recorded: Option<(u64, u64)>,
+    /// The unlock grants when the group began (a rollback gives back the ones an inner commit purged).
+    unlocked: Vec<(String, String)>,
 }
 
 /// Where the last [`Session::group_end`] or [`Session::group_rollback`] left its document: the
@@ -681,6 +683,8 @@ pub struct Session {
     /// on, for the recorder to keep with that step (see [`record::Recorder::ran`]); taken by the
     /// recording hook.
     pub(crate) script_ran: Option<Vec<(String, Json)>>,
+    /// The workbook whose script is running, including commands dispatched by a button.
+    pub(crate) script_home: Option<u64>,
     /// Macros the person allowed to run in this session: (document uid, the macro's content as
     /// canonical JSON, from [`macros::fingerprint`]).
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
@@ -1063,6 +1067,12 @@ impl Session {
     /// unless an undo group is open on the document (the group then makes the step).
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
+        if let Some(home) = self.script_home
+            && self.clipboard.as_ref().is_some_and(|c| c.doc_uid != home)
+            && cmd::extra::reads_clipboard(self, id, &params)
+        {
+            return Err(cmd::bad("automate.runScript", format!("scripts can't run `{id}` on cells copied from another workbook")));
+        }
         let (spec, query) = self.prepare_command(id)?;
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
@@ -1086,6 +1096,9 @@ impl Session {
             tests::HISTORY_COPIES.with(|n| n.set(n.get().saturating_add(1)));
             self.docs.iter().find(|d| d.uid == *uid).map(|d| (d.undo.clone(), d.redo.clone()))
         });
+        // The unlock grants, which commits purge as they go and a rollback must give back.
+        let grants_before =
+            before.as_ref().filter(|_| !query).and_then(|(uid, ..)| self.docs.iter().find(|d| d.uid == *uid).map(|d| d.unlocked_ranges.clone()));
         // The groups open on the document before the command (usually none), for the same reason.
         let mut groups_before: Vec<(u64, String, Arc<Workbook>, Selection)> = match &before {
             Some((uid, ..)) => {
@@ -1154,7 +1167,9 @@ impl Session {
                 if let Some((uid, wb, sel)) = &before
                     && let Some(d) = self.docs.iter_mut().find(|d| d.uid == *uid)
                 {
+                    let cur = d.wb.clone();
                     d.wb = wb.clone();
+                    crate::cmd::restore_unlock_grants(&mut d.unlocked_ranges, grants_before.as_deref().unwrap_or_default(), &cur, &d.wb);
                     d.selection = sel.clone();
                     if let Some((undo, redo)) = history_before {
                         d.undo = undo;
@@ -1321,6 +1336,7 @@ impl Session {
             selection: d.selection.clone(),
             redo: d.redo.clone(),
             recorded: self.recorder.as_ref().map(record::Recorder::mark),
+            unlocked: d.unlocked_ranges.clone(),
         };
         let token = GroupToken { id: g.id, doc: g.doc };
         self.next_group = self.next_group.saturating_add(1);
@@ -1414,7 +1430,9 @@ impl Session {
         let Some(d) = self.docs.iter_mut().find(|d| d.uid == g.doc) else { return Ok(()) };
         let restored = !Arc::ptr_eq(&d.wb, &g.wb);
         if restored {
+            let cur = d.wb.clone();
             d.wb = g.wb;
+            crate::cmd::restore_unlock_grants(&mut d.unlocked_ranges, &g.unlocked, &cur, &d.wb);
         }
         d.selection = g.selection;
         d.undo.truncate(g.start);

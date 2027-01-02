@@ -25,8 +25,8 @@ use cells::{background, checkbox, draw_border, new_cell_style, recently_used, th
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
 use data::{from_csv, from_table_range, queries, table_resize};
 use objects::{align, arrange, rotate, selection_pane, shape_fill, shape_outline};
-pub(crate) use scripts::has_scripts;
 use scripts::{all_scripts, delete_script, new_script, record, run_script, stop_action, trust_scripts};
+pub(crate) use scripts::{has_scripts, reads_clipboard};
 use window::{arrange_all, custom_views, hide_window, new_window, ruler, set_view, split, switch_windows, unhide_window, watch_window};
 pub(crate) use window::{keep_page_breaks, keep_view_modes, keep_watch_list, window_param};
 
@@ -259,7 +259,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             shortcut_mac: None,
-            params: "{name?, commands?: [{command, params}] (journal replay), trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param)",
+            params: "{name?, commands?: [{command, params}] (journal replay), trusted?: bool (runs a script from an untrusted workbook this once)} — refuses scripts in a workbook opened from a file until it is trusted, and steps that reach outside the workbook (file.*, link.*, any `path` param) and clipboard reads (edit.paste, edit.pasteSpecial, home.insertCopiedCells) of cells copied from another workbook; a step's `approve` is dropped (a macro that needs approval fails); a step that switches to another workbook stops the run with an error",
             enabled: has_doc,
             run: run_script,
             journal: false,
