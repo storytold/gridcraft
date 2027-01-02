@@ -41,6 +41,41 @@ fn language_controls_entry_display_persistence_and_xlsx_roundtrip() {
     assert_eq!(app.editor.as_ref().unwrap().text, "=IF(TRUE,SUM(1.5,2.25),0)");
 }
 
+/// A formula typed in a formula language is saved as canonical XLSX text (English names, `,`
+/// arguments, `.` decimals, English booleans and errors), and the reopened workbook recalculates
+/// it to the value it had before saving.
+#[test]
+fn localized_entry_saves_canonical_xlsx_text_and_reopens_with_the_same_result() {
+    const CANONICAL: &str = "IF(TRUE,SUM({1,2;3,4},0.5),#N/A)";
+    for (language, typed, local_words) in [
+        ("es", "=SI(VERDADERO;SUMA({1\\2;3\\4};0,5);#N/D)", ["SI(", "VERDADERO", "#N/D"]),
+        ("pl", "=JEŻELI(PRAWDA;SUMA({1\\2;3\\4};0,5);#N/D)", ["JEŻELI", "PRAWDA", "#N/D"]),
+    ] {
+        let mut app = app();
+        app.run("app.language.set", json!({"language": language})).unwrap();
+        assert!(enter(&mut app, typed), "{language}");
+        let entered = app.session.active().unwrap().wb.active().unwrap().value(CellRef::new(0, 0));
+        assert_eq!(entered, Value::Number(10.5), "{language}");
+
+        let saved = app.run("file.saveBytes", json!({"format":"xlsx"})).unwrap();
+        let bytes = gridcraft_engine::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap();
+        let mut sheet = String::new();
+        let mut package = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        std::io::Read::read_to_string(&mut package.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut sheet).unwrap();
+        assert!(sheet.contains(&format!(">{CANONICAL}</f>")), "{language}: {sheet}");
+        for word in local_words {
+            assert!(!sheet.contains(word), "{language}: `{word}` in {sheet}");
+        }
+
+        let mut reopened = Session::new();
+        reopened.execute("file.open", json!({"name": "localized.xlsx", "base64": saved["base64"]})).unwrap();
+        reopened.execute("formulas.calculateNow", json!({})).unwrap();
+        let sheet = reopened.active().unwrap().wb.active().unwrap();
+        assert_eq!(sheet.cell(CellRef::new(0, 0)).unwrap().formula.as_ref().unwrap().text.to_string(), CANONICAL, "{language}");
+        assert_eq!(sheet.value(CellRef::new(0, 0)), entered, "{language}");
+    }
+}
+
 #[test]
 fn language_does_not_change_api_syntax_or_an_edit_already_in_progress() {
     let mut app = app();
