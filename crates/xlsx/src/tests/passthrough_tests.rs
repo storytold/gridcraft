@@ -2552,3 +2552,67 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
         assert!(craft_gridcraft_format::write(&wb).is_err());
     }
 }
+
+#[test]
+fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
+    use gridcraft_model::query::{LoadTo, Query, QuerySource, QueryStep, StepOp};
+    let (mut wb, _) = read_xlsx(&rich_package()).unwrap();
+    let mut q = Query::new("Sales & \"more\"", QuerySource::Text { text: "a&b,<c>\n1,2\u{FFFE}\u{FFFF}".into(), delimiter: None });
+    q.steps = vec![QueryStep { name: "Promoted Headers".into(), op: StepOp::PromoteHeaders }];
+    q.load.to = LoadTo::ConnectionOnly;
+    q.refresh.in_refresh_all = false;
+    wb.queries = vec![q.clone(), Query::new("Blank", QuerySource::Blank)];
+    let out = write_xlsx(&wb).unwrap();
+    let u = Unpacked::new(&out);
+    u.assert_valid();
+    // Excel's own custom XML is kept byte for byte; GridCraft's part sits beside it.
+    assert_eq!(u.find(CUSTOM_XML.as_bytes()).len(), 1);
+    let part = u.text("customXml/gridcraftQueries.xml");
+    assert!(part.contains("urn:gridcraft:queries:1") && part.contains("a&amp;b,&lt;c&gt;"), "{part}");
+    assert!(u.rels("customXml/gridcraftQueries.xml").iter().any(|r| r.1.ends_with("/customXmlProps")));
+    // Read back: the queries are in the model, not kept a second time.
+    let (back, rep) = read_xlsx(&out).unwrap();
+    assert_eq!(back.queries, wb.queries, "{:?}", rep.warnings);
+    let kept = back.preserved.as_ref().unwrap();
+    assert!(!kept.parts.iter().any(|p| p.name.contains("gridcraftQueries")));
+    assert!(kept.parts.iter().any(|p| p.data.as_ref() == CUSTOM_XML.as_bytes()));
+    // Saving again writes one query part; a workbook without queries writes none.
+    let again = Unpacked::new(&write_xlsx(&back).unwrap());
+    assert_eq!(again.parts.keys().filter(|k| k.contains("gridcraftQueries.xml") && !k.ends_with(".rels")).count(), 1);
+    let mut none = back.clone();
+    none.queries.clear();
+    let plain = Unpacked::new(&write_xlsx(&none).unwrap());
+    assert!(!plain.parts.keys().any(|k| k.contains("gridcraftQueries")));
+    // Queries of a later version (an unknown kind of source) can't be shown, but saving keeps
+    // them, also beside new ones.
+    let mut parts = u.parts.clone();
+    let later = r#"<gridcraftQueries xmlns="urn:gridcraft:queries:1">[{"name":"Later","source":{"kind":"telepathy"}}]</gridcraftQueries>"#;
+    parts.insert("customXml/gridcraftQueries.xml".into(), later.as_bytes().to_vec());
+    let files: Vec<(&str, &[u8])> = parts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+    let (mut newer, rep) = read_xlsx(&make_zip(&files)).unwrap();
+    assert!(newer.queries.is_empty());
+    assert!(rep.warnings.iter().any(|w| w.contains("queries could not be read")), "{:?}", rep.warnings);
+    newer.queries = vec![q];
+    let both = write_xlsx(&newer).unwrap();
+    let saved = Unpacked::new(&both);
+    saved.assert_valid();
+    assert_eq!(saved.find(later.as_bytes()).len(), 1);
+    assert_eq!(read_xlsx(&both).unwrap().0.queries, newer.queries);
+    let mut ids: Vec<&str> = saved.parts.values().filter_map(|v| std::str::from_utf8(v).ok()?.split("itemID=\"").nth(1)?.split('"').next()).collect();
+    let all = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert!(all >= 2 && ids.len() == all, "{ids:?}");
+    // So are the ones of another version of the definitions, and more than a workbook may have.
+    let one = r#"{"name":"Q","source":{"kind":"blank"}}"#;
+    let many = vec![one; gridcraft_model::query::MAX_QUERIES + 1].join(",");
+    for (version, list) in [("2", one), ("1", many.as_str())] {
+        let other = format!(r#"<gridcraftQueries xmlns="urn:gridcraft:queries:1" version="{version}">[{list}]</gridcraftQueries>"#);
+        let mut parts = u.parts.clone();
+        parts.insert("customXml/gridcraftQueries.xml".into(), other.clone().into_bytes());
+        let files: Vec<(&str, &[u8])> = parts.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
+        let (wb, _) = read_xlsx(&make_zip(&files)).unwrap();
+        assert!(wb.queries.is_empty());
+        assert_eq!(Unpacked::new(&write_xlsx(&wb).unwrap()).find(other.as_bytes()).len(), 1);
+    }
+}

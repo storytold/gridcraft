@@ -22,6 +22,7 @@ pub mod outline;
 pub mod paper;
 pub mod pivot;
 pub mod pivot_calc;
+pub mod query;
 pub mod recent;
 pub mod record;
 pub mod sample;
@@ -229,6 +230,9 @@ pub struct DocState {
     /// user trusts it in this session (`automate.trustScripts`); one with no scripts starts
     /// trusted, since any script it gains later was written here.
     pub scripts_trusted: bool,
+    /// Whether this workbook's queries may read files. A workbook that arrives with queries that
+    /// do (opened from a file) waits until the user allows it in this session (`query.allow`).
+    pub queries_allowed: bool,
     /// Where the workbook's content came from: whether its active content may run without
     /// asking. Unlike `scripts_trusted`, this is provenance, not consent: it is set when the
     /// workbook is opened from a file, carried by content pasted from such a workbook, and never
@@ -391,6 +395,7 @@ impl DocState {
         // Equations arrive without a layout (files never store one); painting reads only the cache.
         wb.refresh_equations();
         let scripts_trusted = !cmd::extra::has_scripts(&wb);
+        let queries_allowed = trust.allows_code() || !cmd::query::has_file_queries(&wb);
         let wb = Arc::new(wb);
         let mut sel = Selection::at(wb.active().map(|s| s.view_active).unwrap_or_default());
         // A merged active cell is selected whole, as a click on it selects it (#1348).
@@ -413,6 +418,7 @@ impl DocState {
             content_kind: None,
             read_only_source: None,
             scripts_trusted,
+            queries_allowed,
             trust,
             touched: None,
             edits: None,

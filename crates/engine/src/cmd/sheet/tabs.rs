@@ -1,5 +1,17 @@
 use super::{Arc, Ctx, EngineError, Json, Result, Session, Sheet, Visibility, bad, bool_param, edit, json, ok, str_param, target_sheet};
 
+/// Puts an empty sheet at index `at`; names scoped to the sheets after it follow them.
+pub(crate) fn insert_empty_sheet(wb: &mut gridcraft_model::Workbook, at: usize, name: String) {
+    wb.sheets.insert(at, Arc::new(Sheet::new(name)));
+    for n in wb.names_mut().iter_mut() {
+        if let Some(sc) = n.scope.as_mut()
+            && *sc >= at
+        {
+            *sc += 1;
+        }
+    }
+}
+
 pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     if s.doc()?.wb.protected_structure {
         return Err(EngineError::Other("The workbook is protected and cannot be changed.".into()));
@@ -14,15 +26,7 @@ pub(super) fn insert_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let idx = edit_doc(d, |cx| {
         // Excel inserts before the active sheet; the "+" button appends after it.
         let at = before.unwrap_or(cx.wb.active_sheet() + 1).min(cx.wb.sheets.len());
-        cx.wb.sheets.insert(at, Arc::new(Sheet::new(name.clone())));
-        // Names scoped to later sheets shift.
-        for n in cx.wb.names_mut().iter_mut() {
-            if let Some(sc) = n.scope.as_mut()
-                && *sc >= at
-            {
-                *sc += 1;
-            }
-        }
+        insert_empty_sheet(&mut cx.wb, at, name.clone());
         cx.wb.set_active_sheet(at);
         *cx.sel = crate::Selection::default();
         cx.structural = true;

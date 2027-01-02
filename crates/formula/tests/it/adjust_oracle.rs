@@ -195,6 +195,8 @@ mod old {
                 moved.sheet = SheetSel::Named(to_sheet.clone());
                 Some(moved)
             }
+            // It had none, and the edits compared here have none either.
+            Edit::PushCells { .. } => Some(r.clone()),
         }
     }
 }

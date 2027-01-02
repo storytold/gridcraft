@@ -18,6 +18,7 @@ pub mod macros;
 pub mod pivot;
 pub mod print;
 pub mod python;
+pub mod query;
 pub mod quick_analysis;
 pub mod review;
 pub mod sheet;
@@ -184,6 +185,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(spelling::specs());
         v.extend(solver::specs());
         v.extend(pivot::specs());
+        v.extend(query::specs());
         v.extend(python::specs());
         v.extend(slicer::specs());
         v.extend(whatif::specs());

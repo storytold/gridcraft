@@ -394,36 +394,45 @@ pub(crate) fn sync_headers(cx: &mut crate::cmd::Ctx) {
     if renames.is_empty() {
         return;
     }
-    // Structured references follow the new names.
-    for i in 0..cx.wb.sheets.len() {
+    follow_renames(&mut cx.wb, &renames);
+    cx.structural = true;
+}
+
+/// Makes structured references follow columns with new names: for each, its table's sheet, name and
+/// range, and the column's old and new name.
+pub(crate) fn follow_renames(wb: &mut gridcraft_model::Workbook, renames: &[(usize, String, RangeRef, String, String)]) {
+    if renames.is_empty() {
+        return;
+    }
+    for i in 0..wb.sheets.len() {
         let formulas: Vec<(CellRef, std::sync::Arc<Formula>)> =
-            cx.wb.sheets.get(i).map(|s| s.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
+            wb.sheets.get(i).map(|s| s.cells.iter().filter_map(|(c, x)| x.formula.clone().map(|f| (c, f))).collect()).unwrap_or_default();
         for (c, f) in formulas {
             let Some(e) = f.expr() else { continue };
             let mut hit = false;
             let ne = e.map(&mut |x| match x {
                 gridcraft_formula::Expr::Struct(mut st) => {
-                    for (si, table, range, old, name) in &renames {
-                        let this = if st.table.is_empty() { i == *si && range.contains(c) } else { st.table.eq_ignore_ascii_case(table) };
-                        if this {
-                            for end in [&mut st.col_start, &mut st.col_end].into_iter().flatten() {
-                                if end.eq_ignore_ascii_case(old) {
-                                    *end = name.clone();
-                                    hit = true;
-                                }
-                            }
+                    let whole = st.table.clone();
+                    let of = |si: usize, table: &str, range: &RangeRef| {
+                        if whole.is_empty() { i == si && range.contains(c) } else { whole.eq_ignore_ascii_case(table) }
+                    };
+                    // Once each: a column can take the name another had.
+                    for end in [&mut st.col_start, &mut st.col_end].into_iter().flatten() {
+                        let new = renames.iter().find(|(si, table, range, old, _)| of(*si, table, range) && end.to_lowercase() == old.to_lowercase());
+                        if let Some((.., name)) = new {
+                            end.clone_from(name);
+                            hit = true;
                         }
                     }
                     gridcraft_formula::Expr::Struct(st)
                 }
                 o => o,
             });
-            if hit && let Some(cell) = cx.wb.sheet_mut(i).and_then(|s| s.cells.get_mut(c)) {
+            if hit && let Some(cell) = wb.sheet_mut(i).and_then(|s| s.cells.get_mut(c)) {
                 cell.formula = Some(std::sync::Arc::new(Formula::from_expr(ne)));
             }
         }
     }
-    cx.structural = true;
 }
 
 /// Grows a table over an entry made right next to it, as Excel's "Include new rows and columns in

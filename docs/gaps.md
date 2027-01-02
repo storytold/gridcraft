@@ -153,8 +153,14 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
   100–165 h including #5. [localization-parity.md](localization-parity.md)
 
 ### 12. Get & Transform, external data, data model (F)
-- No Power Query editor, connections, refresh, From Web/database/folder sources, relationships or
-  data model (`data.fromWeb`, `data.relationships` missing). **Estimate:** 60–100 h.
+- Queries (`query.*`, [cli.md](cli.md#queries)) read delimited text, a folder of text files or
+  workbooks, one workbook, or a table of this one; apply typed steps; load a table; and refresh with
+  Refresh All. They are kept in GridCraft's own part of the `.xlsx`.
+- Missing: the query editor and every other window, XML, JSON, web and database sources, refresh on a
+  schedule, running or changing Excel's own query definitions (they are kept as they are, except
+  those of a Strict Open XML file, which opens with a warning that they will be lost),
+  relationships and the data model (`data.fromWeb`, `data.relationships`). **Estimate:** 60–100 h
+  for the whole area before this.
 
 ### 13. Analysis tools: Solver, Analysis ToolPak, Forecast Sheet (F)
 - Forecast Sheet (`data.forecastSheet`) and the FORECAST.ETS family are in, including Forecast

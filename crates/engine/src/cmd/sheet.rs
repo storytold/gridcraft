@@ -14,6 +14,7 @@ use super::{
 
 mod tabs;
 
+pub(crate) use tabs::insert_empty_sheet;
 use tabs::{activate, delete_sheet, hide_sheet, insert_sheet, move_sheet, rename_sheet, step_sheet, tab_color, unhide_sheet};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -254,6 +255,86 @@ pub(super) fn rewrite(cx: &mut Ctx, target: &str, e: &Edit) -> Result<()> {
 fn rewrite_many(cx: &mut Ctx, target: &str, edits: &[Edit]) -> Result<()> {
     cx.edits.extend(edits.iter().map(|e| (target.to_string(), e.clone())));
     super::edit::rewrite_all_formulas_many(&mut cx.wb, target, edits)
+}
+
+/// Moves the columns of a table whose cells the caller places: what points at each cell, and the
+/// rules, notes and links on it, follow from column `from` to column `to`, or go when there is
+/// none. `moves` has every column that moves; the cells in `rows` are the table's. `new` has the
+/// place and the number of the columns that come, all together, and `last` is the table's last
+/// column now. The columns that stay are in the order they were.
+pub(crate) fn rearrange_columns(
+    cx: &mut Ctx,
+    sheet: usize,
+    rows: (u32, u32),
+    moves: &[(u32, Option<u32>)],
+    new: (u32, u32),
+    last: u32,
+) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let sh = cx.wb.sheet(sheet).ok_or_else(|| bad("sheet", "no such sheet"))?;
+    let name = sh.name.clone();
+    let formulas = column_edits(sh, rows, moves, new, last);
+    let column = |c: u32| RangeRef::new(CellRef::new(rows.0, c), CellRef::new(rows.1, c));
+    // The caller places the tables and the filter itself.
+    let sh = cx.sheet_mut(sheet)?;
+    let (tables, filter) = (std::mem::take(&mut sh.tables), sh.autofilter.take());
+    for gone in moves.iter().filter(|(_, to)| to.is_none()).map(|(from, _)| column(*from)) {
+        crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), gone, gone.start, (vec![], vec![]))?;
+        let sh = cx.sheet_mut(sheet)?;
+        sh.comments.retain(|c, _| !gone.contains(*c));
+        sh.hyperlinks.retain(|c, _| !gone.contains(*c));
+        sh.cell_pictures.retain(|c, _| !gone.contains(*c));
+        sh.sparklines.retain(|s| !gone.contains(s.cell));
+    }
+    // None goes where another still is: the ones that move left go from the left, then the ones
+    // that move right from the right, and they never pass each other.
+    let mut steps: Vec<(u32, u32)> = moves.iter().filter_map(|(from, to)| Some((*from, (*to)?))).collect();
+    steps.sort_by_key(|(from, to)| if to < from { (0, *from) } else { (1, MAX_COLS.saturating_sub(*from)) });
+    for (from, to) in steps {
+        let (from, at) = (column(from), CellRef::new(rows.0, to));
+        let sh = cx.sheet_mut(sheet)?;
+        let cfs = crate::cmd::data::moved_rule_parts(&sh.cond_formats, from, at);
+        let dvs = crate::cmd::data::moved_rule_parts(&sh.validations, from, at);
+        crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), from, at, (cfs, dvs))?;
+        let e = Edit::Move { from, to_row: at.row, to_col: at.col };
+        shift_cell_features(cx.sheet_mut(sheet)?, &e);
+    }
+    let sh = cx.sheet_mut(sheet)?;
+    sh.tables = tables;
+    sh.autofilter = filter;
+    rewrite_many(cx, &name, &formulas)
+}
+
+/// What [`rearrange_columns`] does to formulas, as cells deleted and inserted, so a range over
+/// several columns keeps the ones it had. What is beside the table stays where it is.
+fn column_edits(sh: &Sheet, rows: (u32, u32), moves: &[(u32, Option<u32>)], (at, count): (u32, u32), last: u32) -> Vec<Edit> {
+    let first = moves.iter().map(|(from, _)| *from).chain([at]).min().unwrap_or(at);
+    let wide = last.saturating_add(count);
+    // A reference to more rows than the table's, or to whole columns, follows too when the table
+    // is all those columns have.
+    let empty = |from: u32, to: u32| {
+        let mut cells = sh.cells.iter_range(RangeRef::new(CellRef::new(from, first), CellRef::new(to, wide)));
+        cells.all(|(_, c)| c.value.is_empty() && c.formula.is_none() && c.py.is_none())
+    };
+    let top = if rows.0 == 0 || empty(0, rows.0 - 1) { 0 } else { rows.0 };
+    let bottom = if rows.1 + 1 >= MAX_ROWS || empty(rows.1 + 1, MAX_ROWS - 1) { MAX_ROWS - 1 } else { rows.1 };
+    let block = |col: u32, count: u32| RangeRef::new(CellRef::new(top, col), CellRef::new(bottom, col.saturating_add(count).saturating_sub(1)));
+    let (insert, delete) = (|range| Edit::InsertCells { axis: Axis::Cols, range }, |range| Edit::DeleteCells { axis: Axis::Cols, range });
+    let mut gone: Vec<u32> = moves.iter().filter(|(_, to)| to.is_none()).map(|(from, _)| *from).collect();
+    gone.sort_unstable();
+    let mut edits: Vec<Edit> = gone.iter().rev().map(|c| delete(block(*c, 1))).collect();
+    let lost = u32::try_from(gone.len()).unwrap_or(0);
+    let beside = last.saturating_add(1).saturating_sub(lost);
+    if lost > 0 {
+        edits.push(insert(block(beside, lost)));
+    }
+    // The cells beside the table that it grows over are empty: what points at them still does.
+    if count > 0 && at < beside {
+        edits.push(Edit::PushCells { range: block(at, beside - at), count });
+    }
+    edits
 }
 
 /// Inserting or deleting cells moves the copied block away from the stored source range, so, like
@@ -521,6 +602,18 @@ fn move_columns(s: &mut Session, p: &Json) -> Result<Json> {
             let movement = Edit::Move { from: source, to_row: 0, to_col: destination };
             // (Its conditional formats and validation no longer touch the moved columns.)
             shift_cell_features(sh, &movement);
+            // Inside a table, a column keeps what the table knows of it (its totals, its formula,
+            // the query's column it shows).
+            for t in sh.tables.iter_mut() {
+                let place = |c: u32| (t.range.start.col..=t.range.end.col).contains(&c).then(|| (c - t.range.start.col) as usize);
+                for offset in 0..count {
+                    if let (Some(a), Some(b)) = (place(moved_from + offset), place(destination + offset))
+                        && a.max(b) < t.columns.len()
+                    {
+                        t.columns.swap(a, b);
+                    }
+                }
+            }
             for object in sh
                 .charts
                 .iter_mut()
@@ -940,6 +1033,7 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
         Edit::InsertCells { axis, range } | Edit::DeleteCells { axis, range } => {
             (axis, if axis == Axis::Rows { range.height() } else { range.width() })
         }
+        Edit::PushCells { count, .. } => (Axis::Cols, count),
         // A move takes ranges whole, which `rehost_rule` handles by their offset.
         Edit::Move { .. } | Edit::MoveToSheet { .. } => return c,
     };

@@ -341,6 +341,16 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
         }
+        for q in &mut cx.wb.queries {
+            let loaded = q.load.table.as_mut();
+            let read = match &mut q.source {
+                gridcraft_model::query::QuerySource::CurrentWorkbook { name } => Some(name),
+                _ => None,
+            };
+            for n in loaded.into_iter().chain(read).filter(|n| n.eq_ignore_ascii_case(&old)) {
+                n.clone_from(&name);
+            }
+        }
         crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| rename(sheet_of.get(&host.to_ascii_lowercase()).copied(), e))?;
         cx.structural = true;
         Ok(Json::Null)

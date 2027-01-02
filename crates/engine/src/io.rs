@@ -1118,6 +1118,17 @@ const MAX_READ_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
+    read_capped(path, MAX_READ_BYTES, "files larger than 2 GB aren't supported")
+}
+
+/// [`read_file`], refusing files of more than `max` bytes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_file_capped(path: &str, max: u64) -> Result<Vec<u8>> {
+    read_capped(path, max.min(MAX_READ_BYTES), &format!("{path} is larger than {} MB", max / (1024 * 1024)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_capped(path: &str, max: u64, too_large: &str) -> Result<Vec<u8>> {
     use std::io::Read;
     script_sandbox_check(path)?;
     let f = crate::file_access::open_read(path).map_err(EngineError::Other)?;
@@ -1127,10 +1138,10 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
         return Err(EngineError::Other(format!("{path}: only regular files can be opened")));
     }
     let mut buf = Vec::new();
-    let mut limited = (&f).take(MAX_READ_BYTES + 1);
+    let mut limited = (&f).take(max.saturating_add(1));
     limited.read_to_end(&mut buf).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    if buf.len() as u64 > MAX_READ_BYTES {
-        return Err(EngineError::Other("files larger than 2 GB aren't supported".into()));
+    if buf.len() as u64 > max {
+        return Err(EngineError::Other(too_large.into()));
     }
     Ok(buf)
 }
@@ -1139,6 +1150,24 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     script_sandbox_check(path)?;
     Err(EngineError::Other(format!("{path}: no file system in the browser")))
+}
+
+/// The files in the folder at `path` and its subfolders whose names `wanted` accepts, by their
+/// full paths, in the same order every time. More than `max` is an error.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn list_files(path: &str, max: usize, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    script_sandbox_check(path)?;
+    crate::file_access::list_files(path, max, wanted).map_err(EngineError::Other)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn list_files(path: &str, _max: usize, _wanted: impl Fn(&str) -> bool) -> Result<Vec<String>> {
+    read_file(path).map(|_| vec![])
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn read_file_capped(path: &str, _max: u64) -> Result<Vec<u8>> {
+    read_file(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

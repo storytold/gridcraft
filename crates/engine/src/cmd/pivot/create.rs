@@ -1,8 +1,8 @@
 use super::fields::{AreaPlacement, add_to_area, in_axes};
 use super::params::{func_name, func_param, group_name, group_param, layout_name, show_as_name, sort_name};
 use super::{
-    Arc, Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotField, PivotTable, RangeRef, Result, Session, Sheet, StyleId, Workbook,
-    bad, bool_param, cell_param, current_region, edit, find_pivot, json, other, pv, str_param, with,
+    Cell, CellRef, Ctx, EngineError, Json, NumFmt, PivotDateGroup, PivotField, PivotTable, RangeRef, Result, Session, StyleId, Workbook, bad,
+    bool_param, cell_param, current_region, edit, find_pivot, json, other, pv, str_param, with,
 };
 
 // ---------------------------------------------------------------- insert
@@ -215,14 +215,7 @@ pub(super) fn insert_pivot(s: &mut Session, p: &Json) -> Result<Json> {
 fn insert_sheet_before_active(cx: &mut Ctx) -> usize {
     let at = cx.wb.active_sheet().min(cx.wb.sheets.len());
     let nm = cx.wb.next_sheet_name();
-    cx.wb.sheets.insert(at, Arc::new(Sheet::new(nm)));
-    for n in cx.wb.names_mut().iter_mut() {
-        if let Some(sc) = n.scope.as_mut()
-            && *sc >= at
-        {
-            *sc += 1;
-        }
-    }
+    crate::cmd::sheet::insert_empty_sheet(&mut cx.wb, at, nm);
     at
 }
 
