@@ -18,9 +18,9 @@ fn mode(code: f64) -> Result<(bool, bool), CellError> {
 }
 
 /// Rows and columns (first, last) holding a non-blank value in a row-major grid.
-fn bounds(values: &[Value], width: usize) -> Option<((usize, usize), (usize, usize))> {
+fn bounds<'a>(values: impl Iterator<Item = &'a Value>, width: usize) -> Option<((usize, usize), (usize, usize))> {
     let mut b: Option<((usize, usize), (usize, usize))> = None;
-    for (i, v) in values.iter().enumerate() {
+    for (i, v) in values.enumerate() {
         if matches!(v, Value::Empty) {
             continue;
         }
@@ -101,8 +101,9 @@ impl Evaluator<'_> {
                     let col = |c: CellRef| (c.col - part.start.col) as usize;
                     ((row(nonempty.start), row(nonempty.end)), (col(nonempty.start), col(nonempty.end)))
                 } else {
+                    // One scalar per cell, also where a JSON cell stores an array.
                     let values = self.host.range_values(a.sheet, part);
-                    bounds(&values, w).ok_or(CellError::Calc)?
+                    bounds(values.iter().map(Value::scalar_leaf), w).ok_or(CellError::Calc)?
                 };
                 let (h_all, w_all) = (a.range.height() as usize, a.range.width() as usize);
                 let (kr0, kr1) = keep(h_all, (r0, r1), rows);
@@ -114,7 +115,7 @@ impl Evaluator<'_> {
                 if none {
                     return Ok(Ev::V(Value::Array(arr)));
                 }
-                let ((r0, r1), (c0, c1)) = bounds(&arr.data, arr.cols).ok_or(CellError::Calc)?;
+                let ((r0, r1), (c0, c1)) = bounds(arr.data.iter(), arr.cols).ok_or(CellError::Calc)?;
                 let (kr0, kr1) = keep(arr.rows, (r0, r1), rows);
                 let (kc0, kc1) = keep(arr.cols, (c0, c1), cols);
                 let mut data = Vec::with_capacity((kr1 + 1 - kr0) * (kc1 + 1 - kc0));

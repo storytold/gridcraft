@@ -114,8 +114,8 @@ impl Arg {
 pub trait Ctx {
     /// Select the workbook calendar used to interpret and return date serials.
     fn date_system(&self) -> DateSystem;
-    /// The regional format for date text consumed by DATEVALUE and TIMEVALUE. Other worksheet
-    /// functions keep their existing canonical en-US text-to-number coercion.
+    /// The regional format for date/time text consumed by date functions, including implicit
+    /// date serial arguments. Numeric serial text and general arithmetic retain canonical en-US coercion.
     fn region(&self) -> &gridcraft_core::Region {
         gridcraft_core::region::default_region()
     }
