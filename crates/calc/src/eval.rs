@@ -443,6 +443,11 @@ impl<'h> Evaluator<'h> {
         self
     }
 
+    /// The work this evaluation has left (see [`Evaluator::with_work`]).
+    pub fn work_left(&self) -> u64 {
+        self.work
+    }
+
     /// Whether a spend found too little work left (the formula stopped with `#CALC!`).
     pub fn is_exhausted(&self) -> bool {
         self.exhausted

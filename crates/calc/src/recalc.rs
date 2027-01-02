@@ -1005,6 +1005,30 @@ pub fn evaluate_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> V
     evaluate_expr_at(wb, sheet, at, expr, true)
 }
 
+/// [`evaluate_expr`] with at most `work` units of work (and never more than one formula gets);
+/// returns the value and the work left, so a caller evaluating many formulas can share one
+/// allowance among them. A formula that runs out of work is `#CALC!`.
+pub fn evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, work: u64) -> (Value, u64) {
+    let (value, left) = try_evaluate_expr_with_work(wb, sheet, at, expr, work);
+    (value.unwrap_or(Value::Error(CellError::Calc)), left)
+}
+
+/// Returns None only for exhaustion of the shared allowance, even when an outer function catches the error.
+pub fn try_evaluate_expr_with_work(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr, work: u64) -> (Option<Value>, u64) {
+    let exprs = HashMap::default();
+    let mut rng = 0x1234_5678_9ABC_DEF0u64;
+    let mut host = PassHost::new(wb, &exprs, &mut rng, now_serial());
+    host.one_shot = true;
+    let mut ev = Evaluator::new(&mut host, sheet, at).with_work(work);
+    // The evaluator may grant less than the shared allowance. Only debit what it spent.
+    let granted = ev.work_left();
+    let v = ev.value_root(expr);
+    let left = work - (granted - ev.work_left());
+    // A cell-local refusal can still be handled by the outer function.
+    // Signal scan failure only if the report itself has run out of work.
+    ((!ev.is_exhausted() || left > 0).then_some(v), left)
+}
+
 /// Like [`evaluate_expr`] for a sub-expression of a larger formula (Evaluate Formula's steps): Excel's
 /// snap to zero applies at a formula's root only, so an inner `A1-B1` keeps its IEEE residue.
 pub fn evaluate_inner_expr(wb: &Workbook, sheet: usize, at: CellRef, expr: &Expr) -> Value {

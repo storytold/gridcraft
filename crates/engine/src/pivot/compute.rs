@@ -349,10 +349,14 @@ struct ValueLookup<'a> {
 
 impl ValueLookup<'_> {
     fn get(&self, row_path: &[u32], col_path: &[u32], value_index: usize) -> Option<Value> {
-        let (source, definition) = self.vals.get(value_index)?;
-        let accumulators = self.aggs.get(&(row_path.to_vec(), col_path.to_vec()))?;
+        self.try_get(row_path, col_path, value_index).unwrap_or(Some(Value::Error(CellError::Calc)))
+    }
+
+    fn try_get(&self, row_path: &[u32], col_path: &[u32], value_index: usize) -> Result<Option<Value>, CellError> {
+        let Some((source, definition)) = self.vals.get(value_index) else { return Ok(None) };
+        let Some(accumulators) = self.aggs.get(&(row_path.to_vec(), col_path.to_vec())) else { return Ok(None) };
         match source {
-            ValSrc::Col(_) => accumulators.get(value_index).map(|acc| acc.result(definition.func)),
+            ValSrc::Col(_) => Ok(accumulators.get(value_index).map(|acc| acc.result(definition.func))),
             ValSrc::Calc(index) => {
                 let sum = |name: &str| -> Value {
                     self.source
@@ -362,7 +366,7 @@ impl ValueLookup<'_> {
                         .map(|acc| acc.result(PivotFunc::Sum))
                         .unwrap_or(Value::Number(0.0))
                 };
-                Some(self.calc.value(self.wb, *index, &sum))
+                self.calc.try_value(self.wb, *index, &sum).map(Some).ok_or(CellError::Calc)
             }
         }
     }
@@ -377,8 +381,17 @@ struct ShowContext<'a> {
     cache: &'a ShowCache,
 }
 
-fn number(value: &Option<Value>) -> Option<f64> {
-    value.as_ref().and_then(Value::as_f64)
+// None aborts the whole group on exhaustion. Other missing or nonnumeric cells
+// still contribute nothing. Cache the refusal so later cells cannot use a partial group.
+fn scan_number(value: Result<Option<Value>, CellError>) -> Option<Option<f64>> {
+    Some(value.ok()?.as_ref().and_then(Value::as_f64))
+}
+
+#[cfg(test)]
+#[test]
+fn a_source_calc_error_does_not_abort_the_scan() {
+    assert_eq!(scan_number(Ok(Some(Value::Error(CellError::Calc)))), Some(None));
+    assert_eq!(scan_number(Err(CellError::Calc)), None);
 }
 
 fn ratio(a: Value, b: Option<Value>) -> Value {
@@ -402,9 +415,9 @@ type ItemsByRest = HashMap<(Vec<u32>, Vec<u32>), Vec<u32>>;
 #[derive(Default)]
 struct ShowCache {
     /// Ranked values' sibling numbers, sorted ascending without repeats, by (parent, column, value).
-    ranks: std::cell::RefCell<HashMap<ShowKey, Vec<f64>>>,
+    ranks: std::cell::RefCell<HashMap<ShowKey, Option<Vec<f64>>>>,
     /// Running totals by top-level item, with the total of all of them, by (rest of path, column, value).
-    running: std::cell::RefCell<HashMap<ShowKey, RunningTotals>>,
+    running: std::cell::RefCell<HashMap<ShowKey, Option<RunningTotals>>>,
     /// The top-level items that have a row path ending in `rest` (with column path `col`), in
     /// top-level order, by (`rest`, `col`): built once from the report's cells, so a running total
     /// visits the items that can hold a number, not every top-level item per distinct `rest`.
@@ -433,7 +446,7 @@ fn running_total(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>
         map
     });
     let mut cache = context.cache.running.borrow_mut();
-    let (by_item, all) = cache.entry((rest.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
+    let totals = cache.entry((rest.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
         let mut total = 0.0;
         let mut by_item = HashMap::new();
         for item in items_by_rest.get(&(rest.to_vec(), context.col_path.to_vec())).into_iter().flatten() {
@@ -441,12 +454,13 @@ fn running_total(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>
             path.push(*item);
             path.extend_from_slice(rest);
             // An item with no number here adds nothing and is not stored (the shown cell always has one).
-            let Some(value) = number(&lookup.get(&path, context.col_path, context.value_index)) else { continue };
+            let Some(value) = scan_number(lookup.try_get(&path, context.col_path, context.value_index))? else { continue };
             total += value;
             by_item.entry(*item).or_insert(total);
         }
-        (by_item, total)
+        Some((by_item, total))
     });
+    let Some((by_item, all)) = totals else { return Value::Error(CellError::Calc) };
     Value::number(by_item.get(first).copied().unwrap_or(*all))
 }
 
@@ -455,21 +469,19 @@ fn ranked_value(raw: Value, lookup: &ValueLookup<'_>, context: &ShowContext<'_>)
     let Some(me) = raw.as_f64() else { return raw };
     let mut cache = context.cache.ranks.borrow_mut();
     let sorted = cache.entry((parent.to_vec(), context.col_path.to_vec(), context.value_index)).or_insert_with(|| {
-        let mut all: Vec<f64> = context
-            .siblings
-            .get(parent)
-            .into_iter()
-            .flatten()
-            .filter_map(|sibling| {
-                let mut path = parent.to_vec();
-                path.push(*sibling);
-                number(&lookup.get(&path, context.col_path, context.value_index))
-            })
-            .collect();
+        let mut all = Vec::new();
+        for sibling in context.siblings.get(parent).into_iter().flatten() {
+            let mut path = parent.to_vec();
+            path.push(*sibling);
+            if let Some(value) = scan_number(lookup.try_get(&path, context.col_path, context.value_index))? {
+                all.push(value);
+            }
+        }
         all.sort_by(f64::total_cmp);
         all.dedup();
-        all
+        Some(all)
     });
+    let Some(sorted) = sorted else { return Value::Error(CellError::Calc) };
     // Excel's ranks are dense: ties share a rank and the next value takes the next one
     // (5, 4, 3, 3, 4 rank 1, 2, 3, 3, 2), so count the distinct larger values.
     let larger = sorted.len() - sorted.partition_point(|value| *value <= me);
@@ -911,7 +923,8 @@ fn fill_line_values(
         let (Some(spec), Some(vi)) = (specs.get(*si), &line_vi) else { continue };
         let Some((_, vdef)) = vals.get(*vi) else { continue };
         let cp = spec.path.as_slice();
-        let Some(raw) = lookup.get(rp, cp, *vi) else {
+        let result = lookup.try_get(rp, cp, *vi);
+        let Some(raw) = result.transpose() else {
             // No records: blank, or the "For empty cells show" caption (a number when it
             // reads as one, as Excel stores `missingCaption="0"`).
             if let Some(c) = &pt.empty_caption {
@@ -922,7 +935,11 @@ fn fill_line_values(
             continue;
         };
         let context = ShowContext { row_path: rp, col_path: cp, value_index: *vi, level0, siblings, cache: show_cache };
-        let shown = show_value(vdef, raw, lookup, &context);
+        // Preserve a refusal even on Rank grand totals, whose normal result is blank.
+        let shown = match raw {
+            Ok(value) => show_value(vdef, value, lookup, &context),
+            Err(error) => Value::Error(error),
+        };
         if data.len() >= MAX_INDEXED_CELLS {
             return Err(format!("A PivotTable report can have at most {MAX_INDEXED_CELLS} value cells."));
         }

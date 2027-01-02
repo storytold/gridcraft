@@ -153,6 +153,9 @@ pub fn compile(formula: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<
             Expr::Name(n) if n.starts_with(PREFIX) => {}
             Expr::Name(n) => problem = Some(format!("There's no field named '{n}'.")),
             Expr::Ref(_) | Expr::Struct(_) => problem = Some("A calculated field can't refer to cells or tables; use field names.".into()),
+            // A reference built from text is a reference all the same, and the one way to a range
+            // whose array an operator or ROW/COLUMN builds for almost no work.
+            Expr::Call(f, _) if f.as_str() == "INDIRECT" => problem = Some("A calculated field can't use INDIRECT: it refers to cells.".into()),
             // Evaluated once per group and per report, with only the first value kept: Excel does not
             // allow functions that need arrays in a calculated field, and these build one from scalars.
             Expr::Call(f, _) if matches!(f.as_str(), "SEQUENCE" | "RANDARRAY" | "MAKEARRAY" | "EXPAND" | "MUNIT") => {
@@ -178,8 +181,25 @@ fn literal(v: &Value) -> Expr {
     }
 }
 
+/// Work units a PivotTable's calculated fields may spend in all, over every report value (one
+/// formula alone gets at most `16 * MAX_CELLS`, the calculation engine's limit for a cell). A
+/// formula like `Sales*0.1` costs a few units, so this is far above any ordinary report; a
+/// report whose formulas use it up shows `#CALC!` in the values still to be computed. It counts the
+/// work the evaluator charges; the cells an operator over array constants builds are not charged.
+pub const PIVOT_CALC_WORK: u64 = 1 << 32;
+
 /// Evaluates a compiled formula with the given field values (in `refs` order).
 pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
+    eval_with_work(wb, c, args, PIVOT_CALC_WORK).0
+}
+
+/// [`eval`] with at most `work` units of work; returns the value and the work left.
+pub fn eval_with_work(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) -> (Value, u64) {
+    let (value, left) = try_eval(wb, c, args, work);
+    (value.unwrap_or(Value::Error(CellError::Calc)), left)
+}
+
+fn try_eval(wb: &Workbook, c: &Compiled, args: &[Value], work: u64) -> (Option<Value>, u64) {
     let expr = if c.refs.is_empty() {
         c.body.clone()
     } else {
@@ -191,16 +211,20 @@ pub fn eval(wb: &Workbook, c: &Compiled, args: &[Value]) -> Value {
         call.push(c.body.clone());
         Expr::Call("LET".into(), call)
     };
-    match gridcraft_calc::recalc::evaluate_expr(wb, 0, CellRef::default(), &expr).scalar() {
+    let (v, left) = gridcraft_calc::recalc::try_evaluate_expr_with_work(wb, 0, CellRef::default(), &expr, work);
+    let scalar = v.map(|v| match v.scalar() {
         Value::Empty => Value::Number(0.0),
         v => v,
-    }
+    });
+    (scalar, left)
 }
 
 /// A PivotTable's calculated fields, compiled against its source headers.
 pub struct CalcSet {
     names: Vec<String>,
     compiled: Vec<Result<Compiled, String>>,
+    /// What is left of [`PIVOT_CALC_WORK`], shared by every value this set computes.
+    work: std::sync::atomic::AtomicU64,
 }
 
 impl CalcSet {
@@ -211,7 +235,7 @@ impl CalcSet {
             headers.iter().chain(names.iter()).find(|h| h.trim().eq_ignore_ascii_case(n)).cloned()
         };
         let compiled = pt.calculated_fields.iter().take(MAX_CALC_FIELDS).map(|c| compile(&c.formula, &lookup)).collect();
-        CalcSet { names, compiled }
+        CalcSet { names, compiled, work: std::sync::atomic::AtomicU64::new(PIVOT_CALC_WORK) }
     }
 
     pub fn index(&self, name: &str) -> Option<usize> {
@@ -274,22 +298,44 @@ impl CalcSet {
         false
     }
 
+    /// Evaluates one formula against the shared allowance and takes what it used from it.
+    fn spend_eval(&self, wb: &Workbook, c: &Compiled, args: &[Value]) -> Option<Value> {
+        use std::sync::atomic::Ordering;
+        let allowed = self.work.load(Ordering::Relaxed);
+        let (v, left) = try_eval(wb, c, args, allowed);
+        let used = allowed.saturating_sub(left.min(allowed));
+        let _ = self.work.try_update(Ordering::Relaxed, Ordering::Relaxed, |w| Some(w.saturating_sub(used)));
+        v
+    }
+
     /// The value of calculated field `i` for one report cell; `sum` gives a source field's sum
     /// over that cell's records.
     pub fn value(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value) -> Value {
+        self.try_value(wb, i, sum).unwrap_or(Value::Error(CellError::Calc))
+    }
+
+    pub(crate) fn try_value(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value) -> Option<Value> {
         let mut memo: Vec<Option<Value>> = vec![None; self.names.len()];
         let mut active = vec![false; self.names.len()];
         self.value_in(wb, i, sum, &mut memo, &mut active, 0)
     }
 
-    fn value_in(&self, wb: &Workbook, i: usize, sum: &dyn Fn(&str) -> Value, memo: &mut [Option<Value>], active: &mut [bool], depth: usize) -> Value {
+    fn value_in(
+        &self,
+        wb: &Workbook,
+        i: usize,
+        sum: &dyn Fn(&str) -> Value,
+        memo: &mut [Option<Value>],
+        active: &mut [bool],
+        depth: usize,
+    ) -> Option<Value> {
         if let Some(Some(v)) = memo.get(i) {
-            return v.clone();
+            return Some(v.clone());
         }
         if depth > MAX_DEPTH || active.get(i).copied().unwrap_or(true) {
-            return Value::Error(CellError::Ref);
+            return Some(Value::Error(CellError::Ref));
         }
-        let Some(Ok(c)) = self.compiled.get(i) else { return Value::Error(CellError::Name) };
+        let Some(Ok(c)) = self.compiled.get(i) else { return Some(Value::Error(CellError::Name)) };
         if let Some(a) = active.get_mut(i) {
             *a = true;
         }
@@ -298,17 +344,17 @@ impl CalcSet {
             .iter()
             .map(|r| match self.index(r) {
                 Some(j) => self.value_in(wb, j, sum, memo, active, depth + 1),
-                None => sum(r),
+                None => Some(sum(r)),
             })
-            .collect();
-        let v = eval(wb, c, &args);
+            .collect::<Option<_>>()?;
+        let v = self.spend_eval(wb, c, &args)?;
         if let Some(a) = active.get_mut(i) {
             *a = false;
         }
         if let Some(m) = memo.get_mut(i) {
             *m = Some(v.clone());
         }
-        v
+        Some(v)
     }
 }
 
@@ -345,6 +391,8 @@ mod tests {
             assert!(compile(f, &fields).unwrap_err().contains("builds an array"), "{f}");
         }
         assert!(compile("=SUM({1,2,3})*Sales", &fields).is_ok(), "an array constant is bounded by the formula's own length");
+        let e = compile("=ROW(INDIRECT(\"R1C1:R1000C1\",FALSE))*Sales", &fields).unwrap_err();
+        assert!(e.contains("INDIRECT"), "a reference built from text is a reference: {e}");
     }
 
     #[test]
@@ -373,5 +421,40 @@ mod tests {
         assert!(set.is_cyclic(0));
         assert_eq!(set.value(&wb, 0, &sum), Value::Error(CellError::Ref));
         assert_eq!(set.source_refs(0), Vec::<String>::new());
+    }
+
+    #[test]
+    fn outer_functions_cannot_hide_exhaustion() {
+        let wb = Workbook::new();
+        let c = Compiled { body: gridcraft_formula::parse("ISREF(1)").unwrap(), refs: vec![] };
+        assert_eq!(eval_with_work(&wb, &c, &[], 1), (Value::Error(CellError::Calc), 0));
+        assert_eq!(try_eval(&wb, &c, &[], 1), (None, 0));
+    }
+
+    #[test]
+    fn the_work_allowance_is_shared_by_every_value_and_runs_out_visibly() {
+        use std::sync::atomic::Ordering;
+        let mut pt = PivotTable::default();
+        pt.calculated_fields.push(gridcraft_model::PivotCalcField { name: "Double".into(), formula: "=Sales*2".into() });
+        let set = CalcSet::new(&pt, &["Sales".to_string()]);
+        let wb = Workbook::new();
+        let sum = |_: &str| Value::Number(10.0);
+        assert_eq!(set.work.load(Ordering::Relaxed), PIVOT_CALC_WORK);
+        assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));
+        assert!(set.work.load(Ordering::Relaxed) > PIVOT_CALC_WORK / 2, "a small expression leaves most of the report budget");
+        // One formula's own limit is cut from what the evaluator is given, not from what it is
+        // charged: a cheap first value must not cost the report that much.
+        let formula_limit = 16 * gridcraft_calc::eval::MAX_CELLS;
+        assert!(set.work.load(Ordering::Relaxed) > PIVOT_CALC_WORK - formula_limit, "a cheap first value uses almost nothing of the allowance");
+        // A small allowance: the values keep coming until it is spent, then every one is #CALC!.
+        set.work.store(40, Ordering::Relaxed);
+        assert_eq!(set.value(&wb, 0, &sum), Value::Number(20.0));
+        let mut calls = 0;
+        while set.value(&wb, 0, &sum) != Value::Error(CellError::Calc) {
+            calls += 1;
+            assert!(calls < 1_000, "the allowance never ran out");
+        }
+        assert_eq!(set.value(&wb, 0, &sum), Value::Error(CellError::Calc));
+        assert_eq!(set.work.load(Ordering::Relaxed), 0);
     }
 }
