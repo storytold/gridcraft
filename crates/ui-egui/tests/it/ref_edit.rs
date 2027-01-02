@@ -2,7 +2,7 @@
 //! button shrinks the dialog to the box while the person selects. Real pointer and keyboard input.
 
 use egui::{Event, Key, Modifiers, PointerButton};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use gridcraft_engine::Session;
 use gridcraft_engine::core::CellRef;
 use gridcraft_ui_egui::control::{Outcome, handle};
