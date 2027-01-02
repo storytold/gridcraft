@@ -519,7 +519,9 @@ fn grow_down(
 ) {
     let new_range = RangeRef::new(t_range.start, CellRef::new(c.row, t_range.end.col));
     let arr = arrays.entry(si).or_insert_with(|| cx.wb.sheet(si).map(multi_cell_arrays).unwrap_or_default());
-    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
+    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range))
+        || cx.wb.sheet(si).is_some_and(|sh| sh.merges.iter().any(|m| m.intersects(&new_range)))
+    {
         return;
     }
     let old_end_row = t_range.end.row;
@@ -658,7 +660,9 @@ fn grow_right(
 ) {
     let new_range = RangeRef::new(t_range.start, CellRef::new(t_range.end.row, c.col));
     let arr = arrays.entry(si).or_insert_with(|| cx.wb.sheet(si).map(multi_cell_arrays).unwrap_or_default());
-    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range)) {
+    if other_ranges.iter().chain(arr.iter()).any(|r| r.intersects(&new_range))
+        || cx.wb.sheet(si).is_some_and(|sh| sh.merges.iter().any(|m| m.intersects(&new_range)))
+    {
         return;
     }
 
@@ -1295,6 +1299,31 @@ mod tests {
         let sh = s.doc().unwrap().wb.sheet(0).unwrap();
         assert_eq!(sh.tables[0].range.a1(), "A1:C2");
         assert_eq!(sh.tables[0].columns.len(), 3);
+    }
+
+    #[test]
+    fn table_does_not_auto_expand_over_merged_cells() {
+        // Both entry into a merge and entry beside a merge must preserve the existing table.
+        for (merge, entry, entry_cell) in [
+            ("A5:B5", "A5", CellRef::new(4, 0)),
+            ("B5:C5", "A5", CellRef::new(4, 0)),
+            ("C2:D3", "C2", CellRef::new(1, 2)),
+            ("C2:D3", "C1", CellRef::new(0, 2)),
+        ] {
+            let mut s = Session::new();
+            s.new_workbook();
+            s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Count"], ["Pear", 4], ["Fig", 11], ["Plum", 7]]})).unwrap();
+            s.execute("insert.table", json!({"range": "A1:B4", "header": true})).unwrap();
+            s.execute("home.mergeCells", json!({"range": merge})).unwrap();
+            s.execute("cell.set", json!({"cell": entry, "input": "Notes"})).unwrap();
+
+            let sh = s.doc().unwrap().wb.sheet(0).unwrap();
+            assert_eq!(sh.tables[0].range.a1(), "A1:B4", "{merge}, {entry}");
+            assert_eq!(sh.tables[0].columns.len(), 2);
+            assert_eq!(sh.merges.len(), 1);
+            assert_eq!(sh.merges[0].a1(), merge);
+            assert_eq!(sh.value(entry_cell), Value::from("Notes"));
+        }
     }
 
     /// A table on A1:B2 with data A3:B5 right below it, outside the table.
