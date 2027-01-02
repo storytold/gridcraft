@@ -318,9 +318,10 @@ pub(super) fn menu_items(app: &mut SheetApp, ui: &mut Ui, items: &[(&str, &str, 
             ui.rule();
             continue;
         }
-        let lang = app.ui.language;
+        let caption = app.ui.language.tr(label);
         // Key tips move host focus directly between rows, including wrapping.
-        let response = ui.add(egui::Button::new(lang.tr(label)).frame_when_inactive(false).min_size(vec2(220.0, 22.0)));
+        let button = egui::Button::new(caption).frame_when_inactive(false).min_size(vec2(220.0, 22.0));
+        let response = crate::hotkeys::menu_button(app, ui, caption, crate::hotkeys::menu_action(id, p), button);
         if let Some(sequence) = keytip_table::item_letter(app.keytips.prefix().unwrap_or_default(), id) {
             keytip(app, ui, sequence, pos2(response.rect.right() - 10.0, response.rect.center().y));
         }

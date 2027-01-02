@@ -12,6 +12,10 @@ use crate::controls::EditorUi as _;
 /// calculation settings are saved with the workbook.
 pub(super) fn options(app: &mut SheetApp, ui: &mut Ui) {
     let lang = app.ui.language;
+    if super::hotkeys::open(ui, lang) {
+        super::hotkeys::page(app, ui);
+        return;
+    }
     section(ui, lang, "Options|General");
     general_options(app, ui, lang);
     ui.add_space(6.0);

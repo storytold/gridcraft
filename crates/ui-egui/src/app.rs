@@ -7,8 +7,8 @@ use super::state::{AfterSave, NoticeKind, OpenWindow, PendingSave, SaveAnswer, S
 use super::updates_ui;
 use super::{
     CellRef, HashMap, INTERFACE_SCALE_MAX, INTERFACE_SCALE_MIN, Json, Notice, Perf, RangeRef, Session, SheetApp, UiRequest, UiState, backstage,
-    clamp_interface_scale, clean_error, control, desktop_theme, dialogs, editor, floating_pictures, formula_bar, formula_locale, grid, i18n, json,
-    keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
+    clamp_interface_scale, clean_error, control, desktop_theme, dialogs, editor, floating_pictures, formula_bar, formula_locale, grid, hotkeys, i18n,
+    json, keytips, macro_ui, panes, pivot_pane, printing, ribbon, tabs, text_box, theme, widgets,
 };
 
 mod clipboard;
@@ -31,6 +31,7 @@ impl SheetApp {
         SheetApp {
             session,
             ui: UiState::default(),
+            mac_shortcuts: cfg!(target_os = "macos"),
             chrome: Chrome::default(),
             views: HashMap::new(),
             editor: None,
@@ -134,6 +135,7 @@ impl SheetApp {
 
     /// Per-frame logic (control channel, screenshots). Call before `ui`.
     pub fn logic(&mut self, ctx: &egui::Context) {
+        self.mac_shortcuts = ctx.os() == egui::os::OperatingSystem::Mac;
         self.ensure_text_width(ctx);
         // A keytip control request lives one frame: the ribbon consumes it during `ui`, and
         // anything that never reached a control (collapsed ribbon, tab switch) is dropped. One
@@ -241,6 +243,8 @@ impl SheetApp {
         }
         // The language the widgets translate with this frame (see `i18n::current`).
         i18n::set_current(&ctx, self.ui.language);
+        // Ribbon tooltips read user shortcuts from here; the buttons themselves only know their name.
+        hotkeys::publish(&ctx, self);
         let t = theme::Tokens::get(&ctx);
         // A host can turn the File tab off while Backstage is already open: close it.
         if !self.chrome.file_tab {

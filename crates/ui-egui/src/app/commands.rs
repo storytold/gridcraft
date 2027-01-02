@@ -394,6 +394,7 @@ impl SheetApp {
                 self.open_dialog(name, p.clone());
                 Ok(json!({"dialog": self.dialog.as_ref().map(|d| d.name())}))
             }
+            "ui.assignHotkey" | "ui.clearHotkey" => crate::hotkeys::update_binding(self, id, p),
             "ui.selectionMode" => {
                 // `{"mode": "extend"}` (F8), `"add"` (Shift+F8) or `"off"`; `{}` reports the mode.
                 match p.get("mode").and_then(Json::as_str) {

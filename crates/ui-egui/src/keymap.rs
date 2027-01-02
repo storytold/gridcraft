@@ -59,7 +59,7 @@ fn borders(preset: &str) -> Shortcut {
 
 /// Navigation keys go by the logical key: with Num Lock off the numpad's arrows and Page Down
 /// report the digit keys (Num6, Num3) as their physical keys.
-fn is_navigation(key: Key) -> bool {
+pub(crate) fn is_navigation(key: Key) -> bool {
     use Key::*;
     matches!(key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown | PageUp | PageDown | Home | End | Insert | Delete)
 }
@@ -337,6 +337,31 @@ pub(crate) fn altgr_text(ctx: &egui::Context, m: Modifiers, mac: bool) -> bool {
     !mac && m.alt && m.ctrl && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))))
 }
 
+/// Return the command that can be moved to free this key, or explain why the grid reserves it.
+pub(crate) fn shortcut_command(shortcut: &Shortcut) -> Result<&'static str, &'static str> {
+    match shortcut {
+        Shortcut::Run("home.numberFormat", params) if params.get("code").and_then(Json::as_str) == Some("0%") => Ok("home.percent"),
+        Shortcut::Run(id, _) => Ok(id),
+        Shortcut::Edit => Ok("edit.beginEdit"),
+        Shortcut::QuickAnalysis => Ok("ui.quickAnalysis"),
+        Shortcut::Dialog(name, params) => crate::hotkeys::dialog_command(name, params).ok_or("That shortcut opens a built-in dialog."),
+        Shortcut::Date => Err("That shortcut inserts the current date."),
+        Shortcut::Time => Err("That shortcut inserts the current time."),
+        Shortcut::FormulaAbove => Err("That shortcut copies the formula from the cell above."),
+        Shortcut::ValueAbove => Err("That shortcut copies the value from the cell above."),
+        Shortcut::ExtendToStart => Err("That shortcut extends the selection to the start of the sheet."),
+        Shortcut::ExtendToEnd => Err("That shortcut extends the selection to the last used cell."),
+        Shortcut::ExtendToRowStart => Err("That shortcut extends the selection to the start of the row."),
+        Shortcut::ScreenRight => Err("That shortcut moves one screen right."),
+        Shortcut::ScreenLeft => Err("That shortcut moves one screen left."),
+        Shortcut::ContextMenu => Err("That shortcut opens the cell context menu."),
+        Shortcut::DropDown => Err("That shortcut opens the cell's drop-down list."),
+        Shortcut::Zoom(step) if *step > 0 => Err("That shortcut zooms in."),
+        Shortcut::Zoom(_) => Err("That shortcut zooms out."),
+        Shortcut::PythonMode => Err("That shortcut toggles Python mode."),
+    }
+}
+
 /// Handles a key press in the grid. Returns whether it was a shortcut.
 pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physical: Option<Key>, m: Modifiers, geo: &Geo, sh: &Sheet) -> bool {
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
@@ -344,6 +369,11 @@ pub(crate) fn dispatch(app: &mut SheetApp, ctx: &egui::Context, key: Key, physic
         return false;
     }
     let Some(shortcut) = lookup(key, physical, m, mac) else { return false };
+    // A command the user moved no longer answers its old chord. Consuming it keeps the ribbon
+    // from running the same key afterwards.
+    if shortcut_command(&shortcut).is_ok_and(|id| app.ui.command_hotkeys.contains_key(id)) {
+        return true;
+    }
     let (active, anchor) = app.session.active().map(|d| (d.selection.active, d.selection.anchor)).unwrap_or_default();
     match shortcut {
         Shortcut::Run(id, params) => {

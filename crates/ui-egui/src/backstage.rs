@@ -22,6 +22,7 @@ use crate::icons::{self, Icon};
 use crate::printing::PageRange;
 use crate::theme::{self, Tokens};
 
+mod hotkeys;
 mod options;
 mod print;
 

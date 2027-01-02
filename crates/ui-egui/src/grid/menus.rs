@@ -232,7 +232,7 @@ pub(super) fn context_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     ui.rule();
                     continue;
                 }
-                if ui.add(crate::controls::Action::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
+                if crate::hotkeys::context_action(app, ui, lang.tr(label), id, 190.0).clicked() {
                     close = true;
                     match id {
                         "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),
@@ -495,7 +495,7 @@ pub(super) fn object_menu(app: &mut SheetApp, ui: &mut egui::Ui) {
                     ui.rule();
                     continue;
                 }
-                if ui.add(crate::controls::Action::new(lang.tr(label)).frame(false).min_size(vec2(190.0, 20.0))).clicked() {
+                if crate::hotkeys::context_action(app, ui, lang.tr(label), action, 190.0).clicked() {
                     close = true;
                     match action {
                         "ui:selectData" => app.open_dialog("selectData", json!({"chart": id})),
@@ -622,7 +622,7 @@ pub(super) fn header_menu(app: &mut SheetApp, ui: &mut egui::Ui, was_open: bool)
                     ui.rule();
                     continue;
                 }
-                if ui.add(crate::controls::Action::new(lang.tr(label)).frame(false).min_size(vec2(180.0, 20.0))).clicked() {
+                if crate::hotkeys::context_action(app, ui, lang.tr(label), id, 180.0).clicked() {
                     close = true;
                     match id {
                         "ui:pasteSpecial" => app.open_dialog("pasteSpecial", json!({})),

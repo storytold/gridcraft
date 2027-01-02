@@ -166,6 +166,7 @@ pub(super) fn home(app: &mut SheetApp, ui: &mut Ui) {
                 act(app, "home.italic", json!({}));
             }
             let (u, ua) = split_button(ui, Icon::Underline, None, "Underline");
+            ua.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), app.ui.language.tr("Underline options")));
             control_keytip(app, ui, &ua, "home.underline");
             if u {
                 act(app, "home.underline", json!({}));

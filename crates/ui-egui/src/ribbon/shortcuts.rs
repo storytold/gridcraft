@@ -1,5 +1,45 @@
 use super::{Key, Modifiers, SheetApp, json};
 
+/// The command a ribbon shortcut runs for this key, when that does not depend on the selection.
+/// Insert and delete stay out: those pick a command from the selection, and each branch checks
+/// the binding itself.
+pub(crate) fn bound_command(key: Key, m: Modifiers) -> Option<&'static str> {
+    let shift = m.shift;
+    Some(match key {
+        Key::B => "home.bold",
+        Key::I => "home.italic",
+        Key::U => "home.underline",
+        Key::Z if shift => "edit.redo",
+        Key::Z => "edit.undo",
+        Key::Y => "edit.redo",
+        Key::A => "edit.selectAll",
+        Key::D => "edit.fillDown",
+        Key::R => "edit.fillRight",
+        Key::S if shift => "file.saveAs",
+        Key::S => "file.save",
+        Key::O => "file.open",
+        Key::N => "file.new",
+        Key::W => "file.close",
+        Key::P => "file.print",
+        Key::K => "insert.link",
+        Key::F if shift => "data.filter",
+        Key::F => "edit.find",
+        Key::H => "edit.replace",
+        Key::G => "edit.goTo",
+        Key::T if shift => "formulas.autoSum",
+        Key::T => "insert.table",
+        Key::E => "edit.flashFill",
+        Key::Q if !shift && !m.alt && !m.mac_cmd => "ui.quickAnalysis",
+        Key::Num1 => "home.formatCells",
+        Key::Num9 if shift => "home.unhideRows",
+        Key::Num9 => "home.hideRows",
+        Key::Num0 if shift => "home.unhideColumns",
+        Key::Num0 => "home.hideColumns",
+        Key::Backtick => "formulas.showFormulas",
+        _ => return None,
+    })
+}
+
 /// Ctrl+Q (Control+Q in Excel for Mac): Quick Analysis. A single cell has nothing to analyse,
 /// which is not worth an alert, but several areas deserve to be told why nothing opened.
 pub(crate) fn quick_analysis(app: &mut SheetApp) {
@@ -12,6 +52,10 @@ pub(crate) fn quick_analysis(app: &mut SheetApp) {
 
 /// Command-key shortcuts when the grid has focus.
 pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
+    // A command the user moved no longer answers this chord. Its new chord is handled first.
+    if bound_command(key, m).is_some_and(|id| app.ui.command_hotkeys.contains_key(id)) {
+        return;
+    }
     let shift = m.shift;
     let id: Option<(&str, serde_json::Value)> = match key {
         Key::B => Some(("home.bold", json!({}))),
@@ -71,6 +115,7 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Minus => match whole_lines(app) {
             Some(true) => Some(("home.deleteRows", json!({}))),
             Some(false) => Some(("home.deleteColumns", json!({}))),
+            None if app.ui.command_hotkeys.contains_key("home.deleteCells") => None,
             None => {
                 app.open_dialog("deleteCells", json!({}));
                 None
@@ -81,6 +126,7 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         Key::Plus | Key::Equals if shift || key == Key::Plus => match whole_lines(app).filter(|_| single_area(app)) {
             Some(true) => Some(("home.insertRows", json!({}))),
             Some(false) => Some(("home.insertColumns", json!({}))),
+            None if app.ui.command_hotkeys.contains_key("home.insertCells") => None,
             None => {
                 app.open_dialog("insertCells", json!({}));
                 None
@@ -104,8 +150,12 @@ pub fn shortcut(app: &mut SheetApp, key: Key, m: Modifiers) {
         _ => None,
     };
     if let Some((id, p)) = id {
-        app.run_or_alert(id, p);
-        app.grid.ensure_visible = true;
+        // Insert and delete choose the command from the selection, so the check is here rather
+        // than in `bound_command`.
+        if !app.ui.command_hotkeys.contains_key(id) {
+            app.run_or_alert(id, p);
+            app.grid.ensure_visible = true;
+        }
     }
 }
 
