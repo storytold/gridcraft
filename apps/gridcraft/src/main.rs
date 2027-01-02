@@ -3,7 +3,7 @@
 //! Usage: `gridcraft [--control <port> [--control-token <token>] [--automation-read-root <dir>]
 //! [--automation-write-root <dir>]] [--sample <name>] [--region <tag>] [files…]`
 //!
-//! `--region <tag>` (or `--region=<tag>`) overrides the saved format region for this launch
+//! `--region <tag>` (or `--region=<tag>`) overrides the saved format and date-text region for this launch
 //! before the first workbook recalculation. Native windows normally use the system region.
 //! This choice is independent of interface language and does not change canonical command input.
 //!

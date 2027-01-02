@@ -18,7 +18,7 @@ mod lambda;
 mod reference_fns;
 mod special;
 
-use array::{binary_scalar_snapped, map_unary};
+use array::{binary_scalar_snapped, binary_values_in, map_unary};
 pub use array::{binary_values, zip2};
 pub use call::{CallGives, call_gives};
 pub use format::r1c1_to_a1;
@@ -337,7 +337,7 @@ impl Ctx for FnCtx<'_, '_> {
     fn date_system(&self) -> gridcraft_core::DateSystem {
         self.ev.host.workbook().date_system
     }
-    /// Expose the workbook runtime region to DATEVALUE and TIMEVALUE.
+    /// Expose the workbook runtime region to date and time functions.
     fn region(&self) -> &gridcraft_core::Region {
         self.ev.host.workbook().region
     }
@@ -491,8 +491,8 @@ impl<'h> Evaluator<'h> {
                 let x = self.value(a);
                 let y = self.value(b);
                 self.depth -= 1;
-                let sys = self.host.workbook().date_system;
-                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, sys))
+                let wb = self.host.workbook();
+                zip2(&x, &y, |l, r| binary_scalar_snapped(*op, l, r, wb.date_system, wb.region))
             }
             _ => self.value(e),
         }
@@ -547,9 +547,16 @@ impl<'h> Evaluator<'h> {
         }
     }
 
+    /// What a formula sees of a referenced cell. A cell in a JSON workbook can store an array: it
+    /// contributes its top-left scalar, as it does once saved to XLSX. The stored value is untouched.
+    fn cell_view(v: Value) -> Value {
+        if matches!(v, Value::Array(_)) { v.scalar_leaf().clone() } else { v }
+    }
+
+    /// The values of one area: a scalar for one cell, otherwise an array with one scalar per cell.
     pub fn area_value(&mut self, a: &Area) -> Value {
         if a.range.is_single() {
-            return self.host.cell_value(a.sheet, a.range.start);
+            return Self::cell_view(self.host.cell_value(a.sheet, a.range.start));
         }
         // A reference keeps its size, so the array has its shape and its blanks count
         // (`=A1:A10`, `SUMPRODUCT(--(A1:A10=""))`).
@@ -561,7 +568,7 @@ impl<'h> Evaluator<'h> {
         if !self.spend((h as u64) * (w as u64)) {
             return Value::Error(CellError::Calc);
         }
-        let data = self.host.range_values(a.sheet, range);
+        let data = self.host.range_values(a.sheet, range).into_iter().map(Self::cell_view).collect();
         Array::new(h, w, data).map(Value::from).unwrap_or(Value::Error(CellError::Value))
     }
 
@@ -817,17 +824,18 @@ impl<'h> Evaluator<'h> {
             return match ev {
                 Ev::R(areas) => match areas.as_slice() {
                     [a] => match self.implicit_intersect(a) {
-                        Some(c) => Ev::V(self.host.cell_value(a.sheet, c)),
+                        // The selected cell can itself hold an array in a JSON workbook.
+                        Some(c) => Ev::V(self.host.cell_value(a.sheet, c).scalar_leaf().clone()),
                         None => err(CellError::Value),
                     },
                     _ => err(CellError::Value),
                 },
-                Ev::V(v) => Ev::V(v.scalar()),
+                Ev::V(v) => Ev::V(v.scalar_leaf().clone()),
                 l => l,
             };
         }
         let v = self.value(x);
-        let sys = self.host.workbook().date_system;
+        let wb = self.host.workbook();
         Ev::V(map_unary(
             &v,
             &|n| match op {
@@ -837,7 +845,8 @@ impl<'h> Evaluator<'h> {
                 UnOp::At | UnOp::Spill | UnOp::Trim(_) => Value::number(n),
             },
             op == UnOp::Plus,
-            sys,
+            wb.date_system,
+            wb.region,
         ))
     }
 
@@ -938,7 +947,8 @@ impl<'h> Evaluator<'h> {
                 let mut acc = self.value(left);
                 while let Some((o, r)) = rest.pop() {
                     let y = self.value(r);
-                    acc = binary_values(o, &acc, &y, self.host.workbook().date_system);
+                    let wb = self.host.workbook();
+                    acc = binary_values_in(o, &acc, &y, wb.date_system, wb.region);
                 }
                 Ev::V(acc)
             }
