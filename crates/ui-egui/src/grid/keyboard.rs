@@ -222,9 +222,8 @@ fn duplicate_clipboard_key(event: &egui::Event, clipboard: &[egui::Key], mac: bo
 /// Runs a user binding for this key. AltGr text is not a shortcut.
 fn run_overridden_shortcut(app: &mut SheetApp, ctx: &egui::Context, key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifiers) -> bool {
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-    // Delete on a selected drawing always belongs to the drawing, even if another command
-    // took the cell shortcut after Clear Contents was moved.
-    if (key == egui::Key::Delete && app.selected_object.is_some()) || crate::keymap::altgr_text(ctx, modifiers, mac) {
+    // Both deletion keys belong to a selected drawing, even when rebound for cells.
+    if (matches!(key, egui::Key::Delete | egui::Key::Backspace) && app.selected_object.is_some()) || crate::keymap::altgr_text(ctx, modifiers, mac) {
         return false;
     }
     let Some(id) = crate::hotkeys::matched(ctx, key, physical, modifiers) else {

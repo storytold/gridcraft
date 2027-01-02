@@ -62,6 +62,8 @@ fn an_override_runs_before_the_builtin_and_clear_restores_it() {
 fn command_search_and_the_cell_menu_show_the_current_shortcut() {
     let mut h = harness();
     hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.copy", "F8", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.insertCells", "F13", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.deleteCells", "F14", false).unwrap();
     h.state_mut().open_dialog("commandSearch", serde_json::json!({}));
     h.run_steps(4);
     h.state_mut().dialog.as_mut().unwrap().search = "edit.copy".into();
@@ -82,6 +84,10 @@ fn command_search_and_the_cell_menu_show_the_current_shortcut() {
         h.run_steps(2);
     }
     h.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+    for (label, keys) in [("Insert\u{2026}", "F13"), ("Delete\u{2026}", "F14")] {
+        let item = h.get_by_role_and_label(egui::accesskit::Role::Button, label);
+        assert_eq!(item.accesskit_node().data().keyboard_shortcut(), Some(keys), "{label}");
+    }
     let copy = h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy");
     assert_eq!(copy.accesskit_node().data().keyboard_shortcut(), Some("F8"));
     copy.hover();
@@ -235,19 +241,68 @@ fn altgr_text_does_not_run_a_custom_shortcut() {
 }
 
 #[test]
+fn markdown_shortcut_copies_the_selection_to_the_host() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.copyMarkdown", "F13", false).unwrap();
+    h.key_down(Key::F13);
+    h.step();
+    let copies: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies, ["| 1 |\n| --- |\n"]);
+}
+
+#[test]
+fn ribbon_shortcuts_distinguish_actions_with_parameters() {
+    use egui::accesskit::Role;
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.pasteSpecial", "F13", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.doubleUnderline", "F14", false).unwrap();
+    h.get_by_label("Paste options").click();
+    h.run_steps(3);
+    for label in ["Paste Values", "Paste Formulas", "Paste Formatting", "Transpose", "Paste Link"] {
+        assert_eq!(h.get_by_role_and_label(Role::Button, label).accesskit_node().data().keyboard_shortcut(), None, "{label}");
+    }
+    let special = h.get_by_role_and_label(Role::Button, "Paste Special\u{2026}");
+    assert_eq!(special.accesskit_node().data().keyboard_shortcut(), Some("F13"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("Underline options").click();
+    h.run_steps(3);
+    let double = h.get_by_role_and_label(Role::Button, "Double Underline");
+    assert_eq!(double.accesskit_node().data().keyboard_shortcut(), Some("F14"));
+}
+
+#[test]
 fn delete_still_removes_selected_objects_after_rebinding() {
+    check_object_deletion(Key::Delete);
+}
+
+#[test]
+fn backspace_still_removes_selected_objects_after_rebinding() {
+    check_object_deletion(Key::Backspace);
+}
+
+fn check_object_deletion(delete_key: Key) {
     use gridcraft_engine::model::{ObjKind, ObjRef};
     let mut h = harness();
     let shape = h.state_mut().session.execute("insert.shape", serde_json::json!({"kind":"rectangle","at":"C3","width":100,"height":60})).unwrap();
     let id = shape["shape"].as_u64().unwrap() as u32;
     h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Shape, id));
     hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.clearContents", "F6", false).unwrap();
-    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", "Delete", false).unwrap();
-    key(&mut h, Key::Delete, Modifiers::NONE);
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", delete_key.name(), false).unwrap();
+    key(&mut h, delete_key, Modifiers::NONE);
     assert!(h.state().selected_object.is_none());
     assert!(!style(&h, "A1").font.bold);
     assert_eq!(a1(&h), Value::Number(1.0));
-    key(&mut h, Key::Delete, Modifiers::NONE);
+    key(&mut h, delete_key, Modifiers::NONE);
     assert!(style(&h, "A1").font.bold);
 }
 

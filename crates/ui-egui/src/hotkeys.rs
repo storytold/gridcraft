@@ -69,6 +69,8 @@ pub(crate) fn open_command_dialog(app: &mut SheetApp, id: &str) -> bool {
 /// Menu and dialog actions that run a catalog command, so a binding can show on that item.
 const ACTION_COMMANDS: &[(&str, &str)] = &[
     ("ui:pasteSpecial", "edit.pasteSpecial"),
+    ("ui:insertCells", "home.insertCells"),
+    ("ui:deleteCells", "home.deleteCells"),
     ("ui:formatCells", "home.formatCells"),
     ("ui:defineName", "formulas.defineName"),
     ("ui:insertLink", "insert.link"),
@@ -245,7 +247,7 @@ pub(crate) fn matched(ctx: &egui::Context, key: Key, physical: Option<Key>, modi
 /// as the built-in chords do.
 pub fn run(app: &mut SheetApp, ctx: &egui::Context, id: &str) {
     match id {
-        "edit.copy" | "edit.cut" => app.copy_to_clipboard(ctx, id),
+        "edit.copy" | "edit.cut" | "edit.copyMarkdown" => app.copy_to_clipboard(ctx, id),
         "edit.paste" => app.paste_from_clipboard(),
         _ if open_command_dialog(app, id) => {}
         _ => app.run_or_alert(id, serde_json::json!({})),
@@ -322,9 +324,25 @@ fn resolve_action(action: &str) -> Option<&str> {
     gridcraft_engine::find_command(action).map(|spec| spec.id)
 }
 
-/// Find and Replace share a dialog, but only Replace sets the replace flag.
-pub(crate) fn menu_action<'a>(action: &'a str, params: &Json) -> &'a str {
-    action.strip_prefix("dialog:").and_then(|name| dialog_command(name, params)).unwrap_or(action)
+/// A shortcut invokes the default command. Only show it for a parameterized
+/// row when the catalog has a command for exactly that operation.
+pub(crate) fn menu_action<'a>(action: &'a str, params: &Json) -> Option<&'a str> {
+    if params.is_null() || params.as_object().is_some_and(|args| args.is_empty()) {
+        return Some(action);
+    }
+    if params.as_object()?.len() != 1 {
+        return None;
+    }
+    match action {
+        "dialog:find" if params["replace"].is_boolean() => dialog_command("find", params),
+        "dialog:comment" if params["threaded"].is_boolean() => dialog_command("comment", params),
+        "home.underline" => match params["style"].as_str()? {
+            "single" => Some("home.underline"),
+            "double" => Some("home.doubleUnderline"),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Grid menus use Craft actions. Keep the shortcut visible but separate from the accessible label.
@@ -337,9 +355,9 @@ pub(crate) fn context_action(app: &SheetApp, ui: &mut egui::Ui, label: &str, act
 }
 
 /// Ribbon menus use egui buttons so key tips can move host focus between rows.
-pub(crate) fn menu_button(app: &SheetApp, ui: &mut egui::Ui, label: &str, action: &str, button: egui::Button<'_>) -> egui::Response {
+pub(crate) fn menu_button(app: &SheetApp, ui: &mut egui::Ui, label: &str, action: Option<&str>, button: egui::Button<'_>) -> egui::Response {
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
-    let keys = current_shortcut(&app.ui.command_hotkeys, action, mac);
+    let keys = action.and_then(|id| current_shortcut(&app.ui.command_hotkeys, id, mac));
     let button = if let Some(keys) = &keys { button.shortcut_text(keys.as_str()) } else { button };
     let response = ui.add(button);
     menu_response(ui, response, label, keys)
@@ -686,10 +704,21 @@ mod tests {
     }
 
     #[test]
+    fn only_equivalent_menu_variants_show_an_assigned_shortcut() {
+        let mut map = BTreeMap::new();
+        assign(&mut map, "home.underline", "F13", false).unwrap();
+        let shortcut = |action, args| menu_action(action, &args).and_then(|id| current_shortcut(&map, id, false));
+        assert_eq!(shortcut("home.underline", serde_json::json!({"style":"single"})).as_deref(), Some("F13"));
+        assert_eq!(shortcut("home.underline", serde_json::json!({"style":"double"})), None);
+        assert_eq!(shortcut("home.underline", serde_json::json!({"style":"single","on":false})), None);
+        assert_eq!(shortcut("dialog:formatCells", serde_json::json!({"tab":"Alignment"})), None);
+    }
+
+    #[test]
     fn replace_and_find_menu_items_resolve_independently() {
         let mut map = BTreeMap::new();
-        let replace = menu_action("dialog:find", &serde_json::json!({"replace": true}));
-        let find = menu_action("dialog:find", &serde_json::json!({}));
+        let replace = menu_action("dialog:find", &serde_json::json!({"replace": true})).unwrap();
+        let find = menu_action("dialog:find", &serde_json::json!({})).unwrap();
         assert_eq!(current_shortcut(&map, replace, false).as_deref(), Some("Ctrl+H"));
         assign(&mut map, "edit.replace", "F13", false).unwrap();
         assert_eq!(current_shortcut(&map, replace, false).as_deref(), Some("F13"));
