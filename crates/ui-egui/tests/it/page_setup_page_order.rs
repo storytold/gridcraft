@@ -100,9 +100,9 @@ fn page_order_is_translated_where_page_setup_is() {
         assert!(h.query_all_by_label(english).next().is_none(), "{english} is untranslated");
     }
     // Every catalog of GridCraft's own with the dialog's margin labels has the page order too. The
-    // Indian ones are in craft-i18n and may be partial: `indian_page_order_rows_are_translated`
-    // checks the rows they have.
-    for language in Language::offered().into_iter().filter(|l| !Language::INDIAN.contains(l)) {
+    // ones in craft-i18n only may be partial: `shared_page_order_rows_are_translated` checks the
+    // rows they have.
+    for language in Language::offered().into_iter().filter(|l| !l.is_shared_only()) {
         if language.tr("Left margin (in):") == "Left margin (in):" {
             continue;
         }

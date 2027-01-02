@@ -39,6 +39,8 @@ pub enum Language {
     Es,
     El,
     Zh,
+    #[serde(rename = "zh-hant")]
+    ZhHant,
     Ja,
     Ko,
     Ru,
@@ -68,11 +70,12 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::En,
         Self::Es,
         Self::El,
         Self::Zh,
+        Self::ZhHant,
         Self::Ja,
         Self::Ko,
         Self::Ru,
@@ -100,8 +103,13 @@ impl Language {
         Self::Pa,
     ];
 
-    /// The languages of India. Their translations are in craft-i18n only (see `shared`).
+    /// The languages of India.
     pub const INDIAN: [Self; 10] = [Self::Hi, Self::Bn, Self::Mr, Self::Te, Self::Ta, Self::Gu, Self::Kn, Self::Ml, Self::Or, Self::Pa];
+
+    /// Whether this language is translated only in craft-i18n (see `shared`), not in a catalog here.
+    pub fn is_shared_only(self) -> bool {
+        self == Self::ZhHant || Self::INDIAN.contains(&self)
+    }
 
     /// The languages this build has translations for: all of them, except that one translated only
     /// in craft-i18n needs its catalog embedded.
@@ -110,7 +118,7 @@ impl Language {
     }
 
     fn is_offered(self) -> bool {
-        !Self::INDIAN.contains(&self) || shared::has(self)
+        !self.is_shared_only() || shared::has(self)
     }
 
     /// Every offered language in the order the switcher lists them: English first (the source language),
@@ -130,6 +138,7 @@ impl Language {
             Self::Es => "Español",
             Self::El => "Ελληνικά",
             Self::Zh => "简体中文",
+            Self::ZhHant => "繁體中文",
             Self::Ja => "日本語",
             Self::Ko => "한국어",
             Self::Ru => "Русский",
@@ -165,6 +174,7 @@ impl Language {
             Self::Es => "es",
             Self::El => "el",
             Self::Zh => "zh",
+            Self::ZhHant => "zh-hant",
             Self::Ja => "ja",
             Self::Ko => "ko",
             Self::Ru => "ru",
@@ -204,7 +214,20 @@ impl Language {
     }
 
     fn from_tag(tag: &str) -> Option<Self> {
-        match tag.trim().split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
+        // Drop a charset or modifier (`zh_TW.UTF-8`, `zh@x`), then read the subtags.
+        let locale = tag.trim().split(['.', '@']).next()?.to_ascii_lowercase();
+        let mut subtags = locale.split(['-', '_']);
+        // Traditional Chinese: an explicit script (`zh-Hant`) or a Traditional-using region
+        // (`zh-TW`, `zh-HK`, `zh-MO`) without an explicit `Hans` script. Any other Chinese tag
+        // stays Simplified.
+        if subtags.next() == Some("zh") {
+            let rest: Vec<&str> = subtags.collect();
+            let traditional_region = rest.iter().any(|s| matches!(*s, "tw" | "hk" | "mo"));
+            if rest.contains(&"hant") || (traditional_region && !rest.contains(&"hans")) {
+                return Some(Self::ZhHant);
+            }
+        }
+        match locale.split(['-', '_']).next()? {
             "en" => Some(Self::En),
             "es" => Some(Self::Es),
             "el" => Some(Self::El),
@@ -259,6 +282,7 @@ impl Language {
         match self {
             Self::En
             | Self::Zh
+            | Self::ZhHant
             | Self::Ja
             | Self::Ko
             | Self::Hi
@@ -325,7 +349,7 @@ impl Language {
     /// that require a translation skip these; a row that is there gets every check.
     #[cfg(test)]
     pub(crate) fn may_lack(self, text: &str) -> bool {
-        Self::INDIAN.contains(&self) && self.translated(text).is_none()
+        self.is_shared_only() && self.translated(text).is_none()
     }
 
     /// The entry for `text` in GridCraft's own catalog, if this language has one.
@@ -336,7 +360,7 @@ impl Language {
         }
         match self {
             Self::En => None,
-            Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
+            Self::ZhHant | Self::Hi | Self::Bn | Self::Mr | Self::Te | Self::Ta | Self::Gu | Self::Kn | Self::Ml | Self::Or | Self::Pa => None,
             Self::Es => es::translate(text),
             Self::El => el::translate(text),
             Self::Ja => ja::translate(text),
@@ -577,7 +601,7 @@ mod tests {
     /// Decimal separator for numeric UI fields matches each supported language's locale.
     #[test]
     fn ui_decimal_separator_matches_supported_languages() {
-        for language in [Language::En, Language::Zh, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
+        for language in [Language::En, Language::Zh, Language::ZhHant, Language::Ja, Language::Ko].into_iter().chain(Language::INDIAN) {
             assert_eq!(language.ui_decimal_separator(), '.');
         }
 
@@ -814,9 +838,9 @@ mod tests {
     /// The Page Setup test covers GridCraft's own catalogs; a craft-i18n one may lack these labels,
     /// but a row that is there is not English.
     #[test]
-    fn indian_page_order_rows_are_translated() {
+    fn shared_page_order_rows_are_translated() {
         for label in ["Page order", "Down, then over", "Over, then down"] {
-            for language in Language::INDIAN.into_iter().filter(|l| !l.may_lack(label)) {
+            for language in Language::ALL.into_iter().filter(|l| l.is_shared_only() && !l.may_lack(label)) {
                 assert_ne!(language.tr(label), label, "{} leaves {label:?} in English", language.code());
             }
         }
@@ -938,6 +962,15 @@ mod tests {
         assert_eq!(Language::from_tag("el_GR.UTF-8"), Some(Language::El));
         assert_eq!(Language::parse("el"), Some(Language::El));
         assert_eq!(Language::from_tag("zh-Hans-CN"), Some(Language::Zh));
+        assert_eq!(Language::from_tag("zh-CN"), Some(Language::Zh));
+        assert_eq!(Language::from_tag("zh-Hans-TW"), Some(Language::Zh));
+        assert_eq!(Language::from_tag("zh-Hant"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-Hant-HK"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-TW"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh-HK"), Some(Language::ZhHant));
+        assert_eq!(Language::from_tag("zh_TW.UTF-8"), Some(Language::ZhHant));
+        assert_eq!(Language::parse("zh-hant"), Some(Language::ZhHant));
+        assert_eq!(Language::ZhHant.code(), "zh-hant");
         assert_eq!(Language::from_tag("ko-KR"), Some(Language::Ko));
         assert_eq!(Language::from_tag("RU_ru"), Some(Language::Ru));
         assert_eq!(Language::from_tag("de-DE"), Some(Language::De));
