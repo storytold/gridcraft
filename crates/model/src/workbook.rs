@@ -469,6 +469,9 @@ pub struct Workbook {
     pub custom_lists: Vec<Vec<String>>,
     /// Named cell styles (Cell Styles gallery): name → style.
     pub cell_styles: Vec<(String, crate::style::Style)>,
+    /// Custom table and PivotTable styles from the file, which a PivotTable refresh paints with.
+    #[serde(default, skip_serializing_if = "crate::style::CustomTableStyles::is_empty")]
+    pub custom_table_styles: crate::style::CustomTableStyles,
     /// Imported XLSX table-style definitions carried through an ordinary XLSX save.
     #[serde(skip)]
     pub preserved_table_styles: Option<Arc<crate::preserved::PreservedTableStyles>>,
@@ -871,6 +874,7 @@ impl Workbook {
             write_reservation: None,
             custom_lists: vec![],
             cell_styles: vec![],
+            custom_table_styles: crate::style::CustomTableStyles::default(),
             preserved_table_styles: None,
             phonetics: vec![],
             vba_project: None,

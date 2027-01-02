@@ -99,7 +99,13 @@ pub struct ReadReport {
     /// A CSV read: the text has records past a sheet's last row, or fields past its last column,
     /// which were left out.
     pub truncated: bool,
+    /// An XLSX read: the application the file says wrote it (`Application` in `docProps/app.xml`),
+    /// empty when it names none. A file this app wrote names [`APPLICATION`].
+    pub application: String,
 }
+
+/// The application name this app writes in an XLSX file's `docProps/app.xml`.
+pub const APPLICATION: &str = "GridCraft";
 
 impl ReadReport {
     const WARNING_LIMIT: usize = 1000;

@@ -324,7 +324,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
     if let Some(r) = find_rel(wb_rels, "styles").cloned() {
         let part = cx.pkg.read_xml_with_source(&r.target);
         if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
-            let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
+            let StylesIn { xfs, dxfs, palette, named, num_fmts, table_styles } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
             if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
                 match crate::table_styles::read(&bytes, &palette) {
                     Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
@@ -342,6 +342,7 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
             cx.dxfs = dxfs;
             cx.palette = palette;
             wb.cell_styles = named;
+            wb.custom_table_styles = table_styles;
         }
     } else {
         cx.warn("no styles part");
@@ -672,6 +673,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
     {
         wb.props.company = x.child("Company").map(|e| e.text.clone()).unwrap_or_default();
+        cx.report.application = x.child("Application").map(|e| e.text.trim().to_string()).unwrap_or_default();
     }
 
     // A VBA project is carried through unchanged: GridCraft never runs macros, but preserving the

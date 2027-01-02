@@ -180,6 +180,10 @@ pub struct PivotTable {
     /// Subtotals at the top of each group (Compact/Outline); otherwise below it.
     pub subtotals_top: bool,
     pub style: String,
+    /// The style's row stripes show on the report's body lines (`showRowStripes`, off by default).
+    pub show_row_stripes: bool,
+    /// The style's column stripes show on the report's body columns (`showColStripes`, off by default).
+    pub show_col_stripes: bool,
     pub show_headers: bool,
     /// Area written by the last refresh.
     pub last_range: Option<RangeRef>,
@@ -238,6 +242,8 @@ impl PartialEq for PivotTable {
             subtotals,
             subtotals_top,
             style,
+            show_row_stripes,
+            show_col_stripes,
             show_headers,
             last_range,
             row_header_caption,
@@ -268,6 +274,8 @@ impl PartialEq for PivotTable {
             && *subtotals == other.subtotals
             && *subtotals_top == other.subtotals_top
             && *style == other.style
+            && *show_row_stripes == other.show_row_stripes
+            && *show_col_stripes == other.show_col_stripes
             && *show_headers == other.show_headers
             && *last_range == other.last_range
             && *row_header_caption == other.row_header_caption
@@ -449,6 +457,8 @@ impl Default for PivotTable {
             subtotals: true,
             subtotals_top: true,
             style: "PivotStyleLight16".into(),
+            show_row_stripes: false,
+            show_col_stripes: false,
             show_headers: true,
             last_range: None,
             row_header_caption: None,

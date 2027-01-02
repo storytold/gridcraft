@@ -3,6 +3,7 @@ use super::{
     BorderLine, BorderStyle, Color, Fill, HAlign, HashMap, MAX_COLS, MAX_OUTPUT_CELLS, MAX_ROWS, NumFmt, PivotDataCell, PivotField, PivotLayout,
     PivotTable, Style, Value,
 };
+use gridcraft_model::CustomTableStyles;
 
 // ---------------------------------------------------------------- output
 
@@ -477,6 +478,154 @@ pub(super) fn cell_style(lk: &Look, rk: RowKind, cell: &OutCell, last_header: bo
     if let Some(f) = &cell.num_fmt {
         s.num_fmt = NumFmt::new(f);
     }
+    s
+}
+
+/// A report cell in a custom style from the file: the style's whole-table format, then its column
+/// and row stripes on a body line, then the format of the cell's part over it (what the part states
+/// wins, a bold turned off too). A part the style doesn't set stays plain; the report
+/// filters take no whole-table format. `body`: the line's place among the body lines (items and
+/// subtotals), counted from the first. The layout's alignment, indent and number format are kept.
+pub(super) fn custom_cell_style(cs: &CustomParts, rk: RowKind, body: Option<usize>, col: usize, laid: Style) -> Style {
+    if rk == RowKind::Placeholder {
+        return laid;
+    }
+    let mut s = Style::default();
+    let part = match rk {
+        RowKind::Filter if col == 0 => Some("pageFieldLabels"),
+        RowKind::Filter => Some("pageFieldValues"),
+        RowKind::Header => Some("headerRow"),
+        RowKind::Item(true) => Some("firstRowSubheading"),
+        RowKind::Subtotal => Some("firstSubtotalRow"),
+        RowKind::Grand => Some("totalRow"),
+        _ => None,
+    };
+    let whole = (rk != RowKind::Filter).then_some("wholeTable");
+    let col_stripe = body.and(cs.col_stripes).map(|sizes| stripe(col, sizes, "firstColumnStripe", "secondColumnStripe"));
+    let row_stripe = body.zip(cs.row_stripes).map(|(line, sizes)| stripe(line, sizes, "firstRowStripe", "secondRowStripe"));
+    for e in whole.into_iter().chain(col_stripe).chain(row_stripe).chain(part).filter_map(|k| cs.part(k)) {
+        lay_over(&mut s, e);
+    }
+    Style { align: laid.align, num_fmt: laid.num_fmt, ..s }
+}
+
+/// The stripe at place `at`: the first stripe covers `sizes[0]` places, the second the next
+/// `sizes[1]`, and so on in turn.
+fn stripe(at: usize, sizes: [u32; 2], first: &'static str, second: &'static str) -> &'static str {
+    let cycle = sizes[0] as usize + sizes[1] as usize;
+    if at % cycle.max(1) < sizes[0] as usize { first } else { second }
+}
+
+/// The parts of a custom style that a report paints.
+const CUSTOM_PARTS: [&str; 11] = [
+    "wholeTable",
+    "firstColumnStripe",
+    "secondColumnStripe",
+    "firstRowStripe",
+    "secondRowStripe",
+    "headerRow",
+    "totalRow",
+    "firstRowSubheading",
+    "firstSubtotalRow",
+    "pageFieldLabels",
+    "pageFieldValues",
+];
+
+/// The formats a report paints with, from the custom PivotTable style it names: one per part, and
+/// the sizes of the stripes the PivotTable shows.
+pub(super) struct CustomParts {
+    parts: Vec<(&'static str, Style)>,
+    /// Lines of the first and second row stripes, when the PivotTable shows row stripes.
+    row_stripes: Option<[u32; 2]>,
+    /// Columns of the first and second column stripes, when the PivotTable shows column stripes.
+    col_stripes: Option<[u32; 2]>,
+}
+
+impl CustomParts {
+    /// The parts of the custom PivotTable style `pt` names, if the workbook has it.
+    pub(super) fn of(wb: &gridcraft_model::Workbook, pt: &PivotTable) -> Option<Self> {
+        let all = &wb.custom_table_styles;
+        let style = all.pivot_style(&pt.style)?;
+        let sizes = |first, second| [CustomTableStyles::stripe_size(style, first), CustomTableStyles::stripe_size(style, second)];
+        Some(Self {
+            parts: CUSTOM_PARTS.iter().filter_map(|k| Some((*k, all.element(style, k)?.clone()))).collect(),
+            row_stripes: pt.show_row_stripes.then(|| sizes("firstRowStripe", "secondRowStripe")),
+            col_stripes: pt.show_col_stripes.then(|| sizes("firstColumnStripe", "secondColumnStripe")),
+        })
+    }
+
+    fn part(&self, kind: &str) -> Option<&Style> {
+        self.parts.iter().find(|(k, _)| *k == kind).map(|(_, s)| s)
+    }
+}
+
+/// Each report line's place among the body lines (item and subtotal lines), counted from the
+/// first; `None` for any other line.
+pub(super) fn body_lines(kinds: &[RowKind]) -> Vec<Option<usize>> {
+    let first = kinds.iter().position(|k| matches!(k, RowKind::Item(_) | RowKind::Subtotal | RowKind::Grand));
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(ri, k)| match (k, first) {
+            (RowKind::Item(_) | RowKind::Subtotal, Some(f)) => Some(ri - f),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Puts what the differential format `e` states over `s`: its fill, font colour and borders when
+/// set, and bold, italic, strike and underline when set or stated off.
+fn lay_over(s: &mut Style, e: &Style) {
+    if e.fill.pattern != gridcraft_model::PatternType::None {
+        s.fill = e.fill;
+    }
+    if e.font.color != Color::Auto {
+        s.font.color = e.font.color;
+    }
+    let st = &e.dxf_stated;
+    if e.font.bold || st.bold {
+        s.font.bold = e.font.bold;
+    }
+    if e.font.italic || st.italic {
+        s.font.italic = e.font.italic;
+    }
+    if e.font.strike || st.strike {
+        s.font.strike = e.font.strike;
+    }
+    if e.font.underline != gridcraft_model::Underline::None || st.underline {
+        s.font.underline = e.font.underline;
+    }
+    let b = &mut s.borders;
+    for (dst, src) in [(&mut b.left, e.borders.left), (&mut b.right, e.borders.right), (&mut b.top, e.borders.top), (&mut b.bottom, e.borders.bottom)]
+    {
+        if !src.is_none() {
+            *dst = src;
+        }
+    }
+}
+
+/// A cell's own style with the report style `report` under it, the way a PivotTable style shows
+/// beneath a cell's formatting: the report's fill, font colour, borders, bold, italic, strike and
+/// underline show where the cell sets none. `plain`, the font colour of unformatted cells, sets
+/// none. The rest (number format, alignment, font face and size) stays the cell's.
+pub(super) fn under_cell(own: &Style, report: Style, plain: Color) -> Style {
+    let mut top = own.clone();
+    if top.font.color == plain {
+        top.font.color = Color::Auto;
+    }
+    let mut laid = report;
+    lay_over(&mut laid, &top);
+    let mut s = own.clone();
+    s.fill = laid.fill;
+    // The style has no diagonals: the cell keeps its own.
+    s.borders = gridcraft_model::Borders { diag_down: own.borders.diag_down, diag_up: own.borders.diag_up, ..laid.borders };
+    if laid.font.color != Color::Auto {
+        s.font.color = laid.font.color;
+    }
+    s.font.bold = laid.font.bold;
+    s.font.italic = laid.font.italic;
+    s.font.strike = laid.font.strike;
+    s.font.underline = laid.font.underline;
     s
 }
 
