@@ -147,6 +147,9 @@ pub struct Out {
     pub(crate) names: crate::array_formula::NameCache,
     /// The code of the Python cells written so far, in order: script `i` of the Python part.
     pub python_scripts: Vec<String>,
+    /// The name each worksheet table written so far got, by its [`gridcraft_model::Table::id`]: a
+    /// web connection names its table by it.
+    pub written_tables: HashMap<u32, String>,
 }
 
 impl Out {
@@ -339,6 +342,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         functions,
         names: Default::default(),
         python_scripts: vec![],
+        written_tables: HashMap::new(),
     };
     crate::document_properties::prepare_write(wb, &mut out)?;
     out.kept.reserve_vml_blocks(wb);
@@ -378,6 +382,8 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         out.part(py::PART, Some(py::CONTENT_TYPE), part.into_bytes());
         wb_rels.add_uri(py::REL, "python.xml");
     }
+    // After the sheets: a web connection names its table as its worksheet wrote it.
+    crate::web_conn::write(wb, &mut out, &mut wb_rels)?;
     if wb.styles.iter().any(|(_, st)| st.num_fmt.as_str() == "checkbox") {
         use crate::feature_bags as fpb;
         out.part(fpb::PART, Some(fpb::CONTENT_TYPE), fpb::checkbox_part().into_bytes());
