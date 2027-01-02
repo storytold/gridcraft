@@ -429,6 +429,377 @@ fn iterative_calculation_of_text_and_errors() {
     assert_eq!(t.get("B1"), Value::Error(CellError::Div0));
 }
 
+#[test]
+fn sumif_range_loop_calculates_without_circular_error() {
+    let setup = |t: &mut T| {
+        for (col, year) in [("B", 2024), ("C", 2025), ("D", 2026), ("E", 2027), ("F", 2028)] {
+            t.set(&format!("{col}4"), &year.to_string());
+            t.set(&format!("{col}6"), &format!("={col}4-1"));
+            t.set(&format!("{col}5"), &format!("=SUMIF($B$4:$F$4,{col}$6,$B$7:$F$7)+100"));
+            t.set(&format!("{col}7"), &format!("=SUMIF($B$4:$F$4,{col}$4,$B$5:$F$5)"));
+        }
+    };
+
+    // Iterative calculation off (#4971): values flow one way, so no #CIRC!.
+    let mut t = T::new();
+    setup(&mut t);
+    t.calc.recalc_all(&mut t.wb);
+    assert!(t.calc.circular.is_empty(), "expected no circular references, got {:?}", t.calc.circular);
+    for (col, expected) in [("B", 100.0), ("C", 200.0), ("D", 300.0), ("E", 400.0), ("F", 500.0)] {
+        assert_eq!(t.num(&format!("{col}5")), expected, "{col}5");
+        assert_eq!(t.num(&format!("{col}7")), expected, "{col}7");
+    }
+
+    // Iterative calculation on with Maximum Iterations = 1 gives the exact same result.
+    let mut ti = T::iterative(1, 0.001);
+    setup(&mut ti);
+    ti.calc.recalc_all(&mut ti.wb);
+    for (col, expected) in [("B", 100.0), ("C", 200.0), ("D", 300.0), ("E", 400.0), ("F", 500.0)] {
+        assert_eq!(ti.num(&format!("{col}5")), expected, "iterative(1) {col}5");
+        assert_eq!(ti.num(&format!("{col}7")), expected, "iterative(1) {col}7");
+    }
+
+    // Incremental recalculation after editing a seed formula still updates downstream cells.
+    t.set("B5", "=SUMIF($B$4:$F$4,B$6,$B$7:$F$7)+150");
+    assert_eq!(t.num("F5"), 550.0);
+    assert!(t.calc.circular.is_empty());
+}
+
+#[test]
+fn sumif_unmatched_dependent_in_sum_range_and_true_cycle_control() {
+    // #6095: B12 points to B1 while sitting inside B1's SUMIF sum_range, on an unmatched row.
+    let mut t = T::new();
+    t.set("A1", "header");
+    t.set("A2", "ok");
+    t.set("B2", "40");
+    t.set("A3", "ok");
+    t.set("B3", "2");
+    t.set("A4", "skip");
+    t.set("B4", "=1/0");
+    t.set("A12", "total");
+    t.set("B1", "=SUMIF($A$1:$A$12,\"ok\",$B$1:$B$12)");
+    t.set("B12", "=B1");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("B1"), 42.0);
+    assert_eq!(t.num("B12"), 42.0);
+    assert!(t.calc.circular.is_empty());
+
+    // Resized sum range (single top-left cell $B$1 resized to $B$1:$B$12) behaves the same.
+    t.set("B1", "=SUMIF($A$1:$A$12,\"ok\",$B$1)");
+    assert_eq!(t.num("B1"), 42.0);
+    assert_eq!(t.num("B12"), 42.0);
+    assert!(t.calc.circular.is_empty());
+
+    // Matching an error cell still propagates that error.
+    t.set("A4", "ok");
+    assert_eq!(t.get("B1"), Value::Error(CellError::Div0));
+    t.set("A4", "skip");
+    assert_eq!(t.num("B1"), 42.0);
+
+    // Nearby true-cycle failure control: when A12 matches "ok", B1 truly depends on B12 -> #CIRC!.
+    t.set("A12", "ok");
+    assert_eq!(t.get("B1"), Value::Error(CellError::Circ));
+    assert_eq!(t.get("B12"), Value::Error(CellError::Circ));
+    assert!(!t.calc.circular.is_empty());
+}
+
+#[test]
+fn criteria_ifs_and_lifted_lazy_range_reads() {
+    let mut t = T::new();
+    for (col, year) in [("B", 2024), ("C", 2025), ("D", 2026)] {
+        t.set(&format!("{col}4"), &year.to_string());
+        t.set(&format!("{col}6"), &format!("={col}4-1"));
+        t.set(&format!("{col}5"), &format!("=SUMIFS($B$7:$D$7,$B$4:$D$4,{col}$6)+100"));
+        t.set(&format!("{col}7"), &format!("=SUMIFS($B$5:$D$5,$B$4:$D$4,{col}$4)"));
+    }
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!((t.num("B5"), t.num("C5"), t.num("D5")), (100.0, 200.0, 300.0));
+    assert!(t.calc.circular.is_empty());
+
+    // AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS with unmatched self-reference in target range.
+    t.set("A10", "keep");
+    t.set("B10", "10");
+    t.set("A11", "keep");
+    t.set("B11", "30");
+    t.set("A12", "skip");
+    t.set("B12", "=C10");
+    t.set("C10", "=AVERAGEIF($A$10:$A$12,\"keep\",$B$10:$B$12)");
+    t.set("C11", "=AVERAGEIFS($B$10:$B$12,$A$10:$A$12,\"keep\")");
+    t.set("C12", "=MAXIFS($B$10:$B$12,$A$10:$A$12,\"keep\")");
+    t.set("C13", "=MINIFS($B$10:$B$12,$A$10:$A$12,\"keep\")");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("C10"), 20.0);
+    assert_eq!(t.num("C11"), 20.0);
+    assert_eq!(t.num("C12"), 30.0);
+    assert_eq!(t.num("C13"), 10.0);
+    assert!(t.calc.circular.is_empty());
+
+    // COUNTIFS second criteria range is skipped on rows excluded by the first criteria pair.
+    t.set("D10", "y");
+    t.set("D11", "n");
+    t.set("D12", "=E10");
+    t.set("E10", "=COUNTIFS($A$10:$A$12,\"keep\",$D$10:$D$12,\"y\")");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("E10"), 1.0);
+    assert!(t.calc.circular.is_empty());
+
+    // Lifted array criteria with unmatched dependent cell in sum_range.
+    t.set("F10", "keep");
+    t.set("F11", "other");
+    t.set("B12", "=G10");
+    t.set("G10", "=SUMIF($A$10:$A$12,F10:F11,$B$10:$B$12)");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("G10"), 40.0);
+    assert_eq!(t.num("G11"), 0.0);
+    assert!(t.calc.circular.is_empty());
+
+    // Shape mismatch in *IFS still yields #VALUE!.
+    t.set("H10", "=SUMIFS($B$10:$B$11,$A$10:$A$12,\"keep\")");
+    assert_eq!(t.get("H10"), Value::Error(CellError::Value));
+
+    // Matched blank cell directly below scalar SUMIF (and common scalar wrappers like ROUND, IF,
+    // IFERROR, ABS) inside its own sum_range does not falsely cycle or corrupt values.
+    for formula in [
+        "=SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5)",
+        "=ROUND(SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5),2)",
+        "=IF(TRUE,SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5),0)",
+        "=IFERROR(SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5),0)",
+        "=ABS(SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5))",
+    ] {
+        let mut tb = T::new();
+        tb.set("A1", "header");
+        tb.set("A2", "ok");
+        tb.set("A3", "ok");
+        tb.set("B3", "42");
+        tb.set("B1", formula);
+        tb.calc.recalc_all(&mut tb.wb);
+        assert_eq!(tb.num("B1"), 42.0, "{formula}");
+        assert!(tb.calc.circular.is_empty(), "{formula}");
+    }
+
+    // Unmatched scalar wrapper dependent above a matched blank cell (#6095 + ROUND) and scalar IF
+    // above a blank with consumer below do not falsely cycle.
+    let mut tr = T::new();
+    tr.set("A1", "header");
+    tr.set("A2", "skip");
+    tr.set("A3", "ok");
+    tr.set("A4", "ok");
+    tr.set("B4", "42");
+    tr.set("B1", "=SUMIF($A$1:$A$5,\"ok\",$B$1:$B$5)");
+    tr.set("B2", "=ROUND(B1,2)");
+    tr.calc.recalc_all(&mut tr.wb);
+    assert_eq!(tr.num("B1"), 42.0);
+    assert_eq!(tr.num("B2"), 42.0);
+    assert!(tr.calc.circular.is_empty());
+
+    let mut tif = T::new();
+    tif.set("C4", "hit");
+    tif.set("B2", "=IF(A10=0,100,200)");
+    tif.set("A10", "=SUMIF(C1:C5,\"hit\",B1:B5)");
+    tif.calc.recalc_all(&mut tif.wb);
+    assert_eq!(tif.num("B2"), 100.0);
+    assert_eq!(tif.num("A10"), 0.0);
+    assert!(tif.calc.circular.is_empty());
+
+    // Non-reaching horizontal spills above a matched blank cell are not poisoned with #CIRC!.
+    let mut th1 = T::new();
+    th1.set("A1", "hdr");
+    th1.set("A2", "ok");
+    th1.set("A3", "ok");
+    th1.set("B3", "42");
+    th1.set("D1", "ok");
+    th1.set("E1", "skip");
+    th1.set("B1", "=SUMIF($A$1:$A$5,D1:E1,$B$1:$B$5)");
+    th1.calc.recalc_all(&mut th1.wb);
+    assert_eq!(th1.num("B1"), 42.0);
+    assert_eq!(th1.num("C1"), 0.0);
+
+    let mut th2 = T::new();
+    th2.set("C4", "hit");
+    th2.set("B2", "=SEQUENCE(1,2,A10+1,1)");
+    th2.set("A10", "=SUMIF(C1:C5,\"hit\",B1:B5)");
+    th2.calc.recalc_all(&mut th2.wb);
+    assert_eq!(th2.num("B2"), 1.0);
+    assert_eq!(th2.num("C2"), 2.0);
+    assert_eq!(th2.num("A10"), 0.0);
+    assert!(th2.calc.circular.is_empty(), "non-reaching horizontal spill must not be reported circular: {:?}", th2.calc.circular);
+}
+
+#[test]
+fn criteria_lazy_reads_resolve_dependency_spills_and_avoid_false_cycles() {
+    // Active lookup anchor whose scalar result never spills onto a matched blank cell must not
+    // be recorded in Calc.circular (non-iterative mode).
+    let mut tidx = T::new();
+    tidx.set("E1", "7");
+    tidx.set("A5", "x");
+    tidx.set("C2", "=INDEX(E1:E3,1)+SUMIF(A2:A6,\"x\",C2:C6)");
+    tidx.calc.recalc_all(&mut tidx.wb);
+    assert_eq!(tidx.num("C2"), 7.0);
+    assert!(tidx.calc.circular.is_empty(), "scalar INDEX+SUMIF must not be reported circular: {:?}", tidx.calc.circular);
+
+    // True active spill cycle on a self-referencing formula (C2 spills onto matched blank C5)
+    // still records C2 in Calc.circular.
+    let mut tself = T::new();
+    {
+        let sh = tself.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A5"), Cell::value(Value::from("x")));
+        sh.cells.set(c("C2"), Cell::formula(Formula::new("=SEQUENCE(4,1,SUMIF(A2:A6,\"x\",C2:C6)+1,1)")));
+    }
+    tself.calc.recalc_all(&mut tself.wb);
+    assert!(!tself.calc.circular.is_empty(), "self-spilling cycle must still be recorded circular");
+
+    // Matched formula cell C3 triggers spill from B2 (left of C2:C3) into earlier matched blank C2
+    // on a fresh workbook (no prior spill stored): SUMIF must collect the resolved spilled value 20
+    // so D1 evaluates to 99 without #SPILL!.
+    let mut tdep = T::new();
+    {
+        let sh = tdep.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(SUMIF(A2:A3,\"hit\",C2:C3)=0,SEQUENCE(2,1),99)")));
+    }
+    tdep.calc.recalc_all(&mut tdep.wb);
+    assert_eq!(tdep.num("D1"), 99.0);
+    assert_eq!(tdep.num("B2"), 10.0);
+    assert_eq!(tdep.num("C2"), 20.0);
+    assert_eq!(tdep.num("D2"), 30.0);
+    assert_eq!(tdep.num("C3"), 0.0);
+    assert!(tdep.calc.circular.is_empty());
+
+    // Secondary lazy criteria range in SUMIFS/COUNTIFS: later matched formula triggers spill from
+    // outside within into an earlier matched blank in the lazy criteria range.
+    let mut tdep_ifs = T::new();
+    {
+        let sh = tdep_ifs.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("E2"), Cell::value(Value::Number(100.0)));
+        sh.cells.set(c("E3"), Cell::value(Value::Number(1.0)));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=SUMIFS(E2:E3,A2:A3,\"hit\",C2:C3,20)")));
+        sh.cells.set(c("F1"), Cell::formula(Formula::new("=COUNTIFS(A2:A3,\"hit\",C2:C3,20)")));
+    }
+    tdep_ifs.calc.recalc_all(&mut tdep_ifs.wb);
+    assert_eq!(tdep_ifs.num("D1"), 100.0);
+    assert_eq!(tdep_ifs.num("F1"), 1.0);
+    assert!(tdep_ifs.calc.circular.is_empty());
+
+    // Error-order preservation when a later matched formula triggers a spill that lands an error
+    // in an earlier matched blank cell: row-major earlier error (#N/A in C2) wins over C3 (#DIV/0!).
+    let mut tdep_err = T::new();
+    {
+        let sh = tdep_err.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("A4"), Cell::value(Value::from("hit")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=IF({TRUE,TRUE},NA(),0)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=1/0")));
+        sh.cells.set(c("C4"), Cell::formula(Formula::new("=IFERROR(SUM(B2#),0)")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=SUMIF(A2:A4,\"hit\",C2:C4)")));
+    }
+    tdep_err.calc.recalc_all(&mut tdep_err.wb);
+    assert_eq!(tdep_err.get("D1"), Value::Error(CellError::NA));
+
+    // Lifted SUMIF and SUMIFS across array criteria: a later lifted element triggering an outside
+    // spill into an earlier lifted element's matched blank cell must retry the lifted call so the
+    // earlier element sees the resolved spill instead of staying stale 0 and causing `#SPILL!`.
+    let mut tlifted_if = T::new();
+    {
+        let sh = tlifted_if.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit1")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit2")));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(INDEX(SUMIF(A2:A3,{\"hit1\",\"hit2\"},C2:C3),1)=0,SEQUENCE(2,1),99)")));
+    }
+    tlifted_if.calc.recalc_all(&mut tlifted_if.wb);
+    assert_eq!(tlifted_if.num("D1"), 99.0);
+    assert_eq!(tlifted_if.num("B2"), 10.0);
+    assert_eq!(tlifted_if.num("C2"), 20.0);
+    assert_eq!(tlifted_if.num("D2"), 30.0);
+    assert_eq!(tlifted_if.num("C3"), 0.0);
+    assert!(tlifted_if.calc.circular.is_empty());
+
+    let mut tlifted_ifs = T::new();
+    {
+        let sh = tlifted_ifs.wb.sheet_mut(0).unwrap();
+        sh.cells.set(c("A2"), Cell::value(Value::from("hit1")));
+        sh.cells.set(c("A3"), Cell::value(Value::from("hit2")));
+        sh.cells.set(c("E2"), Cell::value(Value::Number(100.0)));
+        sh.cells.set(c("E3"), Cell::value(Value::Number(1.0)));
+        sh.cells.set(c("B2"), Cell::formula(Formula::new("=SEQUENCE(1,3,10,10)")));
+        sh.cells.set(c("C3"), Cell::formula(Formula::new("=SUM(B2#)*0")));
+        sh.cells.set(c("D1"), Cell::formula(Formula::new("=IF(INDEX(SUMIFS(E2:E3,A2:A3,{\"hit1\",\"hit2\"},C2:C3,{20,0}),1)=0,SEQUENCE(2,1),99)")));
+    }
+    tlifted_ifs.calc.recalc_all(&mut tlifted_ifs.wb);
+    assert_eq!(tlifted_ifs.num("D1"), 99.0);
+    assert_eq!(tlifted_ifs.num("B2"), 10.0);
+    assert_eq!(tlifted_ifs.num("C2"), 20.0);
+    assert_eq!(tlifted_ifs.num("D2"), 30.0);
+    assert_eq!(tlifted_ifs.num("C3"), 0.0);
+    assert!(tlifted_ifs.calc.circular.is_empty());
+}
+
+#[test]
+fn criteria_lazy_reads_preserve_dynamic_spill_ordering_cycles_and_chains() {
+    // Competing spill: D1 evaluates before B2 in row-major order and reads spilled F2 via SUMIF.
+    // B2 must be evaluated on demand so D1 sees 50 (not 0) and does not block B2 with #SPILL!.
+    let mut t = T::new();
+    t.set("F3", "hit");
+    t.set("D1", "=IF(SUMIF(B3:F3,\"hit\",B2:F2)=0,SEQUENCE(2,1,1,1),99)");
+    t.set("B2", "=SEQUENCE(1,5,10,10)");
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!(t.num("D1"), 99.0);
+    assert_eq!(t.num("B2"), 10.0);
+    assert_eq!(t.num("D2"), 30.0);
+    assert_eq!(t.num("F2"), 50.0);
+    assert!(t.calc.circular.is_empty());
+
+    // True circular reference through a dynamic spill inside deferred sum_range (iterative off):
+    // above-anchor detects #CIRC! directly; below-anchor records the cycle in circular as on base.
+    let mut tc = T::new();
+    tc.set("C4", "hit");
+    tc.set("A1", "=SUMIF(C1:C5,\"hit\",B1:B5)");
+    tc.set("B2", "=SEQUENCE(4,1,A1+1,1)");
+    tc.calc.recalc_all(&mut tc.wb);
+    assert_eq!(tc.get("B2"), Value::Error(CellError::Circ));
+    assert!(!tc.calc.circular.is_empty(), "spill cycle above anchor must be detected");
+
+    let mut tc2 = T::new();
+    tc2.set("C4", "hit");
+    tc2.set("B2", "=SEQUENCE(4,1,A10+1,1)");
+    tc2.set("A10", "=SUMIF(C1:C5,\"hit\",B1:B5)");
+    tc2.calc.recalc_all(&mut tc2.wb);
+    assert!(!tc2.calc.circular.is_empty(), "spill cycle below anchor must be recorded");
+
+    // Iterative calculation with a spill inside sum_range enters iterate_loops and respects max_iterations.
+    let mut ti = T::iterative(5, 0.001);
+    ti.set("C4", "hit");
+    ti.set("A1", "=SUMIF(C1:C5,\"hit\",B1:B5)");
+    ti.set("B2", "=SEQUENCE(4,1,A1+1,1)");
+    assert_eq!(ti.num("A1"), 120.0);
+    assert_eq!(ti.num("B2"), 118.0);
+    assert_eq!(ti.num("B4"), 120.0);
+    ti.calc.recalc_all(&mut ti.wb);
+    assert_eq!(ti.num("A1"), 240.0);
+
+    // Deep (>8-stage) spill chain via SUMIF resolves in one pass without hitting the 8-round cap.
+    let mut tchain = T::new();
+    tchain.set("Z2", "hit");
+    tchain.set("J1", "=SEQUENCE(2,1,1,1)");
+    for (col, next) in [("I", "J"), ("H", "I"), ("G", "H"), ("F", "G"), ("E", "F"), ("D", "E"), ("C", "D"), ("B", "C")] {
+        tchain.set(&format!("{col}1"), &format!("=SEQUENCE(2,1,SUMIF($Z$1:$Z$2,\"hit\",{next}1:{next}2),1)"));
+    }
+    tchain.set("A1", "=SUMIF($Z$1:$Z$2,\"hit\",B1:B2)");
+    tchain.calc.recalc_all(&mut tchain.wb);
+    assert_eq!(tchain.num("A1"), 10.0);
+    assert_eq!(tchain.num("B1"), 9.0);
+    assert_eq!(tchain.num("C1"), 8.0);
+}
+
 /// `&`, CONCAT and TEXTJOIN turn a number into at most 15 significant digits, decimal unless that
 /// would need 16 integer digits or more than 21 characters below 1.
 #[test]

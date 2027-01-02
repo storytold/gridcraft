@@ -101,18 +101,24 @@ const PERIOD_COST: usize = 16;
 /// The work every lifted call of `spec` repeats over its non-lifted arguments: the longest vector
 /// a [`SCANS`] lookup searches, nothing for the [`INDEXES`], and every cell of its non-lifted
 /// arrays at its [`cell_cost`] for any other function.
-fn scan_len(spec: &FnSpec, args: &[Arg]) -> usize {
+fn scan_len(spec: &FnSpec, args: &[Arg], ctx: &dyn Ctx) -> usize {
     if INDEXES.contains(&spec.name) {
         return 0;
     }
     let scans = SCANS.contains(&spec.name);
     // SUMIF and AVERAGEIF read the optional third range only at the coordinates of the first.
     let first = args.first().and_then(|a| if let Value::Array(arr) = &a.value { Some(arr.data.len()) } else { None });
-    let lens = args.iter().enumerate().filter(|(i, _)| !spec.is_scalar_arg(*i)).filter_map(|(i, a)| match &a.value {
-        Value::Array(arr) if scans => Some(arr.rows.max(arr.cols)),
-        Value::Array(arr) if i == 2 && matches!(spec.name, "SUMIF" | "AVERAGEIF") => Some(arr.data.len().min(first.unwrap_or(usize::MAX))),
-        Value::Array(arr) => Some(arr.data.len()),
-        _ => None,
+    let lens = args.iter().enumerate().filter(|(i, _)| !spec.is_scalar_arg(*i)).filter_map(|(i, a)| {
+        if let Some((rows, cols)) = ctx.lazy_range_shape(i) {
+            let len = rows.saturating_mul(cols);
+            return Some(if i == 2 && matches!(spec.name, "SUMIF" | "AVERAGEIF") { len.min(first.unwrap_or(usize::MAX)) } else { len });
+        }
+        match &a.value {
+            Value::Array(arr) if scans => Some(arr.rows.max(arr.cols)),
+            Value::Array(arr) if i == 2 && matches!(spec.name, "SUMIF" | "AVERAGEIF") => Some(arr.data.len().min(first.unwrap_or(usize::MAX))),
+            Value::Array(arr) => Some(arr.data.len()),
+            _ => None,
+        }
     });
     if scans { lens.max().unwrap_or(0) } else { lens.fold(0, usize::saturating_add).saturating_mul(cell_cost(spec.name)) }
 }
@@ -185,7 +191,7 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
     // `COUNTIF(big_range, SEQUENCE(1e4))`, `CUMIPMT(0.1, 1e7, 1, 1, SEQUENCE(1e4,,1e7,0), 0)`,
     // `MUNIT(SEQUENCE(1e4,,3000,0))`. One element (a one-cell reference) is the single call the
     // formula asks for, with nothing repeated, so its scan isn't charged.
-    let per_call = if needles > 1 { scan_len(spec, args).max(1) } else { 1 };
+    let per_call = if needles > 1 { scan_len(spec, args, ctx).max(1) } else { 1 };
     let mut cell_args: Vec<Arg> = args.to_vec();
     let mut spent = needles.saturating_mul(per_call);
     if needles > MAX_CELLS || spent > budget {
@@ -203,21 +209,59 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
             }
         }
     }
+    let has_lazy = (0..args.len()).any(|i| ctx.lazy_range_shape(i).is_some());
+    let mut epoch = if has_lazy { ctx.spill_epoch() } else { 0 };
+    let mut lifted_args: Vec<Arg> = args.to_vec();
     let mut data = Vec::with_capacity(rows * cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            element_args(spec, args, r, c, &mut cell_args);
-            let out = (spec.imp)(&cell_args, ctx);
-            data.push(match out {
-                Value::Array(a) => {
-                    spent = spent.saturating_add(a.data.len());
-                    if spent > budget {
-                        return Value::Error(CellError::Num);
-                    }
-                    a.data.first().cloned().unwrap_or(Value::Empty)
+    loop {
+        data.clear();
+        for r in 0..rows {
+            for c in 0..cols {
+                element_args(spec, &lifted_args, r, c, &mut cell_args);
+                let out = (spec.imp)(&cell_args, ctx);
+                if has_lazy && ctx.exhausted() {
+                    return Value::Error(CellError::Calc);
                 }
-                v => v,
-            });
+                data.push(match out {
+                    Value::Array(a) => {
+                        spent = spent.saturating_add(a.data.len());
+                        if spent > budget {
+                            return Value::Error(CellError::Num);
+                        }
+                        a.data.first().cloned().unwrap_or(Value::Empty)
+                    }
+                    v => v,
+                });
+            }
+        }
+        if !has_lazy || needles <= 1 || ctx.is_suspended() || ctx.exhausted() {
+            break;
+        }
+        let now_epoch = ctx.spill_epoch();
+        if now_epoch == epoch {
+            break;
+        }
+        let retry_cost = (needles as u64).saturating_mul(per_call as u64).max(1);
+        loop {
+            if !ctx.spend_work(retry_cost) {
+                return Value::Error(CellError::Calc);
+            }
+            let start_epoch = ctx.spill_epoch();
+            epoch = start_epoch;
+            for (i, slot) in lifted_args.iter_mut().enumerate() {
+                if let Some(refreshed) = ctx.refresh_range(i) {
+                    if ctx.exhausted() || ctx.is_suspended() {
+                        return Value::Error(CellError::Calc);
+                    }
+                    slot.value = refreshed.clone();
+                    if let Some(cell_slot) = cell_args.get_mut(i) {
+                        cell_slot.value = refreshed;
+                    }
+                }
+            }
+            if ctx.spill_epoch() == start_epoch {
+                break;
+            }
         }
     }
     if rows == 1 && cols == 1 {

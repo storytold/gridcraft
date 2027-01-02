@@ -1,7 +1,7 @@
 use super::array::{Acc, Agg, zip2, zip3};
 use super::format::same_kind;
 use super::special::{ev_shape, resized_sum_range, resizes_sum_range};
-use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, Pipe, Value, compare, err};
+use super::{Area, Arg, Array, CellError, Ev, Evaluator, Expr, FnCtx, Lambda, MAX_CELLS, Pipe, RangeRef, Value, compare, err};
 use std::sync::Arc;
 
 /// What a call of a function can evaluate to, by [`Evaluator::call`]'s dispatch (see
@@ -38,6 +38,69 @@ pub fn call_gives(name: &str) -> CallGives {
         _ if super::special::is_special(name) => CallGives::MayBeReference,
         _ if gridcraft_functions::lookup(name).is_some() => CallGives::Value,
         _ => CallGives::ByName,
+    }
+}
+
+/// Whether argument `i` of a criteria aggregate can be read lazily by the function (only at cells
+/// that pass earlier criteria): the target range of `SUMIF`/`AVERAGEIF` (when given) and `*IFS`,
+/// plus the second and later criteria ranges of `*IFS` and `COUNTIFS`.
+fn is_lazy_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
+    match name {
+        "SUMIF" | "AVERAGEIF" => argc == 3 && i == 2,
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 0 || (i >= 3 && i % 2 == 1),
+        "COUNTIFS" => i >= 2 && i.is_multiple_of(2),
+        _ => false,
+    }
+}
+
+/// Whether argument `i` of a criteria aggregate that has lazy ranges is an eager criteria range or
+/// criterion reference retained so spill-epoch retries and empty-mask spill resolution can refresh
+/// it.
+fn is_refreshable_criteria_arg(name: &str, argc: usize, i: usize) -> bool {
+    match name {
+        "SUMIF" | "AVERAGEIF" => argc == 3 && (i == 0 || i == 1),
+        "COUNTIFS" => argc >= 4 && (i == 0 || i % 2 == 1),
+        "SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => i == 1 || (i >= 2 && i.is_multiple_of(2)),
+        _ => false,
+    }
+}
+
+/// Whether `expr` is a literal constant whose value cannot change after a spill.
+fn is_literal_expr(expr: &Expr) -> bool {
+    matches!(expr, Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing)
+}
+
+/// Records an eager criteria range or criterion argument so spill-epoch retries and blank-spill
+/// resolution can refresh it.
+fn record_refreshable_criteria_arg<'a>(
+    i: usize,
+    expr: &'a Expr,
+    ev: &Ev,
+    refresh_ranges: &mut Vec<Option<Area>>,
+    refresh_exprs: &mut Vec<Option<&'a Expr>>,
+) {
+    let single_area = match ev {
+        Ev::R(areas) => match areas.as_slice() {
+            [area] => Some(*area),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(area) = single_area {
+        if refresh_ranges.len() <= i {
+            refresh_ranges.resize(i + 1, None);
+        }
+        if let Some(slot) = refresh_ranges.get_mut(i) {
+            *slot = Some(area);
+        }
+    }
+    if !(is_literal_expr(expr) || (matches!(expr, Expr::Ref(_)) && single_area.is_some())) {
+        if refresh_exprs.len() <= i {
+            refresh_exprs.resize(i + 1, None);
+        }
+        if let Some(slot) = refresh_exprs.get_mut(i) {
+            *slot = Some(expr);
+        }
     }
 }
 
@@ -259,7 +322,8 @@ impl<'h> Evaluator<'h> {
             for argument in &args[1..] {
                 evaluated.push(Arg::val(self.value(argument)));
             }
-            let mut context = FnCtx { ev: self, criteria: None, lambda: None };
+            let mut context =
+                FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new(), refresh_ranges: Vec::new(), refresh_exprs: Vec::new() };
             return gridcraft_functions::call(spec, &evaluated, &mut context).pipe(Ev::V);
         }
         let index = match index.to_number() {
@@ -360,12 +424,22 @@ impl<'h> Evaluator<'h> {
         let mut criteria = None;
         // GROUPBY/PIVOTBY: the LAMBDA given as their function.
         let mut lambda = None;
+        // Criteria aggregates: single-area range arguments read lazily so unmatched cells are skipped.
+        let mut lazy_ranges: Vec<Option<(usize, RangeRef)>> = Vec::new();
+        // Single-area eager first criteria range or criterion references retained so spill-epoch retries can refresh them.
+        let mut refresh_ranges: Vec<Option<Area>> = Vec::new();
+        // Non-literal, non-bare-ref eager criteria expressions retained so spill-epoch retries can re-evaluate them.
+        let mut refresh_exprs: Vec<Option<&Expr>> = Vec::new();
+        // `spill_epoch` observed right after each argument finished evaluating so earlier snapshots
+        // are refreshed if a later argument triggered a spill.
+        let mut arg_epochs: Vec<u64> = Vec::with_capacity(args.len());
         let lambda_at = match name {
             "GROUPBY" => Some(2),
             "PIVOTBY" => Some(3),
             _ => None,
         };
         for (i, a) in args.iter().enumerate() {
+            let before_epoch = self.host.spill_epoch();
             let mut ev = self.eval(a);
             if lambda_at == Some(i)
                 && let Ev::L(l) = &ev
@@ -390,40 +464,172 @@ impl<'h> Evaluator<'h> {
                     ev = Ev::R(vec![Area { sheet: area.sheet, range: resized_sum_range(area.range, h, w) }]);
                 }
             }
+            if is_lazy_criteria_arg(spec.name, args.len(), i)
+                && let Ev::R(areas) = &ev
+                && let [area] = areas.as_slice()
+            {
+                let Some(arg) = self.defer_lazy_criteria_arg(i, area, &mut lazy_ranges) else {
+                    return err(CellError::Calc);
+                };
+                evaluated.push(arg);
+                arg_epochs.push(self.host.spill_epoch());
+                continue;
+            }
+            if is_refreshable_criteria_arg(spec.name, args.len(), i) {
+                record_refreshable_criteria_arg(i, a, &ev, &mut refresh_ranges, &mut refresh_exprs);
+            }
             let from_ref = matches!(ev, Ev::R(_));
-            let value = match ev {
-                Ev::R(areas) if areas.len() > 1 => {
-                    // Multi-area references (unions): flatten into one row for aggregates.
-                    let mut vals = Vec::new();
-                    for ar in &areas {
-                        match self.area_value(ar) {
-                            Value::Array(a) => vals.extend(a.data.iter().cloned()),
-                            v => vals.push(v),
-                        }
-                    }
-                    Value::from(Array::row(vals))
-                }
-                ev => self.deref(ev),
-            };
+            let single_cell_ref =
+                matches!(a, Expr::Ref(_)) && matches!(&ev, Ev::R(areas) if matches!(areas.as_slice(), [area] if area.range.is_single()));
+            let value = self.deref_builtin_arg(ev);
             // Only an argument left out (`f(a,,b)`) is omitted; one that computes a blank is given.
             let blank_value = !from_ref && value == Value::Empty && lambda_at != Some(i) && !matches!(a, Expr::Missing);
             evaluated.push(Arg { value, from_ref, blank_value });
+            // Multi-cell ranges and compound expressions may have read an earlier cell before a
+            // later cell/subexpression spilled, so record `before_epoch` for them; a bare
+            // single-cell ref's result is already final at `after_epoch`.
+            arg_epochs.push(if single_cell_ref { self.host.spill_epoch() } else { before_epoch });
         }
         // The function may go through every value it is given (a SUM inside each call of a
         // LAMBDA over a large array): the values count against the cell's work.
-        let values = evaluated.iter().fold(0u64, |n, a| n.saturating_add(if let Value::Array(x) = &a.value { x.data.len() as u64 } else { 1 }));
+        let values = evaluated.iter().enumerate().fold(0u64, |n, (i, a)| {
+            let count = if let Some((_, range)) = lazy_ranges.get(i).and_then(|r| *r) {
+                u64::from(range.height()) * u64::from(range.width())
+            } else if let Value::Array(x) = &a.value {
+                x.data.len() as u64
+            } else {
+                1
+            };
+            n.saturating_add(count)
+        });
         if !self.spend(values) {
             return err(CellError::Calc);
         }
+        if !lazy_ranges.is_empty() && self.host.is_suspended() {
+            return err(CellError::Calc);
+        }
         let database = criteria.is_some();
-        let mut ctx = FnCtx { ev: self, criteria, lambda };
+        let has_lazy = !lazy_ranges.is_empty();
+        if has_lazy && !self.refresh_stale_criteria_args(&mut evaluated, &mut arg_epochs, &mut refresh_ranges, &refresh_exprs) {
+            return err(CellError::Calc);
+        }
+        let mut ctx = FnCtx { ev: self, criteria, lambda, lazy_ranges, refresh_ranges, refresh_exprs };
         let v = gridcraft_functions::call(spec, &evaluated, &mut ctx);
-        // A computed criterion that ran out of work counted as not met: the result leaves
-        // records out.
-        if database && self.exhausted {
+        // A computed criterion or lazy criteria-aggregate probe that ran out of work must stop
+        // with `#CALC!` instead of returning a partial result.
+        if (database || has_lazy) && self.exhausted {
             return err(CellError::Calc);
         }
         Ev::V(v)
+    }
+
+    /// Refreshes eager criteria arguments whose snapshot was taken before a later argument (or an
+    /// earlier part of the same range/expression) triggered a spill, looping until `spill_epoch`
+    /// settles. Returns `false` if the work budget was exhausted or the host suspended.
+    fn refresh_stale_criteria_args(
+        &mut self,
+        evaluated: &mut [Arg],
+        arg_epochs: &mut [u64],
+        refresh_ranges: &mut Vec<Option<Area>>,
+        refresh_exprs: &[Option<&Expr>],
+    ) -> bool {
+        if self.host.is_suspended() || self.exhausted {
+            return false;
+        }
+        let mut cur_epoch = self.host.spill_epoch();
+        while arg_epochs.iter().enumerate().any(|(i, &ep)| {
+            ep < cur_epoch && (refresh_exprs.get(i).is_some_and(Option::is_some) || refresh_ranges.get(i).is_some_and(Option::is_some))
+        }) {
+            if !self.spend(1) {
+                return false;
+            }
+            for i in 0..evaluated.len() {
+                if arg_epochs.get(i).copied().unwrap_or(cur_epoch) >= cur_epoch {
+                    continue;
+                }
+                let before = self.host.spill_epoch();
+                if let Some(Some(expr)) = refresh_exprs.get(i) {
+                    let ev = self.eval(expr);
+                    let single_area = match &ev {
+                        Ev::R(areas) => match areas.as_slice() {
+                            [area] => Some(*area),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if single_area.is_some() && refresh_ranges.len() <= i {
+                        refresh_ranges.resize(i + 1, None);
+                    }
+                    if let Some(slot) = refresh_ranges.get_mut(i) {
+                        *slot = single_area;
+                    }
+                    let from_ref = matches!(ev, Ev::R(_));
+                    let val = self.deref_builtin_arg(ev);
+                    if self.exhausted || self.host.is_suspended() {
+                        return false;
+                    }
+                    if let Some(slot) = evaluated.get_mut(i) {
+                        slot.from_ref = from_ref;
+                        slot.value = val;
+                        slot.blank_value = !from_ref && slot.value == Value::Empty && !matches!(expr, Expr::Missing);
+                    }
+                    if let Some(ep) = arg_epochs.get_mut(i) {
+                        *ep = before;
+                    }
+                } else if let Some(Some(area)) = refresh_ranges.get(i) {
+                    let val = self.area_value(area);
+                    if self.exhausted || self.host.is_suspended() {
+                        return false;
+                    }
+                    if let Some(slot) = evaluated.get_mut(i) {
+                        slot.value = val;
+                    }
+                    if let Some(ep) = arg_epochs.get_mut(i) {
+                        *ep = if area.range.is_single() { self.host.spill_epoch() } else { before };
+                    }
+                }
+            }
+            cur_epoch = self.host.spill_epoch();
+        }
+        true
+    }
+
+    /// Defers a single-area criteria-aggregate range argument so unmatched cells are not read.
+    /// Returns `None` if spending the range's cell count exhausts the work budget.
+    fn defer_lazy_criteria_arg(&mut self, i: usize, area: &Area, lazy_ranges: &mut Vec<Option<(usize, RangeRef)>>) -> Option<Arg> {
+        let range = if area.range.is_single() { area.range } else { self.read_range(area) };
+        let cells = u64::from(range.height()) * u64::from(range.width());
+        if !area.range.is_single() && cells > MAX_CELLS {
+            return Some(Arg { value: Value::Error(CellError::Num), from_ref: true, blank_value: false });
+        }
+        if !area.range.is_single() && !self.spend(cells) {
+            return None;
+        }
+        if lazy_ranges.len() <= i {
+            lazy_ranges.resize(i + 1, None);
+        }
+        if let Some(slot) = lazy_ranges.get_mut(i) {
+            *slot = Some((area.sheet, range));
+        }
+        Some(Arg { value: Value::Empty, from_ref: true, blank_value: false })
+    }
+
+    /// Dereferences an evaluated builtin argument, flattening multi-area references into a row.
+    pub(super) fn deref_builtin_arg(&mut self, ev: Ev) -> Value {
+        match ev {
+            Ev::R(areas) if areas.len() > 1 => {
+                // Multi-area references (unions): flatten into one row for aggregates.
+                let mut vals = Vec::new();
+                for ar in &areas {
+                    match self.area_value(ar) {
+                        Value::Array(a) => vals.extend(a.data.iter().cloned()),
+                        v => vals.push(v),
+                    }
+                }
+                Value::from(Array::row(vals))
+            }
+            ev => self.deref(ev),
+        }
     }
 
     /// Performs aggregation operations without copying its ranges: blocks are folded over the stored
@@ -501,7 +707,11 @@ impl<'h> Evaluator<'h> {
             }
         }
         if kind != Agg::Sum {
-            match gridcraft_functions::call(count, &args, &mut FnCtx { ev: self, criteria: None, lambda: None }) {
+            match gridcraft_functions::call(
+                count,
+                &args,
+                &mut FnCtx { ev: self, criteria: None, lambda: None, lazy_ranges: Vec::new(), refresh_ranges: Vec::new(), refresh_exprs: Vec::new() },
+            ) {
                 Value::Number(n) => acc.count = acc.count.saturating_add(n as u64),
                 other => return Err(Ev::V(other)),
             }

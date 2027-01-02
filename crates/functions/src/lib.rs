@@ -143,6 +143,51 @@ pub trait Ctx {
     fn call_lambda(&mut self, _arg: Value) -> Option<Value> {
         None
     }
+    /// For criteria aggregates (`SUMIF`, `AVERAGEIF`, `SUMIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`,
+    /// `COUNTIFS`): the `(rows, cols)` shape of a single-area range argument deferred by the host
+    /// so unmatched cells are not evaluated.
+    fn lazy_range_shape(&self, _arg_index: usize) -> Option<(usize, usize)> {
+        None
+    }
+    /// Reads the cell at (`row`, `col`) of a deferred range argument `arg_index`.
+    fn lazy_cell(&mut self, _arg_index: usize, _row: usize, _col: usize) -> Option<Value> {
+        None
+    }
+    /// Re-evaluates an eagerly evaluated criteria range, cell reference, or computed criterion
+    /// expression at `arg_index` from the host after a spill-epoch change, charging its read cost
+    /// against the calling formula's work budget. Returns `None` when `arg_index` is not refreshable.
+    fn refresh_range(&mut self, _arg_index: usize) -> Option<Value> {
+        None
+    }
+    /// Whether argument `arg_index` retains a computed criterion expression (not a literal or bare
+    /// single-area cell reference) whose inputs may need spill discovery even when the expression
+    /// currently evaluates to a non-empty value or cell reference.
+    fn has_refresh_expr(&self, _arg_index: usize) -> bool {
+        false
+    }
+    /// Resolves pending spillers that could reach blank cells within the 0-based sub-rectangle
+    /// `(row_start..=row_end, col_start..=col_end)` of argument `arg_index` (whether eager, lazy,
+    /// or statically referenced by a computed criterion expression) without eagerly reading
+    /// unmatched targets or triggering false cycles on active callers. Returns `false` if the
+    /// calling formula's work budget was exhausted or an unresolved stack-budget abort occurred.
+    fn resolve_blank_spills(&mut self, _arg_index: usize, _row_start: usize, _col_start: usize, _row_end: usize, _col_end: usize) -> bool {
+        true
+    }
+    /// Whether the host suspended the current formula evaluation (for example at the nesting
+    /// depth limit) and is unwinding to collect remaining pending formulas in one pass.
+    fn is_suspended(&self) -> bool {
+        false
+    }
+    /// Monotonic counter incremented when the host lays out a new spill during the current pass,
+    /// so lazy criteria-aggregate scans know to re-read if a later matched formula spilled into
+    /// an earlier matched cell.
+    fn spill_epoch(&self) -> u64 {
+        0
+    }
+    /// Charges `units` against the calling formula's work budget (`false` when exhausted).
+    fn spend_work(&mut self, _units: u64) -> bool {
+        true
+    }
 }
 
 pub type FnImpl = fn(&[Arg], &mut dyn Ctx) -> Value;
