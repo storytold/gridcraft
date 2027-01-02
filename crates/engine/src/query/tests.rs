@@ -638,6 +638,56 @@ fn what_points_at_a_column_follows_it_when_a_refresh_moves_it() {
 }
 
 #[test]
+fn ranges_over_a_tables_columns_follow_them() {
+    let formula = |s: &Session, a1: &str| {
+        let sh = &s.doc().unwrap().wb.sheets[0];
+        sh.cell(CellRef::parse(a1).unwrap()).unwrap().formula.as_ref().unwrap().text.to_string()
+    };
+    let was = ["SUM(B2:C3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)"];
+    let begin = || {
+        let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+        for (r, f) in was.iter().enumerate() {
+            set(&mut s, &format!("M{}", r + 1), &format!("={f}"));
+        }
+        s
+    };
+    let all = |s: &Session| (1..=was.len()).map(|r| formula(s, &format!("M{r}"))).collect::<Vec<_>>();
+    let mut s = begin();
+    run(&mut s, "query.edit", with_data("a,b,new,more\n1,2,7,9\n3,4,8,9"));
+    let wider = ["SUM(B2:E3)", "SUM(E2:E50)", "SUM(E:E)", "SUM(A:E)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)"];
+    assert_eq!(all(&s), wider);
+    // And back when the query loses them, but for what came to point at one of them.
+    run(&mut s, "query.edit", with_data("a,b\n1,2\n3,4"));
+    let back: Vec<&str> = was.iter().map(|f| if *f == "SUM(D2:D3)" { "SUM(#REF!)" } else { f }).collect();
+    assert_eq!(all(&s), back);
+    // One goes and two come.
+    run(&mut s, "query.edit", with_data("b,x,y\n2,7,9\n4,8,9"));
+    let moved = ["SUM(A2:D3)", "SUM(D2:D50)", "SUM(D:D)", "SUM(A:D)"];
+    assert_eq!(all(&s)[..4], moved);
+    assert_eq!(all(&s)[5..], ["SUM(K2:K3)", "SUM(A2:K3)", "SUM(#REF!)"]);
+    // With something else under the table, what goes past its rows stays, as in Excel.
+    let mut s = begin();
+    set(&mut s, "C9", "5");
+    run(&mut s, "query.edit", with_data("a,b,new,more\n1,2,7,9\n3,4,8,9"));
+    assert_eq!(all(&s)[..4], ["SUM(B2:E3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)"]);
+}
+
+#[test]
+fn formulas_follow_a_header_that_a_refresh_gives_back() {
+    let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
+    set(&mut s, "C2", "=[@b]*10");
+    set(&mut s, "C3", "=[@b]*10");
+    set(&mut s, "H1", "=SUM(Q[b])");
+    // Each under the header the other had.
+    set(&mut s, "A1", "z");
+    set(&mut s, "B1", "a");
+    set(&mut s, "A1", "b");
+    run(&mut s, "query.edit", with_data("a,b\n1,2\n3,4\n5,6"));
+    assert_eq!(headers(&s), ["a", "b", "mine"]);
+    assert_eq!((cell(&s, "Sheet1", "H1"), cell(&s, "Sheet1", "C4")), (Value::number(12.0), Value::number(60.0)));
+}
+
+#[test]
 fn a_new_column_of_the_query_gives_way_to_the_users() {
     let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
     set(&mut s, "H1", "=SUM(Q[mine])");

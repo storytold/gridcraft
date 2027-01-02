@@ -365,7 +365,10 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         let to: HashMap<usize, u32> = slots.iter().enumerate().filter_map(|(k, (_, from))| Some(((*from)?, col(k)))).collect();
         let moves: Vec<(u32, Option<u32>)> =
             (0..o.columns.len()).map(|i| (col(i), to.get(&i).copied())).filter(|(from, to)| *to != Some(*from)).collect();
-        crate::cmd::sheet::rearrange_columns(cx, si, (o.range.start.row, o.range.end.row), &moves).map_err(|e| e.to_string())?;
+        let fresh = |(_, from): &(Slot, Option<usize>)| from.is_none();
+        let new = (col(slots.iter().position(fresh).unwrap_or(0)), slots.iter().filter(|s| fresh(s)).count() as u32);
+        let rows = (o.range.start.row, o.range.end.row);
+        crate::cmd::sheet::rearrange_columns(cx, si, rows, &moves, new, o.range.end.col).map_err(|e| e.to_string())?;
     }
     let sh = cx.wb.sheet(si).ok_or("The sheet is missing.")?;
     let mut olds: Vec<Option<OldColumn>> = slots.iter().map(|(_, from)| Some(OldColumn::read(sh, &old.as_ref()?.2, (*from)?))).collect();
@@ -417,6 +420,8 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         .map(|c| c.name.to_lowercase())
         .collect();
     let given: HashSet<String> = headers.iter().map(|h| h.to_lowercase()).collect();
+    // The query's columns get their headers back; formulas that use the ones typed over them follow.
+    let mut renames = Vec::new();
     for (k, (slot, from)) in slots.iter().enumerate() {
         let col = anchor.col.saturating_add(k as u32);
         let was = olds.get_mut(k).and_then(Option::take);
@@ -431,6 +436,9 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
                     n += 1;
                 }
                 let query_field_id = fields.get(*j).copied();
+                if let Some((c, (.., o))) = kept.as_ref().zip(old.as_ref()).filter(|(c, _)| c.name != name) {
+                    renames.push((si, o.name.clone(), range, c.name.clone(), name.clone()));
+                }
                 match kept {
                     Some(c) => TableColumn { name, query_field_id, ..c },
                     None => {
@@ -517,6 +525,7 @@ pub fn write(cx: &mut Ctx<'_>, qi: usize, t: &QTable) -> QResult<Loaded> {
         _ => None,
     });
     fit_columns(sh, new, &headers, t);
+    crate::tables::follow_renames(&mut cx.wb, &renames);
     cx.structural = true;
     if let Some(q) = cx.wb.queries.get_mut(qi) {
         q.load.table = Some(name.clone());
