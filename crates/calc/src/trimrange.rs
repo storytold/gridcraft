@@ -95,13 +95,13 @@ impl Evaluator<'_> {
                 if (h as u64) * (w as u64) > MAX_CELLS {
                     return Err(CellError::Num);
                 }
-                let ((r0, r1), (c0, c1)) = if let Some(nonempty) = self.host.range_nonempty_bounds(a.sheet, part) {
+                let ((r0, r1), (c0, c1)) = if let Some(nonempty) = self.read_nonempty_bounds(a.sheet, part) {
                     let nonempty = nonempty.ok_or(CellError::Calc)?;
                     let row = |c: CellRef| (c.row - part.start.row) as usize;
                     let col = |c: CellRef| (c.col - part.start.col) as usize;
                     ((row(nonempty.start), row(nonempty.end)), (col(nonempty.start), col(nonempty.end)))
                 } else {
-                    let values = self.host.range_values(a.sheet, part);
+                    let values = self.read_values(a.sheet, part);
                     bounds(&values, w).ok_or(CellError::Calc)?
                 };
                 let (h_all, w_all) = (a.range.height() as usize, a.range.width() as usize);

@@ -40,6 +40,7 @@ mod sheet_names;
 mod smooth_roundtrip;
 mod table_styles;
 mod tablefilter;
+mod thread_count;
 mod trendline_roundtrip;
 mod xls_dv_tests;
 mod xls_style_tests;
