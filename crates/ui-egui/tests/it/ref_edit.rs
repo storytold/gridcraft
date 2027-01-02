@@ -111,10 +111,15 @@ fn dialog_rect(h: &H) -> egui::Rect {
     h.get_by_role_and_label(egui::accesskit::Role::Window, "Goal Seek").rect()
 }
 
-/// The Goal Seek dialog's text boxes, top to bottom: Set cell, To value, By changing cell.
+/// The Goal Seek dialog's text boxes, top to bottom: Set cell, To value, By changing cell. A box drawn by the shared
+/// field also keeps egui's inner text node, hidden from assistive technology; that node is not a second box.
 fn dialog_boxes(h: &H) -> Vec<egui::Rect> {
     let title = dialog_rect(h);
-    h.get_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect()).filter(|r| title.contains(r.center())).collect()
+    h.get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|n| !n.accesskit_node().is_hidden())
+        .map(|n| n.rect())
+        .filter(|r| title.contains(r.center()))
+        .collect()
 }
 
 /// Clicks the collapse (or expand) button of the dialog's `n`th reference box.
@@ -844,6 +849,41 @@ fn enter_while_collapsed_only_expands_the_dialog() {
     assert!(h.state().dialog.is_none());
     assert!((b2(&h).unwrap() - 7.0).abs() < 1e-6);
     assert_eq!(undo_steps(&h), steps + 1);
+}
+
+/// Goal Seek on B5 by changing B2, with 25 typed into To value and the caret left in the box.
+fn type_25_into_to_value(h: &mut H) {
+    open_goal_seek(h);
+    h.state_mut().dialog.as_mut().unwrap().values.insert("changing".into(), json!("$B$2"));
+    h.run_steps(3);
+    let to = dialog_boxes(h)[1];
+    click_at(h, to.center());
+    key(h, Key::A, Modifiers::COMMAND);
+    type_text(h, "25");
+    assert_eq!(field(h, "to"), "25");
+}
+
+#[test]
+fn enter_in_the_to_value_box_runs_goal_seek() {
+    let mut h = harness(workbook());
+    type_25_into_to_value(&mut h);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    assert!(h.state().dialog.is_none(), "Enter in the box presses OK: {:?}", h.state().message);
+    let b2 = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("B2").unwrap());
+    assert!((b2.as_f64().unwrap() - 7.0).abs() < 1e-6, "{b2:?}");
+}
+
+#[test]
+fn escape_in_the_to_value_box_cancels_goal_seek() {
+    let mut h = harness(workbook());
+    let undo_steps = |h: &H| h.state().session.active().unwrap().undo.len();
+    let steps = undo_steps(&h);
+    type_25_into_to_value(&mut h);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert!(h.state().dialog.is_none(), "Escape in the box closes the dialog");
+    let b2 = h.state().session.active().unwrap().wb.active().unwrap().value(CellRef::parse("B2").unwrap());
+    assert_eq!(b2.as_f64(), Some(1.0), "Goal Seek did not run");
+    assert_eq!(undo_steps(&h), steps, "no undo step was added");
 }
 
 #[test]
