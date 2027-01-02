@@ -2,7 +2,7 @@
 
 use gridcraft_core::{CellRef, RangeRef, Region, Value};
 use gridcraft_model::{Sheet, Workbook};
-use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
+use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_full_in, format_value_in};
 
 /// Parsed number formats are cached by code, per thread (numfmt's cache).
 pub(crate) fn parsed(code: &str) -> NumberFormat {
@@ -190,6 +190,11 @@ pub fn value_text_as_in(wb: &Workbook, v: &Value, code: &str, region: &Region) -
 /// writes it. For comparing values, where the display text's rounding would merge two of them.
 pub(crate) fn value_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String {
     with_fill_space(format_value_full(v, &parsed(code), wb.date_system))
+}
+
+/// [`value_text_full_as`] in the workbook's region, for text the user sees.
+pub(crate) fn shown_text_full_as(wb: &Workbook, v: &Value, code: &str) -> String {
+    with_fill_space(format_value_full_in(v, &parsed(code), wb.date_system, wb.region))
 }
 
 /// The formatted text with a single space where a `*x` repeat fill would expand.

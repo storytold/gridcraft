@@ -31,8 +31,12 @@ const OVERFLOW: &str = "########";
 
 /// General text with the region's decimal separator.
 pub(crate) fn general_fit_in(n: f64, width: usize, region: &Region) -> Option<String> {
-    let s = format_general_fit(n, width)?;
-    Some(if region.decimal == '.' { s } else { s.replacen('.', &region.decimal.to_string(), 1) })
+    Some(region_decimal(format_general_fit(n, width)?, region))
+}
+
+/// General text `s` with the region's decimal separator.
+fn region_decimal(s: String, region: &Region) -> String {
+    if region.decimal == '.' { s } else { s.replacen('.', &region.decimal.to_string(), 1) }
 }
 
 /// [`format_general_fit`] with the region's decimal separator.
@@ -349,7 +353,7 @@ impl NumberFormat {
 
     /// [`format_number`](Self::format_number) for a code that is already the one to show.
     fn format_resolved(&self, n: f64, sys: DateSystem, region: &Region, full: bool) -> (Formatted, bool) {
-        let general_text = |n: f64, width: usize| if full { Some(general_full(n)) } else { general_fit_in(n, width, region) };
+        let general_text = |n: f64, width: usize| if full { Some(region_decimal(general_full(n), region)) } else { general_fit_in(n, width, region) };
         let general =
             |n: f64| Formatted { text: general_text(n, GENERAL_WIDTH).unwrap_or_else(|| OVERFLOW.into()), color: None, fill: None, numeric: true };
         if self.is_general() {
@@ -480,7 +484,12 @@ pub fn format_value_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &
 /// not narrowed to the cell width but written by `general_full`: `124412140710`, not
 /// `1.24412E+11`. Excel writes the cell display here; GridCraft keeps the digits.
 pub fn format_value_full(v: &Value, fmt: &NumberFormat, sys: DateSystem) -> Formatted {
-    format_value_with(v, fmt, sys, &EN_US, true)
+    format_value_full_in(v, fmt, sys, &EN_US)
+}
+
+/// [`format_value_full`] in `region`.
+pub fn format_value_full_in(v: &Value, fmt: &NumberFormat, sys: DateSystem, region: &Region) -> Formatted {
+    format_value_with(v, fmt, sys, region, true)
 }
 
 /// General for Save As CSV/Text: the text `&` gives (15 significant digits), but never with an

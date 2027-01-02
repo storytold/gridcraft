@@ -50,6 +50,29 @@ fn subtotal_captions_show_a_group_of_dates_as_the_cells_do() {
 }
 
 #[test]
+fn subtotal_captions_keep_digits_follow_the_shown_format_and_stay_text() {
+    let caption = |key: serde_json::Value, code: &str, rule: Option<&str>| {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Key", "Amount"], [key, 10]]})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A2", "style": {"num_fmt": code}})).unwrap();
+        if let Some(shown) = rule {
+            let rule = json!({"type": "cellIs", "operator": "greater", "value": "2", "style": {"num_fmt": shown}});
+            s.execute("home.conditionalFormat", json!({"range": "A2", "rule": rule})).unwrap();
+        }
+        s.execute("data.subtotal", json!({"range": "A1:B2", "groupBy": "A", "columns": ["B"]})).unwrap();
+        s.execute("cell.get", json!({"cell": "A3"})).unwrap()["value"].clone()
+    };
+    // A coloured General is still General: no exponent.
+    assert_eq!(caption(json!(124412140710u64), "[Red]General", None), json!("124412140710 Total"));
+    // The grid shows the conditional format's number format.
+    assert_eq!(caption(json!(4), "0.0", Some("0.00")), json!("4.00 Total"));
+    // Captions that look like formulas are text.
+    assert_eq!(caption(json!(1), "\"=PY(\"0", None), json!("=PY(1 Total"));
+    assert_eq!(caption(json!(-5), "0", None), json!("-5 Total"));
+}
+
+#[test]
 fn subtotal_of_the_grouping_field_keeps_its_captions() {
     // #4264: counting the grouping field wrote its formulas over the "A Count", "B Count" and
     // "Grand Count" captions. Excel inserts a caption column and shifts the list right instead.
