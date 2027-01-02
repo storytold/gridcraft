@@ -93,20 +93,13 @@ fn columns_of<'a>(wb: &'a mut Workbook, load: &QueryLoad) -> Option<&'a mut Vec<
 /// by their headers.
 pub fn bind(wb: &mut Workbook) {
     let mut queries = std::mem::take(&mut wb.queries);
-    let mut next = wb.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| &t.columns).filter_map(|c| c.query_field_id).max().unwrap_or(0);
-    next = queries.iter().flat_map(|q| &q.load.fields).fold(next, |a, b| a.max(*b));
+    let in_tables = wb.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| &t.columns).filter_map(|c| c.query_field_id);
+    let mut free = gridcraft_model::query::free_fields(in_tables.chain(queries.iter().flat_map(|q| q.load.fields.iter().copied())).collect());
     for load in queries.iter_mut().map(|q| &mut q.load) {
         let mut shown = std::mem::take(&mut load.shown);
         if load.fields.len() != load.columns.len() || shown.len() != load.columns.len() {
             // Not said: the headers are the ones it loaded.
-            load.fields = load
-                .columns
-                .iter()
-                .map(|_| {
-                    next = next.saturating_add(1);
-                    next
-                })
-                .collect();
+            load.fields = free.by_ref().take(load.columns.len()).collect();
             shown.clone_from(&load.columns);
         }
         let Some(columns) = columns_of(wb, load) else { continue };
@@ -133,7 +126,8 @@ fn body(wb: &Workbook) -> String {
         let header = |f: &u32| columns.iter().find(|c| c.query_field_id == Some(*f)).map(|c| c.name.clone()).unwrap_or_default();
         load.shown = load.fields.iter().map(header).collect();
     }
-    let json = serde_json::to_string(&queries).unwrap_or_default();
+    // XML can't hold these two, and JSON doesn't need to escape them.
+    let json = serde_json::to_string(&queries).unwrap_or_default().replace('\u{FFFE}', "\\ufffe").replace('\u{FFFF}', "\\uffff");
     format!("{XML_DECL}<{ROOT} xmlns=\"{NS_QUERIES}\" version=\"{VERSION}\">{}</{ROOT}>", esc(&json))
 }
 

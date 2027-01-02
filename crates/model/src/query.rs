@@ -608,6 +608,11 @@ pub struct QueryStatus {
     pub columns: Option<u64>,
 }
 
+/// Ids for the columns of a query's table ([`QueryLoad::fields`]) that are not among `used`.
+pub fn free_fields(used: std::collections::HashSet<u32>) -> impl Iterator<Item = u32> {
+    (1..=u32::MAX).filter(move |f| !used.contains(f))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

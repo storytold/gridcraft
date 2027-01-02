@@ -2557,7 +2557,7 @@ fn nonstandard_custom_properties_remain_xlsx_only() {
 fn gridcraft_queries_round_trip_beside_kept_custom_xml() {
     use gridcraft_model::query::{LoadTo, Query, QuerySource, QueryStep, StepOp};
     let (mut wb, _) = read_xlsx(&rich_package()).unwrap();
-    let mut q = Query::new("Sales & \"more\"", QuerySource::Text { text: "a&b,<c>\n1,2".into(), delimiter: None });
+    let mut q = Query::new("Sales & \"more\"", QuerySource::Text { text: "a&b,<c>\n1,2\u{FFFE}\u{FFFF}".into(), delimiter: None });
     q.steps = vec![QueryStep { name: "Promoted Headers".into(), op: StepOp::PromoteHeaders }];
     q.load.to = LoadTo::ConnectionOnly;
     q.refresh.in_refresh_all = false;

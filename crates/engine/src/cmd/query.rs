@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_model::query::{LoadTo, MAX_NAME, MAX_QUERIES, MAX_STEPS, Query, QuerySource, QueryStatus, QueryStep, StepOp};
 use serde_json::{Value as Json, json};
 
@@ -289,9 +289,17 @@ fn cells_read(wb: &Workbook, q: &Query) -> Option<Vec<(usize, RangeRef)>> {
     Some(read)
 }
 
-/// For each query of `idx`, the others of `idx` whose table it reads, as it is or through
-/// formulas: they are refreshed before it.
-fn waits_for(wb: &Workbook, idx: &[usize]) -> Vec<(usize, Vec<usize>)> {
+/// The queries that one waits for when several are refreshed.
+struct Waits {
+    query: usize,
+    /// Those whose table it reads, as it is or through formulas.
+    sure: Vec<usize>,
+    /// Those whose table could grow over cells it reads.
+    maybe: Vec<usize>,
+}
+
+/// For each query of `idx`, the others of `idx` that are refreshed before it.
+fn waits_for(wb: &Workbook, idx: &[usize]) -> Vec<Waits> {
     let get = |i: usize| wb.queries.get(i);
     let tables: Vec<(usize, Option<(usize, RangeRef)>)> = idx
         .iter()
@@ -300,17 +308,22 @@ fn waits_for(wb: &Workbook, idx: &[usize]) -> Vec<(usize, Vec<usize>)> {
             Some((i, sources::workbook_range(wb, q.load.table.as_deref()?)))
         })
         .collect();
-    let waits = |i: usize| -> Vec<usize> {
-        let Some(q) = get(i).filter(|q| reads_workbook(wb, q)) else { return vec![] };
+    let waits = |i: usize| -> Waits {
+        let mut waits = Waits { query: i, sure: vec![], maybe: vec![] };
+        let Some(q) = get(i).filter(|q| reads_workbook(wb, q)) else { return waits };
         let read = cells_read(wb, q);
-        let reads = |t: &Option<(usize, RangeRef)>| match (&read, t) {
-            (None, _) => true,
-            (Some(read), Some((si, t))) => read.iter().any(|(s, r)| s == si && r.intersects(t)),
-            (Some(_), None) => false,
-        };
-        tables.iter().filter(|(o, t)| *o != i && reads(t)).map(|(o, _)| *o).collect()
+        let reads = |si: usize, t: RangeRef| read.as_ref().is_none_or(|read| read.iter().any(|(s, r)| *s == si && r.intersects(&t)));
+        for (o, t) in tables.iter().filter(|(o, _)| *o != i) {
+            match t {
+                Some((si, t)) if reads(*si, *t) => waits.sure.push(*o),
+                Some((si, t)) if reads(*si, RangeRef::new(t.start, CellRef::new(MAX_ROWS - 1, MAX_COLS - 1))) => waits.maybe.push(*o),
+                None if read.is_none() => waits.sure.push(*o),
+                _ => {}
+            }
+        }
+        waits
     };
-    idx.iter().map(|&i| (i, waits(i))).collect()
+    idx.iter().map(|&i| waits(i)).collect()
 }
 
 /// Whether a workbook's queries read files, for the consent a workbook opened from a file needs.
@@ -440,15 +453,19 @@ fn refresh_queries(s: &mut Session, idx: Vec<usize>) -> Result<Vec<Json>> {
     while !pending.is_empty() {
         let d = s.doc()?;
         let get = |i: usize| d.wb.queries.get(i);
-        let waiting = |i: usize| waits.iter().any(|(q, on)| *q == i && on.iter().any(|o| pending.contains(o)));
-        let (later, mut now): (Vec<usize>, Vec<usize>) = pending.iter().copied().partition(|&i| waiting(i));
-        // Queries that feed each other in a circle can't all go last.
-        pending = if now.is_empty() {
-            now = later;
-            vec![]
-        } else {
-            later
+        let split = |maybe: bool| -> (Vec<usize>, Vec<usize>) {
+            let on = |w: &Waits| w.sure.iter().any(|o| pending.contains(o)) || (maybe && w.maybe.iter().any(|o| pending.contains(o)));
+            pending.iter().copied().partition(|&i| waits.iter().any(|w| w.query == i && on(w)))
         };
+        let (mut later, mut now) = split(true);
+        // Queries that feed each other in a circle can't all go last.
+        if now.is_empty() {
+            (later, now) = split(false);
+        }
+        if now.is_empty() {
+            std::mem::swap(&mut later, &mut now);
+        }
+        pending = later;
         let mut cx = EvalCx::new(&d.wb, files_allowed(d));
         cx.done = done;
         let results: Vec<(usize, String, QResult<std::sync::Arc<QTable>>)> =

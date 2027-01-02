@@ -643,7 +643,7 @@ fn ranges_over_a_tables_columns_follow_them() {
         let sh = &s.doc().unwrap().wb.sheets[0];
         sh.cell(CellRef::parse(a1).unwrap()).unwrap().formula.as_ref().unwrap().text.to_string()
     };
-    let was = ["SUM(B2:C3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)"];
+    let was = ["SUM(B2:C3)", "SUM(C2:C50)", "SUM(C:C)", "SUM(A:C)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)", "XFD2"];
     let begin = || {
         let mut s = with_a_column_of_the_users("a,b\n1,2\n3,4");
         for (r, f) in was.iter().enumerate() {
@@ -654,7 +654,7 @@ fn ranges_over_a_tables_columns_follow_them() {
     let all = |s: &Session| (1..=was.len()).map(|r| formula(s, &format!("M{r}"))).collect::<Vec<_>>();
     let mut s = begin();
     run(&mut s, "query.edit", with_data("a,b,new,more\n1,2,7,9\n3,4,8,9"));
-    let wider = ["SUM(B2:E3)", "SUM(E2:E50)", "SUM(E:E)", "SUM(A:E)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)"];
+    let wider = ["SUM(B2:E3)", "SUM(E2:E50)", "SUM(E:E)", "SUM(A:E)", "SUM(D2:D3)", "SUM(K2:K3)", "SUM(A2:K3)", "SUM(A2:A3)", "XFD2"];
     assert_eq!(all(&s), wider);
     // And back when the query loses them, but for what came to point at one of them.
     run(&mut s, "query.edit", with_data("a,b\n1,2\n3,4"));
@@ -664,7 +664,7 @@ fn ranges_over_a_tables_columns_follow_them() {
     run(&mut s, "query.edit", with_data("b,x,y\n2,7,9\n4,8,9"));
     let moved = ["SUM(A2:D3)", "SUM(D2:D50)", "SUM(D:D)", "SUM(A:D)"];
     assert_eq!(all(&s)[..4], moved);
-    assert_eq!(all(&s)[5..], ["SUM(K2:K3)", "SUM(A2:K3)", "SUM(#REF!)"]);
+    assert_eq!(all(&s)[5..], ["SUM(K2:K3)", "SUM(A2:K3)", "SUM(#REF!)", "XFD2"]);
     // With something else under the table, what goes past its rows stays, as in Excel.
     let mut s = begin();
     set(&mut s, "C9", "5");
@@ -753,6 +753,41 @@ fn refresh_all_follows_formulas_and_names() {
     dir.write("a.csv", "K\n5\n");
     run(&mut s, "data.refreshAll", json!({}));
     assert_eq!((cell(&s, "ByFormula", "A2"), cell(&s, "ByName", "A2")), (Value::number(10.0), Value::number(5.0)));
+    // A cell the table only comes to hold when it grows.
+    run(&mut s, "sheet.activate", json!({"sheet": 0}));
+    set(&mut s, "F2", "=A3");
+    dir.write("a.csv", "K\n5\n7\n");
+    run(&mut s, "data.refreshAll", json!({}));
+    assert_eq!(cell(&s, "ByFormula", "A2"), Value::number(14.0));
+}
+
+/// A total over a column with a value that couldn't be read says so, whichever the total.
+#[test]
+fn a_total_does_not_leave_an_error_out() {
+    let mut s = session();
+    for op in ["sum", "average", "median", "min", "max"] {
+        let steps = json!([
+            {"op": "promoteHeaders"},
+            {"op": "changeType", "columns": [{"column": "v", "type": "number"}]},
+            {"op": "groupBy", "keys": ["k"], "aggregations": [{"name": "t", "op": op, "column": "v"}]},
+        ]);
+        let p = json!({"source": text("k,v\na,10\na,oops\nb,3"), "steps": steps, "name": op});
+        let made = run(&mut s, "query.create", p);
+        assert_eq!(made["errors"], json!(1), "{op}: {made}");
+        assert_eq!((cell(&s, op, "B2"), cell(&s, op, "B3")), (Value::Empty, Value::number(3.0)), "{op}");
+    }
+}
+
+#[test]
+fn a_columns_id_is_never_anothers() {
+    let mut s = session();
+    run(&mut s, "insert.table", json!({"range": "H1:H2", "name": "Other"}));
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    wb.sheet_mut(0).unwrap().tables[0].columns[0].query_field_id = Some(u32::MAX);
+    run(&mut s, "query.create", json!({"source": text("a,b\n1,2"), "name": "Q", "sheet": "Sheet1", "cell": "A1"}));
+    run(&mut s, "query.edit", with_data("b,a\n4,3"));
+    assert_eq!(headers(&s), ["a", "b"]);
+    assert_eq!((cell(&s, "Sheet1", "A2"), cell(&s, "Sheet1", "B2")), (Value::number(3.0), Value::number(4.0)));
 }
 
 #[test]

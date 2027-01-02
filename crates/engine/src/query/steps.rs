@@ -564,6 +564,12 @@ fn group_by(t: QTable, keys: &[String], aggs: &[gridcraft_model::query::Aggregat
         for (a, col) in aggs.iter().zip(&aidx) {
             let vals = || members.iter().filter_map(|&r| col.and_then(|c| t.rows.get(r).and_then(|row| row.get(c))));
             let nums = || vals().filter_map(Value::as_f64).collect::<Vec<f64>>();
+            // A total that leaves out what couldn't be read would look complete.
+            let error = vals().find(|v| matches!(v, Value::Error(_)));
+            if let (Some(e), AggOp::Sum | AggOp::Average | AggOp::Median | AggOp::Min | AggOp::Max) = (error, a.op) {
+                row.push(e.clone());
+                continue;
+            }
             row.push(match a.op {
                 AggOp::Count => Value::number(members.len() as f64),
                 AggOp::CountDistinct => {

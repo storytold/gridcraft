@@ -153,6 +153,9 @@ pub enum Edit {
     /// Delete Cells shifting up (`Rows`) or left (`Cols`): `range` goes and the cells below
     /// (right of) it move back by its height (width), within its columns (rows) only.
     DeleteCells { axis: Axis, range: RangeRef },
+    /// The cells of `range` move right by `count`, within its rows, over the empty cells beside it:
+    /// what points at those stays, and a range that reaches them takes the cells that moved too.
+    PushCells { range: RangeRef, count: u32 },
     /// Cut-paste to another sheet; fully contained references follow the destination sheet too.
     MoveToSheet { from: RangeRef, to_sheet: String, to_row: u32, to_col: u32 },
 }
@@ -298,6 +301,23 @@ fn adjust_ref(r: Reference, edit: &Edit) -> Option<Reference> {
             let axis = *axis;
             let lines = if matches!(edit, Edit::InsertCells { .. }) { Edit::Insert { axis, at, count } } else { Edit::Delete { axis, at, count } };
             adjust_ref(r, &lines)
+        }
+        Edit::PushCells { range, count } => {
+            let span = r.range();
+            let (first, last) = (range.start.col, range.end.col);
+            if span.start.row < range.start.row || span.end.row > range.end.row || span.start.col > last || span.end.col < first {
+                return Some(r);
+            }
+            let push = |c: u32| c.saturating_add(*count).min(MAX_COLS - 1);
+            let lo = if span.start.col < first { span.start.col } else { push(span.start.col) };
+            let hi = if span.end.col > last { span.end.col.max(push(last)) } else { push(span.end.col) };
+            let kind = match r.kind {
+                RefKind::Cell(a) => RefKind::Cell(Anchor { col: lo, ..a }),
+                RefKind::Range(a, b) => RefKind::Range(Anchor { col: lo, ..a }, Anchor { col: hi, ..b }),
+                RefKind::Cols(_, a, _, b) => RefKind::Cols(lo, a, hi, b),
+                k => k,
+            };
+            Some(Reference { sheet: r.sheet, kind })
         }
         Edit::Move { from, to_row, to_col } => {
             let dr = *to_row as i64 - from.start.row as i64;

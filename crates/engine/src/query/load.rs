@@ -204,17 +204,9 @@ fn layout(old: &[TableColumn], load: &mut QueryLoad, new: &[String], alike: impl
 fn field_ids(wb: &gridcraft_model::Workbook, load: &QueryLoad, headers: &[String]) -> Vec<u32> {
     let in_tables = wb.sheets.iter().flat_map(|s| &s.tables).flat_map(|t| &t.columns).filter_map(|c| c.query_field_id);
     let in_queries = wb.queries.iter().flat_map(|q| q.load.fields.iter().copied());
-    let mut next = in_tables.chain(in_queries).max().unwrap_or(0);
+    let mut free = gridcraft_model::query::free_fields(in_tables.chain(in_queries).collect());
     let known: HashMap<String, u32> = load.columns.iter().map(|n| n.to_lowercase()).zip(load.fields.iter().copied()).collect();
-    headers
-        .iter()
-        .map(|h| {
-            known.get(&h.to_lowercase()).copied().unwrap_or_else(|| {
-                next = next.saturating_add(1);
-                next
-            })
-        })
-        .collect()
+    headers.iter().filter_map(|h| known.get(&h.to_lowercase()).copied().or_else(|| free.next())).collect()
 }
 
 /// Whether column `i` of the table `o` holds what column `j` of `t` does, give or take the rows

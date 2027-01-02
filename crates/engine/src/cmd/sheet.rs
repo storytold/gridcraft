@@ -273,35 +273,32 @@ pub(crate) fn rearrange_columns(
     if moves.is_empty() {
         return Ok(());
     }
-    // By way of the sheet's last columns, which nothing uses: one may go where another was.
     let sh = cx.wb.sheet(sheet).ok_or_else(|| bad("sheet", "no such sheet"))?;
     let name = sh.name.clone();
-    let count = u32::try_from(moves.len()).unwrap_or(MAX_COLS);
-    let aside = MAX_COLS.saturating_sub(count);
-    let end = moves.iter().flat_map(|(from, to)| [Some(*from), *to]).flatten().chain(sh.used_range().map(|r| r.end.col)).max();
-    if end.is_some_and(|c| c >= aside.min(MAX_COLS.saturating_sub(new.1.saturating_mul(2)))) {
-        return Err(EngineError::Other("The worksheet's last columns hold data, so the table's columns can't be moved.".into()));
-    }
     let formulas = column_edits(sh, rows, moves, new, last);
     let column = |c: u32| RangeRef::new(CellRef::new(rows.0, c), CellRef::new(rows.1, c));
-    let step = |from: u32, to: u32| (column(from), CellRef::new(rows.0, to));
-    let out = moves.iter().zip(aside..).map(|((from, _), via)| step(*from, via));
-    let back = moves.iter().zip(aside..).filter_map(|((_, to), via)| Some(step(via, (*to)?)));
-    let steps: Vec<(RangeRef, CellRef)> = out.chain(back).collect();
     // The caller places the tables and the filter itself.
     let sh = cx.sheet_mut(sheet)?;
     let (tables, filter) = (std::mem::take(&mut sh.tables), sh.autofilter.take());
-    for (from, at) in steps {
+    for gone in moves.iter().filter(|(_, to)| to.is_none()).map(|(from, _)| column(*from)) {
+        crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), gone, gone.start, (vec![], vec![]))?;
+        let sh = cx.sheet_mut(sheet)?;
+        sh.comments.retain(|c, _| !gone.contains(*c));
+        sh.hyperlinks.retain(|c, _| !gone.contains(*c));
+        sh.cell_pictures.retain(|c, _| !gone.contains(*c));
+        sh.sparklines.retain(|s| !gone.contains(s.cell));
+    }
+    // None goes where another still is: the ones that move left go from the left, then the ones
+    // that move right from the right, and they never pass each other.
+    let mut steps: Vec<(u32, u32)> = moves.iter().filter_map(|(from, to)| Some((*from, (*to)?))).collect();
+    steps.sort_by_key(|(from, to)| if to < from { (0, *from) } else { (1, MAX_COLS.saturating_sub(*from)) });
+    for (from, to) in steps {
+        let (from, at) = (column(from), CellRef::new(rows.0, to));
         let sh = cx.sheet_mut(sheet)?;
         let cfs = crate::cmd::data::moved_rule_parts(&sh.cond_formats, from, at);
         let dvs = crate::cmd::data::moved_rule_parts(&sh.validations, from, at);
         crate::cmd::edit::place_moved_rules(cx, (sheet, sheet), from, at, (cfs, dvs))?;
         let e = Edit::Move { from, to_row: at.row, to_col: at.col };
-        shift_cell_features(cx.sheet_mut(sheet)?, &e);
-    }
-    if moves.iter().any(|(_, to)| to.is_none()) {
-        let gone = RangeRef::new(CellRef::new(rows.0, aside), CellRef::new(rows.1, MAX_COLS - 1));
-        let e = Edit::DeleteCells { axis: Axis::Cols, range: gone };
         shift_cell_features(cx.sheet_mut(sheet)?, &e);
     }
     let sh = cx.sheet_mut(sheet)?;
@@ -333,12 +330,9 @@ fn column_edits(sh: &Sheet, rows: (u32, u32), moves: &[(u32, Option<u32>)], (at,
     if lost > 0 {
         edits.push(insert(block(beside, lost)));
     }
-    if count > 0 {
-        edits.push(insert(block(at, count)));
-        // The cells beside the table that it grows over are empty: what points at them still does.
-        let over = block(beside.saturating_add(count), count);
-        edits.push(Edit::Move { from: over, to_row: top, to_col: beside });
-        edits.push(delete(over));
+    // The cells beside the table that it grows over are empty: what points at them still does.
+    if count > 0 && at < beside {
+        edits.push(Edit::PushCells { range: block(at, beside - at), count });
     }
     edits
 }
@@ -1039,6 +1033,7 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
         Edit::InsertCells { axis, range } | Edit::DeleteCells { axis, range } => {
             (axis, if axis == Axis::Rows { range.height() } else { range.width() })
         }
+        Edit::PushCells { count, .. } => (Axis::Cols, count),
         // A move takes ranges whole, which `rehost_rule` handles by their offset.
         Edit::Move { .. } | Edit::MoveToSheet { .. } => return c,
     };
