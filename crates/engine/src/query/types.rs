@@ -51,7 +51,10 @@ pub fn detect<'a>(values: impl Iterator<Item = &'a Value>, region: &Region, sys:
                 datetime &= d.is_some_and(|(_, has_time)| has_time);
                 time &= parse_time(t).is_some();
             }
-            Value::Error(_) | Value::Array(_) => {
+            // It stays an error in any type, and says nothing of the rest: one `#N/A` doesn't make
+            // texts of a column's numbers.
+            Value::Error(_) => continue,
+            Value::Array(_) => {
                 whole = false;
                 number = false;
                 logical = false;
@@ -402,6 +405,7 @@ mod tests {
         assert_eq!(detect(col(&["2026-01-01 10:00", "2026-01-02 11:00"]).iter(), US, S), ColType::DateTime);
         assert_eq!(detect(col(&["North", "2"]).iter(), US, S), ColType::Text);
         assert_eq!(detect([Value::number(1.5)].iter(), US, S), ColType::Number);
+        assert_eq!(detect([Value::number(1.5), Value::Error(CellError::NA)].iter(), US, S), ColType::Number);
         let us = US;
         assert_eq!(convert(&Value::text("2.5"), ColType::Whole, us, S), Value::number(2.0));
         assert_eq!(convert(&Value::text("3.5"), ColType::Whole, us, S), Value::number(4.0));

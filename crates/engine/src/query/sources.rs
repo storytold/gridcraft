@@ -193,11 +193,24 @@ pub fn auto_steps(src: &QuerySource, raw: &QTable, region: &Region, sys: DateSys
     }
     let point = region.decimal != EN_US.decimal && super::types::has_point_decimals(raw, region);
     let reading = if point { Region { decimal: EN_US.decimal, group: EN_US.group, grouping: EN_US.grouping, ..*region } } else { *region };
+    // A workbook's column of numbers or dates with some texts among them stays as it is: as text its
+    // numbers wouldn't add up and its dates would read `46056`, and as numbers the texts would go.
+    let mixed = |i: usize| {
+        let (mut typed, mut texts) = (false, false);
+        for v in data.iter().filter_map(|r| r.get(i)) {
+            typed |= matches!(v, Value::Number(_) | Value::Bool(_));
+            texts |= matches!(v, Value::Text(t) if !t.trim().is_empty() && super::types::parse_number(t, &reading).is_none());
+        }
+        typed && texts
+    };
     let columns: Vec<ColumnType> = names
         .iter()
         .enumerate()
-        .map(|(i, n)| ColumnType { column: n.clone(), col_type: super::types::detect(data.iter().filter_map(|r| r.get(i)), &reading, sys) })
-        .zip(&raw.types)
+        .filter(|(i, _)| !mixed(*i))
+        .filter_map(|(i, n)| {
+            let values = data.iter().filter_map(|r| r.get(i));
+            Some((ColumnType { column: n.clone(), col_type: super::types::detect(values, &reading, sys) }, raw.types.get(i)?))
+        })
         .map(|(mut ct, of_source)| {
             match ct.col_type {
                 // A date in a workbook is a number there; only its format says so.

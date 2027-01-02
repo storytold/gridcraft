@@ -2,9 +2,10 @@
 //! step, loading, and what a refresh keeps.
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::query::{QuerySource, StepOp};
+use gridcraft_model::query::{ColType, QuerySource, StepOp};
 use serde_json::{Value as Json, json};
 
+use super::{QTable, sources};
 use crate::Session;
 
 /// A folder for one test, removed when it ends.
@@ -783,4 +784,24 @@ fn a_value_that_cant_be_read_is_left_empty_and_a_deleted_column_stays_out() {
     run(&mut s, "home.deleteColumns", json!({"range": "B:B"}));
     let again = run(&mut s, "query.refresh", json!({"name": "q"}));
     assert_eq!((&again["range"], cell(&s, "Sheet1", "B1")), (&json!("A1:B3"), Value::text("C")));
+}
+
+/// What the texts among a workbook's numbers and dates, and its errors, do to the types of a query.
+#[test]
+fn a_text_or_an_error_among_a_workbooks_numbers_does_not_make_texts_of_them() {
+    let source = QuerySource::CurrentWorkbook { name: "T".into() };
+    let mut raw = QTable::with_columns(["Error", "Mixed", "Date", "Written"].map(String::from).to_vec());
+    raw.types[2] = ColType::Date;
+    let error = Value::Error(gridcraft_core::CellError::NA);
+    raw.push_row(vec![Value::number(1.5), Value::number(2.5), Value::number(46056.0), Value::number(1.0)]);
+    raw.push_row(vec![error, Value::text("pending"), Value::text("no date"), Value::text("2")]);
+    let steps = sources::auto_steps(&source, &raw, gridcraft_core::region::lookup("es-ES"), gridcraft_core::DateSystem::D1900);
+    let typed: Vec<(String, ColType)> = steps
+        .iter()
+        .flat_map(|s| match &s.op {
+            StepOp::ChangeType { columns, .. } => columns.iter().map(|c| (c.column.clone(), c.col_type)).collect(),
+            _ => vec![],
+        })
+        .collect();
+    assert_eq!(typed, [("Error".to_string(), ColType::Number), ("Written".to_string(), ColType::Number)]);
 }
