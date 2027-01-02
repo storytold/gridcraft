@@ -70,6 +70,10 @@ fn saving_a_new_workbook_records_it_in_recent() {
 
     app.run("file.saveAs", serde_json::json!({"path": p(&first)})).expect("save as");
     assert_eq!(app.ui.recent, vec![p(&first), p(&second)], "saving as an earlier file moves it to the front");
+
+    let json = dir.join("dados.json");
+    app.run("file.saveAs", serde_json::json!({"path": p(&json)})).expect("save as json");
+    assert_eq!(app.ui.recent, vec![p(&json), p(&first), p(&second)], "a JSON workbook is full-fidelity and joins Recent");
 }
 
 /// A PDF print or a CSV copy is not the workbook's own file, so neither joins Recent.
@@ -88,6 +92,25 @@ fn a_copy_that_is_not_the_workbook_file_is_not_recent() {
     let own = dir.join("report.xlsx");
     app.run("file.saveAs", serde_json::json!({"path": p(&own)})).expect("save");
     assert_eq!(app.ui.recent, vec![p(&own)], "the workbook's own file is recent");
+}
+
+/// A CSV copy that lands on the path of another open CSV document is still a copy, not the
+/// saved workbook's own file, so it does not join Recent.
+#[test]
+fn a_csv_copy_on_an_open_documents_path_is_not_recent() {
+    let dir = Scratch::new("csv-copy");
+    let csv = dir.join("report.csv");
+    let csv_path = p(&csv);
+    std::fs::write(&csv, "name,amount\nalpha,1\n").expect("write csv");
+    let mut app = app();
+    app.open_path(&csv_path);
+    assert_eq!(app.ui.recent, vec![csv_path.clone()], "opening the CSV lists it");
+
+    app.run("file.new", serde_json::json!({})).expect("new workbook");
+    app.ui.recent.clear();
+    app.run("cell.set", serde_json::json!({"cell": "A1", "input": "42"})).expect("type");
+    app.run("file.saveAs", serde_json::json!({"path": csv_path})).expect("save CSV copy");
+    assert!(app.ui.recent.is_empty(), "a CSV copy is not the workbook's file even when an open CSV document owns that path");
 }
 
 /// A Save As or Save that fails leaves Recent as it was.

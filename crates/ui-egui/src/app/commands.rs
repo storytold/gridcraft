@@ -71,6 +71,7 @@ impl SheetApp {
             return r;
         }
         let before = self.session.active_window();
+        let saving_doc = if matches!(id, "file.save" | "file.saveAs") { self.session.active().map(|d| d.uid) } else { None };
         let zoom_from = matches!(id, "view.zoom" | "view.zoom100" | "view.zoomToSelection").then(|| crate::grid::Trace::key(self));
         let mut params = params;
         if id == "view.zoomToSelection"
@@ -86,13 +87,19 @@ impl SheetApp {
         }
         let r = self.session.run(id, params);
         // A workbook the user saved is a workbook they worked with, so it joins the Recent list
-        // the same way an opened one does (#3519). Only the document's own file counts: a PDF is
-        // a print and a CSV copy leaves the workbook without a file of its own, and AutoSave
-        // calls the session directly, so it never reorders the list.
+        // the same way an opened one does (#3519). Only the saved document's own file counts, and
+        // only in a full-fidelity format: a PDF is a print, a CSV/HTML copy leaves the workbook
+        // without a file of its own, and another open document's matching path is not this save.
+        // AutoSave calls the session directly, so it never reorders the list.
         if matches!(id, "file.save" | "file.saveAs")
             && let Ok(saved) = &r
             && let Some(path) = saved.get("path").and_then(Json::as_str)
-            && self.session.documents().iter().any(|d| d.path.as_deref() == Some(path))
+            && let Some(doc) = saving_doc.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid))
+            && doc.path.as_deref() == Some(path)
+            && matches!(
+                gridcraft_engine::io::FileKind::from_path(path).or(doc.content_kind),
+                Some(gridcraft_engine::io::FileKind::Xlsx | gridcraft_engine::io::FileKind::Json)
+            )
         {
             self.record_recent(path);
         }
