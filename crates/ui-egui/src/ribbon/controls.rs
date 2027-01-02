@@ -90,6 +90,9 @@ struct ComboState {
     was_open: bool,
     // Share the snapshot so fetching the state is cheap even with the popup closed.
     values: Arc<[String]>,
+    /// The displays beside `values`: a preview change can move rows in or out of the filter
+    /// while the values stand still, so the sync watches them separately.
+    displays: Arc<[String]>,
     /// The value highlighted by navigation, so the rematch can follow it to a new position.
     highlight: Option<String>,
 }
@@ -281,8 +284,8 @@ fn values_changed(old: &[String], items: &[(&str, &str)]) -> bool {
 
 /// What an open combo does with its state before it draws, given the item list as it now
 /// stands. On a fresh open, the previous session is forgotten (filter, remembered highlight)
-/// and the rematch starts from `current_value`; when the values or filtered rows change under
-/// an open popup, the highlight is rematched (see [`rematch_selection`]). Returns
+/// and the rematch starts from `current_value`; when the values or the displays change under
+/// an open popup, the selection is rematched (see [`rematch_selection`]). Returns
 /// whether a repaint is needed: a fresh open's reset lands on the frame after the popup opens,
 /// which usually has no input of its own, and without the request the stale filtered list
 /// would stay on screen. A closed popup skips all of this — reopening rematches anyway — and
@@ -298,18 +301,30 @@ fn sync_open_combo(st: &mut ComboState, items: &[(&str, &str)], current_value: &
         st.highlight = None;
     }
     let changed = values_changed(&st.values, items);
-    if fresh || changed || st.highlight.is_some() {
+    let displays_changed = displays_changed(&st.displays, items);
+    if fresh || changed || displays_changed || st.highlight.is_some() {
         let filtered = filtered_positions(items, &st.text);
         // Number format previews can move the highlighted value among the filtered rows even
-        // when the values are unchanged.
-        if fresh || changed || highlighted_value(items, &filtered, st.sel) != st.highlight {
+        // when the values are unchanged. With no stored highlight a display change rematches
+        // outright: the kept position may now hold another row, or fall past the end of a
+        // shrunken list, where it resolves to no value and the comparison below cannot fire.
+        if fresh || changed || (displays_changed && st.highlight.is_none()) || highlighted_value(items, &filtered, st.sel) != st.highlight {
             st.sel = rematch_selection(items, &filtered, st.highlight.as_deref(), current_value);
         }
     }
     if changed {
         st.values = items.iter().map(|(v, _)| (*v).to_owned()).collect();
     }
+    if displays_changed {
+        st.displays = items.iter().map(|(_, d)| (*d).to_owned()).collect();
+    }
     fresh
+}
+
+/// Whether the displays differ from the snapshot taken on an earlier pass: the twin of
+/// [`values_changed`] for the preview text, which decides which rows the filter shows.
+fn displays_changed(old: &[String], items: &[(&str, &str)]) -> bool {
+    old.len() != items.len() || old.iter().zip(items).any(|(o, (_, d))| o != d)
 }
 
 /// The value the highlight points at: `sel` is a position in `filtered` (the rows shown), so
@@ -519,7 +534,14 @@ mod combo_sync_tests {
     /// A state as a previous popup session left it: a typed filter, a moved highlight, and
     /// the values of the (shorter) list that session saw.
     fn left_over_state() -> ComboState {
-        ComboState { text: "me".to_string(), sel: 2, was_open: false, values: ["Alpha".into(), "Beta".into()].into(), highlight: Some("Beta".into()) }
+        ComboState {
+            text: "me".to_string(),
+            sel: 2,
+            was_open: false,
+            values: ["Alpha".into(), "Beta".into()].into(),
+            displays: ["Alpha".into(), "Beta".into()].into(),
+            highlight: Some("Beta".into()),
+        }
     }
 
     #[test]
@@ -555,6 +577,7 @@ mod combo_sync_tests {
             sel: 2,
             was_open: true,
             values: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
+            displays: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
             highlight: None,
             ..Default::default()
         };
@@ -572,6 +595,7 @@ mod combo_sync_tests {
             sel: 2,
             was_open: true,
             values: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
+            displays: ["Alpha".into(), "Beta".into(), "Meiryo".into()].into(),
             highlight: None,
             ..Default::default()
         };
@@ -592,6 +616,7 @@ mod combo_sync_tests {
             sel: 2,
             was_open: true,
             values: ["Arial".into(), "Beta".into(), "Meiryo".into()].into(),
+            displays: ["Arial".into(), "Beta".into(), "Meiryo".into()].into(),
             highlight: Some("Meiryo".into()),
             ..Default::default()
         };
@@ -603,7 +628,14 @@ mod combo_sync_tests {
     #[test]
     fn a_list_change_with_the_highlight_gone_falls_back_to_the_current_value_in_the_filtered_rows() {
         let items = [("Arial", "Arial"), ("Meiryo", "Meiryo"), ("Tahoma", "Tahoma")];
-        let mut st = ComboState { text: "a".into(), sel: 0, was_open: true, values: ["Arial".into()].into(), highlight: Some("Gone".into()) };
+        let mut st = ComboState {
+            text: "a".into(),
+            sel: 0,
+            was_open: true,
+            values: ["Arial".into()].into(),
+            displays: ["Arial".into()].into(),
+            highlight: Some("Gone".into()),
+        };
         assert!(!sync_open_combo(&mut st, &items, "Tahoma", true));
         // The filter "a" shows Arial and Tahoma; Tahoma is filtered position 1, not 2.
         assert_eq!(st.sel, 1);
@@ -618,6 +650,7 @@ mod combo_sync_tests {
             sel: 1,
             was_open: true,
             values: items.iter().map(|(value, _)| (*value).to_owned()).collect(),
+            displays: items.iter().map(|(_, display)| (*display).to_owned()).collect(),
             highlight: Some("Accounting".into()),
         };
         let filtered = filtered_positions(&items, &st.text);
@@ -631,23 +664,51 @@ mod combo_sync_tests {
     }
 
     #[test]
-    fn a_preview_change_leaves_the_selection_in_place_without_a_stored_highlight() {
+    fn a_preview_change_rematches_the_current_value_without_a_stored_highlight() {
         let items = [("General", "General   2"), ("Currency", "Currency   $2.00")];
         let mut st = ComboState {
             text: "0".into(),
             sel: 0,
             was_open: true,
             values: items.iter().map(|(value, _)| (*value).to_owned()).collect(),
+            displays: items.iter().map(|(_, display)| (*display).to_owned()).collect(),
             highlight: None,
         };
         let snapshot = Arc::clone(&st.values);
 
-        // Currency was the only match. General now matches ahead of it, so a rematch would
-        // move the selection to Currency at position 1 even though the user never navigated.
+        // Currency was the only match. General's preview gains a zero and now matches ahead
+        // of it; the user never navigated, so the selection rematches to the current value
+        // instead of staying on the position General took.
         let updated = [("General", "General   20"), ("Currency", "Currency   $20.00")];
         assert!(!sync_open_combo(&mut st, &updated, "Currency", true));
+        let filtered = filtered_positions(&updated, &st.text);
+        assert_eq!(highlighted_value(&updated, &filtered, st.sel).as_deref(), Some("Currency"));
+        assert_eq!(st.sel, 1);
+        assert!(Arc::ptr_eq(&snapshot, &st.values), "a display-only change leaves the values snapshot alone");
+    }
+
+    #[test]
+    fn a_preview_change_that_shrinks_the_rows_rematches_the_current_value() {
+        let items =
+            [("General", "General   0"), ("Number", "Number   0.00"), ("Currency", "Currency   $0.00"), ("Accounting", "Accounting   $ 0.00")];
+        let mut st = ComboState {
+            text: "0".into(),
+            sel: 2,
+            was_open: true,
+            values: items.iter().map(|(value, _)| (*value).to_owned()).collect(),
+            displays: items.iter().map(|(_, display)| (*display).to_owned()).collect(),
+            highlight: None,
+        };
+
+        // Every preview matched the filter, Currency at position 2. The previews change so
+        // only Currency and Accounting still match: position 2 resolves to no row at all, and
+        // the rematch must still land on the current value rather than leaving the position
+        // to be clamped onto Accounting.
+        let updated = [("General", "General"), ("Number", "Number"), ("Currency", "Currency   $0.00"), ("Accounting", "Accounting   $ 0.00")];
+        assert!(!sync_open_combo(&mut st, &updated, "Currency", true));
+        let filtered = filtered_positions(&updated, &st.text);
+        assert_eq!(highlighted_value(&updated, &filtered, st.sel).as_deref(), Some("Currency"));
         assert_eq!(st.sel, 0);
-        assert!(Arc::ptr_eq(&snapshot, &st.values));
     }
 
     #[test]
@@ -679,6 +740,10 @@ mod combo_popup_tests {
     /// the user made, if any.
     struct ComboDrive {
         values: Vec<String>,
+        /// The display beside each value, where a test set one; a slot it left unset shows the
+        /// value itself. A test swaps these mid-scenario to land a preview change (the number
+        /// format combo's previews move with the cell value) under the open popup.
+        displays: Vec<Option<String>>,
         current: String,
         picked: Option<String>,
         /// The filter text the combo held on the pass that recorded the pick, so a test can
@@ -695,14 +760,25 @@ mod combo_popup_tests {
                     return;
                 }
                 let resp = ui.add(egui::Button::new("Font name"));
-                let items: Vec<(&str, &str)> = drive.values.iter().map(|v| (v.as_str(), v.as_str())).collect();
+                let items: Vec<(&str, &str)> = drive
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| (v.as_str(), drive.displays.get(i).and_then(|d| d.as_deref()).unwrap_or(v.as_str())))
+                    .collect();
                 if let ComboResult::Picked(value) = editable_combo(ui, &resp, "font", &drive.current, &items, true) {
                     let state_id = resp.id.with("font").with("__combo_state");
                     drive.filter_at_pick = ui.data_mut(|d| d.get_temp::<ComboState>(state_id)).map(|st| st.text);
                     drive.picked = Some(value);
                 }
             },
-            ComboDrive { values: values.iter().map(|v| v.to_string()).collect(), current: current.to_string(), picked: None, filter_at_pick: None },
+            ComboDrive {
+                values: values.iter().map(|v| v.to_string()).collect(),
+                displays: Vec::new(),
+                current: current.to_string(),
+                picked: None,
+                filter_at_pick: None,
+            },
         );
         h.run_steps(2);
         h
@@ -731,6 +807,37 @@ mod combo_popup_tests {
         });
         h.run_steps(2);
         assert_eq!(h.state().picked.as_deref(), Some("Tahoma"), "Enter applies the current value, not Meiryo at its stale position");
+    }
+
+    #[test]
+    fn a_preview_change_under_the_open_combo_keeps_enter_on_the_current_value() {
+        // The number-format case, driven end to end: the filter shows only the current value,
+        // a preview change lets another format match ahead of it, and Enter must still apply
+        // the current value — the user never navigated, so nothing but the previews moved.
+        let mut h = combo_harness(&["General", "Currency"], "Currency");
+        h.state_mut().displays = vec![Some("General   2".to_string()), Some("Currency   $2.00".to_string())];
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("0".to_string()));
+        h.run_steps(2);
+        assert!(h.query_by_label("General   2").is_none(), "the filter leaves only Currency's preview");
+        assert!(h.query_by_label("Currency   $2.00").is_some());
+        assert_eq!(h.state().picked, None);
+
+        h.state_mut().displays = vec![Some("General   20".to_string()), Some("Currency   $20.00".to_string())];
+        h.run_steps(2);
+        assert!(h.query_by_label("General   20").is_some(), "General's preview now matches ahead of Currency");
+        assert_eq!(h.state().picked, None);
+
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+        assert_eq!(h.state().filter_at_pick.as_deref(), Some("0"), "the filter edit was really processed");
+        assert_eq!(h.state().picked.as_deref(), Some("Currency"), "Enter applies the current value, not General at its stale position");
     }
 
     #[test]
