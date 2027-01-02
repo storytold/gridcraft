@@ -379,7 +379,7 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
                     .selected_text(lang.tr("Report Layout"))
                     .show_ui(ui, |ui| {
                         for (l, v) in [("Compact", "compact"), ("Outline", "outline"), ("Tabular", "tabular")] {
-                            if ui.action(lang.tr(l)).clicked() {
+                            if ui.action(lang.tr_in("PivotTable", l)).clicked() {
                                 app.run_or_alert("pivot.layout", json!({"pivot": name, "layout": v}));
                             }
                         }

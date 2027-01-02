@@ -310,7 +310,13 @@ impl Language {
     /// same English label (Russian: the Insert tab is «Вставка», the Insert button «Вставить»), its
     /// catalog keys the tab `Tab|name`; every other language falls back to the plain label.
     pub fn tr_tab(self, tab: &str) -> &str {
-        self.own(&format!("Tab|{tab}")).or_else(|| self.own(tab)).or_else(|| shared::translate(self, "Tab", tab)).unwrap_or(tab)
+        self.tr_in("Tab", tab)
+    }
+
+    /// Prefer a context-specific label, keeping the app's plain translation as a fallback
+    /// before consulting shared catalogs. For example, a PivotTable outline is a layout.
+    pub(crate) fn tr_in<'a>(self, context: &str, label: &'a str) -> &'a str {
+        self.own(&format!("{context}|{label}")).or_else(|| self.own(label)).or_else(|| shared::translate(self, context, label)).unwrap_or(label)
     }
 
     /// The translation of `text` in GridCraft's own catalog or else the shared one, if there is one.
@@ -657,6 +663,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pivot_layout_can_distinguish_an_outline_from_a_border() {
+        set_test_catalog(&[("PivotTable|Outline", "개요 형식"), ("Outline", "윤곽선"), ("Compact", "압축 형식")]);
+        let ko = Language::Ko;
+        assert_eq!(ko.tr_in("PivotTable", "Outline"), "개요 형식");
+        assert_eq!(ko.tr("Outline"), "윤곽선");
+        assert_eq!(ko.tr_in("PivotTable", "Compact"), ko.tr("Compact"));
+        set_test_catalog(&[]);
+        assert_eq!(Language::En.tr_in("PivotTable", "Outline"), "Outline");
     }
 
     #[test]
