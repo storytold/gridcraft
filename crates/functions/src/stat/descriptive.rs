@@ -534,7 +534,8 @@ pub(super) fn prob(a: &[Arg], _: C) -> R<Value> {
         return Err(CellError::Num);
     }
     let total: f64 = ps.iter().sum();
-    if (total - 1.0).abs() > 1e-7 {
+    // Allows for the rounding of a long sum.
+    if (total - 1.0).abs() > 1e-9 {
         return Err(CellError::Num);
     }
     num_val(xs.iter().zip(&ps).filter(|(x, _)| **x >= lo && **x <= hi).map(|(_, p)| p).sum())

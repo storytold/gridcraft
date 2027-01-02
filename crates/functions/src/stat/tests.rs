@@ -648,6 +648,19 @@ fn frequency_prob() {
     is_err(ev("PROB", vec![x, c(&[0.5, 0.0, 0.25, 0.25]), n(2.0), n(3.0)]), CellError::Num);
 }
 
+/// The weights must total 1, give or take the rounding of adding up a long list.
+#[test]
+fn prob_weights_total_one() {
+    let x = c(&[1.0, 2.0]);
+    for second in [0.500_000_01, 0.499_999_99] {
+        is_err(ev("PROB", vec![x.clone(), c(&[0.5, second]), n(1.0), n(2.0)]), CellError::Num);
+        is_err(ev("PROB", vec![x.clone(), c(&[0.5, second]), n(1.0)]), CellError::Num);
+    }
+    let weights = vec![1e-5; 100_000];
+    assert_ne!(weights.iter().sum::<f64>(), 1.0, "the sum is rounded");
+    close(ev("PROB", vec![c(&vec![1.0; 100_000]), c(&weights), n(1.0)]), 1.0);
+}
+
 #[test]
 fn normal() {
     close_tol(ev("NORM.DIST", vec![n(42.0), n(40.0), n(1.5), b(true)]), 0.9087888, D7);
