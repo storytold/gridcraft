@@ -114,6 +114,7 @@ mod scrollbar_column_fill;
 mod selection;
 mod selection_fill;
 mod selection_glide;
+mod selection_outline;
 mod selection_scroll;
 mod shared_controls;
 mod sheet_navigator;
