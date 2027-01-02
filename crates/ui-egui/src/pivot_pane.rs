@@ -182,6 +182,12 @@ pub fn active_pivot(app: &SheetApp) -> Option<String> {
 
 /// Draw the field list and its drag targets, menus and report controls through pivot commands.
 pub fn show(app: &mut SheetApp, ui: &mut Ui) {
+    if app.session.field_list_hidden {
+        if egui::DragAndDrop::has_payload_of_type::<FieldDrag>(ui.ctx()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+        }
+        return;
+    }
     let Some(name) = active_pivot(app) else {
         if egui::DragAndDrop::has_payload_of_type::<FieldDrag>(ui.ctx()) {
             egui::DragAndDrop::clear_payload(ui.ctx());
@@ -209,7 +215,17 @@ pub fn show(app: &mut SheetApp, ui: &mut Ui) {
     let pane = egui::Panel::right("pivot_pane").default_size(280.0).resizable(true).frame(egui::Frame::NONE.fill(t.ribbon).inner_margin(10)).show(
         ui,
         |ui| {
-            ui.caption(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
+            ui.horizontal(|ui| {
+                ui.caption(egui::RichText::new(lang.tr("PivotTable Fields")).font(theme::ui_bold(15.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // The pane closes from its corner; Field List (right-click, or PivotTable Analyze) shows it again.
+                    let close = crate::widgets::icon_button(ui, crate::icons::Icon::Close, t.text_dim, "Close", vec2(22.0, 22.0));
+                    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, lang.tr("Close")));
+                    if close.clicked() {
+                        app.run_or_alert("pivot.fieldList", json!({"on": false}));
+                    }
+                });
+            });
             ui.caption(egui::RichText::new(lang.tr("Choose fields to add to report:")).small().color(t.text_dim));
             ui.add_space(4.0);
             let fields = info["fields"].as_array().cloned().unwrap_or_default();
