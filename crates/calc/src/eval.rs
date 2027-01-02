@@ -4,6 +4,7 @@
 //! `ROW`, `OFFSET`, `INDEX`, `:` and friends can work on references) or a lambda. Cell reads go
 //! through [`Host`], which lets the recalculation engine evaluate dirty precedents on demand.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gridcraft_core::{Array, CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, compare};
@@ -465,10 +466,27 @@ impl Ctx for FnCtx<'_, '_> {
     }
     fn refresh_range(&mut self, arg_index: usize) -> Option<Value> {
         if let Some(Some(expr)) = self.refresh_exprs.get(arg_index) {
-            return Some(self.ev.eval_builtin_value(expr));
+            let ev = self.ev.eval(expr);
+            let single_area = match &ev {
+                Ev::R(areas) => match areas.as_slice() {
+                    [area] => Some(*area),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if single_area.is_some() && self.refresh_ranges.len() <= arg_index {
+                self.refresh_ranges.resize(arg_index + 1, None);
+            }
+            if let Some(slot) = self.refresh_ranges.get_mut(arg_index) {
+                *slot = single_area;
+            }
+            return Some(self.ev.deref_builtin_arg(ev));
         }
         let area = (*self.refresh_ranges.get(arg_index)?)?;
         Some(self.ev.area_value(&area))
+    }
+    fn has_refresh_expr(&self, arg_index: usize) -> bool {
+        self.refresh_exprs.get(arg_index).is_some_and(Option::is_some)
     }
     fn resolve_blank_spills(&mut self, arg_index: usize, row_start: usize, col_start: usize, row_end: usize, col_end: usize) -> bool {
         let base_area = if let Some(Some((sheet, range))) = self.lazy_ranges.get(arg_index) {
@@ -479,6 +497,7 @@ impl Ctx for FnCtx<'_, '_> {
         } else {
             None
         };
+        let mut probed_base: Option<Area> = None;
         if let Some((sheet, base_range)) = base_area {
             let r0 = base_range.start.row.saturating_add(u32::try_from(row_start).unwrap_or(u32::MAX)).min(base_range.end.row);
             let c0 = base_range.start.col.saturating_add(u32::try_from(col_start).unwrap_or(u32::MAX)).min(base_range.end.col);
@@ -495,26 +514,19 @@ impl Ctx for FnCtx<'_, '_> {
                 if exhausted || self.ev.exhausted || self.ev.host.is_suspended() {
                     return !exhausted && !self.ev.exhausted;
                 }
+                probed_base = Some(Area { sheet, range: rect });
             }
         }
         if let Some(Some(expr)) = self.refresh_exprs.get(arg_index) {
             let mut areas: Vec<Area> = Vec::new();
-            expr.walk(&mut |node| {
-                if areas.len() >= 64 {
-                    return;
-                }
-                if let Expr::Ref(r) = node
-                    && let Ok(resolved) = self.ev.reference_areas(r)
-                {
-                    for area in resolved {
-                        if areas.len() < 64 && !areas.contains(&area) {
-                            areas.push(area);
-                        }
-                    }
-                }
-            });
+            if !self.ev.collect_criterion_areas(expr, &mut areas) {
+                return false;
+            }
             for area in areas {
                 let rect = if area.range.is_single() { area.range } else { self.ev.read_range(&area) };
+                if probed_base == Some(Area { sheet: area.sheet, range: rect }) {
+                    continue;
+                }
                 let mut probes = 0u64;
                 let budget = self.ev.work;
                 let exhausted = self.ev.host.resolve_pending_spills_in_range(area.sheet, rect, budget, &mut probes);
@@ -627,10 +639,10 @@ impl<'h> Evaluator<'h> {
         }
     }
 
-    fn resolve_sheet(&self, s: &SheetSel) -> Result<Vec<usize>, CellError> {
+    fn resolve_sheet_from(&self, sheet: usize, s: &SheetSel) -> Result<Vec<usize>, CellError> {
         let wb = self.host.workbook();
         match s {
-            SheetSel::Current => Ok(vec![self.sheet]),
+            SheetSel::Current => Ok(vec![sheet]),
             SheetSel::Named(n) => wb.sheet_index(n).map(|i| vec![i]).ok_or(CellError::Ref),
             SheetSel::Span(a, b) => {
                 let (i, j) = (wb.sheet_index(a).ok_or(CellError::Ref)?, wb.sheet_index(b).ok_or(CellError::Ref)?);
@@ -639,9 +651,9 @@ impl<'h> Evaluator<'h> {
         }
     }
 
-    pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
+    fn reference_areas_from(&self, sheet: usize, r: &Reference) -> Result<Vec<Area>, CellError> {
         let range = r.range();
-        let sheets = self.resolve_sheet(&r.sheet).map_err(|error| {
+        let sheets = self.resolve_sheet_from(sheet, &r.sheet).map_err(|error| {
             let external = gridcraft_formula::is_external_workbook_qualifier;
             if self.track_unavailable
                 && match &r.sheet {
@@ -656,6 +668,236 @@ impl<'h> Evaluator<'h> {
             }
         })?;
         Ok(sheets.into_iter().map(|sheet| Area { sheet, range }).collect())
+    }
+
+    pub fn reference_areas(&self, r: &Reference) -> Result<Vec<Area>, CellError> {
+        self.reference_areas_from(self.sheet, r)
+    }
+
+    /// Collects all cell/range areas referenced by a computed criterion expression (following
+    /// direct references, structured table references, LET/LAMBDA bindings, and defined names
+    /// with the same scope and relative-reference adjustment rules as [`Evaluator::name_or_error`])
+    /// within the calling formula's work budget. Returns `false` if work budget is exhausted.
+    fn collect_criterion_areas(&mut self, root_expr: &Expr, areas: &mut Vec<Area>) -> bool {
+        enum RootExpr<'a> {
+            Borrowed(&'a Expr),
+            Name(Arc<Expr>),
+            Lambda(Arc<Lambda>),
+        }
+        enum NodeStep<'a> {
+            Visit(&'a Expr),
+            Bind(&'a str),
+            PopBinds(usize),
+        }
+
+        let mut seen: HashSet<Area> = HashSet::new();
+        let mut visited_names: HashSet<(usize, usize)> = HashSet::new();
+        let mut visited_lambdas: HashSet<usize> = HashSet::new();
+        let mut roots: Vec<(usize, RootExpr<'_>)> = vec![(self.sheet, RootExpr::Borrowed(root_expr))];
+
+        while let Some((current_sheet, root)) = roots.pop() {
+            let expr_ref: &Expr = match &root {
+                RootExpr::Borrowed(e) => e,
+                RootExpr::Name(e) => e.as_ref(),
+                RootExpr::Lambda(l) => &l.body,
+            };
+            let mut local_bound: Vec<&str> = match &root {
+                RootExpr::Lambda(l) => l.params.iter().map(String::as_str).collect(),
+                _ => Vec::new(),
+            };
+            let mut steps: Vec<NodeStep<'_>> = vec![NodeStep::Visit(expr_ref)];
+
+            while let Some(step) = steps.pop() {
+                match step {
+                    NodeStep::Bind(name) => {
+                        local_bound.push(name);
+                    }
+                    NodeStep::PopBinds(count) => {
+                        let new_len = local_bound.len().saturating_sub(count);
+                        local_bound.truncate(new_len);
+                    }
+                    NodeStep::Visit(node) => {
+                        if !self.spend(1) {
+                            return false;
+                        }
+                        let mut resolve_name = |this: &mut Self, n: &str, roots: &mut Vec<(usize, RootExpr<'_>)>| -> bool {
+                            let may_bind = gridcraft_formula::may_be_bound(n);
+                            if may_bind && local_bound.iter().any(|b| gridcraft_formula::same_name(b, n)) {
+                                return true;
+                            }
+                            let bound_val: Option<Ev> = if may_bind {
+                                match &root {
+                                    RootExpr::Borrowed(_) => this.binding(n).cloned(),
+                                    RootExpr::Name(_) => None,
+                                    RootExpr::Lambda(l) => {
+                                        l.env.iter().rev().find(|(k, _)| gridcraft_formula::same_name(k, n)).map(|(_, v)| v.clone())
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(ev) = bound_val {
+                                match ev {
+                                    Ev::R(bound_areas) => {
+                                        if !bound_areas.is_empty() && !this.spend(bound_areas.len() as u64) {
+                                            return false;
+                                        }
+                                        for area in bound_areas {
+                                            if seen.insert(area) {
+                                                areas.push(area);
+                                            }
+                                        }
+                                    }
+                                    Ev::L(lambda) => {
+                                        let ptr = Arc::as_ptr(&lambda) as usize;
+                                        if visited_lambdas.insert(ptr) {
+                                            roots.push((current_sheet, RootExpr::Lambda(lambda)));
+                                        }
+                                    }
+                                    Ev::V(_) => {}
+                                }
+                                return true;
+                            }
+                            let workbook_name = n.starts_with(gridcraft_formula::WORKBOOK_NAME_PREFIX);
+                            let (position, bare) = match n.strip_prefix(gridcraft_formula::WORKBOOK_NAME_PREFIX) {
+                                Some(bare) => (this.host.workbook_name_position(bare), bare),
+                                None => match n.rsplit_once('!') {
+                                    Some((s, b)) => match this.host.workbook().sheet_index(s) {
+                                        Some(i) => (this.host.name_position(b, i), b),
+                                        None => return true,
+                                    },
+                                    None => (this.host.name_position(n, current_sheet), n),
+                                },
+                            };
+                            if let Some(position) = position
+                                && let Some((text_len, def_scope)) = this.host.workbook().names.get(position).map(|d| (d.formula.len(), d.scope))
+                            {
+                                let scope = def_scope.unwrap_or(current_sheet);
+                                if visited_names.insert((position, scope)) {
+                                    if !this.spend((text_len as u64).max(1)) {
+                                        return false;
+                                    }
+                                    if let Some(name_expr) = this.host.name_expr(position) {
+                                        let resolved_expr = if gridcraft_formula::adjust::has_relative_refs(&name_expr) {
+                                            Arc::new(gridcraft_formula::adjust::shift_relative_wrapping(
+                                                (*name_expr).clone(),
+                                                this.at.row as i64,
+                                                this.at.col as i64,
+                                            ))
+                                        } else {
+                                            name_expr
+                                        };
+                                        roots.push((scope, RootExpr::Name(resolved_expr)));
+                                    }
+                                }
+                                return true;
+                            }
+                            let wb = this.host.workbook();
+                            if !workbook_name
+                                && let Some((si, ti)) = wb.table(bare)
+                                && let Some(t) = wb.sheet(si).and_then(|s| s.tables.get(ti))
+                                && let Some(d) = t.data_range()
+                            {
+                                let area = Area { sheet: si, range: d };
+                                if seen.insert(area) {
+                                    areas.push(area);
+                                }
+                            }
+                            true
+                        };
+
+                        match node {
+                            Expr::Ref(r) => {
+                                if let Ok(resolved) = self.reference_areas_from(current_sheet, r) {
+                                    for area in resolved {
+                                        if seen.insert(area) {
+                                            areas.push(area);
+                                        }
+                                    }
+                                }
+                            }
+                            Expr::Struct(s) => {
+                                if let Ok(area) = resolve_struct(self.host.workbook(), current_sheet, self.at, s)
+                                    && seen.insert(area)
+                                {
+                                    areas.push(area);
+                                }
+                            }
+                            Expr::Name(n) => {
+                                if !resolve_name(self, n, &mut roots) {
+                                    return false;
+                                }
+                            }
+                            Expr::Array(rows) => {
+                                steps.extend(rows.iter().flatten().rev().map(NodeStep::Visit));
+                            }
+                            Expr::Unary(_, inner) | Expr::Paren(inner) => {
+                                steps.push(NodeStep::Visit(inner));
+                            }
+                            Expr::Binary(_, a, b) => {
+                                steps.push(NodeStep::Visit(b));
+                                steps.push(NodeStep::Visit(a));
+                            }
+                            Expr::Call(func_name, args) if func_name == "LET" && args.len() >= 3 && args.len() % 2 == 1 => {
+                                let pairs = &args[..args.len() - 1];
+                                let mut bound_count = 0usize;
+                                for pair in pairs.chunks_exact(2) {
+                                    if matches!(pair.first(), Some(Expr::Name(_))) {
+                                        bound_count += 1;
+                                    }
+                                }
+                                if bound_count > 0 {
+                                    steps.push(NodeStep::PopBinds(bound_count));
+                                }
+                                if let Some(body) = args.last() {
+                                    steps.push(NodeStep::Visit(body));
+                                }
+                                for pair in pairs.chunks_exact(2).rev() {
+                                    if let Some(Expr::Name(p)) = pair.first() {
+                                        steps.push(NodeStep::Bind(p.as_str()));
+                                    }
+                                    if let Some(val_expr) = pair.get(1) {
+                                        steps.push(NodeStep::Visit(val_expr));
+                                    }
+                                }
+                            }
+                            Expr::Call(func_name, args) if func_name == "LAMBDA" && !args.is_empty() => {
+                                let params = &args[..args.len() - 1];
+                                let mut bound_count = 0usize;
+                                for p in params {
+                                    if matches!(p, Expr::Name(_)) {
+                                        bound_count += 1;
+                                    }
+                                }
+                                if bound_count > 0 {
+                                    steps.push(NodeStep::PopBinds(bound_count));
+                                }
+                                if let Some(body) = args.last() {
+                                    steps.push(NodeStep::Visit(body));
+                                }
+                                for p in params.iter().rev() {
+                                    if let Expr::Name(n) = p {
+                                        steps.push(NodeStep::Bind(n.trim_start_matches('[').trim_end_matches(']')));
+                                    }
+                                }
+                            }
+                            Expr::Call(func_name, args) => {
+                                steps.extend(args.iter().rev().map(NodeStep::Visit));
+                                if call_gives(func_name) == CallGives::ByName && !resolve_name(self, func_name, &mut roots) {
+                                    return false;
+                                }
+                            }
+                            Expr::Invoke(callee, args) => {
+                                steps.extend(args.iter().rev().map(NodeStep::Visit));
+                                steps.push(NodeStep::Visit(callee));
+                            }
+                            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Dereferences: one cell → its value; a block → an array; several areas → `#VALUE!`.

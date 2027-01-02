@@ -242,21 +242,27 @@ fn call_lifted_within(spec: &FnSpec, args: &[Arg], ctx: &mut dyn Ctx, budget: us
             break;
         }
         let retry_cost = (needles as u64).saturating_mul(per_call as u64).max(1);
-        if !ctx.spend_work(retry_cost) {
-            return Value::Error(CellError::Calc);
-        }
-        for (i, slot) in lifted_args.iter_mut().enumerate() {
-            if let Some(refreshed) = ctx.refresh_range(i) {
-                if ctx.exhausted() || ctx.is_suspended() {
-                    return Value::Error(CellError::Calc);
-                }
-                slot.value = refreshed.clone();
-                if let Some(cell_slot) = cell_args.get_mut(i) {
-                    cell_slot.value = refreshed;
+        loop {
+            if !ctx.spend_work(retry_cost) {
+                return Value::Error(CellError::Calc);
+            }
+            let start_epoch = ctx.spill_epoch();
+            epoch = start_epoch;
+            for (i, slot) in lifted_args.iter_mut().enumerate() {
+                if let Some(refreshed) = ctx.refresh_range(i) {
+                    if ctx.exhausted() || ctx.is_suspended() {
+                        return Value::Error(CellError::Calc);
+                    }
+                    slot.value = refreshed.clone();
+                    if let Some(cell_slot) = cell_args.get_mut(i) {
+                        cell_slot.value = refreshed;
+                    }
                 }
             }
+            if ctx.spill_epoch() == start_epoch {
+                break;
+            }
         }
-        epoch = ctx.spill_epoch();
     }
     if rows == 1 && cols == 1 {
         return data.pop().unwrap_or(Value::Empty);

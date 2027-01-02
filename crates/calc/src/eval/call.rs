@@ -530,7 +530,7 @@ impl<'h> Evaluator<'h> {
         &mut self,
         evaluated: &mut [Arg],
         arg_epochs: &mut [u64],
-        refresh_ranges: &mut [Option<Area>],
+        refresh_ranges: &mut Vec<Option<Area>>,
         refresh_exprs: &[Option<&Expr>],
     ) -> bool {
         if self.host.is_suspended() || self.exhausted {
@@ -550,11 +550,18 @@ impl<'h> Evaluator<'h> {
                 let before = self.host.spill_epoch();
                 if let Some(Some(expr)) = refresh_exprs.get(i) {
                     let ev = self.eval(expr);
-                    if let Ev::R(areas) = &ev
-                        && let [area] = areas.as_slice()
-                        && let Some(slot) = refresh_ranges.get_mut(i)
-                    {
-                        *slot = Some(*area);
+                    let single_area = match &ev {
+                        Ev::R(areas) => match areas.as_slice() {
+                            [area] => Some(*area),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if single_area.is_some() && refresh_ranges.len() <= i {
+                        refresh_ranges.resize(i + 1, None);
+                    }
+                    if let Some(slot) = refresh_ranges.get_mut(i) {
+                        *slot = single_area;
                     }
                     let from_ref = matches!(ev, Ev::R(_));
                     let val = self.deref_builtin_arg(ev);
@@ -607,14 +614,8 @@ impl<'h> Evaluator<'h> {
         Some(Arg { value: Value::Empty, from_ref: true, blank_value: false })
     }
 
-    /// Evaluates a builtin argument expression and dereferences it, flattening multi-area unions.
-    pub(super) fn eval_builtin_value(&mut self, expr: &Expr) -> Value {
-        let ev = self.eval(expr);
-        self.deref_builtin_arg(ev)
-    }
-
     /// Dereferences an evaluated builtin argument, flattening multi-area references into a row.
-    fn deref_builtin_arg(&mut self, ev: Ev) -> Value {
+    pub(super) fn deref_builtin_arg(&mut self, ev: Ev) -> Value {
         match ev {
             Ev::R(areas) if areas.len() > 1 => {
                 // Multi-area references (unions): flatten into one row for aggregates.

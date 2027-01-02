@@ -37,26 +37,44 @@ fn refresh_scalar_criterion(ctx: &mut dyn Ctx, arg_index: usize, overrides: &mut
 }
 
 /// Refreshes the eager first criteria range and all scalar criterion references of the pairs
-/// starting at `first_pair`. Returns `true` if any argument was refreshed.
-fn refresh_criteria_args(a: &[Arg], first_pair: usize, ctx: &mut dyn Ctx, overrides: &mut [Option<Value>]) -> R<bool> {
+/// starting at `first_pair`, repeating while any refresh triggers a new spill so every eager
+/// argument reflects the same settled `spill_epoch` before lazy cells are scanned.
+/// Returns `true` if any argument was refreshed.
+fn refresh_criteria_args(
+    a: &[Arg],
+    first_pair: usize,
+    ctx: &mut dyn Ctx,
+    overrides: &mut [Option<Value>],
+    epoch: &mut u64,
+    retry_cost: u64,
+) -> R<bool> {
     let mut refreshed_any = false;
-    if let Some(val) = ctx.refresh_range(first_pair) {
-        if ctx.exhausted() || ctx.is_suspended() {
-            return Err(CellError::Calc);
-        }
-        if let Some(slot) = overrides.get_mut(first_pair) {
-            *slot = Some(val);
-        }
-        refreshed_any = true;
-    }
     let rest = a.get(first_pair..).unwrap_or(&[]);
-    for (pair_idx, _) in rest.chunks(2).enumerate() {
-        let crit_arg = first_pair + pair_idx * 2 + 1;
-        if refresh_scalar_criterion(ctx, crit_arg, overrides)? {
+    loop {
+        let start_epoch = ctx.spill_epoch();
+        *epoch = start_epoch;
+        if let Some(val) = ctx.refresh_range(first_pair) {
+            if ctx.exhausted() || ctx.is_suspended() {
+                return Err(CellError::Calc);
+            }
+            if let Some(slot) = overrides.get_mut(first_pair) {
+                *slot = Some(val);
+            }
             refreshed_any = true;
         }
+        for (pair_idx, _) in rest.chunks(2).enumerate() {
+            let crit_arg = first_pair + pair_idx * 2 + 1;
+            if refresh_scalar_criterion(ctx, crit_arg, overrides)? {
+                refreshed_any = true;
+            }
+        }
+        if ctx.spill_epoch() == start_epoch {
+            return Ok(refreshed_any);
+        }
+        if !ctx.spend_work(retry_cost) {
+            return Err(CellError::Calc);
+        }
     }
-    Ok(refreshed_any)
 }
 
 /// Values at the matched positions of `target` for every (range, criteria) pair.
@@ -90,7 +108,7 @@ fn criteria_mask(
             let crit_arg = range_arg + 1;
             let crit_val = overrides.get(crit_arg).and_then(|o| o.as_ref()).unwrap_or(&crit.value);
             let scalar = crit_val.scalar();
-            if has_any_lazy && (scalar.is_empty() || !crit.from_ref) {
+            if has_any_lazy && (scalar.is_empty() || ctx.has_refresh_expr(crit_arg)) {
                 check_crits.push(crit_arg);
             }
             if let Some((r_rows, r_cols)) = ctx.lazy_range_shape(range_arg) {
@@ -168,11 +186,11 @@ fn criteria_mask(
         if now_epoch == epoch {
             return Ok(mask);
         }
-        if !ctx.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
+        let retry_cost = (rows as u64).saturating_mul(cols as u64).max(1);
+        if !ctx.spend_work(retry_cost) {
             return Err(CellError::Calc);
         }
-        let _ = refresh_criteria_args(a, first_pair, ctx, overrides)?;
-        epoch = ctx.spill_epoch();
+        let _ = refresh_criteria_args(a, first_pair, ctx, overrides, &mut epoch, retry_cost)?;
     }
 }
 
@@ -242,14 +260,15 @@ fn ifs_numbers(a: &[Arg], c: &mut dyn Ctx) -> R<Vec<f64>> {
                 }
                 return Ok(out);
             }
-            if !c.spend_work((rows as u64).saturating_mul(cols as u64).max(1)) {
+            let retry_cost = (rows as u64).saturating_mul(cols as u64).max(1);
+            if !c.spend_work(retry_cost) {
                 return Err(CellError::Calc);
             }
-            let refreshed_any = refresh_criteria_args(a, 1, c, &mut overrides)?;
+            let refreshed_any = refresh_criteria_args(a, 1, c, &mut overrides, &mut epoch, retry_cost)?;
             if has_lazy_criteria || refreshed_any {
                 mask = criteria_mask(a, 1, rows, cols, c, true, &mut overrides)?;
+                epoch = c.spill_epoch();
             }
-            epoch = c.spill_epoch();
         }
     }
     let target = as_array(&crate::util::arg(a, 0)?.value);
@@ -336,19 +355,15 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
             if suspended || ctx.exhausted() {
                 return Err(CellError::Calc);
             }
-            if (blank_box.bounds.is_some() || crit_scalar.is_empty() || !crit_arg.from_ref)
-                && ctx.spill_epoch() == epoch
-                && resolved_blank_epoch != Some(epoch)
-            {
+            let check_crit = crit_scalar.is_empty() || ctx.has_refresh_expr(1);
+            if (blank_box.bounds.is_some() || check_crit) && ctx.spill_epoch() == epoch && resolved_blank_epoch != Some(epoch) {
                 resolved_blank_epoch = Some(epoch);
                 if let Some((r0, c0, r1, c1)) = blank_box.bounds
                     && (!ctx.resolve_blank_spills(0, r0, c0, r1, c1) || ctx.exhausted() || ctx.is_suspended())
                 {
                     return Err(CellError::Calc);
                 }
-                if (crit_scalar.is_empty() || !crit_arg.from_ref)
-                    && (!ctx.resolve_blank_spills(1, 0, 0, usize::MAX, usize::MAX) || ctx.exhausted() || ctx.is_suspended())
-                {
+                if check_crit && (!ctx.resolve_blank_spills(1, 0, 0, usize::MAX, usize::MAX) || ctx.exhausted() || ctx.is_suspended()) {
                     return Err(CellError::Calc);
                 }
             }
@@ -359,19 +374,26 @@ fn if_numbers(a: &[Arg], ctx: &mut dyn Ctx) -> R<Vec<f64>> {
                 }
                 return Ok(out);
             }
-            if !ctx.spend_work((range.rows as u64).saturating_mul(range.cols as u64).max(1)) {
-                return Err(CellError::Calc);
-            }
-            if let Some(refreshed) = ctx.refresh_range(0) {
-                if ctx.exhausted() || ctx.is_suspended() {
+            let retry_cost = (range.rows as u64).saturating_mul(range.cols as u64).max(1);
+            loop {
+                if !ctx.spend_work(retry_cost) {
                     return Err(CellError::Calc);
                 }
-                if let Some(slot) = overrides.get_mut(0) {
-                    *slot = Some(refreshed);
+                let start_epoch = ctx.spill_epoch();
+                epoch = start_epoch;
+                if let Some(refreshed) = ctx.refresh_range(0) {
+                    if ctx.exhausted() || ctx.is_suspended() {
+                        return Err(CellError::Calc);
+                    }
+                    if let Some(slot) = overrides.get_mut(0) {
+                        *slot = Some(refreshed);
+                    }
+                }
+                let _ = refresh_scalar_criterion(ctx, 1, &mut overrides)?;
+                if ctx.spill_epoch() == start_epoch {
+                    break;
                 }
             }
-            let _ = refresh_scalar_criterion(ctx, 1, &mut overrides)?;
-            epoch = ctx.spill_epoch();
         }
     }
     let c = Criterion::parse_arg(&crit_arg.value.scalar())?;

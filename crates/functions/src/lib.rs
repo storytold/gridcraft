@@ -159,6 +159,12 @@ pub trait Ctx {
     fn refresh_range(&mut self, _arg_index: usize) -> Option<Value> {
         None
     }
+    /// Whether argument `arg_index` retains a computed criterion expression (not a literal or bare
+    /// single-area cell reference) whose inputs may need spill discovery even when the expression
+    /// currently evaluates to a non-empty value or cell reference.
+    fn has_refresh_expr(&self, _arg_index: usize) -> bool {
+        false
+    }
     /// Resolves pending spillers that could reach blank cells within the 0-based sub-rectangle
     /// `(row_start..=row_end, col_start..=col_end)` of argument `arg_index` (whether eager, lazy,
     /// or statically referenced by a computed criterion expression) without eagerly reading
