@@ -72,12 +72,13 @@ const DIALOG_COMMANDS: &[(&str, &str)] = &[
     ("equation", "insert.equation"),
     ("insertPicture", "insert.picture"),
     ("sparkline", "insert.sparkline"),
-    ("pivotCalculatedField", "pivot.calculatedField"),
 ];
 
 /// A dialog's arguments distinguish Find from Replace and notes from comments.
 pub(crate) fn dialog_command(name: &str, params: &Json) -> Option<&'static str> {
     match name {
+        // Keep this mapping one-way. The engine opens the form with the selected pivot and defaults.
+        "pivotCalculatedField" => Some("pivot.calculatedField"),
         "find" if params.get("replace").and_then(Json::as_bool) == Some(true) => Some("edit.replace"),
         "comment" if params.get("threaded").and_then(Json::as_bool) == Some(false) => Some("review.newNote"),
         "comment" => Some("review.newComment"),
@@ -196,18 +197,22 @@ fn refusal(Chord(chord): Chord) -> Option<&'static str> {
     if mods.alt && !chord.has_command() && !mods.shift && key.is_letter() {
         return Some("Alt+letter shortcuts are reserved for key tips.");
     }
-    if chord.is_plain() {
+    if !mods.alt {
         use BindingKey::*;
-        match key {
-            Enter | Tab | Escape | Backspace | Up | Down | Left | Right | Home | End | PageUp | PageDown => {
-                return Some("That key is reserved for grid navigation or editing.");
-            }
-            F8 => return Some("F8 and Shift+F8 are reserved for selection modes."),
-            _ => {}
+        let reserved = match key {
+            Backspace | Up | Down | Left | Right | Home | End => true,
+            Enter | Tab | Escape | PageUp | PageDown => chord.is_plain(),
+            _ => false,
+        };
+        if reserved {
+            return Some("That key is reserved for grid navigation or editing.");
         }
-    }
-    if key == BindingKey::Semicolon && chord.has_command() && !mods.alt && !mods.shift {
-        return Some("That shortcut is reserved for date or time entry.");
+        if key == F8 && chord.is_plain() {
+            return Some("F8 and Shift+F8 are reserved for selection modes.");
+        }
+        if key == Semicolon && chord.has_command() {
+            return Some("That shortcut is reserved for date or time entry.");
+        }
     }
     if key == BindingKey::F10 && mods.is_none() {
         return Some("F10 is reserved for key tips.");
@@ -639,7 +644,37 @@ mod tests {
         for key in [Key::Enter, Key::Tab, Key::Escape, Key::Backspace, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::F8] {
             assert!(record(key, None, Modifiers::NONE, false).is_err(), "{key:?}");
         }
-        for text in ["Enter", "Tab", "Escape", "Backspace", "Left", "Right", "Up", "Down", "F8", "Shift+F8", "Ctrl+;", "Cmd+;"] {
+        for key in [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::Backspace, Key::Semicolon] {
+            for (mac, mods) in [(false, CTRL), (true, MAC_CMD)] {
+                for shift in [false, true] {
+                    let modifiers = Modifiers { shift, ..mods };
+                    let text = press(key, modifiers, mac).canonical();
+                    assert!(record(key, None, modifiers, mac).is_err(), "{text}");
+                    assert!(assign(&mut map, "home.bold", &text, mac).is_err(), "{text}");
+                    let saved = sanitize(&serde_json::json!({"home.bold": text}));
+                    assert!(saved.is_empty(), "{text}");
+                }
+            }
+        }
+        for text in [
+            "Enter",
+            "Tab",
+            "Escape",
+            "Backspace",
+            "Left",
+            "Right",
+            "Up",
+            "Down",
+            "F8",
+            "Shift+F8",
+            "Ctrl+;",
+            "Cmd+;",
+            "Ctrl+Shift+;",
+            "Ctrl+Shift+Down",
+            "Ctrl+Home",
+            "Ctrl+End",
+            "Ctrl+Backspace",
+        ] {
             assert!(Chord::parse(text).is_some(), "{text}");
             assert!(assign(&mut map, "home.bold", text, false).is_err(), "{text}");
             let saved = sanitize(&serde_json::json!({"home.bold": text, "home.italic": "F13"}));

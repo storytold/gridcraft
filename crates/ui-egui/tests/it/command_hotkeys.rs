@@ -115,6 +115,59 @@ fn recording_accepts_native_clipboard_events_without_key_presses() {
 }
 
 #[test]
+fn calculated_field_targets_the_pivot_selected_at_open_from_search_or_shortcut() {
+    use serde_json::json;
+    for search in [false, true] {
+        let mut h = harness();
+        let session = &mut h.state_mut().session;
+        session.execute("range.setValues", json!({"range":"A1","values":[["Region","Sales"],["East",100],["West",80]]})).unwrap();
+        for (name, destination) in [("First", "Sheet1!D3"), ("Second", "Sheet1!J3")] {
+            session
+                .execute(
+                    "insert.pivotTable",
+                    json!({
+                        "source":"Sheet1!A1:B3", "destination":destination, "name":name, "rows":["Region"], "values":["Sales"]
+                    }),
+                )
+                .unwrap();
+        }
+        session.execute("selection.set", json!({"cell":"D3"})).unwrap();
+        h.run_steps(3);
+        if search {
+            h.state_mut().open_dialog("commandSearch", json!({}));
+            h.run_steps(4);
+            h.input_mut().events.push(Event::Text("pivot.calculatedField".into()));
+            h.run_steps(2);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        } else {
+            hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "pivot.calculatedField", "F13", false).unwrap();
+            key(&mut h, Key::F13, Modifiers::NONE);
+        }
+        let dialog = h.state().dialog.as_ref().unwrap();
+        assert_eq!(dialog.name, "pivotCalculatedField");
+        assert_eq!(dialog.values["pivot"], "First");
+        assert_eq!(dialog.values["name"], "Field1");
+        assert_eq!(dialog.values["formula"], "= 0");
+        h.state_mut().session.execute("selection.set", json!({"cell":"J3"})).unwrap();
+        h.get_by_label("   OK   ").click();
+        h.run_steps(3);
+        let pivots = &h.state().session.active().unwrap().wb.active().unwrap().pivots;
+        assert_eq!(pivots[0].calculated_fields.len(), 1);
+        assert!(pivots[1].calculated_fields.is_empty());
+    }
+}
+
+#[test]
+fn calculated_field_without_a_pivot_reports_the_error_before_opening() {
+    let mut h = harness();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "pivot.calculatedField", "F13", false).unwrap();
+    key(&mut h, Key::F13, Modifiers::NONE);
+    assert!(h.state().dialog.is_none());
+    assert!(h.state().message.is_some() || h.state().toast.is_some());
+}
+
+#[test]
 fn data_shortcuts_wait_for_confirmation_before_changing_the_sheet() {
     for (id, name) in [
         ("data.removeDuplicates", "removeDuplicates"),
@@ -331,7 +384,7 @@ fn delete_still_removes_selected_objects_after_rebinding() {
 
 #[test]
 fn backspace_still_removes_selected_objects_after_rebinding() {
-    check_object_deletion(Key::Backspace, CTRL, "Cmd+Backspace");
+    check_object_deletion(Key::Backspace, Modifiers::ALT, "Alt+Backspace");
 }
 
 fn check_object_deletion(delete_key: Key, modifiers: Modifiers, chord: &str) {
@@ -424,11 +477,11 @@ fn image_paste_obeys_the_same_override_as_text() {
 
 #[test]
 fn selection_modes_do_not_consume_or_rewrite_custom_keys() {
-    for (mode, chord, k) in [("add", "Cmd+F6", Key::F6), ("extend", "Cmd+Home", Key::Home)] {
+    for (mode, chord, k, modifiers) in [("add", "Cmd+F6", Key::F6, CTRL), ("extend", "Alt+Home", Key::Home, Modifiers::ALT)] {
         let mut h = harness();
         hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", chord, false).unwrap();
         h.state_mut().run("ui.selectionMode", serde_json::json!({"mode":mode})).unwrap();
-        key(&mut h, k, CTRL);
+        key(&mut h, k, modifiers);
         assert!(style(&h, "A1").font.bold, "{mode}");
     }
 }
