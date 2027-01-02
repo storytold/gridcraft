@@ -43,6 +43,20 @@ pub(super) fn translate<'a>(language: Language, context: &str, label: &'a str) -
     find(&CATALOGS, locale(language), context, label)
 }
 
+/// A worksheet argument like `type` may also be a menu label. Only accept the
+/// function-specific row. A missing argument keeps the entire hint in English.
+pub(super) fn function_text<'a>(language: Language, context: &str, english: &'a str) -> Option<&'a str> {
+    function_text_in(&CATALOGS, language, context, english)
+}
+
+fn function_text_in<'a>(catalogs: &'a I18n, language: Language, context: &str, english: &'a str) -> Option<&'a str> {
+    if language == Language::En {
+        return None;
+    }
+    let lang = catalogs.from_code(locale(language))?;
+    catalogs.get(lang, context, english)
+}
+
 fn find<'a>(catalogs: &'a I18n, locale: &str, context: &str, label: &'a str) -> Option<&'a str> {
     let lang = catalogs.from_code(locale)?;
     // `tc` gives `label` itself back when no catalog has a row for it.
@@ -64,6 +78,26 @@ mod tests {
         assert_eq!(find(&catalogs, "fr", "", "Cell"), Some("Cellule"));
         assert_eq!(find(&catalogs, "fr", "", "Row"), None);
         assert_eq!(find(&catalogs, "de", "", "Open"), None);
+    }
+
+    #[test]
+    fn korean_function_help_does_not_take_a_menu_label_or_the_other_context() {
+        static TABLE: &craft_i18n::Embedded = &[(
+            "ko",
+            "\ttype\t유형\n\tvalue\t값\n",
+            "functionArgument\tvalue\t입력값\nfunctionDescription\tAdds all the numbers in the arguments.\t인수의 숫자를 모두 더합니다.\n",
+        )];
+        let (catalogs, problems) = I18n::new(TABLE, &["ko"]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let ko = Language::Ko;
+        assert_eq!(function_text_in(&catalogs, ko, "functionArgument", "value"), Some("입력값"));
+        assert_eq!(function_text_in(&catalogs, ko, "functionArgument", "type"), None);
+        assert_eq!(function_text_in(&catalogs, ko, "functionDescription", "value"), None);
+        assert_eq!(
+            function_text_in(&catalogs, ko, "functionDescription", "Adds all the numbers in the arguments."),
+            Some("인수의 숫자를 모두 더합니다.")
+        );
+        assert_eq!(function_text_in(&catalogs, Language::En, "functionArgument", "value"), None);
     }
 
     /// A language translated only in craft-i18n is offered when the build embeds its catalog. In a

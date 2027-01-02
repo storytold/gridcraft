@@ -374,14 +374,20 @@ impl Language {
 
     /// A worksheet function's description in this language, looked up by the English text of the
     /// function catalog; `None` when untranslated, and the help shows the English.
-    pub fn function_description(self, english: &str) -> Option<&'static str> {
-        lookup(self.function_help()?.0, english)
+    pub fn function_description(self, english: &str) -> Option<&str> {
+        match self.function_help() {
+            Some((descriptions, _)) => lookup(descriptions, english),
+            None => shared::function_text(self, "functionDescription", english),
+        }
     }
 
     /// A function argument name in this language, given as the catalog spells it without
     /// brackets or index (`number`, `logical_test`).
-    pub fn function_argument(self, english: &str) -> Option<&'static str> {
-        lookup(self.function_help()?.1, english)
+    pub fn function_argument(self, english: &str) -> Option<&str> {
+        match self.function_help() {
+            Some((_, arguments)) => lookup(arguments, english),
+            None => shared::function_text(self, "functionArgument", english),
+        }
     }
 
     /// The function help tables (descriptions, argument names) of the languages that have them.
