@@ -3,6 +3,7 @@ use super::interact::object_key;
 use super::menus::is_checkbox;
 use super::selection::add_mode_move;
 use super::{CellRef, Drag, SelectionMode, Sheet, SheetApp, json};
+use crate::hotkeys::clipboard_chord;
 
 /// Whether something other than the grid owns the keyboard this frame: an editor, a dialog, a
 /// message, a menu or another focused widget. Kept out of [`keyboard`] to hold its complexity
@@ -182,17 +183,6 @@ fn delete_or_backspace(app: &mut SheetApp, key: egui::Key) {
     app.run_or_alert("edit.clearContents", json!({}));
     if key == egui::Key::Backspace && app.session.active().is_some_and(|d| d.selection.is_single_cell()) {
         app.begin_edit(Some(String::new()), false);
-    }
-}
-
-/// On native hosts these events replace the corresponding key press. A backend
-/// may also send both, in which case the clipboard event owns that press.
-fn clipboard_chord(event: &egui::Event) -> Option<(egui::Key, &'static str)> {
-    match event {
-        egui::Event::Copy => Some((egui::Key::C, "edit.copy")),
-        egui::Event::Cut => Some((egui::Key::X, "edit.cut")),
-        egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some((egui::Key::V, "edit.paste")),
-        _ => None,
     }
 }
 

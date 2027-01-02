@@ -40,6 +40,39 @@ const DIALOG_COMMANDS: &[(&str, &str)] = &[
     ("sort", "data.sort"),
     ("insertCells", "home.insertCells"),
     ("deleteCells", "home.deleteCells"),
+    ("removeDuplicates", "data.removeDuplicates"),
+    ("subtotal", "data.subtotal"),
+    ("textToColumns", "data.textToColumns"),
+    ("protectSheet", "review.protectSheet"),
+    ("unprotectSheet", "review.unprotectSheet"),
+    ("allowEditRanges", "review.allowEditRanges"),
+    ("accessibility", "review.checkAccessibility"),
+    ("advancedFilter", "data.advancedFilter"),
+    ("dataValidation", "data.validation"),
+    ("outlineSettings", "data.outlineSettings"),
+    ("goalSeek", "data.goalSeek"),
+    ("forecastSheet", "data.forecastSheet"),
+    ("analysisToolPak", "data.analysisToolPak"),
+    ("solver", "data.solver"),
+    ("goToSpecial", "edit.goToSpecial"),
+    ("series", "edit.fillSeries"),
+    ("defaultWidth", "home.defaultWidth"),
+    ("insertPaste", "home.insertCopiedCells"),
+    ("manageRules", "home.manageRules"),
+    ("newFormattingRule", "home.conditionalFormat"),
+    ("evaluateFormula", "formulas.evaluateFormula"),
+    ("pageSetup", "pageLayout.pageSetup"),
+    ("headerFooter", "pageLayout.headerFooter"),
+    ("renameSheet", "sheet.rename"),
+    ("moveSheet", "sheet.move"),
+    ("tableResize", "table.resize"),
+    ("zoom", "view.zoom"),
+    ("arrangeAll", "view.arrangeAll"),
+    ("macros", "view.macros"),
+    ("equation", "insert.equation"),
+    ("insertPicture", "insert.picture"),
+    ("sparkline", "insert.sparkline"),
+    ("pivotCalculatedField", "pivot.calculatedField"),
 ];
 
 /// A dialog's arguments distinguish Find from Replace and notes from comments.
@@ -56,6 +89,8 @@ pub(crate) fn dialog_command(name: &str, params: &Json) -> Option<&'static str> 
 pub(crate) fn open_command_dialog(app: &mut SheetApp, id: &str) -> bool {
     match id {
         "review.newNote" | "review.newComment" => app.open_dialog("comment", serde_json::json!({"threaded":id == "review.newComment"})),
+        "review.protectWorkbook" => crate::backstage::protect_workbook(app),
+        "insert.sparkline" => app.open_dialog("sparkline", serde_json::json!({"type":"line"})),
         "edit.replace" => app.open_dialog("find", serde_json::json!({"replace":true})),
         "formulas.pasteName" => app.open_dialog("pasteName", serde_json::json!({"shortcut":true})),
         _ => {
@@ -161,6 +196,19 @@ fn refusal(Chord(chord): Chord) -> Option<&'static str> {
     if mods.alt && !chord.has_command() && !mods.shift && key.is_letter() {
         return Some("Alt+letter shortcuts are reserved for key tips.");
     }
+    if chord.is_plain() {
+        use BindingKey::*;
+        match key {
+            Enter | Tab | Escape | Backspace | Up | Down | Left | Right | Home | End | PageUp | PageDown => {
+                return Some("That key is reserved for grid navigation or editing.");
+            }
+            F8 => return Some("F8 and Shift+F8 are reserved for selection modes."),
+            _ => {}
+        }
+    }
+    if key == BindingKey::Semicolon && chord.has_command() && !mods.alt && !mods.shift {
+        return Some("That shortcut is reserved for date or time entry.");
+    }
     if key == BindingKey::F10 && mods.is_none() {
         return Some("F10 is reserved for key tips.");
     }
@@ -234,6 +282,17 @@ fn holder(map: &BTreeMap<String, String>, chord: Chord, mac: bool, except: &str)
         }
     }
     None
+}
+
+/// On native hosts these events replace the corresponding key press. A backend
+/// may also send both, in which case the clipboard event owns that press.
+pub(crate) fn clipboard_chord(event: &egui::Event) -> Option<(egui::Key, &'static str)> {
+    match event {
+        egui::Event::Copy => Some((egui::Key::C, "edit.copy")),
+        egui::Event::Cut => Some((egui::Key::X, "edit.cut")),
+        egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some((egui::Key::V, "edit.paste")),
+        _ => None,
+    }
 }
 
 /// The command a user binding gives this key, if one does.
@@ -395,7 +454,7 @@ pub fn published_tip(ui: &egui::Ui, tip: &str) -> Option<String> {
 /// discarded, and each discarded override can restore another built-in conflict.
 fn validate_saved(map: &mut BTreeMap<String, String>, mac: bool) {
     let mut counts = HashMap::new();
-    for chord in map.values().filter_map(|s| Chord::parse(s)) {
+    for chord in map.values().filter_map(|s| Chord::parse(s)).filter(|c| refusal(*c).is_none()) {
         *counts.entry(chord.0.effective(platform(mac))).or_insert(0) += 1;
     }
     map.retain(|_, stored| Chord::parse(stored).is_some_and(|c| counts.get(&c.0.effective(platform(mac))) == Some(&1)));
@@ -572,6 +631,21 @@ mod tests {
         let event = press(Key::Num5, CTRL_SHIFT, false);
         assert!(Chord::parse("Ctrl+Shift+%").unwrap().matches(event, false));
         assert!(Chord::parse("Cmd+Shift+>").unwrap().matches(press(Key::Period, CTRL_SHIFT, false), false));
+    }
+
+    #[test]
+    fn grid_keys_are_reserved_when_recording_assigning_and_loading() {
+        let mut map = BTreeMap::new();
+        for key in [Key::Enter, Key::Tab, Key::Escape, Key::Backspace, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::F8] {
+            assert!(record(key, None, Modifiers::NONE, false).is_err(), "{key:?}");
+        }
+        for text in ["Enter", "Tab", "Escape", "Backspace", "Left", "Right", "Up", "Down", "F8", "Shift+F8", "Ctrl+;", "Cmd+;"] {
+            assert!(Chord::parse(text).is_some(), "{text}");
+            assert!(assign(&mut map, "home.bold", text, false).is_err(), "{text}");
+            let saved = sanitize(&serde_json::json!({"home.bold": text, "home.italic": "F13"}));
+            assert!(!saved.contains_key("home.bold"), "{text}");
+            assert_eq!(saved["home.italic"], "F13");
+        }
     }
 
     #[test]

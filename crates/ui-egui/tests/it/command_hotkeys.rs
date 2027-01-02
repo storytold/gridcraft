@@ -61,14 +61,14 @@ fn an_override_runs_before_the_builtin_and_clear_restores_it() {
 #[test]
 fn command_search_and_the_cell_menu_show_the_current_shortcut() {
     let mut h = harness();
-    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.copy", "F8", false).unwrap();
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.copy", "F15", false).unwrap();
     hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.insertCells", "F13", false).unwrap();
     hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.deleteCells", "F14", false).unwrap();
     h.state_mut().open_dialog("commandSearch", serde_json::json!({}));
     h.run_steps(4);
     h.state_mut().dialog.as_mut().unwrap().search = "edit.copy".into();
     h.run_steps(3);
-    h.get_by_label_contains("Copy  (F8)");
+    h.get_by_label_contains("Copy  (F15)");
 
     h.state_mut().dialog = None;
     h.run_steps(2);
@@ -89,10 +89,54 @@ fn command_search_and_the_cell_menu_show_the_current_shortcut() {
         assert_eq!(item.accesskit_node().data().keyboard_shortcut(), Some(keys), "{label}");
     }
     let copy = h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy");
-    assert_eq!(copy.accesskit_node().data().keyboard_shortcut(), Some("F8"));
+    assert_eq!(copy.accesskit_node().data().keyboard_shortcut(), Some("F15"));
     copy.hover();
     h.run_steps(6);
-    assert!(h.query_by_value("Copy (F8)").is_some(), "the cell menu tooltip shows the override");
+    assert!(h.query_by_value("Copy (F15)").is_some(), "the cell menu tooltip shows the override");
+}
+
+#[test]
+fn recording_accepts_native_clipboard_events_without_key_presses() {
+    let mut h = harness();
+    h.state_mut().open_backstage(Page::Options);
+    h.run_steps(4);
+    h.get_by_label("Hotkeys").click();
+    h.run_steps(3);
+    let image = Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([1, 1], vec![egui::Color32::RED])));
+    for (event, label) in [(Event::Copy, "Ctrl+C"), (Event::Cut, "Ctrl+X"), (Event::Paste(String::new()), "Ctrl+V"), (image, "Ctrl+V")] {
+        h.get_by_label("Record").click();
+        // Wait for the click release to arm the recorder before sending the one-shot event.
+        h.run_steps(4);
+        h.get_by_label("Stop");
+        h.input_mut().events.push(event);
+        h.run_steps(2);
+        h.get_by_label_contains(&format!("Recorded: {label}"));
+    }
+}
+
+#[test]
+fn data_shortcuts_wait_for_confirmation_before_changing_the_sheet() {
+    for (id, name) in [
+        ("data.removeDuplicates", "removeDuplicates"),
+        ("data.subtotal", "subtotal"),
+        ("review.protectSheet", "protectSheet"),
+        ("data.textToColumns", "textToColumns"),
+    ] {
+        let mut h = harness();
+        for cell in ["A1", "A2"] {
+            h.state_mut().session.execute("cell.set", serde_json::json!({"cell":cell,"input":"alpha\tbeta"})).unwrap();
+        }
+        h.state_mut().session.execute("selection.set", serde_json::json!({"range":"A1:A2"})).unwrap();
+        h.run_steps(2);
+        let before = h.state().session.active().unwrap().wb.active().unwrap().clone();
+        hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, id, "F13", false).unwrap();
+        key(&mut h, Key::F13, Modifiers::NONE);
+        assert_eq!(h.state().dialog.as_ref().map(|d| d.name.as_str()), Some(name), "{id}");
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap(), &before, "{id}");
+        key(&mut h, Key::Escape, Modifiers::NONE);
+        assert!(h.state().dialog.is_none(), "{id}");
+        assert_eq!(h.state().session.active().unwrap().wb.active().unwrap(), &before, "{id}");
+    }
 }
 
 #[test]
@@ -282,27 +326,27 @@ fn ribbon_shortcuts_distinguish_actions_with_parameters() {
 
 #[test]
 fn delete_still_removes_selected_objects_after_rebinding() {
-    check_object_deletion(Key::Delete);
+    check_object_deletion(Key::Delete, Modifiers::NONE, "Delete");
 }
 
 #[test]
 fn backspace_still_removes_selected_objects_after_rebinding() {
-    check_object_deletion(Key::Backspace);
+    check_object_deletion(Key::Backspace, CTRL, "Cmd+Backspace");
 }
 
-fn check_object_deletion(delete_key: Key) {
+fn check_object_deletion(delete_key: Key, modifiers: Modifiers, chord: &str) {
     use gridcraft_engine::model::{ObjKind, ObjRef};
     let mut h = harness();
     let shape = h.state_mut().session.execute("insert.shape", serde_json::json!({"kind":"rectangle","at":"C3","width":100,"height":60})).unwrap();
     let id = shape["shape"].as_u64().unwrap() as u32;
     h.state_mut().selected_object = Some(ObjRef::new(ObjKind::Shape, id));
     hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "edit.clearContents", "F6", false).unwrap();
-    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", delete_key.name(), false).unwrap();
-    key(&mut h, delete_key, Modifiers::NONE);
+    hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, "home.bold", chord, false).unwrap();
+    key(&mut h, delete_key, modifiers);
     assert!(h.state().selected_object.is_none());
     assert!(!style(&h, "A1").font.bold);
     assert_eq!(a1(&h), Value::Number(1.0));
-    key(&mut h, delete_key, Modifiers::NONE);
+    key(&mut h, delete_key, modifiers);
     assert!(style(&h, "A1").font.bold);
 }
 
@@ -332,6 +376,14 @@ fn user_shortcuts_open_the_same_dialogs_as_the_menu() {
         ("review.spelling", "spelling"),
         ("review.workbookStatistics", "statistics"),
         ("formulas.errorChecking", "errorChecking"),
+        ("review.protectWorkbook", "protectWorkbook"),
+        ("data.advancedFilter", "advancedFilter"),
+        ("data.validation", "dataValidation"),
+        ("data.goalSeek", "goalSeek"),
+        ("sheet.rename", "renameSheet"),
+        ("sheet.move", "moveSheet"),
+        ("home.defaultWidth", "defaultWidth"),
+        ("pageLayout.pageSetup", "pageSetup"),
     ] {
         let mut h = harness();
         hotkeys::assign(&mut h.state_mut().ui.command_hotkeys, id, "F13", false).unwrap();

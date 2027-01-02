@@ -111,6 +111,9 @@ pub(super) fn page(app: &mut SheetApp, ui: &mut Ui) {
             editor.recording = !editor.recording;
             editor.success = false;
             if editor.recording {
+                // Keep clipboard events with this egui widget. With no focused host
+                // widget Craft routes Copy, Cut and Paste to the window instead.
+                record.request_focus();
                 editor.recorded.clear();
                 editor.notice.clear();
                 editor.held_at_arm = ui.input(|input| input.keys_down.iter().copied().collect());
@@ -156,12 +159,18 @@ fn capture(ui: &mut Ui, editor: &mut Editor, mac: bool) {
             egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers, .. } if !editor.held_at_arm.contains(key) => {
                 Some((*key, *physical_key, *modifiers))
             }
-            _ => None,
+            _ => {
+                let (key, _) = hotkeys::clipboard_chord(event)?;
+                // A deferred paste can arrive after the platform modifier is released.
+                let modifiers = egui::Modifiers { command: true, ..input.modifiers };
+                (!editor.held_at_arm.contains(&key)).then_some((key, None, modifiers))
+            }
         })
     });
     let outcome = if let Some((key, physical, modifiers)) = pressed {
         ui.input_mut(|input| {
             input.consume_key(modifiers, key);
+            input.events.retain(|event| !matches!(hotkeys::clipboard_chord(event), Some((k, _)) if k == key));
         });
         hotkeys::record(key, physical, modifiers, mac)
     } else {
