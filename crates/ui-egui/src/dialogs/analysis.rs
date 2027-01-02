@@ -12,7 +12,7 @@ pub(super) fn goal_seek(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog, c
         ui.end_row();
         let l = ui.caption("To value:");
         let mut to = d.values.get("to").and_then(Json::as_str).unwrap_or("").to_string();
-        if ui.add(egui::TextEdit::singleline(&mut to).desired_width(170.0)).labelled_by(l.id).changed() {
+        if ui.add(crate::controls::Input::new(&mut to).desired_width(170.0)).labelled_by(l.id).changed() {
             d.values.insert("to".into(), json!(to));
         }
         ui.end_row();
