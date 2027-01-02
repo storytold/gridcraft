@@ -13,6 +13,10 @@ This product bundles third-party material under its own licenses, listed below. 
 list (author, source, license) is in ATTRIBUTION.md.
 
 GridCraft's original assets and the UI's bundled egui font inputs are listed in ATTRIBUTION.md.
+
+The bundled Brazilian Portuguese spelling dictionary in `crates/engine/data/pt_BR.dic` comes from
+LibreOffice dictionaries and is distributed under the MPL-1.1, GPL-2.0+ and LGPL-2.1+ terms
+listed by that upstream project.
 Builds made with craft-fonts (CRAFT_FONTS_DIR) also embed the fonts listed there under the SIL Open
 Font License 1.1.
 
@@ -327,6 +331,10 @@ SPDX-License-Identifier: Unicode-3.0
 The Polish formula function names in crates/formula/src/input/pl.rs (the English-to-Polish
 name table) are taken from PhpSpreadsheet's locale/pl/functions table, under the MIT License.
 Source: https://github.com/PHPOffice/PhpSpreadsheet/blob/master/src/PhpSpreadsheet/Calculation/locale/pl/functions
+The Brazilian Portuguese formula function names in crates/formula/src/input/pt.rs (the
+English-to-Brazilian-Portuguese name table) are taken from PhpSpreadsheet's locale/pt/br/functions
+table, under the MIT License.
+Source: https://github.com/PHPOffice/PhpSpreadsheet/blob/master/src/PhpSpreadsheet/Calculation/locale/pt/br/functions
 The following text is reproduced verbatim from PhpSpreadsheet's LICENSE:
 
 MIT License
