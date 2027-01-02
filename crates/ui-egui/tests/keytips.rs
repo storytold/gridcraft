@@ -1,5 +1,8 @@
 //! Ribbon access keys through the complete egui input and UI path.
 
+#[path = "common/mod.rs"]
+mod common;
+
 use egui::{Event, Key, Modifiers, PointerButton, os::OperatingSystem};
 use egui_kittest::kittest::Queryable as _;
 use gridcraft_engine::Session;
@@ -15,15 +18,7 @@ fn harness(session: Session) -> Harness {
 }
 
 fn harness_on(session: Session, os: OperatingSystem) -> Harness {
-    let mut h = egui_kittest::Harness::builder().with_os(os).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
-        |ui, app: &mut SheetApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SheetApp::new(session, Default::default()),
-    );
-    h.run_steps(4);
-    h
+    crate::common::os_harness(session, os)
 }
 
 fn blank() -> Session {
@@ -391,6 +386,25 @@ fn tab_letters_switch_to_their_ribbon_tabs() {
 }
 
 #[test]
+fn f_opens_the_file_view_and_its_letters_still_run() {
+    use gridcraft_ui_egui::backstage::Page;
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::F], false);
+    assert_eq!(h.state().backstage.as_ref().map(|b| b.page), Some(Page::Home), "F opens the File view on Home");
+    assert_eq!(h.state().keytips.prefix(), Some("F"));
+    // Esc backs out one level: the File view closes and the tab letters show again.
+    key(&mut h, Key::Escape);
+    assert!(h.state().backstage.is_none());
+    assert_eq!(h.state().keytips.prefix(), Some(""));
+    letter(&mut h, Key::F, false);
+    assert!(h.state().backstage.is_some());
+    letter(&mut h, Key::N, false);
+    assert!(h.state().session.journal.iter().any(|(id, _)| id == "file.new"), "F, N still runs New");
+    assert!(h.state().backstage.is_none(), "the command runs on the sheet, as before the view opened");
+    assert_eq!(h.state().keytips.prefix(), None);
+}
+
+#[test]
 fn view_gridlines_sequence_runs_end_to_end() {
     let mut h = harness(blank());
     let gridlines = |h: &Harness| h.state().session.active().unwrap().wb.active().unwrap().show_gridlines;
@@ -481,7 +495,7 @@ fn vertical_alignment_keytips_run_their_commands() {
 fn pending_sequences_are_silent_no_ops() {
     let mut h = harness(blank());
     let journal = h.state().session.journal.len();
-    sequence(&mut h, &[Key::N, Key::W], false); // NW -> insert.wordArt (missing)
+    sequence(&mut h, &[Key::N, Key::S, Key::C], false); // NSC -> insert.screenshot (missing)
     assert!(h.state().dialog.is_none(), "no dialog for a pending sequence");
     assert!(h.state().message.is_none(), "no message box for a pending sequence");
     assert!(h.state().toast.is_none(), "no toast for a pending sequence");
@@ -493,19 +507,44 @@ fn pending_sequences_are_silent_no_ops() {
 fn pending_sequences_go_live_when_the_command_lands() {
     // The command lands in the catalog (here: a test-registered stand-in).
     // The sequence must run it with no table edit.
-    gridcraft_engine::register_test_command("insert.equation", |s, _| {
+    gridcraft_engine::register_test_command("insert.object", |s, _| {
         s.execute("cell.set", json!({"cell": "Z9", "input": "live"}))?;
         Ok(json!({}))
     });
     let mut h = harness(blank());
-    sequence(&mut h, &[Key::N, Key::E], false); // NE -> insert.equation
+    sequence(&mut h, &[Key::N, Key::J], false); // NJ -> insert.object
     assert_eq!(value(&h, "Z9"), Value::from("live"), "the pending sequence ran the landed command");
     assert_eq!(
-        h.state().session.journal.iter().filter(|(id, _)| id == "insert.equation").count(),
+        h.state().session.journal.iter().filter(|(id, _)| id == "insert.object").count(),
         1,
         "the landed command is journaled like any live command"
     );
     assert_eq!(h.state().keytips.prefix(), None);
+}
+
+#[test]
+fn font_name_box_left_aligns_short_and_long_names() -> Result<(), String> {
+    for name in ["Arial", "Calibri", "Times New Roman"] {
+        let mut session = blank();
+        session.execute("home.fontName", json!({"name": name})).map_err(|e| e.to_string())?;
+        let h = harness(session);
+        let font_box = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font");
+        assert_eq!(font_box.value().as_deref(), Some(name), "{name}: combo box value reports the active font");
+        let rect = font_box.rect();
+        assert!((rect.width() - 150.0).abs() < 0.1 && (rect.height() - 24.0).abs() < 0.1, "{name}: {rect:?}");
+        let text_x = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == name && rect.contains(text.pos) => Some(text.pos.x),
+                _ => None,
+            })
+            .ok_or("font name was not painted inside its button")?;
+        let inset = text_x - rect.left();
+        assert!((0.0..=10.0).contains(&inset), "{name}: expected a small left inset, got {inset}");
+    }
+    Ok(())
 }
 
 #[test]
@@ -514,9 +553,9 @@ fn control_keytips_open_dropdowns_and_run_handlers() {
     let mut h = harness(blank());
     sequence(&mut h, &[Key::H, Key::F, Key::F], false);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "HFF must not raise an error box");
-    // "Calibri" appears twice: once on the combo button (the current font) and
-    // once inside the opened dropdown — a single node would mean it stayed closed.
-    assert!(h.query_all_by_label("Calibri").count() >= 2, "HFF must open the font dropdown");
+    // The combo button has fixed name "Font" with value "Calibri", so a "Calibri" label exists
+    // only once the dropdown has opened its font rows.
+    assert!(h.query_all_by_label("Calibri").count() >= 1, "HFF must open the font dropdown");
 
     // WVF toggles the formula bar: pure UI state, no engine command exists.
     let mut h = harness(blank());
@@ -545,8 +584,9 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "applying must not raise an error");
-    // The popup closed and the combo button now shows the applied font.
-    assert_eq!(h.query_all_by_label("Arial").count(), 1, "Enter must apply Arial and close the popup");
+    // The popup closed and the combo box now reports the applied font as its value.
+    assert_eq!(h.query_all_by_label("Arial").count(), 0, "Enter must close the popup");
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(), Some("Arial"), "Enter must apply Arial");
     assert_eq!(h.query_all_by_label("Georgia").count(), 0);
 
     // Arrows alone move through the full list: Calibri -> Cambria -> Candara -> Consolas.
@@ -559,7 +599,11 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none());
-    assert_eq!(h.query_all_by_label("Consolas").count(), 1, "Down x3 from Calibri must land on Consolas");
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(),
+        Some("Consolas"),
+        "Down x3 from Calibri must land on Consolas"
+    );
 
     // Size combo: type a custom size not in the list, Enter applies it.
     let mut h = harness(blank());
@@ -569,7 +613,10 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     key(&mut h, Key::Enter);
     h.run_steps(3);
     assert!(h.state().message.is_none() && h.state().toast.is_none(), "custom sizes must apply");
-    assert_eq!(h.query_all_by_label("13.5").count(), 1, "the button must show the custom size");
+    assert!(
+        h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("13.5")),
+        "the size box must show the custom size"
+    );
 
     // Closing without applying (Escape) and reopening must reset the filter to the full list.
     let mut h = harness(blank());
@@ -592,7 +639,11 @@ fn editable_combos_filter_by_typing_and_move_by_arrows() {
     h.run_steps(3);
     key(&mut h, Key::Enter);
     h.run_steps(3);
-    assert_eq!(h.query_all_by_label("Candara").count(), 1, "filtered Enter must apply the filtered row");
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").value().as_deref(),
+        Some("Candara"),
+        "filtered Enter must apply the filtered row"
+    );
 }
 
 #[test]
@@ -623,4 +674,202 @@ fn every_sequence_terminates_without_panicking() {
         // A finish/tab/dialog/wait state is all fine; the point is nothing panics.
     }
     assert_eq!(SEQUENCES.len(), SEQUENCES.len(), "every sequence ran");
+}
+
+/// The font list's highlight is a position in the filtered rows (#1365): with "ar" typed the rows
+/// are Aptos Narrow, Arial, Candara, Garamond, and the highlight starts on the current font's
+/// row (index 3, clamped to the filtered list). Down twice lands on the second row, Arial. Clearing
+/// the filter brings the other fonts back.
+#[test]
+fn font_dropdown_highlight_follows_the_filtered_rows() {
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::H, Key::F, Key::F], false);
+    h.run_steps(3);
+    events(&mut h, [Event::Text("ar".into())]);
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Georgia").count(), 0, "typing must narrow the list");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    h.run_steps(3);
+    let d = h.state().session.active().unwrap();
+    let sh = d.wb.active().unwrap();
+    let name = d.wb.styles.get(sh.style_id(CellRef::parse("A1").unwrap())).font.name.clone();
+    assert_eq!(name, "Arial", "the highlight is the second filtered row, not a full-list index");
+
+    // Clearing the filter shows the whole list again.
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::H, Key::F, Key::F], false);
+    h.run_steps(3);
+    events(&mut h, [Event::Text("ar".into())]);
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label("Georgia").count(), 0);
+    key(&mut h, Key::Backspace);
+    key(&mut h, Key::Backspace);
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Georgia").count() >= 1, "an emptied filter lists every font again");
+}
+
+fn borders(h: &Harness, cell: &str) -> gridcraft_engine::model::Borders {
+    let d = h.state().session.active().unwrap();
+    let sh = d.wb.active().unwrap();
+    d.wb.styles.get(sh.style_id(CellRef::parse(cell).unwrap())).borders
+}
+
+/// [left, right, top, bottom] line styles of `cell`.
+fn sides(h: &Harness, cell: &str) -> [gridcraft_engine::model::BorderStyle; 4] {
+    let b = borders(h, cell);
+    [b.left.style, b.right.style, b.top.style, b.bottom.style]
+}
+
+fn selected(range: &str) -> Session {
+    let mut s = blank();
+    s.execute("selection.set", json!({"range": range})).unwrap();
+    s
+}
+
+#[test]
+fn border_keytips_apply_their_own_preset() {
+    use gridcraft_engine::model::BorderStyle::{Double, None as N, Thick, Thin};
+    // Alt, H, B, letter on A1 alone: each Borders menu letter draws its own preset (they all drew
+    // a bare bottom border before). Letters observed in Excel's Borders menu.
+    for (k, want) in [
+        (Key::O, [N, N, N, Thin]),
+        (Key::P, [N, N, Thin, N]),
+        (Key::L, [Thin, N, N, N]),
+        (Key::R, [N, Thin, N, N]),
+        (Key::A, [Thin, Thin, Thin, Thin]),
+        (Key::S, [Thin, Thin, Thin, Thin]),
+        (Key::T, [Thick, Thick, Thick, Thick]),
+        (Key::B, [N, N, N, Double]),
+        (Key::H, [N, N, N, Thick]),
+        (Key::D, [N, N, Thin, Thin]),
+        (Key::C, [N, N, Thin, Thick]),
+        (Key::U, [N, N, Thin, Double]),
+    ] {
+        let mut h = harness(selected("A1"));
+        sequence(&mut h, &[Key::H, Key::B, k], false);
+        assert!(h.state().message.is_none() && h.state().toast.is_none(), "H,B,{k:?} must run cleanly");
+        assert_eq!(sides(&h, "A1"), want, "H,B,{k:?}");
+    }
+}
+
+#[test]
+fn border_keytip_no_border_clears_a_bordered_cell() {
+    use gridcraft_engine::model::BorderStyle::None as N;
+    let mut s = selected("A1");
+    s.execute("home.borders", json!({"range": "A1", "preset": "all"})).unwrap();
+    let mut h = harness(s);
+    sequence(&mut h, &[Key::H, Key::B, Key::N], false);
+    assert_eq!(sides(&h, "A1"), [N, N, N, N], "H,B,N must clear every side, not add a bottom border");
+    assert_eq!(h.state().grid.last_border, "none", "the picked preset becomes the Borders button's face");
+}
+
+#[test]
+fn border_keytip_all_borders_covers_every_side_of_a_block() {
+    use gridcraft_engine::model::BorderStyle::Thin;
+    let mut h = harness(selected("A1:B2"));
+    sequence(&mut h, &[Key::H, Key::B, Key::A], false);
+    for cell in ["A1", "B1", "A2", "B2"] {
+        assert_eq!(sides(&h, cell), [Thin; 4], "H,B,A must border every side of {cell}");
+    }
+}
+
+#[test]
+fn border_keytip_outside_borders_skips_the_inside_edges() {
+    use gridcraft_engine::model::BorderStyle::{None as N, Thin};
+    let mut h = harness(selected("A1:B2"));
+    sequence(&mut h, &[Key::H, Key::B, Key::S], false);
+    assert_eq!(sides(&h, "A1"), [Thin, N, Thin, N]);
+    assert_eq!(sides(&h, "B2"), [N, Thin, N, Thin]);
+}
+
+#[test]
+fn border_keytip_more_borders_opens_format_cells_on_the_border_tab() {
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::H, Key::B, Key::M], false);
+    let d = h.state().dialog.as_ref().expect("H,B,M opens Format Cells");
+    assert_eq!(d.tab, "Border");
+}
+
+#[test]
+fn border_keytips_without_a_command_stay_silent() {
+    // Erase Border (a pen mode), Line Color and Line Style are reserved: no border is drawn.
+    for k in [Key::E, Key::I, Key::Y] {
+        let mut h = harness(selected("A1"));
+        sequence(&mut h, &[Key::H, Key::B, k], false);
+        assert!(!h.state().session.journal.iter().any(|(id, _)| id.starts_with("home.")), "H,B,{k:?} must not run a command");
+        assert_eq!(borders(&h, "A1"), Default::default(), "H,B,{k:?} must not draw a border");
+    }
+}
+
+/// #2964: Alt, H, B opens the Borders menu (Excel shows it with each item's letter) instead of
+/// leaving nothing on screen; a letter then picks its item and the menu closes, and Esc backs out.
+#[test]
+fn borders_keytip_opens_the_borders_menu() {
+    let mut h = harness(selected("A1:B2"));
+    sequence(&mut h, &[Key::H, Key::B], false);
+    h.run_steps(2);
+    assert_eq!(h.state().keytips.prefix(), Some("HB"));
+    assert!(egui::Popup::is_any_open(&h.ctx), "Alt, H, B opens the Borders menu");
+    assert!(h.query_by_label("All Borders").is_some(), "the menu's items show");
+    letter(&mut h, Key::A, false);
+    h.run_steps(2);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "picking an item closes the menu");
+    assert_eq!(h.state().keytips.prefix(), None);
+    assert!(sides(&h, "B2").iter().all(|s| *s != gridcraft_engine::model::BorderStyle::None), "A applied All Borders");
+
+    // Inside Borders, GridCraft's own item, has a letter too (J): only the inner edges.
+    let mut h = harness(selected("A1:B2"));
+    sequence(&mut h, &[Key::H, Key::B, Key::J], false);
+    h.run_steps(2);
+    let (a1, b2) = (sides(&h, "A1"), sides(&h, "B2"));
+    use gridcraft_engine::model::BorderStyle::{None as N, Thin};
+    assert_eq!(a1, [N, Thin, N, Thin], "A1: right and bottom only");
+    assert_eq!(b2, [Thin, N, Thin, N], "B2: left and top only");
+
+    let mut h = harness(blank());
+    sequence(&mut h, &[Key::H, Key::B], false);
+    h.run_steps(2);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    key(&mut h, Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().keytips.prefix(), Some("H"), "Esc backs out to the Home letters");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "and closes the menu");
+}
+
+#[test]
+fn get_data_key_tips_open_its_menu_and_arrows_move_through_it() {
+    let mut h = harness(blank());
+    let focused = |h: &Harness, label: &str| h.get_by_label(label).is_focused();
+    // A ribbon button has keyboard focus first, so egui would act on the arrow too.
+    h.state_mut().ui.ribbon_tab = "Data".into();
+    h.run_steps(2);
+    h.get_by_label("Filter").focus();
+    h.run_steps(2);
+    // Alt, A, P, N opens the menu; Down then moves keyboard focus onto its items, wrapping.
+    sequence(&mut h, &[Key::A, Key::P, Key::N], false);
+    assert_eq!(h.state().keytips.prefix(), Some("APN"));
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(h.state().keytips.prefix(), None, "an arrow ends key tips");
+    assert!(focused(&h, "From Text/CSV…"));
+    key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From Clipboard…"));
+    key(&mut h, Key::ArrowDown);
+    assert!(focused(&h, "From Text/CSV…"), "Down on the last item wraps to the first");
+    key(&mut h, Key::ArrowUp);
+    assert!(focused(&h, "From Clipboard…"), "Up on the first item wraps to the last");
+    // Enter runs the focused item and closes the menu, and doesn't also dismiss what the item
+    // shows: this harness has no system clipboard, which From Clipboard says.
+    key(&mut h, Key::Enter);
+    let message = format!("{:?}", h.state().message);
+    assert!(message.contains("can't read the clipboard"), "{message}");
+    assert!(h.query_by_label("From Clipboard…").is_none(), "the menu closed");
+
+    // C runs From Clipboard straight from the key tips.
+    h.state_mut().message = None;
+    h.run_steps(2);
+    sequence(&mut h, &[Key::A, Key::P, Key::N, Key::C], false);
+    let message = format!("{:?}", h.state().message);
+    assert!(message.contains("can't read the clipboard"), "{message}");
 }
