@@ -672,6 +672,70 @@ fn source_follows_a_renamed_table() {
     assert!(crate::pivot::resolve_source(&back, &pts[0].source, 0).is_ok(), "{}", pts[0].source);
 }
 
+#[test]
+fn a_custom_style_from_the_file_paints_the_refreshed_report() {
+    use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, Font, Style};
+    let mut s = sales();
+    s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"], "filters": ["Region"]})).unwrap();
+    let red = Fill::solid(Color::Rgb(0xFF0000));
+    let header = Style { fill: red, font: Font { bold: true, ..Font::default() }, ..Style::default() };
+    let left = BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) };
+    let whole = Style { borders: Borders { left, ..Borders::default() }, ..Style::default() };
+    let elements = || vec![("wholeTable".into(), whole.clone()), ("headerRow".into(), header.clone()), ("pageFieldValues".into(), header.clone())];
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        wb.custom_table_styles.push("Ours", true, elements());
+        wb.custom_table_styles.push("Tables only", false, elements());
+    }
+    let at = |s: &Session, a: &str| {
+        let d = s.doc().unwrap();
+        let sh = d.wb.sheet(d.wb.active_sheet()).unwrap();
+        d.wb.styles.get(sh.style_id(CellRef::parse(a).unwrap())).clone()
+    };
+    edit_pt(&mut s, |pt| pt.style = "Ours".into());
+    // A3 is the header row, B1 the report filter's value, A4 an item.
+    assert_eq!(text(&s, "A3"), "Row Labels");
+    assert_eq!(at(&s, "A3").fill, red);
+    assert!(at(&s, "A3").font.bold);
+    assert_eq!(at(&s, "B1").fill, red);
+    assert_ne!(at(&s, "A4").fill, red);
+    assert_eq!(at(&s, "A4").borders.left, whole.borders.left);
+    // A style the file keeps for tables is not a PivotTable's.
+    edit_pt(&mut s, |pt| pt.style = "Tables only".into());
+    assert_ne!(at(&s, "A3").fill, red);
+    // A part that turns bold off wins over a bold whole table, and a style's number format
+    // doesn't replace the report's.
+    let bold = Style { font: Font { bold: true, ..Font::default() }, num_fmt: gridcraft_model::NumFmt::new("0.0%"), ..Style::default() };
+    let not_bold = Style { dxf_stated: gridcraft_model::style::DxfStated { bold: true, ..Default::default() }, ..Style::default() };
+    {
+        let d = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut d.wb);
+        let elements = vec![("wholeTable".into(), bold), ("headerRow".into(), not_bold)];
+        wb.custom_table_styles.push("Plain header", true, elements);
+    }
+    edit_pt(&mut s, |pt| pt.style = "Plain header".into());
+    assert!(!at(&s, "A3").font.bold);
+    assert!(at(&s, "A4").font.bold);
+    assert_ne!(at(&s, "B4").num_fmt.as_str(), "0.0%");
+}
+
+#[test]
+fn undo_snapshots_share_the_custom_styles_until_they_change() {
+    // Each undo entry is a workbook copy; the styles a file brought are held once, not per entry,
+    // and the undo budget charges them only once an entry has lists of its own.
+    let mut wb = gridcraft_model::Workbook::new();
+    let header = gridcraft_model::Style { font: gridcraft_model::Font { bold: true, ..Default::default() }, ..Default::default() };
+    wb.custom_table_styles.push("Ours", true, vec![("headerRow".into(), header.clone())]);
+    let snapshot = wb.clone();
+    assert!(wb.custom_table_styles.shares(&snapshot.custom_table_styles));
+    let shared = crate::history_retained_bytes(&snapshot, &wb);
+    wb.custom_table_styles.push("More", true, vec![("headerRow".into(), header)]);
+    assert!(!wb.custom_table_styles.shares(&snapshot.custom_table_styles), "a write copies the lists first");
+    assert!(snapshot.custom_table_styles.pivot_style("More").is_none());
+    assert!(crate::history_retained_bytes(&snapshot, &wb) > shared);
+}
+
 /// Edits the active sheet's last PivotTable in the model (settings only a file sets) and
 /// refreshes it.
 fn edit_pt(s: &mut Session, f: impl FnOnce(&mut gridcraft_model::PivotTable)) {
