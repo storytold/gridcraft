@@ -4,6 +4,7 @@ use super::{
     ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
     fit_trendline, moving_average,
 };
+use crate::axis::with_decimal;
 
 // ---------------------------------------------------------------- trendlines
 
@@ -133,10 +134,10 @@ pub(super) fn draw_trendlines(
                 // Sample only the part of the forecast that is on the plot.
                 let (lo, hi) = ((xlo - forecast(spec.backward)).max(window.0), (xhi + forecast(spec.forward)).min(window.1));
                 if spec.display_equation {
-                    labels.push(fit.equation());
+                    labels.push(with_decimal(fit.equation(), ctx.labels.region));
                 }
                 if spec.display_r_squared {
-                    labels.push(fit.r_squared());
+                    labels.push(with_decimal(fit.r_squared(), ctx.labels.region));
                 }
                 (0..=TREND_STEPS)
                     .map(|i| {

@@ -1,7 +1,7 @@
 //! Value-axis scaling ("nice numbers") and label formatting.
 
-use gridcraft_core::{DateSystem, Value, number_to_text};
-use gridcraft_numfmt::{NumberFormat, format_value};
+use gridcraft_core::{DateSystem, Region, Value, number_to_text};
+use gridcraft_numfmt::{NumberFormat, format_value_in};
 
 /// Largest magnitude we plot; bigger values are clamped so ranges stay finite.
 pub(crate) const MAX_ABS: f64 = 1e300;
@@ -113,13 +113,15 @@ pub fn nice_scale(lo: f64, hi: f64, force_zero: bool) -> Scale {
 pub(crate) struct Fmt {
     general: bool,
     fmt: NumberFormat,
+    region: &'static Region,
+    dates: DateSystem,
 }
 
 impl Fmt {
-    pub fn new(code: &str) -> Fmt {
+    pub fn new(code: &str, region: &'static Region, dates: DateSystem) -> Fmt {
         let t = code.trim();
         let general = t.is_empty() || t.eq_ignore_ascii_case("general");
-        Fmt { general, fmt: NumberFormat::parse_cached(if general { "General" } else { t }) }
+        Fmt { general, fmt: NumberFormat::parse_cached(if general { "General" } else { t }), region, dates }
     }
     /// Formats `v`; `step` (axis labels) fixes the decimals for General.
     pub fn format(&self, v: f64, step: Option<f64>) -> String {
@@ -131,14 +133,19 @@ impl Fmt {
             v = 0.0;
         }
         if self.general {
-            return general_text(v, step);
+            return with_decimal(general_text(v, step), self.region);
         }
-        let mut t = format_value(&Value::Number(v), &self.fmt, DateSystem::D1900).text;
+        let mut t = format_value_in(&Value::Number(v), &self.fmt, self.dates, self.region).text;
         if t.chars().count() > 40 {
             t = t.chars().take(40).collect();
         }
         t
     }
+}
+
+/// Generated number text (`.` decimal, no grouping) with the region's decimal separator.
+pub(crate) fn with_decimal(text: String, region: &Region) -> String {
+    if region.decimal == '.' { text } else { text.replace('.', &region.decimal.to_string()) }
 }
 
 fn general_text(v: f64, step: Option<f64>) -> String {
@@ -155,7 +162,8 @@ fn general_text(v: f64, step: Option<f64>) -> String {
     }
 }
 
-/// Formats a number with a format code (General shows up to the precision implied by `step`).
+/// Formats a number with a format code (General shows up to the precision implied by `step`) the
+/// en-US way.
 pub fn format_number(v: f64, code: &str, step: Option<f64>) -> String {
-    Fmt::new(code).format(v, step)
+    Fmt::new(code, &gridcraft_core::region::EN_US, DateSystem::D1900).format(v, step)
 }

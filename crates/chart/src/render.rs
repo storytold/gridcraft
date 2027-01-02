@@ -57,6 +57,7 @@ pub(crate) const MAX_WEDGES: usize = 2_048;
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
+    labels: ChartLabels<'a>,
 }
 
 #[cfg(test)]
@@ -64,6 +65,9 @@ struct Ctx<'a> {
 mod perf_tests;
 
 impl Ctx<'_> {
+    fn fmt(&self, code: &str) -> Fmt {
+        Fmt::new(code, self.labels.region, self.labels.dates)
+    }
     fn tw(&self, s: &str, size: f32) -> f32 {
         let w = self.m.text_width(s, size, false);
         if w.is_finite() { w.max(0.0) } else { 0.0 }
@@ -216,18 +220,19 @@ pub(crate) fn sanitized(d: &ChartData) -> Cow<'_, ChartData> {
     if needs_sanitizing(d) { Cow::Owned(apply_budget(sanitize(d))) } else { Cow::Borrowed(d) }
 }
 
-/// Lays out and draws a chart into a `w`×`h` box at the origin. Empty for a degenerate box.
+/// Lays out and draws a chart into a `w`×`h` box at the origin, with the default [`ChartLabels`].
+/// Empty for a degenerate box.
 pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) -> Vec<Prim> {
     render_with_labels(chart, data, w, h, m, &ChartLabels::default())
 }
 
-/// [`render`] with interface strings supplied by the UI.
+/// [`render`] with the caller's interface strings, region and date system.
 pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure, labels: &ChartLabels<'_>) -> Vec<Prim> {
     if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 1e7 || h > 1e7 {
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m };
+    let mut ctx = Ctx { out: Vec::new(), m, labels: *labels };
     ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };

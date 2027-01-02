@@ -6,7 +6,8 @@ use super::{
     Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
     points_per_series, series_color,
 };
-use gridcraft_model::LegendPos;
+use gridcraft_core::{DateSystem, Region};
+use gridcraft_model::{LegendPos, Workbook};
 
 /// How a legend entry's swatch is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,17 +41,27 @@ pub(super) fn pareto_line_color(data: &ChartData) -> Rgba {
     data.palette.get(1).copied().or_else(|| data.series.first().map(|_| series_color(&Theme::default(), 1))).unwrap_or(TEXT)
 }
 
-/// Interface strings a chart legend can need. The UI passes translated text; the default is
-/// English for callers without an interface language (PDF export, tests).
+/// How a chart's text is written: the interface strings a legend can need, and the region and date
+/// system of number and date labels. The UI passes translated text; the default is English, en-US
+/// and 1900 dates for callers without an interface language or a workbook.
 #[derive(Clone, Copy, Debug)]
 pub struct ChartLabels<'a> {
     /// Legend name of a Pareto chart's cumulative line.
     pub cumulative: &'a str,
+    pub region: &'static Region,
+    pub dates: DateSystem,
 }
 
 impl Default for ChartLabels<'_> {
     fn default() -> Self {
-        Self { cumulative: "Cumulative %" }
+        Self { cumulative: "Cumulative %", region: &gridcraft_core::region::EN_US, dates: DateSystem::D1900 }
+    }
+}
+
+impl ChartLabels<'_> {
+    /// English interface strings with the workbook's region and date system.
+    pub fn for_workbook(wb: &Workbook) -> Self {
+        Self { region: wb.region, dates: wb.date_system, ..Self::default() }
     }
 }
 

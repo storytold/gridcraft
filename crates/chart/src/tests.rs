@@ -317,7 +317,7 @@ fn pareto_legend_uses_the_supplied_label() {
     let mut c = chart(ChartKind::Pareto);
     c.legend = LegendPos::Bottom;
     let d = sample(ChartKind::Pareto);
-    let entries = legend_entries_with(&c, &d, &ChartLabels { cumulative: "Kumuliert %" });
+    let entries = legend_entries_with(&c, &d, &ChartLabels { cumulative: "Kumuliert %", ..Default::default() });
     assert!(entries.iter().any(|(name, _, sw)| name == "Kumuliert %" && *sw == Swatch::Line), "{entries:?}");
 }
 
@@ -2656,4 +2656,45 @@ fn narrow_style_9_bars_retain_visible_fill() {
         assert_eq!(narrow_bars.len(), count, "Direct unmerged path must emit all {count} bars individually for {kind:?}");
         assert!(narrow_bars.iter().all(Option::is_none), "Narrow style 9 bars must omit the 1 px white outline: {narrow_bars:?}");
     }
+}
+
+#[test]
+fn date_labels_follow_the_workbook_date_system() {
+    // Serial 45000 is 2023-03-15 in the 1900 system and 2027-03-16 in the 1904 system.
+    let mut s = series("Days", &[45000.0, 45010.0], [20, 96, 130, 255], ChartKind::Line);
+    s.number_format = "yyyy".into();
+    let d = ChartData { categories: vec!["a".into(), "b".into()], series: vec![s], ..Default::default() };
+    let c = chart(ChartKind::Line);
+    let d1900 = render(&c, &d, 400.0, 300.0, &ApproxMeasure);
+    let labels = ChartLabels { dates: gridcraft_core::DateSystem::D1904, ..Default::default() };
+    let d1904 = render_with_labels(&c, &d, 400.0, 300.0, &ApproxMeasure, &labels);
+    assert!(texts(&d1900).contains(&"2023"), "{:?}", texts(&d1900));
+    assert!(texts(&d1904).contains(&"2027"), "{:?}", texts(&d1904));
+    assert!(!texts(&d1904).contains(&"2023"), "{:?}", texts(&d1904));
+}
+
+#[test]
+fn general_labels_and_numeric_categories_use_the_region_decimal() {
+    let pt = gridcraft_core::region::lookup("pt-BR");
+    // General axis and data labels.
+    let mut s = series("Rate", &[0.5, 1.5, 2.5], [20, 96, 130, 255], ChartKind::Line);
+    s.number_format = "General".into();
+    let d = ChartData { categories: vec!["a".into(), "b".into(), "c".into()], series: vec![s], ..Default::default() };
+    let labels = ChartLabels { region: pt, ..Default::default() };
+    let prims = render_with_labels(&chart(ChartKind::Line), &d, 400.0, 300.0, &ApproxMeasure, &labels);
+    let t = texts(&prims);
+    assert!(t.contains(&"1,5"), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains('.')), "{t:?}");
+    // Numeric categories in General take the workbook region's decimal.
+    let mut wb = Workbook::new();
+    wb.region = pt;
+    if let Some(sh) = wb.sheet_mut(0) {
+        for (r, (x, y)) in [(1.5, 10.0), (2.25, 20.0)].iter().enumerate() {
+            sh.set_value(CellRef::new(r as u32, 0), Value::Number(*x));
+            sh.set_value(CellRef::new(r as u32, 1), Value::Number(*y));
+        }
+    }
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.series = vec![Series { categories: Some("A1:A2".into()), values: "B1:B2".into(), ..Default::default() }];
+    assert_eq!(resolve(&wb, 0, &c).categories, vec!["1,5".to_string(), "2,25".to_string()]);
 }
