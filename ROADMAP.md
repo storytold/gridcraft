@@ -300,6 +300,7 @@ Ranked; estimates in Opus 5.5 agent-hours. Detail and the full beta-gate list in
 
 | Date | Change | Summary |
 |---|---|---|
+| 2027-01-02 | minor | Brazilian Portuguese formula language (`FormulaLocale::PtBr`: 424 function names, accents optional on entry, VERDADEIRO/FALSO, `;` arguments, decimal comma) |
 | 2026-12-10 | minor | Progress log: defined names as static precedents, names parsed when written |
 | 2026-11-16 | minor | Progress log: chart data outline in three colours, dragged from its corners (#4389, #4390) |
 | 2026-11-03 | minor | IRR's Newton solver checks its scaled polynomial residual before accepting a small step; the roadmap qualifies XIRR's known `#NUM!` differences |
