@@ -1,6 +1,6 @@
 //! Region changes recalculate formula dates without changing canonical command input.
 
-use gridcraft_engine::core::{CellError, CellRef, Value};
+use gridcraft_engine::core::{CellError, CellRef, DateSystem, Value};
 use gridcraft_engine::{Session, Target};
 use serde_json::json;
 use std::sync::Arc;
@@ -520,4 +520,244 @@ fn a_text_formatted_number_is_edited_canonically() {
     let d = s.doc().unwrap();
     let sh = d.wb.active().unwrap();
     assert_eq!(gridcraft_engine::display::edit_text(&d.wb, sh, CellRef::parse("A1").unwrap()), "1.234");
+}
+
+fn german() -> Session {
+    let mut s = Session::new();
+    s.set_region("de-DE").unwrap();
+    s.new_workbook();
+    s
+}
+
+fn values(s: &Session, cells: &[&str]) -> Vec<Value> {
+    cells.iter().map(|c| value(s, c)).collect()
+}
+
+fn date(y: i64, m: i64, d: i64) -> Value {
+    Value::Number(gridcraft_engine::core::date::serial_from_ymd(DateSystem::D1900, y, m, d).unwrap())
+}
+
+#[test]
+fn regional_paste_and_text_to_columns_read_the_regions_numbers_and_dates() {
+    let german_values = [Value::Number(1234.5), date(2026, 2, 3), Value::Number(0.125), Value::text("1.5.x")];
+    let mut s = german();
+    s.execute("edit.paste", json!({"at": "A1", "text": "1.234,50\t3.2.2026\t12,5 %\t1.5.x", "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "B1", "C1", "D1"]), german_values);
+    s.execute("home.numberFormat", json!({"range": "A2", "code": "@"})).unwrap();
+    s.execute("edit.paste", json!({"at": "A2", "text": "1.234,50", "regional": true})).unwrap();
+    assert_eq!(value(&s, "A2"), Value::text("1.234,50"), "a Text cell keeps what is pasted");
+    s.execute("cell.set", json!({"cell": "A3", "input": "1.234,50;3.2.2026"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A4", "input": "1.5"})).unwrap();
+    s.execute("data.textToColumns", json!({"range": "A3:A4", "delimiters": [";"], "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A3", "B3"]), german_values[..2]);
+    assert_eq!(value(&s, "A4"), Value::Number(1.5), "a number stays the number it is");
+}
+
+#[test]
+fn paste_and_text_to_columns_stay_en_us_for_automation() {
+    let mut s = german();
+    s.execute("edit.paste", json!({"at": "A1", "text": "1,234.5\t3/2/2026"})).unwrap();
+    assert_eq!(values(&s, &["A1", "B1"]), [Value::Number(1234.5), date(2026, 3, 2)]);
+    s.execute("cell.set", json!({"cell": "A2", "input": "1,234.5;3/2/2026"})).unwrap();
+    s.execute("data.textToColumns", json!({"range": "A2", "delimiters": [";"]})).unwrap();
+    assert_eq!(values(&s, &["A2", "B2"]), [Value::Number(1234.5), date(2026, 3, 2)]);
+    assert_eq!(s.execute("edit.copy", json!({"range": "A1"})).unwrap()["text"], "1,234.50\n");
+}
+
+/// 1.234 written the en-US way would come back as 1234.
+#[test]
+fn a_regional_copy_pastes_into_another_window_as_the_same_values() {
+    for region in ["en-US", "en-GB", "de-DE", "de-CH", "fr-FR"] {
+        let mut s = Session::new();
+        s.set_region(region).unwrap();
+        s.new_workbook();
+        for (cell, input) in [("A1", "1.234"), ("B1", "1234567.5"), ("C1", "2/3/2026"), ("D1", "12.5%"), ("E1", "x, y; z")] {
+            s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+        }
+        let copied = s.execute("edit.copy", json!({"range": "A1:E1", "regional": true})).unwrap();
+        let mut other = Session::new();
+        other.set_region(region).unwrap();
+        other.new_workbook();
+        other.execute("edit.paste", json!({"at": "A1", "text": copied["text"], "regional": true})).unwrap();
+        let cells = ["A1", "B1", "C1", "D1", "E1"];
+        assert_eq!(values(&other, &cells), values(&s, &cells), "{region}: {}", copied["text"]);
+    }
+}
+
+#[test]
+fn a_number_recorded_by_the_source_decides_how_a_pasted_field_is_read() {
+    let Value::Number(march) = date(2026, 3, 2) else { unreachable!() };
+    for (region, text, recorded, want) in [
+        ("de-DE", "1.234", 1.234, 1.234),
+        ("de-DE", "1.234", 1234.0, 1234.0),
+        ("de-DE", "1.23", 1.2345, 1.2345),
+        ("de-DE", "1,234.50", 1234.5, 1234.5),
+        ("en-GB", "3/2/2026", march, march),
+    ] {
+        let mut s = Session::new();
+        s.set_region(region).unwrap();
+        s.new_workbook();
+        let html = format!("<table><tr><td x:num=\"{recorded}\">{text}</td></tr></table>");
+        s.execute("edit.paste", json!({"at": "A1", "text": text, "html": html, "regional": true})).unwrap();
+        assert_eq!(value(&s, "A1"), Value::Number(want), "{text} recorded as {recorded}");
+    }
+}
+
+/// What `cell` holds after `text` is pasted at A1 as the app pastes it.
+fn pasted(s: &mut Session, text: &str) -> Value {
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"text": text, "regional": true})).unwrap();
+    value(s, "A1")
+}
+
+#[test]
+fn a_currency_amount_pasted_in_a_percent_cell_is_not_a_percentage() {
+    let mut s = german();
+    s.execute("cell.set", json!({"cell": "A1", "input": "50%"})).unwrap();
+    assert_eq!(pasted(&mut s, "3 €"), Value::Number(3.0));
+    // A bare number is one there, and a written percentage is taken once.
+    s.execute("cell.set", json!({"cell": "A1", "input": "50%"})).unwrap();
+    assert_eq!(pasted(&mut s, "3,5"), Value::Number(0.035));
+    assert_eq!(pasted(&mut s, "300 %"), Value::Number(3.0));
+}
+
+#[test]
+fn text_copied_in_another_region_is_read_in_that_region() {
+    let mut from = german();
+    from.set_region("en-GB").unwrap();
+    for (cell, input) in [("A1", "2026-02-03"), ("B1", "1234.5"), ("C1", "x")] {
+        from.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    from.execute("selection.set", json!({"range": "A1:C1"})).unwrap();
+    let copied = from.execute("edit.copy", json!({"html": true, "regional": true})).unwrap();
+    for region in ["en-US", "de-DE", "en-GB"] {
+        let mut to = Session::new();
+        to.new_workbook();
+        to.set_region(region).unwrap();
+        to.execute("edit.paste", json!({"text": copied["text"], "html": copied["html"], "regional": true})).unwrap();
+        assert_eq!(values(&to, &["A1", "B1", "C1"]), [date(2026, 2, 3), Value::Number(1234.5), Value::text("x")], "{region}");
+    }
+}
+
+#[test]
+fn imported_clipboard_text_is_read_in_the_region_only_when_asked() {
+    let text = "Preis;Datum;Text\n1.234,5;03.02.2026;=1+1\n";
+    let mut s = german();
+    s.execute("data.fromTextCsv", json!({"text": text, "delimiter": ";", "at": "A1", "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "A2", "B2", "C2"]), [Value::text("Preis"), Value::Number(1234.5), date(2026, 2, 3), Value::text("=1+1")]);
+    let mut s = german();
+    s.execute("data.fromTextCsv", json!({"text": "1.234,5;x\n", "delimiter": ";", "at": "A1"})).unwrap();
+    assert_eq!(value(&s, "A1"), Value::text("1.234,5"));
+}
+
+#[test]
+fn text_to_columns_does_not_split_a_number_at_its_decimal_mark() {
+    let mut s = german();
+    s.execute("cell.set", json!({"cell": "A1", "input": "1234.5"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "'a,b"})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    s.execute("data.textToColumns", json!({"delimiters": [","], "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "B1", "A2", "B2"]), [Value::Number(1234.5), Value::Empty, Value::text("a"), Value::text("b")]);
+}
+
+/// Copies `range` of `from` with its HTML and pastes it at A1 of a new workbook in `region`.
+fn across(from: &mut Session, range: &str, region: &str) -> Session {
+    from.execute("selection.set", json!({"range": range})).unwrap();
+    let copied = from.execute("edit.copy", json!({"html": true, "regional": true})).unwrap();
+    let mut to = Session::new();
+    to.new_workbook();
+    to.set_region(region).unwrap();
+    to.execute("edit.paste", json!({"text": copied["text"], "html": copied["html"], "regional": true})).unwrap();
+    to
+}
+
+#[test]
+fn a_date_copied_in_a_format_of_another_order_stays_the_same_day() {
+    for (from_region, format, input, day) in [
+        ("de-DE", "[$-409]m/d/yyyy", "2026-03-02", date(2026, 3, 2)),
+        ("de-DE", "[$-409]m/d/yyyy", "2026-02-13", date(2026, 2, 13)),
+        ("en-US", "dd/mm/yyyy", "2026-03-02", date(2026, 3, 2)),
+        ("en-US", "dd/mm/yyyy", "2026-02-13", date(2026, 2, 13)),
+        ("en-US", "mmm-yy", "2026-03-15", date(2026, 3, 15)),
+    ] {
+        let mut from = Session::new();
+        from.new_workbook();
+        from.set_region(from_region).unwrap();
+        from.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+        from.execute("selection.set", json!({"range": "A1"})).unwrap();
+        from.execute("home.numberFormat", json!({"format": format})).unwrap();
+        for region in ["en-US", "de-DE", "en-GB"] {
+            assert_eq!(value(&across(&mut from, "A1", region), "A1"), day, "{format} from {from_region} to {region}");
+        }
+    }
+}
+
+#[test]
+fn a_copied_time_text_or_day_number_is_not_made_a_date() {
+    let mut from = german();
+    for (cell, format) in [("A1", "h:mm"), ("B1", "d"), ("C1", "dddd")] {
+        from.execute("cell.set", json!({"cell": cell, "input": "2026-03-02"})).unwrap();
+        from.execute("selection.set", json!({"range": cell})).unwrap();
+        from.execute("home.numberFormat", json!({"format": format})).unwrap();
+    }
+    let to = across(&mut from, "A1:C1", "en-US");
+    assert_eq!(values(&to, &["A1", "B1", "C1"]), [Value::Number(0.0), Value::Number(2.0), Value::text("Montag")]);
+}
+
+#[test]
+fn numbers_grouped_with_a_narrow_space_are_read_in_another_window() {
+    let mut from = Session::new();
+    from.new_workbook();
+    // The mark a French system gives; the built-in region has a no-break space.
+    let french = gridcraft_core::region::find("fr-FR").unwrap().with_number_symbols(',', Some('\u{202f}'));
+    from.set_region_override(Box::leak(Box::new(french)));
+    from.execute("cell.set", json!({"cell": "A1", "input": "1,234.50"})).unwrap();
+    for region in ["en-US", "de-DE", "fr-FR"] {
+        assert_eq!(value(&across(&mut from, "A1", region), "A1"), Value::Number(1234.5), "{region}");
+    }
+}
+
+#[test]
+fn numbers_split_into_percent_cells_are_not_percentages() {
+    for regional in [false, true] {
+        let mut s = german();
+        s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A2", "input": "12.5"})).unwrap();
+        s.execute("cell.set", json!({"cell": "A3", "input": "'7;80%"})).unwrap();
+        s.execute("selection.set", json!({"range": "C1:D3"})).unwrap();
+        s.execute("home.numberFormat", json!({"format": "0%"})).unwrap();
+        s.execute("selection.set", json!({"range": "A1:A3"})).unwrap();
+        s.execute("data.textToColumns", json!({"delimiters": [";"], "destination": "C1", "regional": regional})).unwrap();
+        let want = [5.0, 12.5, 7.0, 0.8].map(Value::Number);
+        assert_eq!(values(&s, &["C1", "C2", "C3", "D3"]), want, "regional: {regional}");
+        // Typed there, it is one.
+        s.execute("cell.set", json!({"cell": "C1", "input": "5"})).unwrap();
+        assert_eq!(value(&s, "C1"), Value::Number(0.05));
+    }
+}
+
+#[test]
+fn clipboard_text_imported_in_the_region_keeps_text_cells_and_cut_fields() {
+    let mut s = german();
+    s.execute("selection.set", json!({"range": "A1:B1"})).unwrap();
+    s.execute("home.numberFormat", json!({"format": "@"})).unwrap();
+    s.execute("data.fromTextCsv", json!({"text": "00123;03.02.2026\n00123;x\n", "delimiter": ";", "at": "A1", "regional": true})).unwrap();
+    assert_eq!(values(&s, &["A1", "B1", "A2"]), [Value::text("00123"), Value::text("03.02.2026"), Value::Number(123.0)]);
+    // Cut to what a cell holds, the field would read as 1.
+    for long in [format!("1{}x", " ".repeat(32_766)), format!("1{}😀x", " ".repeat(32_765))] {
+        s.execute("data.fromTextCsv", json!({"text": format!("{long};2\n"), "delimiter": ";", "at": "A4", "regional": true})).unwrap();
+        assert!(matches!(value(&s, "A4"), Value::Text(_)));
+        assert_eq!(value(&s, "B4"), Value::Number(2.0));
+    }
+}
+
+#[test]
+fn an_en_us_import_reads_a_columns_dates_in_the_order_it_shows() {
+    for regional in [false, true] {
+        let mut s = Session::new();
+        s.new_workbook();
+        let text = "Date;N\n03/02/2026;1\n13/02/2026;2\n";
+        s.execute("data.fromTextCsv", json!({"text": text, "delimiter": ";", "at": "A1", "regional": regional})).unwrap();
+        assert_eq!(values(&s, &["A2", "A3"]), [date(2026, 2, 3), date(2026, 2, 13)]);
+    }
 }

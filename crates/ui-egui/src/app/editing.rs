@@ -682,6 +682,23 @@ mod regional_number_tests {
     }
 
     #[test]
+    fn pasted_text_and_split_columns_follow_the_region_the_grid_shows() {
+        let mut session = gridcraft_engine::Session::new();
+        session.set_system_region(gridcraft_engine::core::region::find("de-DE").unwrap());
+        session.new_workbook();
+        let mut app = SheetApp::new(session, Default::default());
+        app.paste_external("1.234,50".into());
+        assert_eq!(a1(&app), Value::Number(1234.5), "{:?}", app.message);
+        app.run("cell.set", json!({"cell": "A1", "input": "2,5;x"})).unwrap();
+        app.open_dialog("textToColumns", json!({}));
+        let mut dialog = app.dialog.take().unwrap();
+        dialog.values.insert("semicolon".into(), json!(true));
+        dialog.values.insert("comma".into(), json!(false));
+        app.run(dialog.command.unwrap(), crate::dialogs::build_params(&dialog)).unwrap();
+        assert_eq!(a1(&app), Value::Number(2.5), "{:?}", app.message);
+    }
+
+    #[test]
     fn typed_dates_follow_the_region_the_grid_shows() {
         for (tag, typed, (y, m, d)) in [("en-GB", "01/02/2024", (2024, 2, 1)), ("de-DE", "05.12.2026", (2026, 12, 5))] {
             let mut session = gridcraft_engine::Session::new();

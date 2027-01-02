@@ -1,6 +1,6 @@
 use gridcraft_model::Hyperlink;
 
-use super::cell::input_to_cell;
+use super::cell::{input_to_cell, regional_input_to_cell};
 use super::paste_special::paste_special;
 use super::{
     Cell, CellRef, Clipboard, EngineError, Json, RangeRef, Result, Session, Value, bad, bool_param, cell_param_on, edit, json, ok, str_param,
@@ -56,10 +56,15 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         }
         packed
     };
-    let text = crate::display::range_text(&wb, sheet, range);
+    let region = if bool_param(p, "regional") == Some(true) { wb.region } else { &gridcraft_core::region::EN_US };
+    let text = crate::display::range_text_in(&wb, sheet, range, region);
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
-    let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
+    let html = if p.get("html").and_then(Json::as_bool) == Some(true) {
+        crate::io::range_html(&wb, sheet, range, &text).map(|h| crate::clip_html::with_region(&h, wb.region))
+    } else {
+        None
+    };
     let clip = Clipboard { wb, sheet, range, cut, doc_uid: d.uid, text: text.clone(), areas, selected, trust: d.trust };
     s.clipboard = Some(clip);
     let mut result = json!({"range": range.a1(), "text": text});
@@ -425,18 +430,32 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     // The HTML flavour, when the host passed it: the number behind each cell's shown text. Read
     // only as far as the text's own shape, so spans in the markup can't expand without bound.
     let html = str_param(p, "html").map(|html| crate::clip_html::table_cells(html, h, w)).unwrap_or_default();
+    let regional = bool_param(p, "regional") == Some(true);
+    // A GridCraft window in another region says how its text is written.
+    let source_region = str_param(p, "html").filter(|_| regional).and_then(crate::clip_html::region);
     edit(s, |cx| {
+        let own = cx.wb.region;
         cx.entry = true;
         for (ri, row) in rows.iter().enumerate() {
             for (ci, v) in row.iter().enumerate() {
                 let Some(c) = at.offset(ri as i64, ci as i64) else { continue };
-                let mut cell = input_to_cell(v, sheet, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
+                let source = html.get(ri).and_then(|r| r.get(ci));
+                let region = source_region.as_ref().filter(|_| shows(source, v)).unwrap_or(own);
+                let read = if regional && !written_en_us(v, source, &cx.wb) {
+                    regional_input_to_cell(v, region, sheet, c, &mut cx.wb)
+                } else {
+                    input_to_cell(v, sheet, c, &mut cx.wb)
+                };
+                let mut cell = read.unwrap_or_else(|_| Some(Cell::value(Value::text(v.as_str()))));
                 let existing = cx.wb.sheet(sheet).and_then(|sh| sh.hyperlinks.get(&c));
                 let was_auto_pasted = existing.is_some_and(|link| link.auto_pasted);
                 let may_auto_link = existing.is_none() || was_auto_pasted;
                 let mut hyperlink = None;
                 if let Some(cl) = cell.as_mut() {
-                    numeric_from_html(cl, v, html.get(ri).and_then(|r| r.get(ci)), &mut cx.wb);
+                    numeric_from_html(cl, v, source, &mut cx.wb);
+                    if regional && shows(source, v) {
+                        date_from_html(cl, v, source.and_then(|hc| hc.date), region, &mut cx.wb);
+                    }
                     if may_auto_link
                         && h == 1
                         && w == 1
@@ -468,6 +487,26 @@ fn paste_text(s: &mut Session, p: &Json, text: &str) -> Result<Json> {
     Ok(json!({"rows": h, "cols": w}))
 }
 
+/// Whether the HTML cell shows the same text as the tab-separated field at its place.
+fn shows(html: Option<&crate::clip_html::HtmlCell>, field: &str) -> bool {
+    html.is_some_and(|hc| crate::clip_html::normalized(&hc.text) == crate::clip_html::normalized(field))
+}
+
+/// Whether the number the source recorded for a pasted field shows that the field is written the
+/// en-US way, not the way of the workbook's region: `1.234` recorded as 1.234 isn't a German 1234,
+/// `3/2/2026` recorded as the serial of 2 March isn't 3 February. The field can be rounded, so the
+/// nearer reading counts.
+fn written_en_us(field: &str, html: Option<&crate::clip_html::HtmlCell>, wb: &gridcraft_model::Workbook) -> bool {
+    let Some(hc) = html else { return false };
+    let Some(n) = hc.num else { return false };
+    if !shows(html, field) {
+        return false;
+    }
+    let regional = gridcraft_core::parse::parse_input_in(field, wb.date_system, wb.region).value;
+    let us = gridcraft_core::parse::parse_input(field, wb.date_system).value;
+    matches!((us, regional), (Value::Number(us), Value::Number(regional)) if (us - n).abs() < (regional - n).abs())
+}
+
 /// A pasted cell that came out as text ("Rp10,000.00" isn't en-US input) becomes the number the
 /// source recorded for it in its HTML, with a format that shows the same text when one can be
 /// inferred and the cell has none. The HTML cell must show the same text as the tab-separated
@@ -486,6 +525,38 @@ fn numeric_from_html(cell: &mut Cell, field: &str, html: Option<&crate::clip_htm
         && let Some(code) = crate::clip_html::format_for(field, n)
     {
         cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(&code));
+    }
+}
+
+/// A pasted date takes the day its GridCraft source recorded: its format can order day and month
+/// another way than the region does (`3/2/2026` for 2 March in Germany). Only a field that reads as
+/// a date changes, or one of figures alone that reads as text (`13/2/2026` in the US).
+fn date_from_html(
+    cell: &mut Cell,
+    field: &str,
+    date: Option<(i64, i64, i64)>,
+    region: &gridcraft_core::region::Region,
+    wb: &mut gridcraft_model::Workbook,
+) {
+    let Some(day) = date.and_then(|(y, m, d)| gridcraft_core::date::serial_from_iso_ymd(wb.date_system, y, m, d)) else { return };
+    if cell.formula.is_some() || wb.styles.get(cell.style).num_fmt.as_str() == "@" {
+        return;
+    }
+    let code = match cell.value {
+        Value::Number(n) => {
+            let read = gridcraft_core::parse::parse_input_in(field, wb.date_system, region);
+            let read = if matches!(read.value, Value::Number(_)) { read } else { gridcraft_core::parse::parse_input(field, wb.date_system) };
+            if read.format.is_some_and(gridcraft_core::parse::is_date_format) {
+                cell.value = Value::Number(day + n.rem_euclid(1.0));
+            }
+            return;
+        }
+        Value::Text(_) if field.chars().all(|c| c.is_ascii_digit() || matches!(c, '/' | '.' | '-' | ' ')) => "m/d/yyyy",
+        _ => return,
+    };
+    cell.value = Value::Number(day);
+    if wb.styles.get(cell.style).num_fmt.as_str() == "General" {
+        cell.style = wb.styles.derive(cell.style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
 }
 
